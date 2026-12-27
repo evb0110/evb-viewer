@@ -3234,6 +3234,99 @@ fn overlay_keeps_a_link_whose_destination_no_output_shows_and_drops_only_the_des
     }
 }
 
+/// The contents of every annotation on the one output page made from the left
+/// half of a sheet, when `sole_output` says whether the rest was cut off
+/// automatically.
+fn annotations_beside_a_kept_half(sole_output: bool) -> Vec<String> {
+    let name = |part: &str| format!("kept-half-{sole_output}-{part}");
+    let source = path(&name("source"), "pdf");
+    let input = path(&name("target"), "pdf");
+    let output = path(&name("output"), "pdf");
+    let inspected = path(&name("inspected"), "pdf");
+    let instructions = path(&name("instructions"), "json");
+    let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
+    let page_id = document.get_pages()[&1];
+    let mut annotations = Vec::new();
+    for (half, x) in [("left", 40), ("right", 150)] {
+        annotations.push(document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "P" => page_id,
+            "Rect" => vec![x.into(), 80.into(), (x + 12).into(), 92.into()],
+            "Contents" => Object::string_literal(format!("{half} note")),
+        }));
+        annotations.push(document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight", "P" => page_id,
+            "Rect" => vec![x.into(), 40.into(), (x + 30).into(), 52.into()],
+            "QuadPoints" => vec![
+                x.into(), 52.into(), (x + 30).into(), 52.into(),
+                x.into(), 40.into(), (x + 30).into(), 40.into(),
+            ],
+            "Contents" => Object::string_literal(format!("{half} mark")),
+        }));
+    }
+    document.get_dictionary_mut(page_id).unwrap().set(
+        "Annots",
+        annotations
+            .into_iter()
+            .map(Object::Reference)
+            .collect::<Vec<_>>(),
+    );
+    document.save(&source).unwrap();
+    let mut target = save_single_page(&input, Vec::new(), Dictionary::new());
+    let target_page = target.get_pages()[&1];
+    target
+        .get_dictionary_mut(target_page)
+        .unwrap()
+        .set("MediaBox", vec![0.into(), 0.into(), 100.into(), 120.into()]);
+    target.save(&input).unwrap();
+    write(
+        &instructions,
+        serde_json::to_vec(&serde_json::json!({"pages": [{
+            "sourcePageIndex": 0, "outputPageIndex": 0, "matrix": [1, 0, 0, 1, 0, 0],
+            "filterToOutputPage": true,
+            "sourceRegion": {
+                "rect": {"x": 0, "y": 0, "width": 100, "height": 120},
+                "matrix": [1, 0, 0, -1, 0, 120],
+                "soleOutput": sole_output,
+            },
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let compact = Command::new(qpdf_path())
+        .arg(&output)
+        .arg(&inspected)
+        .output()
+        .unwrap();
+    assert!(compact.status.success());
+    let saved = Document::load(&inspected).unwrap();
+    // Every object of the file, so a mark that no page lists counts too.
+    let mut contents = saved
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok()?.get(b"Contents").ok()?.as_str().ok())
+        .map(|text| String::from_utf8(text.to_vec()).unwrap())
+        .collect::<Vec<_>>();
+    contents.sort();
+    for file in [source, input, output, inspected, instructions] {
+        let _ = remove_file(file);
+    }
+    contents
+}
+
+#[test]
+fn overlay_keeps_comments_of_an_automatic_offcut_and_drops_those_of_a_refused_half() {
+    assert_eq!(
+        annotations_beside_a_kept_half(true),
+        ["left mark", "left note", "right mark", "right note"]
+    );
+    assert_eq!(
+        annotations_beside_a_kept_half(false),
+        ["left mark", "left note"]
+    );
+}
+
 #[test]
 fn overlay_keeps_a_seam_note_and_its_reply_on_the_page_that_owns_it() {
     // The left source region owns a note centred at x=99.5, but the left

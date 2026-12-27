@@ -50,7 +50,11 @@ impl SharedDocument {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
-        });
+        })
+        .map_err(|error| {
+            crate::app_log::error(&format!("cannot start OCR worker: {error}"));
+            "errors.ocr.start"
+        })?;
         self.ocr.own_languages = true;
         crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
@@ -126,7 +130,8 @@ impl SharedDocument {
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
                 let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
-                    let edits = document.edits.clone()?;
+                    let mut edits = document.edits.clone()?;
+                    edits.review = document.review.snapshot();
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
@@ -160,6 +165,9 @@ impl SharedDocument {
                     Err(error) if error.code == "revision" => {
                         document.finish_ocr(&run, Outcome::Changed, cx)
                     }
+                    Err(error) if error.code == "file-changed" => {
+                        document.finish_ocr(&run, Outcome::FileChanged, cx)
+                    }
                     Err(error) => document.finish_ocr(
                         &run,
                         Outcome::Failed {
@@ -181,13 +189,15 @@ impl SharedDocument {
     /// answers once the document holds them, or why not.
     pub fn apply_correction(
         &mut self,
+        page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
-        let edits = self.edits.clone()?;
+        let mut edits = self.edits.clone()?;
+        edits.review = self.review.snapshot();
         let basis = edits.ocr_basis().ok()?;
         self.correcting = true;
         cx.notify();
@@ -195,7 +205,7 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let place = self.destination();
         let committed = files::run(place, cx.background_executor(), move || {
-            edits.correct_ocr(&basis, &revision, &correction, &notes)
+            edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
         });
         Some(cx.spawn(async move |this, cx| {
             let committed = committed.await;
@@ -206,7 +216,8 @@ impl SharedDocument {
                     cx,
                 );
                 match committed {
-                    Ok(adopted) => {
+                    Ok((adopted, review)) => {
+                        document.review = review;
                         document.bytes_committed(adopted, cx);
                         Ok(())
                     }
@@ -228,7 +239,8 @@ impl SharedDocument {
     ) {
         if let Some(edits) = &mut self.edits {
             edits.ocr_adopted(adopted);
-            self.working = edits.working().map(Arc::new);
+            let projection = edits.projection();
+            self.adopt_projection(projection);
         }
         self.advance_generation(None);
         self.drafts.stored = None;
@@ -313,6 +325,7 @@ impl SharedDocument {
             Outcome::Applied { .. } => "applied".to_owned(),
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
+            Outcome::FileChanged => "file-changed".to_owned(),
             Outcome::Failed { code, outline } => {
                 let detail = if outline.errors.is_empty() {
                     code.clone()

@@ -51,6 +51,7 @@ const USER_AGENT: &str = concat!("EVB-Viewer-Next-Updater/", env!("CARGO_PKG_VER
 pub(crate) struct Endpoints {
     /// Dedicated Next landing endpoint. No Electron channel parameters.
     pub landing_next: String,
+    pub landing_native_nightly: String,
     /// The Stable selection that Electron reads too.
     pub landing_latest: String,
     /// `…/repos/evb0110/evb-viewer/releases/tags/` (tag appended).
@@ -69,6 +70,7 @@ impl Endpoints {
     #[cfg(not(feature = "rehearsal-feed"))]
     pub fn production() -> Self {
         Self {
+            landing_native_nightly: "https://evb-viewer.com/api/releases/native-nightly".to_owned(),
             landing_next: "https://evb-viewer.com/api/releases/next".to_owned(),
             landing_latest: "https://evb-viewer.com/api/releases/latest".to_owned(),
             github_release_by_tag: "https://api.github.com/repos/evb0110/evb-viewer/releases/tags/"
@@ -90,6 +92,7 @@ impl Endpoints {
     #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
     pub fn loopback(origin: &str) -> Self {
         Self {
+            landing_native_nightly: format!("{origin}/landing/api/releases/native-nightly"),
             landing_next: format!("{origin}/landing/api/releases/next"),
             landing_latest: format!("{origin}/landing/api/releases/latest"),
             github_release_by_tag: format!("{origin}/api/repos/evb0110/evb-viewer/releases/tags/"),

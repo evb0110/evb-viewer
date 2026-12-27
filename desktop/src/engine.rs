@@ -57,6 +57,8 @@ pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
     LockedNote,
+    LockedReply,
+    IncompleteThread,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,
@@ -89,6 +91,7 @@ pub enum UserReason {
     SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
+    OutputNameTaken,
     PublicationUncertain,
     /// The disk with the app's own data has no room. Another place for the file does not help.
     AppDiskFull(PathBuf),
@@ -179,6 +182,14 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    /// Whether the document carries document-wide attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`).
+    #[serde(default)]
+    pub has_attachments: bool,
+    /// Whether the document carries document metadata (trailer `/Info` or catalog `/Metadata`).
+    #[serde(default)]
+    pub has_metadata: bool,
+    #[serde(default)]
+    pub extras_unknown: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -310,6 +321,8 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             let _ = sender.send(event);
         },
     )?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Started(job_name(&job)));
     // An engine whose exit is not proven may still write to its scratch.
     let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
@@ -339,10 +352,42 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         }
     }
     let result = result?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Answered);
     Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
+}
+
+/// Lets a test see each job of its thread start and answer.
+#[cfg(test)]
+pub mod watch {
+    use std::cell::RefCell;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Seen {
+        Started(String),
+        Answered,
+    }
+
+    type Watcher = Box<dyn FnMut(Seen)>;
+
+    thread_local! {
+        static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
+    }
+
+    pub fn set(watcher: Option<Watcher>) {
+        WATCHER.set(watcher);
+    }
+
+    pub(super) fn tell(seen: impl FnOnce() -> Seen) {
+        WATCHER.with_borrow_mut(|watcher| {
+            if let Some(watcher) = watcher {
+                watcher(seen());
+            }
+        });
+    }
 }
 
 /// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
@@ -382,6 +427,8 @@ fn run_typed<R: DeserializeOwned + Send>(
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
     let stdout = engine.child.stdout.take().expect("piped stdout");
     stdin.write_all(&line)?;
@@ -399,6 +446,8 @@ fn run_typed<R: DeserializeOwned + Send>(
         Err(_) => engine.kill()?,
     }
     let result = result?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Answered);
     Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
@@ -424,11 +473,31 @@ pub enum RunEvent<R = Value> {
     Finished(Result<JobResult<R>, Error>),
 }
 
+/// Ceiling on the CPU threads one `evb-engine` process runs at once, matching
+/// `evb_native_support::MAX_WORKER_THREADS` and `evb_native_support::batch`.
+#[cfg(any(windows, test))]
+const ENGINE_MAX_WORKERS: u64 = 16;
+#[cfg(any(windows, test))]
+const ENGINE_MEMORY_RESERVE_MB: u64 = 256;
+#[cfg(any(windows, test))]
+const ENGINE_MEMORY_PER_WORKER_MB: u64 = 384;
+
 /// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobBudget {
     pub cores: usize,
     pub memory_mb: u64,
+}
+
+impl JobBudget {
+    /// Worker threads `evb-engine` derives from this budget. Single desktop
+    /// owner of the engine's worker count formula.
+    #[cfg(any(windows, test))]
+    pub(crate) fn workers(self) -> usize {
+        (self.memory_mb.saturating_sub(ENGINE_MEMORY_RESERVE_MB) / ENGINE_MEMORY_PER_WORKER_MB)
+            .min(self.cores as u64)
+            .clamp(1, ENGINE_MAX_WORKERS) as usize
+    }
 }
 
 /// Computes a per-job `cores` and `memoryMb` budget from live host availability
@@ -758,12 +827,15 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     Ok(sizes)
 }
 
+#[cfg(test)]
+pub(crate) const NO_TEST_ENGINE: &str = "no-evb-engine-in-this-test";
+
 pub fn engine_path() -> io::Result<PathBuf> {
     // An earlier job can leave an engine in a reused build folder. Only the ignored
     // tests require one, so any other test finds none, whatever lies there.
     #[cfg(test)]
     if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
-        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+        return Ok(env::current_exe()?.with_file_name(NO_TEST_ENGINE));
     }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
@@ -1247,12 +1319,28 @@ impl ViewProcess {
     /// Ends a process that failed, and reports a crash. A process that closed
     /// its pipe is ending by itself. How it ended is awaited on a thread, as
     /// the caller may draw the window.
-    pub fn fail(mut self, error: &Error) {
+    pub fn fail(self, error: &Error) {
+        self.fail_inner(
+            error,
+            #[cfg(test)]
+            || {},
+        );
+    }
+
+    #[cfg(all(test, unix))]
+    fn fail_with_hook(self, error: &Error, before_end: impl FnOnce() + Send + 'static) {
+        self.fail_inner(error, before_end);
+    }
+
+    fn fail_inner(self, error: &Error, #[cfg(test)] before_end: impl FnOnce() + Send + 'static) {
         let error = error.clone();
         let exited = error.code == "exited";
-        let mut end = move || {
-            self.engine.report_failure("view", &error);
-            let _ = self.engine.kill();
+        let end = move || {
+            #[cfg(test)]
+            before_end();
+            let mut engine = self.engine;
+            engine.report_failure("view", &error);
+            let _ = engine.kill();
         };
         if exited {
             // Without a thread the process is dropped, which kills it.
@@ -1409,12 +1497,34 @@ mod tests {
             stdin: BufWriter::new(child.stdin.take().unwrap()),
             engine: Engine { child },
         };
-        let start = Instant::now();
-        process.fail(&Error::new("exited", "closed"));
-        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        let (reaper_entered_tx, reaper_entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let caller_id = thread::current().id();
+            process.fail_with_hook(&Error::new("exited", "closed"), move || {
+                let _ = reaper_entered_tx.send((thread::current().id(), caller_id));
+                let _ = release_rx.recv();
+            });
+            let _ = returned_tx.send(());
+        });
+        let (reaper_id, caller_id) = reaper_entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("failure reaper never started");
+        if reaper_id == caller_id {
+            let _ = release_tx.send(());
+            caller.join().unwrap();
+            panic!("failed view process was reaped synchronously on the caller thread");
+        }
+        // The caller must return even while the detached reaper is still parked.
+        let returned = returned_rx.recv_timeout(Duration::from_secs(30));
+        let _ = release_tx.send(());
+        caller.join().unwrap();
+        returned.expect("caller waited for the failed view process instead of returning");
         // SAFETY: signal 0 only asks whether the process is there.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while unsafe { libc::kill(pid, 0) } == 0 {
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(Instant::now() < deadline, "failed view process survived");
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1898,6 +2008,25 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+    }
+
+    #[test]
+    fn job_budget_workers_matches_engine_formula() {
+        for (cores, memory_mb, expected) in [
+            (1, 4096, 1),
+            (4, 4096, 4),
+            (8, 1024, 2),
+            (8, 512, 1),
+            (64, 16384, 16),
+            (0, 4096, 1),
+            (8, 128, 1),
+        ] {
+            assert_eq!(
+                JobBudget { cores, memory_mb }.workers(),
+                expected,
+                "cores={cores} memory_mb={memory_mb}"
+            );
+        }
     }
 }
 

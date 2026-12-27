@@ -1461,11 +1461,12 @@ describe('changed-area classifier', () => {
                 'patches/app-builder-lib@26.15.3.patch',
                 'scripts/release/nativeArtifacts.ts',
                 'desktop/updater/src/windows.rs',
+                'desktop/src/main.rs',
                 '.github/workflows/ci.yml',
             ]) {
                 expect(selectsPackagingScripts(['docs/gpui-migration.md', file], 'pull_request'), file).toBe(true);
             }
-            expect(selectsPackagingScripts(['desktop/src/main.rs', 'app/app.vue'], 'pull_request')).toBe(false);
+            expect(selectsPackagingScripts(['native/evb-engine/src/main.rs', 'app/app.vue'], 'pull_request')).toBe(false);
             expect(selectsPackagingScripts(null, 'pull_request')).toBe(true);
             for (const event of ['push', 'schedule', 'workflow_dispatch']) {
                 expect(selectsPackagingScripts(['docs/gpui-migration.md'], event), event).toBe(true);

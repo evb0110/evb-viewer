@@ -1,7 +1,7 @@
 //! A document's scan cleanup review (section 11.2 "lifetimes"): the reader's choices, their undo, and
 //! the detection measured for them. It belongs to the shared document, so it outlives the workspace
-//! that shows it and every view of the document sees the same review; closing the document's last
-//! view stops its detection.
+//! that shows it and every view of the document sees the same review. Detection only prepares a
+//! cleanup, so leaving the last workspace drops it, unless a cleanup was asked for.
 //!
 //! Detection is asked for a pair, the bytes and the detection signature of the choices. Only the
 //! detection asked for last may settle: one that finishes after the bytes or the choices moved on is
@@ -19,12 +19,18 @@ use super::{
 };
 use crate::{
     history::pages::{PageMap, Slot},
-    jobs::{Stop, eta::Estimate},
+    jobs::{
+        Stop,
+        eta::{Estimate, Turns},
+    },
 };
 use futures::channel::oneshot;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Review edits kept for undo, as the text review keeps 100.
@@ -33,6 +39,54 @@ const UNDO_LIMIT: usize = 100;
 const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
 /// Page operations whose gone pages keep their choices for Undo and Redo.
 const OPERATIONS_KEPT: usize = 32;
+
+/// A page takes about this much longer to clean than to check.
+const CLEANING: f32 = 3.0;
+/// The share of preparing the input in runs that need a private copy.
+const COPYING: f32 = 0.05;
+/// The part of a run with original images that measures the pages. Measuring one takes about as long
+/// as checking it, and converting it then only links the source page.
+const MEASURING: f32 = 0.95;
+/// The share of putting the new file together and writing it, after the last page.
+const FINISHING: f32 = 0.04;
+
+/// How full the one bar of an asked-for cleanup is, from the request to its end. Checking the rest
+/// of the pages, measuring and cleaning each have a share, given once per run, and the highest part
+/// of it seen. Measuring and cleaning may take turns, with counts for the whole run.
+/// What follows the last page has a small share, so it is full only when the new file is opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Filled {
+    /// The share of checking.
+    checking: f32,
+    /// The share of measuring in what checking leaves.
+    measuring: f32,
+    checked: f32,
+    /// A leased working revision needs no copy and gives all this time to the pages.
+    copied: Option<f32>,
+    measured: f32,
+    converted: f32,
+    /// Half when the new file is put together, all when it is opened.
+    finished: f32,
+}
+
+impl Filled {
+    fn reach(part: &mut f32, done: u32, total: u32) {
+        if total > 0 {
+            *part = part.max((done as f32 / total as f32).min(1.0));
+        }
+    }
+
+    /// Exactly 1 only when nothing is left.
+    fn now(&self) -> f32 {
+        let pages = self.measuring * (1.0 - self.measured)
+            + (1.0 - self.measuring) * (1.0 - self.converted);
+        let pages = self.copied.map_or(pages, |copied| {
+            COPYING * (1.0 - copied) + (1.0 - COPYING) * pages
+        });
+        let run = (1.0 - FINISHING) * pages + FINISHING * (1.0 - self.finished);
+        1.0 - self.checking * (1.0 - self.checked) - (1.0 - self.checking) * run
+    }
+}
 
 /// A detection that runs.
 pub struct Detecting {
@@ -59,21 +113,32 @@ pub struct Running {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
-    pub estimate: Estimate,
+    pub estimate: Turns,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
-    /// Analysis has its own counts and does not convert a page.
-    converting: bool,
+    phase: RunPhase,
     /// Edits hide the frozen run's receipts until it next reports a conversion.
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
     pub options: Options,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunPhase {
+    Copying,
+    Analyzing,
+    Converting,
+}
+
 impl Running {
+    /// During preparation the counts are a percentage, not pages.
+    pub fn copying(&self) -> bool {
+        self.phase == RunPhase::Copying
+    }
+
     /// The counts are pages of the new file, not of the measuring before it.
     pub fn converts(&self) -> bool {
-        self.converting && self.total > 0
+        self.phase == RunPhase::Converting && self.total > 0
     }
 }
 
@@ -137,22 +202,20 @@ pub struct Carried {
     leaving: BTreeMap<u32, u64>,
 }
 
-/// Moves `options`, the choices for the pages before `changes`, through each of them in order. Returns what
-/// the pages have that are gone since.
+/// Follow both present and missing pages. A later change can bring a missing page back by id.
 pub fn replay<'a>(
-    options: &mut Options,
+    (mut options, mut gone): (Options, Gone),
     changes: impl IntoIterator<Item = (&'a PageMap, &'a Carried)>,
-) -> Gone {
-    let mut gone = Gone::new();
+) -> (Options, Gone) {
     for (map, carried) in changes {
         let carry = Carry {
             map,
             returning: carried.returning.clone(),
             leaving: carried.leaving.clone(),
         };
-        carry.apply_live(options, &mut gone);
+        carry.apply_live(&mut options, &mut gone);
     }
-    gone
+    (options, gone)
 }
 
 impl EditDelta {
@@ -435,6 +498,173 @@ pub enum LoadState {
     Failed,
 }
 
+static NEXT_STORED_CHOICES_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Default)]
+struct StoredState {
+    /// Choices last read from or durably written to disk, by the pages of the file. `None` after
+    /// a Save gave the file new bytes: the next write replaces what is stored for them.
+    base: Option<Options>,
+    /// Targets whose bytes replaced the settings file on disk before their directory flush failed.
+    /// Kept until a write succeeds durably so a subsequent Undo replaces the unconfirmed value
+    /// while `base` stays at the last durable state if the unsynced rename did not survive.
+    uncertain: Vec<Options>,
+    /// `(general, loaded)` recorded once a background load catches up after a pre-load flush,
+    /// so any still-queued pre-load write rebases into the loaded frame instead of erasing it.
+    rebase: Option<(Options, Options)>,
+    submitted: u64,
+    written: u64,
+    replaced: bool,
+}
+
+/// Single owner of the last choices really stored on disk for one `OnDisk` and which submitted
+/// writes are still owed to disk.
+#[derive(Clone, Debug)]
+pub struct StoredChoices {
+    id: u64,
+    state: Arc<Mutex<StoredState>>,
+}
+
+impl Default for StoredChoices {
+    fn default() -> Self {
+        Self {
+            id: NEXT_STORED_CHOICES_ID.fetch_add(1, Ordering::Relaxed),
+            state: Arc::default(),
+        }
+    }
+}
+
+impl StoredChoices {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn set_base(&self, base: Option<Options>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .base = base;
+    }
+
+    pub fn rebase_loaded(&self, general: Options, loaded: Options) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.base = Some(match &state.base {
+            Some(base) => preferences::merge_edits(&general, &loaded, base),
+            None => loaded.clone(),
+        });
+        for pending in &mut state.uncertain {
+            *pending = preferences::merge_edits(&general, &loaded, pending);
+        }
+        state.rebase = Some((general, loaded));
+    }
+
+    pub fn submit(&self) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.submitted += 1;
+        state.submitted
+    }
+
+    /// Prepares `(base, uncertain, target, rebased)` against the last durable state and the actual
+    /// entry currently on disk under the preferences write lock. Preserved pages that were deleted
+    /// or turned in an unsaved working copy keep what is stored for them.
+    pub fn prepare(
+        &self,
+        options: &Options,
+        preserved: &[u32],
+        pre_load: bool,
+        previous: Option<&Options>,
+    ) -> (Option<Options>, Vec<Options>, Options, bool) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (mut target, rebased) = match (pre_load, &state.rebase) {
+            (true, Some((general, loaded))) => {
+                (preferences::merge_edits(general, loaded, options), true)
+            }
+            _ => (options.clone(), false),
+        };
+        let preserved_source = if state.uncertain.is_empty() {
+            state.base.as_ref()
+        } else {
+            previous.or(state.base.as_ref())
+        };
+        if let Some(source) = preserved_source {
+            for &page in preserved {
+                target.set_page(page, source.page(page));
+            }
+        }
+        (state.base.clone(), state.uncertain.clone(), target, rebased)
+    }
+
+    /// Advances the stored base only once a write actually succeeded durably on disk.
+    pub fn mark_stored(&self, seq: u64, written: Options, pre_load: bool, rebased: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let stored = match (pre_load && !rebased, &state.rebase) {
+            (true, Some((general, loaded))) => preferences::merge_edits(general, loaded, &written),
+            _ => written,
+        };
+        state.base = Some(stored);
+        state.uncertain.clear();
+        state.written = state.written.max(seq);
+    }
+
+    /// Records a write whose replacement succeeded on disk before its directory flush failed.
+    /// Does not advance `base` or `written`: the write remains owed until a later write succeeds.
+    pub fn mark_uncertain(&self, written: Options, pre_load: bool, rebased: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let stored = match (pre_load && !rebased, &state.rebase) {
+            (true, Some((general, loaded))) => preferences::merge_edits(general, loaded, &written),
+            _ => written,
+        };
+        if !state.uncertain.contains(&stored) {
+            state.uncertain.push(stored);
+        }
+    }
+
+    pub fn is_latest(&self, seq: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .submitted
+            == seq
+    }
+
+    pub fn has_owed(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.submitted > state.written
+    }
+
+    pub fn mark_replaced(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .replaced = true;
+    }
+
+    pub fn is_replaced(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .replaced
+    }
+}
+
 /// The document's file, as the key of its saved choices.
 #[derive(Clone, Debug)]
 pub struct OnDisk {
@@ -443,11 +673,13 @@ pub struct OnDisk {
     pub file: preferences::FileId,
     /// Known once it was needed.
     pub sha256: Option<String>,
-    /// The choices as last read or written, by the pages of the file. `None` after a Save gave the
-    /// file new bytes: the next write replaces what is stored for them.
-    pub stored: Option<Options>,
-    /// A write failed, and `stored` is again what it began with.
-    pub restored: bool,
+    /// The same, as a Save that may replace the file finds it out while it runs.
+    pub before_save: Arc<std::sync::OnceLock<String>>,
+    /// First choices for this generation, before a worker writes edits the review
+    /// made while loading. Missing pages belong to Undo, never to the saved file.
+    pub before_edits: Arc<std::sync::OnceLock<(Options, Gone)>>,
+    /// Last choices really read from or stored on disk, and which submitted writes remain owed.
+    pub stored: StoredChoices,
 }
 
 impl OnDisk {
@@ -456,8 +688,9 @@ impl OnDisk {
             generation,
             file,
             sha256: None,
-            stored: None,
-            restored: false,
+            before_save: Arc::default(),
+            before_edits: Arc::default(),
+            stored: StoredChoices::default(),
         }
     }
 }
@@ -522,6 +755,11 @@ pub struct Review {
     ended: Option<(Basis, String, Ended)>,
     serial: u64,
     pub run: Option<Running>,
+    filled: Filled,
+    /// Pages the detection had checked when the queued cleanup was asked for.
+    checked_before: u32,
+    /// The last workspace showing the review closed, so only a queued cleanup needs detection.
+    unwatched: bool,
     /// Source pages already completed in the current or most recent cleanup run (PR-S14).
     pub processed_pages: BTreeSet<u32>,
     #[cfg(test)]
@@ -700,7 +938,7 @@ impl Review {
     }
 
     /// Whether the document's own choices may still arrive, in this load or in a later one.
-    fn awaits_choices(&self) -> bool {
+    pub fn awaits_choices(&self) -> bool {
         self.load_state != LoadState::Loaded || self.choices_due.is_some()
     }
 
@@ -870,6 +1108,9 @@ impl Review {
     /// Whether detection should start for `generation`: no records fit, none runs for it, and it did
     /// not end for it already. A detection for anything else is stopped by `begin`.
     pub fn wants_detection(&self, generation: u64) -> bool {
+        if self.unwatched && self.queued_run.is_none() {
+            return false;
+        }
         let signature = self.detection_options(generation).detection_signature();
         self.records.as_ref().is_none_or(|records| {
             records.basis.generation != generation || records.detection != signature
@@ -889,6 +1130,7 @@ impl Review {
         self.expire_queued_run(basis.generation);
         self.serial += 1;
         self.ended = None;
+        self.plan_checking(0, total);
         let detection = self
             .detection_options(basis.generation)
             .detection_signature();
@@ -909,10 +1151,39 @@ impl Review {
             Some(d) if d.serial == serial => {
                 (d.done, d.total) = (done, total);
                 d.estimate.observe(done, total);
+                if self.queued_run.is_some() {
+                    let before = self.checked_before.min(total);
+                    Filled::reach(
+                        &mut self.filled.checked,
+                        done.saturating_sub(before),
+                        total - before,
+                    );
+                }
                 true
             }
             _ => false,
         }
+    }
+
+    /// How full the bar of the queued or running cleanup is.
+    pub fn run_filled(&self) -> f32 {
+        self.filled.now()
+    }
+
+    /// A workspace shows the review.
+    pub fn enter(&mut self) {
+        self.unwatched = false;
+    }
+
+    /// The last workspace showing the review closed. A detection nobody asked a cleanup of stops and
+    /// is forgotten, so the next workspace starts one again. Returns whether it stopped one.
+    pub fn leave(&mut self) -> bool {
+        self.unwatched = true;
+        if self.queued_run.is_some() {
+            return false;
+        }
+        self.stop();
+        self.detecting.take().is_some()
     }
 
     /// Detection `serial` ended. Only the one running now settles; an earlier one's result is dropped.
@@ -923,12 +1194,8 @@ impl Review {
         let detecting = self.detecting.take().expect("checked above");
         match result {
             Ok(records) => {
-                if let Some(review) = records.matched_size_review.clone().filter(|r| r.settled) {
-                    self.insert_matched_size_review(
-                        records.basis.generation,
-                        records.matched_size_signature.clone(),
-                        review,
-                    );
+                if let Some((signature, review)) = records.matched_size() {
+                    self.insert_matched_size_review(records.basis.generation, signature, review);
                 }
                 self.records = Some(Arc::new(records));
                 self.rebuild_size_warnings();
@@ -970,13 +1237,17 @@ impl Review {
             return;
         }
         let sig = matched_size_signature(&self.options);
-        let review = self
+        let review = if let Some(index) = self
             .matched_size_reviews
             .iter()
-            .rev()
-            .find(|(s, _)| *s == sig)
-            .map(|(_, review)| review)
-            .filter(|review| review.settled);
+            .position(|(s, _)| *s == sig)
+        {
+            // Undo can bring back a cached measurement. Keep the last one shown at the end.
+            self.matched_size_reviews[index..].rotate_left(1);
+            self.matched_size_reviews.last().map(|(_, review)| review)
+        } else {
+            None
+        };
         self.size_warnings = Arc::new(SizeWarnings::build(
             review,
             &self.options,
@@ -1000,6 +1271,15 @@ impl Review {
         true
     }
 
+    /// Only the dimensions in Settings keep the last measurement while a crop is measured.
+    /// Findings and acknowledgements always require the current signature.
+    pub fn displayed_size(&self, generation: u64) -> Option<&MatchedSizeReview> {
+        if !self.options.match_page_size || self.size_review_generation != generation {
+            return None;
+        }
+        self.matched_size_reviews.last().map(|(_, review)| review)
+    }
+
     /// Cached page-indexed size warnings for `generation` and the current options.
     pub fn size_warnings(&self, generation: u64) -> Arc<SizeWarnings> {
         if self.size_review_generation == generation {
@@ -1012,12 +1292,34 @@ impl Review {
     pub fn queue_run(&mut self, queued: QueuedRun) {
         self.queued_run = Some(queued);
         self.ran = None;
+        if let Some((done, total)) = self.detecting.as_ref().map(|d| (d.done, d.total)) {
+            self.plan_checking(done, total);
+        }
+    }
+
+    /// Gives the pages left to check their part of the queued cleanup's bar.
+    fn plan_checking(&mut self, done: u32, total: u32) {
+        self.checked_before = done;
+        if self.filled.checking == 0.0
+            && let Some(queued) = &self.queued_run
+        {
+            let pages = queued.pages.as_ref().map_or(total, |p| p.len() as u32);
+            let checking = total.saturating_sub(done) as f32;
+            let page = if self.options.preserve_original_quality {
+                1.0
+            } else {
+                CLEANING
+            };
+            let cleaning = page * pages.max(1) as f32;
+            self.filled.checking = checking / (checking + cleaning);
+        }
     }
 
     /// Whether choices saved for this document may still arrive. A cleanup started now would not
     /// know them. A failed load ends the wait.
     pub fn loading(&self) -> bool {
-        self.load_state == LoadState::Loading || self.choices_due.is_some()
+        self.load_state == LoadState::Loading
+            || (self.load_state == LoadState::Loaded && self.choices_due.is_some())
     }
 
     pub fn has_queued_run(&self) -> bool {
@@ -1077,6 +1379,7 @@ impl Review {
     /// The number of a cleanup that was just accepted. It names that run, queued or started.
     pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
+        self.filled = Filled::default();
         self.serial
     }
 
@@ -1094,6 +1397,10 @@ impl Review {
         options: Options,
     ) -> &Running {
         self.queued_run = None;
+        self.filled.checked = 1.0;
+        if options.preserve_original_quality {
+            self.filled.measuring = MEASURING;
+        }
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
@@ -1104,7 +1411,11 @@ impl Review {
             total,
             estimate: Default::default(),
             pages,
-            converting: !options.preserve_original_quality,
+            phase: if options.preserve_original_quality {
+                RunPhase::Analyzing
+            } else {
+                RunPhase::Converting
+            },
             hide_receipts: false,
             options,
         })
@@ -1119,14 +1430,32 @@ impl Review {
             return false;
         };
         (run.done, run.total) = (progress.completed, progress.total);
-        let converting = progress.phase.as_deref() == Some("converting");
-        if run.converting != converting {
-            // Measuring and converting a page do not take the same time.
-            run.estimate = Default::default();
+        run.phase = match progress.phase.as_deref() {
+            Some("copying") => RunPhase::Copying,
+            Some("converting") => RunPhase::Converting,
+            _ => RunPhase::Analyzing,
+        };
+        if run.copying() {
+            // Bytes count toward the bar, never toward pages or their estimated time.
+            Filled::reach(self.filled.copied.get_or_insert(0.0), run.done, run.total);
+            return true;
         }
-        run.converting = converting;
-        run.estimate.observe(run.done, run.total);
-        if run.converting
+        let converting = run.phase == RunPhase::Converting;
+        let part = if converting {
+            &mut self.filled.converted
+        } else {
+            &mut self.filled.measured
+        };
+        // After its last page the engine reports the same count without a page: the file is put
+        // together and only has to be written.
+        if converting && *part == 1.0 && progress.page.is_none() {
+            self.filled.finished = 0.5;
+        } else {
+            Filled::reach(part, run.done, run.total);
+        }
+        run.estimate
+            .observe(usize::from(converting), run.done, run.total);
+        if converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()
         {
@@ -1154,7 +1483,9 @@ impl Review {
         } else {
             end
         };
-        if !matches!(end, RunEnd::Opened(_)) {
+        if matches!(end, RunEnd::Opened(_)) {
+            self.filled.finished = 1.0;
+        } else {
             self.processed_pages.clear();
         }
         self.ran = Some(end);
@@ -1172,7 +1503,8 @@ impl Review {
             return PageRunState::Processed;
         }
         if let Some(run) = &self.run {
-            if run.converting && run.pages.get(run.done as usize) == Some(&page) {
+            if run.phase == RunPhase::Converting && run.pages.get(run.done as usize) == Some(&page)
+            {
                 return PageRunState::Processing;
             }
             return PageRunState::Idle;
@@ -1276,6 +1608,146 @@ mod tests {
         assert!(review.wants_detection(1), "other bytes are measured again");
         review.retry();
         assert!(review.wants_detection(0));
+    }
+
+    fn progress_of(phase: &str, completed: u32, total: u32) -> crate::engine::Progress {
+        crate::engine::Progress {
+            phase: Some(phase.into()),
+            ..converted(completed, total, completed)
+        }
+    }
+
+    #[test]
+    fn copying_advances_the_bar_and_leaves_the_pages_to_follow() {
+        for lossless in [false, true] {
+            let mut review = Review::default();
+            review.options.preserve_original_quality = lossless;
+            let serial = review
+                .begin_run((1..=10).collect(), review.options.clone())
+                .serial;
+            let mut filled = 0.0;
+            for done in [50, 100] {
+                let mut progress = progress_of("copying", done, 100);
+                progress.page = None;
+                assert!(review.run_progress(serial, &progress));
+                assert!(review.run_filled() > filled);
+                filled = review.run_filled();
+            }
+            assert!(filled < 0.5, "the pages still need cleaning");
+            let phase = if lossless { "analyzing" } else { "converting" };
+            assert!(review.run_progress(serial, &progress_of(phase, 0, 10)));
+            assert_eq!(review.run_filled(), filled);
+            assert!(review.run_progress(serial, &progress_of(phase, 5, 10)));
+            assert!(review.run_filled() > filled);
+        }
+    }
+
+    #[test]
+    fn the_bar_of_an_asked_for_cleanup_never_goes_back() {
+        for lossless in [false, true] {
+            let mut review = Review::default();
+            review.options.preserve_original_quality = lossless;
+            let detecting = review.begin(basis(1), 10).serial;
+            assert!(review.progress(detecting, 4, 10));
+            assert_eq!(review.run_filled(), 0.0, "checking fills no bar by itself");
+            let serial = review.admit_run();
+            let mut seen = vec![review.run_filled()];
+            review.begin_admitted_run(serial, (1..=10).collect(), review.options.clone());
+            for (phase, done) in [
+                ("analyzing", 0),
+                ("analyzing", 5),
+                ("analyzing", 10),
+                ("converting", 0),
+                ("converting", 5),
+                ("converting", 10),
+            ] {
+                review.run_progress(serial, &progress_of(phase, done, 10));
+                seen.push(review.run_filled());
+            }
+            assert!(seen.is_sorted(), "{lossless}: {seen:?}");
+            // With original images measuring is nearly the whole work, else there is none.
+            assert_eq!(seen[3] > 0.9, lossless, "{seen:?}");
+            assert!(
+                *seen.last().unwrap() < 1.0,
+                "the file is not written {seen:?}"
+            );
+
+            // The next cleanup starts at nothing again.
+            review.end_run(serial, RunEnd::Stopped);
+            review.admit_run();
+            assert_eq!(review.run_filled(), 0.0);
+        }
+    }
+
+    /// The bar after each event of a cleanup of `pages` pages, reported as the engine does: each
+    /// window is measured, then converted, with counts for the whole run.
+    fn filled_through(pages: u32, lossless: bool) -> Vec<f32> {
+        const WINDOW: u32 = 1024;
+        let mut review = Review::default();
+        review.options.preserve_original_quality = lossless;
+        let serial = review
+            .begin_run((1..=pages).collect(), review.options.clone())
+            .serial;
+        let mut seen = vec![review.run_filled()];
+        for from in (0..pages).step_by(WINDOW as usize) {
+            let window = from + 1..=(from + WINDOW).min(pages);
+            for phase in ["analyzing", "converting"] {
+                if phase == "analyzing" && !lossless {
+                    continue;
+                }
+                for done in window.clone() {
+                    assert!(review.run_progress(serial, &progress_of(phase, done, pages)));
+                    seen.push(review.run_filled());
+                }
+            }
+        }
+        // The file is put together, then written, then opened.
+        assert_eq!(review.run.as_ref().unwrap().estimate.left(), None);
+        let mut written = progress_of("converting", pages, pages);
+        written.page = None;
+        assert!(review.run_progress(serial, &written));
+        assert_eq!(review.run.as_ref().unwrap().estimate.left(), None);
+        seen.push(review.run_filled());
+        assert!(review.end_run(serial, RunEnd::Opened(Default::default())));
+        seen.push(review.run_filled());
+        seen
+    }
+
+    #[test]
+    fn the_bar_is_full_only_at_the_end_also_when_measuring_and_cleaning_take_turns() {
+        for (pages, lossless) in [(10_000, true), (300, true), (10_000, false)] {
+            let seen = filled_through(pages, lossless);
+            assert!(seen.is_sorted(), "{pages} {lossless}: it goes back");
+            let (last, before) = seen.split_last().unwrap();
+            assert_eq!(*last, 1.0, "{pages} {lossless}");
+            // Neither the last page nor the finished file fills it, and the reader sees both.
+            let [.., page, written] = before else {
+                unreachable!()
+            };
+            assert!((0.95..0.97).contains(page), "{pages} {lossless}: {page}");
+            assert!((0.97..0.99).contains(written), "{written}");
+            if pages > 1024 {
+                // It keeps pace with the pages, so the last window is no long wait at a full bar.
+                let half = seen[seen.len() / 2];
+                assert!((0.25..0.6).contains(&half), "{pages} {lossless}: {half}");
+                let late = seen[seen.len() - 1000];
+                assert!((0.85..0.95).contains(&late), "{lossless}: {late}");
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_forgets_a_detection_nobody_asked_a_cleanup_of() {
+        let mut review = Review::default();
+        let detecting = review.begin(basis(1), 2);
+        let (first, stop) = (detecting.serial, detecting.stop.clone());
+        assert!(review.leave());
+        assert!(stop.stopped() && review.detecting.is_none());
+        // Its late end says nothing, and nothing starts while no workspace is open.
+        assert!(!review.settle(first, Err(Ended::Stopped)));
+        assert!(!review.wants_detection(1));
+        review.enter();
+        assert!(review.wants_detection(1), "the next workspace checks again");
     }
 
     #[test]
@@ -1530,7 +2002,13 @@ mod tests {
             Some(90.0)
         );
         assert!(review.size_warnings(1).entry_for(1).is_some());
+        let width = |review: &Review| review.displayed_size(1).unwrap().target_width_points;
+        assert_eq!(width(&review), Some(90.0));
+        assert!(review.undo());
+        assert_eq!(width(&review), Some(120.0));
         assert!(review.edit(|o| o.set_document_margins(Margins::all(15.0))));
+        assert_eq!(width(&review), Some(120.0));
+        assert!(review.displayed_size(2).is_none());
         assert!(Arc::ptr_eq(review.current(1).unwrap(), &measured));
         assert!(!review.wants_detection(1));
         assert!(review.size_warnings(1).by_page.is_empty());
@@ -1679,7 +2157,11 @@ mod tests {
                 });
             });
         }));
-        // Stale pre-crop warning drops immediately.
+        // Only the visible dimensions stay while the crop is measured.
+        assert_eq!(
+            review.displayed_size(1).unwrap().target_width_points,
+            Some(100.0)
+        );
         assert!(review.size_warnings(1).by_page.is_empty());
 
         // R6.3: fresh settled base preview for the cropped page is NOT hidden by the manual box.

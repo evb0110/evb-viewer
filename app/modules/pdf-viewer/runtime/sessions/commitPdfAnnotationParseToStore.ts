@@ -58,7 +58,9 @@ export function commitPdfAnnotationParseToStore(options: ICommitPdfAnnotationPar
         options.result.entities.map((entry) =>
             mapPdfAnnotationParseEntity(
                 entry,
-                options.selectedTextByPdfRef?.get(pdfAnnotationRefKey(entry.objectNumber, entry.generationNumber)),
+                'inlineKey' in entry
+                    ? undefined
+                    : options.selectedTextByPdfRef?.get(pdfAnnotationRefKey(entry.objectNumber, entry.generationNumber)),
             ),
         ),
         options.result.foreign.map(mapPdfAnnotationParseForeign),

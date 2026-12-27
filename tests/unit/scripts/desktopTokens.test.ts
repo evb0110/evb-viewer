@@ -30,7 +30,7 @@ describe('desktop design tokens', () => {
         const scrim = token('--app-modal-scrim');
         expect([hex(scrim.light.value as never), hex(scrim.dark.value as never)]).toEqual(['0x1f201e3d', '0x0000007a']);
         const thumb = token('--app-scrollbar-thumb');
-        expect([hex(thumb.light.value as never), hex(thumb.dark.value as never)]).toEqual(['0xa4a19bff', '0x93918bff']);
+        expect([hex(thumb.light.value as never), hex(thumb.dark.value as never)]).toEqual(['0x77756fff', '0xa4a29cff']);
     });
 
     it('carry lengths in pixels at the 16 px root and shadows per mode', () => {

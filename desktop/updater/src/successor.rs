@@ -1,7 +1,6 @@
 //! The move from EVB Viewer Next to EVB Viewer. The last Next stages a native
 //! EVB Viewer through [`crate::Updater::for_successor`], puts it in place
-//! while it still runs itself and then starts it. EVB Viewer removes the Next
-//! app later, once it holds all of Next's work.
+//! while it still runs itself and then starts it. Next stays installed.
 //!
 //! Neither side touches a profile here.
 
@@ -16,18 +15,6 @@ pub struct Native {
     pub app: PathBuf,
     /// Its registered version, if it is one of ours.
     pub version: Option<ReleaseTag>,
-}
-
-/// What an attempt to remove the EVB Viewer Next app came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NextApp {
-    /// This user has no such app.
-    Gone,
-    /// It is still there: it runs, or its uninstaller has only just started.
-    Later,
-    /// This folder of the app also holds something that no release installed.
-    /// All of it stays.
-    Kept(PathBuf),
 }
 
 /// Starts the app that was installed. It only asks the system to: the answer
@@ -103,40 +90,53 @@ pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     Ok(Arc::new(place))
 }
 
-/// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its
-/// profile stays. Does nothing while Next runs or where the package manager
-/// owns it. An error says nothing about whether the app is still there.
-///
-/// `record` names the app while macOS deletes it, so that the next call can
-/// finish what was cut.
-pub fn remove_next(record: &Path) -> Result<NextApp, String> {
-    #[cfg(windows)]
-    {
-        let _ = record;
-        crate::windows::successor::remove_next().map_err(|error| error.to_string())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::macos::successor::remove_next(&own_bundle()?, record)
-            .map_err(|error| error.to_string())
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = record;
-        Ok(NextApp::Gone)
-    }
+/// Read-only discovery for the action offered after the work has moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NextApp {
+    Missing,
+    Installed(PathBuf),
+    /// A Windows uninstaller might delete files that belong to the reader.
+    CheckFolder(PathBuf),
+    Unreadable(PathBuf),
+    /// The exact bundle that version 0.2.0 moved aside.
+    Hidden(PathBuf),
 }
 
-/// Staging directories Next leaves in the user's caches.
-pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
-    &["evb-viewer-next-updater", "evb-viewer-next-successor"]
-} else {
-    &[
-        "com.evb.viewer.next.update",
-        "com.evb.viewer.next.successor",
-        "com.evb.viewer.next.image",
-    ]
-};
+#[cfg(windows)]
+pub use crate::windows::successor::installed_next;
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::successor::{hidden_next, next_bundle_in};
+
+/// Only suggest the package manager for a Next executable it owns.
+#[cfg(target_os = "linux")]
+pub fn next_package(root: &Path) -> Option<PathBuf> {
+    let exe = "/opt/EVB Viewer Next/evb-viewer-next";
+    let path = root.join(&exe[1..]);
+    let list = root.join("var/lib/dpkg/info/evb-viewer-next.list");
+    (path.is_file()
+        && std::fs::read_to_string(list)
+            .ok()?
+            .lines()
+            .any(|name| name == exe))
+    .then_some(path)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn finding_the_next_package_leaves_its_program_in_place() {
+    let root = tempfile::tempdir().unwrap();
+    let exe = root.path().join("opt/EVB Viewer Next/evb-viewer-next");
+    let list = root.path().join("var/lib/dpkg/info/evb-viewer-next.list");
+    for file in [&exe, &list] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&exe, "program").unwrap();
+    assert_eq!(next_package(root.path()), None);
+    std::fs::write(&list, "/opt/EVB Viewer Next/evb-viewer-next\n").unwrap();
+    assert_eq!(next_package(root.path()).as_ref(), Some(&exe));
+    assert_eq!(std::fs::read(exe).unwrap(), b"program");
+}
 
 #[cfg(target_os = "macos")]
 fn own_bundle() -> Result<PathBuf, String> {

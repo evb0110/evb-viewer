@@ -46,7 +46,7 @@ pub(crate) mod successor;
 pub mod sys;
 
 #[cfg(windows)]
-pub use rights::{installation, obstacle, setup_runs};
+pub use rights::{installation, obstacle, repair_obstacle, setup_runs};
 #[cfg(windows)]
 pub use successor::setup_unfinished;
 
@@ -343,6 +343,12 @@ impl Outcome {
             Self::InstalledUnverified { .. } => Some(format!(
                 "The update was installed, but the new version did not start. {SAFE} Open the app again.\n\nIf it does not open: {FRESH}"
             )),
+            Self::InstallerFailed {
+                code,
+                relaunched: false,
+            } if setup_problem(*code) == Problem::NeedsSignIn => Some(format!(
+                "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator. {SAFE}"
+            )),
             Self::Deferred { relaunched, .. }
             | Self::Replaced { relaunched, .. }
             | Self::Rejected { relaunched, .. }
@@ -370,16 +376,18 @@ impl Outcome {
 
 /// Our setup ends with the system's error when it cannot get the rights of an
 /// administrator (patches/app-builder-lib@*.patch), when the folder of the app is
-/// in use, or when the disk is full (build/installer.nsh).
+/// in use, the disk is full or there is no signed-in user to notify (build/installer.nsh).
 pub(crate) fn setup_problem(code: i64) -> Problem {
     const ERROR_SHARING_VIOLATION: i64 = 32;
     const ERROR_DISK_FULL: i64 = 112;
     const ERROR_CANCELLED: i64 = 1223;
+    const ERROR_NOT_LOGGED_ON: i64 = 1245;
     const ERROR_ACCESS_DISABLED_BY_POLICY: i64 = 1260;
     match code {
         ERROR_SHARING_VIOLATION => Problem::StillRunning,
         ERROR_DISK_FULL => Problem::NoSpace,
         ERROR_CANCELLED => Problem::NotAuthorized,
+        ERROR_NOT_LOGGED_ON => Problem::NeedsSignIn,
         ERROR_ACCESS_DISABLED_BY_POLICY => Problem::NeedsAdministrator,
         _ => Problem::Other,
     }
@@ -396,6 +404,42 @@ pub enum Installation {
     Incomplete(String),
     /// Nobody can say, and why.
     Unknown(String),
+}
+
+#[cfg(windows)]
+pub(crate) fn free_space(dir: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, null) = (0, std::ptr::null_mut());
+    // SAFETY: a NUL-terminated name and a writable number. What is not asked for is null.
+    if unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, null, null) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
+/// The length of the token that ties a repair to the record of its setup.
+#[cfg(any(windows, test))]
+const REPAIR_TOKEN: usize = 16;
+
+/// What setup writes for the next sign-in, if it fits: Windows ignores 260 characters or
+/// more. The other command of a repair is as long as this one (`build/installer.nsh`).
+#[cfg(any(windows, test))]
+fn repair_command(setup: &Path) -> Option<String> {
+    let command = format!(
+        "\"{}\" --evb-repair={} --updated /S /currentuser",
+        setup.display(),
+        "0".repeat(REPAIR_TOKEN)
+    );
+    (command.encode_utf16().count() < 260).then_some(command)
+}
+
+/// The program that an entry for the next sign-in starts, as setup writes it.
+#[cfg(any(windows, test))]
+fn entry_program(command: &str) -> Option<&Path> {
+    let (program, _) = command.strip_prefix('"')?.split_once('"')?;
+    (!program.is_empty()).then(|| Path::new(program))
 }
 
 /// Whom an installation is for. The setup asks for an administrator only for
@@ -1071,13 +1115,13 @@ impl Launcher<'_> {
             }
         };
         if fs::symlink_metadata(&app).is_ok() {
-            // Setup or a child of it may still replace files. Only a setup that did
-            // not get the rights of an administrator has surely started nothing.
+            // Setup or a child of it may still replace files unless setup refused
+            // before recovery for lack of rights or a signed-in user.
             let unconfirmed = match exit {
                 Ok(InstallerExit::TreeUnconfirmed(_)) => true,
                 Ok(InstallerExit::UntrackedCode(code)) => !matches!(
                     setup_problem(code),
-                    Problem::NotAuthorized | Problem::NeedsAdministrator
+                    Problem::NotAuthorized | Problem::NeedsAdministrator | Problem::NeedsSignIn
                 ),
                 _ => false,
             };
@@ -1254,5 +1298,34 @@ impl Launcher<'_> {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{entry_program, repair_command};
+
+    #[test]
+    fn an_entry_names_its_program_in_quotes() {
+        let setup = r"C:\Some folder\setup.exe";
+        assert_eq!(
+            entry_program(&format!(r#""{setup}" --updated "/D=C:\App""#)),
+            Some(Path::new(setup))
+        );
+        for unknown in ["", "setup.exe /S", r#""setup.exe"#, r#""" /S"#] {
+            assert_eq!(entry_program(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_repair_needs_a_command_that_windows_starts() {
+        let setup = |length: usize| format!(r"C:\{}", "ж".repeat(length - 3));
+        let longest = setup(201);
+        let command = repair_command(Path::new(&longest)).unwrap();
+        assert_eq!(command.encode_utf16().count(), 259);
+        assert_eq!(entry_program(&command), Some(Path::new(&longest)));
+        assert_eq!(repair_command(Path::new(&setup(202))), None);
     }
 }

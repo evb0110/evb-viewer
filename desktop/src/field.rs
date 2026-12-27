@@ -344,8 +344,14 @@ impl Field {
         field
     }
 
-    /// Replaces the field's text without pushing an undo step (for external
-    /// page/zoom resyncs or resetting an invalid custom zoom value).
+    /// Compare linked edits against the committed paragraph, ignoring live preedit text.
+    pub(crate) fn paragraph_text(&self) -> &str {
+        self.composition
+            .as_ref()
+            .map_or(&self.text, |c| &c.before.text)
+    }
+
+    /// Replaces the field's text without pushing an undo step.
     pub(crate) fn sync_text(
         &mut self,
         text: &str,
@@ -353,6 +359,11 @@ impl Field {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        // A linked paragraph now has a different base. Its shared draft owns Undo.
+        if self.mode == Mode::Paragraph {
+            self.undo.clear();
+            self.redo.clear();
+        }
         self.drag = DragMode::None;
         self.text = text.to_owned();
         self.composition = None;
@@ -569,11 +580,14 @@ impl Field {
         field
     }
 
-    /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`].
+    /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`], in the text size of
+    /// the picker's label and buttons beside it.
     pub(crate) fn hex(initial: &str, label: String, cx: &mut Context<Self>) -> Self {
         let mut field = Self::search(initial, cx);
         field.label = Some(label);
         field.width = 112.;
+        field.font_size = tokens::FONT_SIZE_SM;
+        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
         field
     }
 
@@ -886,7 +900,6 @@ impl Field {
         );
     }
 
-    #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -1044,6 +1057,12 @@ impl Field {
     }
 
     fn cancel_password(&mut self, _: &CancelPassword, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_composition(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn cancel_search(&mut self, _: &CancelSearch, window: &mut Window, cx: &mut Context<Self>) {
         if !self.cancel_composition(window, cx) {
             cx.propagate();
         }
@@ -2361,6 +2380,7 @@ impl Render for Field {
             .on_action(cx.listener(Self::cancel_page))
             .on_action(cx.listener(Self::cancel_zoom))
             .on_action(cx.listener(Self::cancel_password))
+            .on_action(cx.listener(Self::cancel_search))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -3028,7 +3048,7 @@ mod tests {
         cx.run_until_parked();
         let dark = colors(Theme::new(true));
         assert_eq!(dark.background, rgba(0x222321ff).into());
-        assert_eq!(dark.border, rgba(0x6f6c65ff).into());
+        assert_eq!(dark.border, rgba(0xa6a39cff).into());
         assert_eq!(dark.focused_border, rgba(0xb3cde4ff).into());
         assert_eq!((dark.text, dark.caret), (gpui::white(), gpui::white()));
         assert_eq!(cx.update(|_, cx| field.read(cx).ink), gpui::white());
@@ -3345,6 +3365,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn local_undo_and_redo_cannot_revert_a_linked_paragraph(cx: &mut TestAppContext) {
+        let (field, cx) =
+            cx.add_window_view(|_, cx| Field::paragraph("Helo Wold", "Paragraph".into(), 300., cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_text("Help Wold", window, cx);
+                field.set_text("Help Words", window, cx);
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "Help Wold");
+
+                field.sync_text("Help Word", false, None, cx);
+                field.redo(&Redo, window, cx);
+                assert_eq!(field.text(), "Help Word");
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "Help Word");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn preedit_cancellation_restores_replaced_text_and_preserves_redo(cx: &mut TestAppContext) {
         let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
         cx.update(|window, cx| {
@@ -3434,6 +3474,15 @@ mod tests {
         // Undo removes the committed composition in one step.
         cx.update(|window, cx| field.update(cx, |field, cx| field.undo(&Undo, window, cx)));
         assert_eq!(text(&field, cx), "ab");
+    }
+
+    #[gpui::test]
+    fn the_hex_field_is_as_large_as_the_text_beside_it(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::hex("#3b82f6", "Hex".to_owned(), cx));
+        let size = cx.update(|_, cx| field.read(cx).font_size);
+        // The picker's label and buttons use `text_sm`.
+        let beside = cx.update(|window, _| f32::from(window.rem_size()) * 0.875);
+        assert_eq!(size, beside);
     }
 
     #[gpui::test]
@@ -3669,6 +3718,29 @@ mod tests {
                 field.replace_and_mark_text_in_range(Some(0..7), "語", None, window, cx);
                 field.by_word(true, false, window, cx);
                 assert_eq!(field.caret(), (3, 3));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn pasting_clipboard_with_text_and_image_inserts_text_into_field(cx: &mut TestAppContext) {
+        use gpui::{ClipboardEntry, ClipboardString, Image, ImageFormat};
+
+        cx.update(install);
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            cx.write_to_clipboard(ClipboardItem {
+                entries: vec![
+                    ClipboardEntry::String(ClipboardString::new(
+                        "https://example.com/figure.png".into(),
+                    )),
+                    ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4])),
+                ],
+            });
+            field.update(cx, |field, cx| {
+                field.paste_from_clipboard(window, cx);
+                assert_eq!(field.text, "https://example.com/figure.png");
             });
         });
     }

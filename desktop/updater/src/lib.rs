@@ -34,6 +34,7 @@ pub use identity::Identity;
 pub use problem::{Blocked, Problem};
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+    staged_setup,
 };
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
@@ -110,14 +111,13 @@ impl Target {
         Some(Self { os, arch })
     }
 
-    /// The update assets of `tag` for this target. A dated Nightly belongs to
-    /// Next, which has its own files (D29). A Stable release is EVB Viewer
-    /// itself and uses the files that Electron reads too.
-    fn feed(self, tag: &ReleaseTag) -> Result<Feed, Refusal> {
+    /// The product pin disambiguates two installers with the same dated version.
+    fn feed(self, tag: &ReleaseTag, product: Channel) -> Result<Feed, Refusal> {
         let version = tag.version();
-        let (feed, product) = match tag.channel() {
-            Channel::Stable => ("latest", "EVB-Viewer"),
-            Channel::Nightly => ("next", "EVB-Viewer-Next"),
+        let (feed, product) = match (product, tag.channel()) {
+            (_, Channel::Stable) => ("latest", "EVB-Viewer"),
+            (Channel::Stable, Channel::Nightly) => ("native-nightly", "EVB-Viewer"),
+            (Channel::Nightly, Channel::Nightly) => ("next", "EVB-Viewer-Next"),
         };
         match (self.os, self.arch) {
             // Both ship Apple Silicon only.
@@ -298,6 +298,8 @@ pub enum Refusal {
         staged: ReleaseTag,
         now: ReleaseTag,
     },
+    /// The feed names a newer oldest system than the one that runs.
+    SystemTooOld(ReleaseTag),
     /// The candidate does not move the running version forward.
     NotNewer {
         candidate: ReleaseTag,
@@ -332,6 +334,7 @@ impl Refusal {
             | Self::Integrity(_)
             | Self::Withdrawn { .. }
             | Self::Superseded { .. }
+            | Self::SystemTooOld(_)
             | Self::NotNewer { .. }
             | Self::Publisher(_) => Disposition::Discarded,
         }
@@ -352,6 +355,7 @@ impl fmt::Display for Refusal {
                 now: Some(now),
             } => write!(formatter, "{staged} was withdrawn; {now} is selected"),
             Self::Withdrawn { staged, now: None } => write!(formatter, "{staged} was withdrawn"),
+            Self::SystemTooOld(tag) => write!(formatter, "this system is too old for {tag}"),
             Self::Superseded { staged, now } => {
                 write!(formatter, "{staged} was superseded by {now}")
             }
@@ -371,7 +375,44 @@ impl std::error::Error for Refusal {}
 #[cfg(feature = "fixture")]
 pub mod fixture {
     //! Test-only construction against a loopback server and generated CA.
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::PathBuf;
+
     use super::{Channel, PublisherPolicy, Target};
+
+    /// What the stage learns from the computer it is on, for the thread of one test.
+    #[derive(Clone)]
+    pub struct Computer {
+        /// The installers that unfinished setups need, for each time that the stage asks,
+        /// and the last one from then on. `None` if nobody can say.
+        pub awaited: Vec<Option<Vec<PathBuf>>>,
+        pub free_space: u64,
+    }
+
+    thread_local! {
+        static COMPUTER: RefCell<Option<Computer>> = const { RefCell::new(None) };
+    }
+
+    pub fn set_computer(computer: Computer) {
+        COMPUTER.with_borrow_mut(|it| *it = Some(computer));
+    }
+
+    pub(crate) fn awaited_setups() -> Option<io::Result<Vec<PathBuf>>> {
+        COMPUTER.with_borrow_mut(|it| {
+            let answers = &mut it.as_mut()?.awaited;
+            let awaited = if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers.first()?.clone()
+            };
+            Some(awaited.ok_or_else(|| io::Error::other("an entry that nobody understands")))
+        })
+    }
+
+    pub(crate) fn free_space() -> Option<u64> {
+        COMPUTER.with_borrow(|it| it.as_ref().map(|it| it.free_space))
+    }
 
     pub struct FixtureConfig {
         /// `https://127.0.0.1:<port>`.
@@ -494,7 +535,7 @@ mod tests {
                 "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.deb",
             ),
         ] {
-            let feed = target.feed(tag).unwrap();
+            let feed = target.feed(tag, tag.channel()).unwrap();
             assert_eq!(
                 (feed.metadata.as_deref(), feed.artifact.as_str()),
                 (metadata, artifact)
@@ -505,7 +546,7 @@ mod tests {
                 os: Os::MacOs,
                 arch: Arch::X64
             }
-            .feed(&tag)
+            .feed(&tag, tag.channel())
             .is_err()
         );
     }

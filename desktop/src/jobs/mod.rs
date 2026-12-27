@@ -147,7 +147,7 @@ impl Config {
         let engine = engine_path()?;
         let root = root();
         #[cfg(all(unix, not(target_os = "macos")))]
-        scratch::private_dir(&root)?;
+        own_root(&root)?;
         Ok(Self {
             engine,
             root,
@@ -155,6 +155,30 @@ impl Config {
             inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         })
     }
+}
+
+/// The folder for job scratch cannot be used. The tools themselves are there.
+#[derive(Debug)]
+#[cfg_attr(any(not(unix), target_os = "macos"), allow(dead_code))]
+struct RootUnavailable(io::Error);
+
+impl std::fmt::Display for RootUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the folder for temporary files: {}", self.0)
+    }
+}
+
+impl std::error::Error for RootUnavailable {}
+
+pub fn is_root_unavailable(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<RootUnavailable>())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn own_root(root: &Path) -> io::Result<()> {
+    scratch::private_dir(root).map_err(|error| io::Error::new(error.kind(), RootUnavailable(error)))
 }
 
 /// Where job scratch lives.
@@ -343,6 +367,7 @@ struct Job {
     estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
+    forget_on_end: bool,
 }
 
 #[derive(Default)]
@@ -364,6 +389,8 @@ struct Shared {
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
     settled: Condvar,
+    #[cfg(test)]
+    report_waiting: (Mutex<usize>, Condvar),
 }
 
 /// The process-wide supervisor. Clones share it.
@@ -387,8 +414,25 @@ impl Supervisor {
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
+                #[cfg(test)]
+                report_waiting: (Mutex::new(0), Condvar::new()),
             }),
         }
+    }
+
+    /// A completed job restored from the document owns scratch just like a fresh result.
+    pub fn restore_output(&self, bytes: &[u8]) -> io::Result<Output> {
+        let holder = OwnedScratch::create(&self.shared.config.root)?;
+        let path = holder.path().join("output");
+        fs::write(&path, bytes)?;
+        Ok(Output {
+            path,
+            _holder: holder,
+        })
+    }
+
+    pub fn engine(&self) -> &Path {
+        &self.shared.config.engine
     }
 
     /// Startup cleanup: removes job scratch whose owner ended and
@@ -443,6 +487,7 @@ impl Supervisor {
             estimate: Default::default(),
             updates,
             control: None,
+            forget_on_end: false,
         };
         state.jobs.insert(id, job);
         state.queue.push_back(id);
@@ -652,6 +697,25 @@ impl Supervisor {
         let id = self
             .submit_named(spec, tx, display_name, short)
             .map_err(Some)?;
+        // The callback can unwind. A running attempt retains its place and
+        // sleep request until the engine really exits, even without a waiter.
+        struct Waiter<'a>(&'a Supervisor, &'a Stop, JobId);
+        impl Drop for Waiter<'_> {
+            fn drop(&mut self) {
+                let Self(supervisor, stop, id) = *self;
+                stop.lock().1 = None;
+                let mut state = supervisor.shared.lock();
+                supervisor.shared.stop(&mut state, id, false);
+                if let Some(job) = state.jobs.get_mut(&id) {
+                    if job.phase == Phase::Ended {
+                        state.jobs.remove(&id);
+                    } else {
+                        job.forget_on_end = true;
+                    }
+                }
+            }
+        }
+        let _waiter = Waiter(self, stop, id);
         {
             let mut slot = stop.lock();
             slot.1 = Some((self.clone(), id));
@@ -659,7 +723,7 @@ impl Supervisor {
                 self.cancel(id);
             }
         }
-        let result = loop {
+        loop {
             let Ok(update) = rx.recv() else {
                 break Err(Some(Error::new("protocol", "job ended without a report")));
             };
@@ -673,10 +737,7 @@ impl Supervisor {
                     break Err(None);
                 }
             }
-        };
-        stop.lock().1 = None;
-        self.forget(id);
-        result
+        }
     }
 }
 
@@ -852,7 +913,18 @@ impl Shared {
 
     /// Forwards a running attempt's report; anything else is stale.
     fn report(&self, id: JobId, attempt: AttemptId, report: Report) {
+        #[cfg(test)]
+        {
+            let (waiting, notify) = &self.report_waiting;
+            *waiting.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            notify.notify_all();
+        }
         let mut state = self.lock();
+        #[cfg(test)]
+        {
+            let (waiting, _) = &self.report_waiting;
+            *waiting.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        }
         match state.jobs.get_mut(&id) {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {
@@ -885,7 +957,11 @@ impl Shared {
             job.engine_pid = None;
             job.progress = None;
             job.control = None;
-            Self::send_to(id, job, report);
+            if job.forget_on_end {
+                state.jobs.remove(&id);
+            } else {
+                Self::send_to(id, job, report);
+            }
         } else {
             state.stale += 1;
         }
@@ -1065,6 +1141,17 @@ fn keep_output(root: &Path, source: &Path) -> io::Result<Output> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+#[test]
+fn a_folder_for_scratch_that_cannot_be_made_is_told_from_missing_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, b"").unwrap();
+    assert!(is_root_unavailable(&own_root(&file).unwrap_err()));
+    assert!(!is_root_unavailable(&io::ErrorKind::NotFound.into()));
+    own_root(&dir.path().join("jobs")).unwrap();
+}
 
 #[cfg(test)]
 mod capacity_tests {

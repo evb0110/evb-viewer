@@ -1704,67 +1704,6 @@ fn count_strong_diffs(a: &[u8], b: &[u8]) -> usize {
     count
 }
 
-#[inline]
-fn accumulate_histogram_u32_4way(
-    slice: &[u8],
-    h0: &mut [u32; 256],
-    h1: &mut [u32; 256],
-    h2: &mut [u32; 256],
-    h3: &mut [u32; 256],
-) {
-    let chunks16 = slice.chunks_exact(16);
-    let rem16 = chunks16.remainder();
-    for chunk in chunks16 {
-        let w0 = u64::from_ne_bytes(chunk[0..8].try_into().unwrap());
-        let w1 = u64::from_ne_bytes(chunk[8..16].try_into().unwrap());
-        let b0 = w0 & 0xff;
-        if w0 == w1 && w0 == b0.wrapping_mul(0x0101_0101_0101_0101) {
-            let idx = b0 as usize;
-            h0[idx] = h0[idx].wrapping_add(16);
-            continue;
-        }
-        let i0 = b0 as usize;
-        let i1 = ((w0 >> 8) & 0xff) as usize;
-        let i2 = ((w0 >> 16) & 0xff) as usize;
-        let i3 = ((w0 >> 24) & 0xff) as usize;
-        h0[i0] = h0[i0].wrapping_add(1);
-        h1[i1] = h1[i1].wrapping_add(1);
-        h2[i2] = h2[i2].wrapping_add(1);
-        h3[i3] = h3[i3].wrapping_add(1);
-
-        let i4 = ((w0 >> 32) & 0xff) as usize;
-        let i5 = ((w0 >> 40) & 0xff) as usize;
-        let i6 = ((w0 >> 48) & 0xff) as usize;
-        let i7 = (w0 >> 56) as usize;
-        h0[i4] = h0[i4].wrapping_add(1);
-        h1[i5] = h1[i5].wrapping_add(1);
-        h2[i6] = h2[i6].wrapping_add(1);
-        h3[i7] = h3[i7].wrapping_add(1);
-
-        let j0 = (w1 & 0xff) as usize;
-        let j1 = ((w1 >> 8) & 0xff) as usize;
-        let j2 = ((w1 >> 16) & 0xff) as usize;
-        let j3 = ((w1 >> 24) & 0xff) as usize;
-        h0[j0] = h0[j0].wrapping_add(1);
-        h1[j1] = h1[j1].wrapping_add(1);
-        h2[j2] = h2[j2].wrapping_add(1);
-        h3[j3] = h3[j3].wrapping_add(1);
-
-        let j4 = ((w1 >> 32) & 0xff) as usize;
-        let j5 = ((w1 >> 40) & 0xff) as usize;
-        let j6 = ((w1 >> 48) & 0xff) as usize;
-        let j7 = (w1 >> 56) as usize;
-        h0[j4] = h0[j4].wrapping_add(1);
-        h1[j5] = h1[j5].wrapping_add(1);
-        h2[j6] = h2[j6].wrapping_add(1);
-        h3[j7] = h3[j7].wrapping_add(1);
-    }
-    for &value in rem16 {
-        let idx = value as usize;
-        h0[idx] = h0[idx].wrapping_add(1);
-    }
-}
-
 fn luminance_evidence_region(
     image: &GrayImage,
     (left, top, right, bottom): (usize, usize, usize, usize),
@@ -1786,7 +1725,9 @@ fn luminance_evidence_region(
                     let mut h1 = [0u32; 256];
                     let mut h2 = [0u32; 256];
                     let mut h3 = [0u32; 256];
-                    accumulate_histogram_u32_4way(chunk, &mut h0, &mut h1, &mut h2, &mut h3);
+                    crate::bw::accumulate_histogram_u32_4way(
+                        chunk, &mut h0, &mut h1, &mut h2, &mut h3,
+                    );
                     let mut out = [0u64; 256];
                     for i in 0..256 {
                         out[i] = u64::from(h0[i])
@@ -1810,7 +1751,7 @@ fn luminance_evidence_region(
             let mut h1 = [0u32; 256];
             let mut h2 = [0u32; 256];
             let mut h3 = [0u32; 256];
-            accumulate_histogram_u32_4way(data, &mut h0, &mut h1, &mut h2, &mut h3);
+            crate::bw::accumulate_histogram_u32_4way(data, &mut h0, &mut h1, &mut h2, &mut h3);
             for i in 0..256 {
                 histogram[i] =
                     u64::from(h0[i]) + u64::from(h1[i]) + u64::from(h2[i]) + u64::from(h3[i]);
@@ -1822,7 +1763,7 @@ fn luminance_evidence_region(
         let mut h2 = [0u32; 256];
         let mut h3 = [0u32; 256];
         for y in top..bottom {
-            accumulate_histogram_u32_4way(
+            crate::bw::accumulate_histogram_u32_4way(
                 &image.row(y)[left..right],
                 &mut h0,
                 &mut h1,
@@ -2730,6 +2671,54 @@ mod tests {
 
     const WEAK_TINT: [u8; 3] = [230, 205, 196];
     const VIVID_TINT: [u8; 3] = [230, 120, 92];
+
+    #[test]
+    fn auto_keeps_the_colors_of_small_legend_keys_on_a_text_page() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 772..784, 300..312, [210, 24, 24]);
+        fill(&mut rgb, 772..784, 400..412, [24, 24, 210]);
+        let options = CleanupOptions {
+            dpi: 200.0,
+            source_dpi: Some(200.0),
+            ..auto_options()
+        };
+        let result = crate::engine::render::clean_page_with_color(
+            &rgb_to_gray(&rgb),
+            Some(&rgb),
+            &options,
+            0,
+        )
+        .unwrap();
+        let pixels = result.outputs[0]
+            .color_image
+            .as_ref()
+            .expect("Auto discarded the legend colors")
+            .data();
+        for (strong, weak) in [(0, 2), (2, 0)] {
+            let count = pixels
+                .chunks_exact(3)
+                .filter(|pixel| pixel[strong].saturating_sub(pixel[weak]) > 80)
+                .count();
+            assert!(
+                count >= 36,
+                "legend channel {strong} has only {count} colored pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn small_scattered_specks_and_pale_patches_do_not_turn_text_color() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 772..784, 300..312, WEAK_TINT);
+        for y in (400..496).step_by(8) {
+            fill(&mut rgb, 772..775, y..y + 4, [24, 24, 210]);
+        }
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
 
     #[test]
     fn weak_tint_inside_the_leaf_edge_band_is_not_page_color() {

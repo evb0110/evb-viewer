@@ -656,10 +656,8 @@ pub(crate) fn rebind_output_threads(
     let mut pending = Vec::new();
     for page in pages {
         let source_page = resolver.page_id(source, page.0 .0)?;
-        let entries = source_annotation_entries(source, source_page);
-        for entry in
-            page_annotation_array(output, output.get_dictionary(page.1)?).unwrap_or_default()
-        {
+        let entries = source_annotation_entries(source, source_page)?;
+        for entry in page_annotation_array(output, output.get_dictionary(page.1)?)? {
             let Ok(id) = entry.as_reference() else {
                 continue;
             };
@@ -713,12 +711,8 @@ pub(crate) fn rebind_output_threads(
 /// output plan supplies its source page; popup-only companions follow the list.
 pub(crate) const SOURCE_ANNOTATION_SLOT: &[u8] = b"EVBSourceAnnotation";
 
-pub(crate) fn source_annotation_entries(source: &Document, page: ObjectId) -> Vec<Object> {
-    let mut entries = source
-        .get_dictionary(page)
-        .ok()
-        .and_then(|page| page_annotation_array(source, page))
-        .unwrap_or_default();
+pub(crate) fn source_annotation_entries(source: &Document, page: ObjectId) -> Result<Vec<Object>> {
+    let mut entries = page_annotation_array(source, source.get_dictionary(page)?)?.to_vec();
     let mut seen_refs = entries
         .iter()
         .filter_map(|entry| entry.as_reference().ok())
@@ -736,7 +730,7 @@ pub(crate) fn source_annotation_entries(source: &Document, page: ObjectId) -> Ve
         }
         cursor += 1;
     }
-    entries
+    Ok(entries)
 }
 
 #[cfg(test)]

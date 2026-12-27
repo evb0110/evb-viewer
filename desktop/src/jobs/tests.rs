@@ -7,7 +7,7 @@
 
 use super::*;
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use std::{process::Command, time::Duration};
 
 const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
@@ -65,8 +65,7 @@ impl Fixture {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let engine = base.join("fake-engine");
-        fs::write(&engine, FAKE_ENGINE).unwrap();
-        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_script(&engine, FAKE_ENGINE);
         Self {
             root: base.join("jobs"),
             engine,
@@ -302,7 +301,7 @@ fn a_cancelled_job_leaves_no_child_and_no_scratch() {
 fn cancel_ends_an_engine_that_never_reads_its_request() {
     for resumable in [false, true] {
         let fixture = Fixture::new(&format!("deaf-{resumable}"));
-        fs::write(&fixture.engine, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        crate::test_exec::write_script(&fixture.engine, "#!/bin/sh\nexec sleep 60\n");
         let supervisor = fixture.supervisor(1);
         let (sender, updates) = mpsc::channel();
         let mut spec = spec(1, json!({}), resumable);
@@ -343,7 +342,16 @@ fn reports_of_a_cancelled_attempt_are_dropped() {
     // attempt reported meanwhile now arrives after its stop.
     {
         let mut state = supervisor.shared.lock();
-        thread::sleep(Duration::from_millis(50));
+        let (waiting, notify) = &supervisor.shared.report_waiting;
+        let guard = waiting.lock().unwrap();
+        let (guard, _) = notify
+            .wait_timeout_while(guard, Duration::from_secs(30), |count| *count == 0)
+            .unwrap();
+        assert!(
+            *guard > 0,
+            "the engine did not queue a report while the supervisor lock was held"
+        );
+        drop(guard);
         assert!(supervisor.shared.stop(&mut state, id, false));
     }
     let cancelled = ending(&updates);
@@ -747,6 +755,70 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
 }
 
 #[test]
+fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
+    use crate::ocr::{chooser::Pages, models::Models, run};
+    const CHILD: &str = "EVB_TEST_OCR_HOOK";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "jobs::tests::ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    crate::install_panic_hook();
+    let fixture = Fixture::new("ocr-panic");
+    let supervisor = fixture.supervisor(1);
+    let input = fixture.engine.with_extension("pdf");
+    fs::write(&input, b"fake input").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let active = supervisor.clone();
+    let _handle = run::start(
+        run::Request {
+            input,
+            pages: Pages::All { count: 2 },
+            settings: Default::default(),
+            owner: 1,
+        },
+        Models::new(fixture.root.join("models")),
+        supervisor.clone(),
+        move |event| match event {
+            run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
+                let pid = active.active_jobs()[0].engine_pid.unwrap();
+                tx.send(Ok(pid)).unwrap();
+                panic!("recognition progress failed");
+            }
+            run::Event::Finished(finish) => tx.send(Err(finish)).unwrap(),
+            _ => {}
+        },
+    )
+    .unwrap();
+    let Ok(pid) = rx.recv_timeout(Duration::from_secs(20)).unwrap() else {
+        panic!("no progress")
+    };
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Err(run::Finish::Failed { code, .. }) if code == "worker-crashed"));
+    let shared = &supervisor.shared;
+    let (state, _) = shared
+        .settled
+        .wait_timeout_while(shared.lock(), Duration::from_secs(5), |state| {
+            state.running > 0
+        })
+        .unwrap();
+    assert!(state.jobs.is_empty());
+    drop(state);
+    assert!(!alive(pid));
+    assert!(!supervisor.prevents_idle_sleep());
+    assert!(fixture.leftovers().is_empty());
+}
+
+#[test]
 fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
     use crate::ocr::{chooser::Pages, models::Models, run};
 
@@ -774,7 +846,8 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
                 run::Event::Finished(finish) => tx.send(finish).unwrap(),
                 run::Event::Phase(_) => {}
             },
-        );
+        )
+        .unwrap();
         let finish = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         if count == 1 {
             assert!(matches!(finish, run::Finish::Failed { code, outline }

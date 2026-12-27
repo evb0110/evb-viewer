@@ -385,6 +385,44 @@ impl Inventory {
         Some(stop.utf16 + self.text[stop.byte..start].encode_utf16().count() + unit)
     }
 
+    /// Where a logical UTF-16 offset stands in the page's searchable text, which
+    /// leaves out such things as the hyphen of a broken word.
+    pub(crate) fn searchable_offset(&self, offset: usize) -> usize {
+        if let Some(zones) = &self.zones {
+            // A selection starts with a zone, whose place in the search text is known.
+            let byte = self.stops[self.stops.partition_point(|stop| stop.utf16 <= offset) - 1].byte;
+            return self
+                .runs
+                .iter()
+                .zip(&zones.found)
+                .find(|(run, span)| run.bytes.end > byte && span.0 < span.1)
+                .map_or(offset, |(_, span)| span.0);
+        }
+        let Some(search) = &self.search else {
+            return offset;
+        };
+        let mut starts = HashMap::with_capacity(self.runs.len());
+        let (mut byte, mut utf16) = (0, 0);
+        for run in &self.runs {
+            utf16 += self.text[byte..run.bytes.start].encode_utf16().count();
+            byte = run.bytes.start;
+            starts.insert(run.index, utf16);
+        }
+        let ends = |source: &crate::search::text::Source| {
+            let end = starts.get(&(source.entry as usize))? + source.end as usize;
+            (source.end > source.start).then_some(end)
+        };
+        // The index may read the page in another order than the text layer.
+        search
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(unit, source)| Some((ends(source)?, unit)))
+            .filter(|&(end, _)| end > offset)
+            .min()
+            .map_or(search.sources.len(), |(_, unit)| unit)
+    }
+
     /// Map this result window through the displayed page's source spans
     /// to grapheme-aligned UTF-16 offsets.
     pub(crate) fn visual_hit_range(
@@ -405,6 +443,26 @@ impl Inventory {
             .checked_sub(1)?;
         let ceil = self.stops.partition_point(|s| s.utf16 < to);
         Some((self.stops[floor].utf16, self.stops.get(ceil)?.utf16))
+    }
+
+    /// Permanent marks must agree with the indexed occurrence, including its surroundings.
+    /// The Assistant asks for text already clipped to the page view.
+    pub(crate) fn markup_quads(&mut self, hit: &crate::search::Hit) -> Option<Vec<[f64; 8]>> {
+        self.index_search([0.; 4]);
+        let search = self.search.as_ref()?;
+        let units: Vec<_> = search.text.encode_utf16().collect();
+        if !crate::search::visual::exact_hit(&units, hit, true) {
+            return None;
+        }
+        let (first, last) = search.range(hit.start_offset, hit.end_offset)?;
+        let from = self.item_offset(first.entry as usize, first.start as usize)?;
+        let to = self.item_offset(last.entry as usize, last.end as usize)?;
+        if from >= to {
+            return None;
+        }
+        // Without metrics, a partial run has no reliable permanent boundaries.
+        let quads = self.match_quads(from, to, true)?;
+        (!quads.is_empty()).then_some(quads)
     }
 
     /// The word around a logical UTF-16 offset, as a double click selects it.
@@ -491,6 +549,7 @@ impl Inventory {
 
     /// Source item indices (including intervening marked content) and
     /// their logical UTF-8 ranges in page text, in engine order.
+    #[cfg(test)]
     pub fn items(&self) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         self.runs.iter().map(|run| (run.index, run.bytes.clone()))
     }
@@ -538,6 +597,10 @@ impl Inventory {
     /// The quads that mark a search match. Unlike a selection, a match may begin or end inside a
     /// glyph that stands for several letters ("fi" in "office"): the mark covers the whole glyph.
     pub fn mark_quads(&self, start: usize, end: usize) -> Option<Vec<[f64; 8]>> {
+        self.match_quads(start, end, false)
+    }
+
+    fn match_quads(&self, start: usize, end: usize, permanent: bool) -> Option<Vec<[f64; 8]>> {
         let byte = |offset| {
             let stop = self.stops.binary_search_by_key(&offset, |s| s.utf16).ok()?;
             Some(self.stops[stop].byte)
@@ -551,7 +614,15 @@ impl Inventory {
             if run.bytes.start >= bytes.end {
                 break;
             }
-            run.append_quads(&run.whole(&bytes), &mut quads).ok()?;
+            let whole = run.whole(&bytes);
+            if permanent
+                && whole != bytes
+                && whole.start <= run.bytes.start
+                && whole.end >= run.bytes.end
+            {
+                return None;
+            }
+            run.append_quads(&whole, &mut quads).ok()?;
         }
         Some(quads)
     }

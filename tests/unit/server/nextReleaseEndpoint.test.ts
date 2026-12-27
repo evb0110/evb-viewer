@@ -52,7 +52,7 @@ const electronNightly = githubRelease('v0.1.700-nightly.20261222.1', {
     names: ['EVB-Viewer-0.1.700-nightly.20261222.1-arm64.dmg', 'latest-mac.yml'],
 });
 
-async function nextHandler(catalog: unknown, config: Record<string, string> = {}) {
+async function nextHandler(catalog: unknown, config: Record<string, string> = {}, platform?: string) {
     const github = vi.fn(async () => catalog);
     const setHeader = vi.fn();
     vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
@@ -62,7 +62,9 @@ async function nextHandler(catalog: unknown, config: Record<string, string> = {}
     vi.stubGlobal('createError', (details: { statusCode: number; statusMessage: string }) =>
         Object.assign(new Error(details.statusMessage), details),
     );
-    const { default: handler } = await import(resolve(process.cwd(), 'landing/server/api/releases/next.get.ts'));
+    vi.stubGlobal('getQuery', () => ({ platform }));
+    const endpoint = platform ? 'native-nightly' : 'next';
+    const { default: handler } = await import(resolve(process.cwd(), `landing/server/api/releases/${endpoint}.get.ts`));
     return { handler, github, setHeader };
 }
 
@@ -148,6 +150,34 @@ describe('GET /api/releases/next', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
+    });
+
+    it('separates full and Mac-only Nightlies from Next, Stable and Electron with one shared catalog', async () => {
+        const native = (slot: number, macOnly: boolean) => {
+            const version = '0.2.1-nightly.20261226.' + slot;
+            const names = nextAssetNames(version)
+                .filter((name) => !macOnly || /(?:\.dmg|\.zip|mac\.yml)$/u.test(name))
+                .map((name) => name.replace('EVB-Viewer-Next-', 'EVB-Viewer-').replace(/^next-/u, 'native-nightly-'));
+            return githubRelease('native-v' + version, { names });
+        };
+        const full = native(9, false);
+        const mac = native(10, true);
+        const partial = native(11, true);
+        partial.assets.pop();
+        const next = githubRelease(newer);
+        const catalog = [electronNightly, next, full, mac, partial];
+        const nextFeed = await nextHandler(catalog);
+        expect(await nextFeed.handler(eventStub)).toEqual(selectNextRelease([next], new Set()));
+        for (const channel of ['stable', 'nightly'] as const) {
+            expect(isEligibleChannelRelease(mac, channel, new Set())).toBe(false);
+        }
+        const macFeed = await nextHandler(catalog, {}, 'mac');
+        expect((await macFeed.handler(eventStub)).release.tag).toBe(mac.tag_name);
+        const allFeed = await nextHandler(catalog, {}, 'all');
+        expect((await allFeed.handler(eventStub)).release.tag).toBe(full.tag_name);
+        const paused = await nextHandler(catalog, { releaseWithdrawnTags: [mac.tag_name, full.tag_name].join(',') }, 'mac');
+        await expect(paused.handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(paused.setHeader).toHaveBeenCalledWith(eventStub, 'x-evb-release-catalog', 'none-eligible');
     });
 
     it('returns the newest complete Next prerelease in the contract shape', async () => {

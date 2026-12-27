@@ -65,7 +65,7 @@ export function macBundleInfo(plan, shipping) {
             CFBundleTypeExtensions: [ext],
             CFBundleTypeRole: role,
             CFBundleTypeIconFile: 'icon.icns',
-            LSHandlerRank: plan.identity === 'stable' ? 'Default' : 'Alternate',
+            LSHandlerRank: plan.expected.distribution === 'stable' ? 'Default' : 'Alternate',
         })),
         // Without Stable's DjVu type no app can become the DjVu default.
         UTImportedTypeDeclarations: shipping.mac.extendInfo.UTImportedTypeDeclarations,

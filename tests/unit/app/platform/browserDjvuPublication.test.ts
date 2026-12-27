@@ -8,14 +8,48 @@ vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
     createDjvuWorkerFromPath: async () => ({ terminate: vi.fn() }),
     getDjvuWorkerPageSizes: async () => [{ width: 100, height: 100, dpi: 300 }],
 }));
+const events = vi.hoisted((): string[] => []);
 vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
     runBrowserEngine: async () => ({
+        hold: { release: async () => void events.push('release'), keep: () => void events.push('keep') },
         output: new Blob(['%PDF']),
         report: { pageCount: 1, strategy: 'compact-djvu-aware', sourceTextNotPreserved: false, sourceTextLostPages: [] },
     }),
 }));
 
 describe('browser DjVu publication', () => {
+    it('leaves a finished PDF with its host when its source changed or it cannot be stored', async () => {
+        const create = (name: string, kind: 'output' | 'source') =>
+            browserDocumentStore.createStoredDocument(name, new Uint8Array([1]), {
+                kind,
+                retention: 'transient',
+                mimeType: kind === 'output' ? 'application/pdf' : 'image/vnd.djvu',
+                saveKind: kind === 'output' ? 'pdf' : 'generic',
+            });
+        const source = await create('book.djvu', 'source');
+        const output = await create('book.pdf', 'output');
+        const convert = () => runBrowserDjvuConversion(source, output, { pdfStrategy: 'direct' }, [1]);
+        const write = vi.spyOn(browserDocumentStore, 'write').mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'));
+        const current = vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent');
+        try {
+            events.length = 0;
+            current.mockRejectedValueOnce(new Error('The document changed'));
+            expect(await convert()).toMatchObject({ success: false });
+            expect(events).toEqual(['keep']);
+            events.length = 0;
+            expect(await convert()).toMatchObject({ success: false });
+            expect(events).toEqual(['keep']);
+            events.length = 0;
+            expect(await convert()).toMatchObject({ success: true });
+            expect(events).toEqual(['release']);
+        } finally {
+            write.mockRestore();
+            current.mockRestore();
+            await browserDocumentStore.remove(output).catch(() => undefined);
+            await browserDocumentStore.remove(source).catch(() => undefined);
+        }
+    });
+
     it('persists the picked output file handle durably during conversion finalization before opening', async () => {
         const { fileHandleStore } = await import('@app/platform/browser/browserFileHandleStore');
         const { browserDocumentRefId } = await import('@app/platform/browser/browserDocumentRefs');

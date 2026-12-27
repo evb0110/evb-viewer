@@ -102,8 +102,11 @@ impl Viewer {
     }
 
     fn next_pages_ready(&self) -> bool {
-        let tiles = self.document.as_ref().map(|document| &document.tiles);
-        self.ahead.is_empty() || tiles.is_some_and(|tiles| tiles.all_ready(&self.ahead))
+        self.ahead.iter().take(self.near_ahead).all(|key| {
+            self.document
+                .as_ref()
+                .is_some_and(|doc| doc.tiles.image(key).is_some())
+        })
     }
 
     /// Decides whether the strip covers the pages, and turns `frame` into what is seen of them.
@@ -329,6 +332,139 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_repaint_in_a_wheel_pause_leaves_the_reader_free_for_zoom(cx: &mut TestAppContext) {
+        // Mid-document and at the bottom, where there is nothing left to prefetch.
+        for (distance, more) in [(120., true), (10_000., false)] {
+            let (dir, view, cx) = editable_tab("scroll-zoom", cx);
+            let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+            view.update(cx, |viewer, cx| {
+                viewer.continuous = true;
+                viewer.zoom = super::super::Zoom::Manual(2.);
+                viewer.jump(1);
+                viewer.prepare(area, 2., false, cx);
+                wheel(viewer, distance, cx);
+                viewer.prepare(area, 2., false, cx);
+            });
+            // Pressing the zoom modifier repaints the old scale before the
+            // shortcut arrives, after the speed samples have expired.
+            cx.executor().advance_clock(Duration::from_millis(150));
+            view.update(cx, |viewer, cx| {
+                viewer.prepare(area, 2., false, cx);
+                deliver_tiles(viewer, &mut 1000);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert!(tiles.next_base_request(2000).is_none());
+                if more {
+                    assert!(tiles.next_ahead_request(2001, &viewer.ledger).is_some());
+                    viewer.zoom_to(super::super::Zoom::Manual(1.8), viewer.centre());
+                    viewer.prepare(area, 2., false, cx);
+                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                    assert!(tiles.next_visible_request(2002, &viewer.ledger).is_some());
+                }
+            });
+            if !more {
+                // At the bottom, no read-ahead can mask an eligible underlay.
+                cx.executor().advance_clock(Duration::from_millis(51));
+                view.update(cx, |viewer, cx| {
+                    viewer.prepare(area, 2., false, cx);
+                    deliver_tiles(viewer, &mut 3000);
+                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                    assert!(tiles.next_base_request(4000).is_some());
+                });
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
+    fn slowing_down_reveals_a_sharp_scan_before_the_second_screen_arrives(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("scroll-near", cx);
+        let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages.truncate(1);
+            doc.pages[0].view_box[3] = 2400.;
+            doc.pages_generation += 1;
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(2.);
+            viewer.jump(1);
+            viewer.prepare(area, 2., false, cx);
+            wheel(viewer, 2640., cx);
+            assert!(viewer.prepare(area, 2., false, cx).strip.is_some());
+        });
+        cx.executor().advance_clock(Duration::from_millis(110));
+        view.update(cx, |viewer, cx| {
+            wheel(viewer, 20., cx);
+            viewer.prepare(area, 2., false, cx);
+            let mut id = 1000;
+            deliver_tiles(viewer, &mut id);
+            assert!(viewer.prepare(area, 2., false, cx).held);
+            // Answer only rows intersecting the next 1500 device pixels.
+            let page = &viewer.place(viewer.geometry.as_ref().unwrap(), 2.)[0];
+            let end = 3000 - page.origin.1;
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            loop {
+                let key = tiles.next_ahead_request(id, &viewer.ledger).unwrap();
+                if i64::from(key.rect[1]) >= end {
+                    break;
+                }
+                tiles.delivered(id, true, &mut viewer.ledger);
+                let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                tiles.uploaded(&key, image, &mut viewer.ledger);
+                id += 1;
+            }
+            let revealed = viewer.prepare(area, 2., false, cx);
+            assert!(!revealed.held && !revealed.images.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_screen_and_a_half_of_wheel_travel_can_cross_into_a_sharp_page(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("scroll-ahead", cx);
+        view.update(cx, |viewer, cx| {
+            let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(2.);
+            viewer.jump(1);
+            viewer.prepare(area, 2., false, cx);
+            wheel(viewer, 120., cx);
+            viewer.prepare(area, 2., false, cx);
+
+            // Finish everything the reader could draw before a long decode.
+            let mut id = 1000;
+            deliver_tiles(viewer, &mut id);
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            while let Some(key) = tiles
+                .next_base_request(id)
+                .or_else(|| tiles.next_ahead_request(id, &viewer.ledger))
+            {
+                tiles.delivered(id, true, &mut viewer.ledger);
+                let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                tiles.uploaded(&key, image, &mut viewer.ledger);
+                id += 1;
+            }
+
+            // No further replies during the burst. The full visible rows of
+            // both the outgoing and the incoming page must already be sharp.
+            wheel(viewer, 1125., cx);
+            let frame = viewer.prepare(area, 2., false, cx);
+            assert!(frame.strip.is_none() && !frame.waiting);
+            assert_eq!(frame.pages.len(), 2);
+            assert!(!frame.images.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_fling_over_late_pages_turns_quiet_once_and_shows_text_once(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-fling", cx);
         let mut generation = 1000;
@@ -377,6 +513,34 @@ mod tests {
             numbers.len() > 3 && numbers.len() <= frames / 6,
             "{numbers:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With a second clock a slow computer would end a gesture that its frames still follow.
+    #[gpui::test]
+    fn a_gesture_and_its_frames_share_one_clock(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-clock", cx);
+        view.update(cx, |viewer, cx| {
+            book(viewer, 600, &mut 1000, cx);
+            wheel(viewer, 20.0, cx);
+            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
+            let pinch = gpui::PinchEvent {
+                delta: 0.1,
+                ..Default::default()
+            };
+            viewer.on_pinch(&pinch, cx);
+            next(viewer, cx);
+            assert!(viewer.zoom_settles.is_some(), "the fingers may go on");
+        });
+        cx.executor().advance_clock(Duration::from_millis(250));
+        view.update(cx, |viewer, cx| {
+            assert!(
+                !viewer.wheel.motion(cx.background_executor().now()).moving,
+                "the gesture has ended"
+            );
+            next(viewer, cx);
+            assert!(viewer.zoom_settles.is_none(), "the zoom has ended");
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -480,6 +644,7 @@ mod tests {
                 viewer.wheel = Default::default();
             });
             let mut pages = Vec::new();
+            let mut saw_strip = false;
             for dy in [0.0, 300.0, 900.0, 1500.0, 1500.0, 900.0] {
                 cx.executor().advance_clock(TICK);
                 cx.update(|window, cx| {
@@ -489,16 +654,21 @@ mod tests {
                     });
                     window.draw(cx).clear(cx);
                 });
-                let (shown, page) = cx.read(|cx| {
+                let (shown, page, quiet) = cx.read(|cx| {
                     let viewer = view.read(cx);
-                    (viewer.drawn_place().0, viewer.page)
+                    (viewer.drawn_place().0, viewer.page, viewer.quiet.on)
                 });
+                saw_strip |= quiet;
                 assert!(
                     shown.ends_with(&format!(" page {page}")),
                     "{mode:?} {rotation}: the toolbar shows {shown}, the pages are at {page}"
                 );
                 pages.push(page);
             }
+            assert!(
+                saw_strip,
+                "{mode:?} {rotation}: fling never showed the strip"
+            );
             assert!(pages.last().unwrap() > &(pages[0] + 4), "{pages:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -587,7 +757,7 @@ mod tests {
             // Put the quiet strip up as if after a fast fling, then stop on a cold page.
             viewer.quiet.on = true;
             viewer.quiet.fast = false;
-            viewer.quiet.moved = Some(Instant::now());
+            viewer.quiet.moved = Some(cx.background_executor().now());
             viewer.jump(10);
             let area = viewer.page_hitbox.as_ref().unwrap().bounds;
             viewer.prepare(area, 1.0, false, cx);

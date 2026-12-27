@@ -91,7 +91,7 @@ pub enum Expected {
     /// answers with a conflict.
     New,
     /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
-    /// know it, so nothing of an earlier Save is looked for there.
+    /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
@@ -194,7 +194,7 @@ pub enum Destination {
 /// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
-pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+pub fn judge(path: &Path, baseline: &str, original: Option<&Original>) -> io::Result<Destination> {
     judge_by(path, baseline, original, |known| known.compare(path))
 }
 
@@ -203,7 +203,7 @@ pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Res
 pub fn judge_to_show(
     path: &Path,
     baseline: &str,
-    original: Option<Original>,
+    original: Option<&Original>,
 ) -> io::Result<(Destination, Option<String>)> {
     let mut lasting = None;
     let found = judge_by(path, baseline, original, |known| {
@@ -215,15 +215,16 @@ pub fn judge_to_show(
 fn judge_by(
     path: &Path,
     baseline: &str,
-    original: Option<Original>,
+    original: Option<&Original>,
     mut compare: impl FnMut(&Original) -> io::Result<bool>,
 ) -> io::Result<Destination> {
-    let known = Original::of_version(Some(baseline)).or(original);
+    let version = Original::of_version(Some(baseline));
+    let known = version.as_ref().or(original);
     for _ in 0..2 {
         let Some(fact) = witness::path_fact(path)? else {
             return Ok(Destination::Missing);
         };
-        let Some(known) = &known else {
+        let Some(known) = known else {
             return Ok(if witness::same(Some(&fact), Some(baseline)) {
                 Destination::Same(fact)
             } else if witness::same_version(Some(&fact), Some(baseline)) {
@@ -386,16 +387,24 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes. After too many
 /// free names that it could not get, it leaves `source` where it is.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
-    keep_beside(source, target, |kept, linked| {
-        if linked {
-            fsio::remove_on_drive(source)
-        } else {
-            fsio::move_to_new(source, kept)
+    keep_beside(source, target, |kept, taken| {
+        if !taken {
+            match fsio::move_to_new(source, kept) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                moved => return moved,
+            }
         }
+        // Again, now that no other Save can replace it before the other name is gone.
+        if fsio::is_proved_same_file(kept, source).unwrap_or(false) {
+            drill::point("kept-proved")?;
+            return fsio::remove_on_drive(source);
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
     })
 }
 
-/// Chooses the same names for Save and export. A competing creation gets that name.
+/// Chooses the same names for Save and export, holding each candidate's lock while `keep` runs.
+/// A competing writer gets that name.
 pub(crate) fn keep_beside(
     source: &Path,
     target: &Path,
@@ -404,6 +413,10 @@ pub(crate) fn keep_beside(
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     let mut lost = 0;
+    let mut get_lost = |error| {
+        lost += 1;
+        if lost > 8 { Err(error) } else { Ok(()) }
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -419,11 +432,20 @@ pub(crate) fn keep_beside(
         }
         let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
-        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            match keep(&kept, taken) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && lost < 8 => lost += 1,
-                moved => return moved.map(|()| kept),
+        if taken && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            continue;
+        }
+        // Held until the other name is gone: another Save may take this one as soon as it is there.
+        let _lock = match lease::beside(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                get_lost(error)?;
+                continue;
             }
+            lock => lock?,
+        };
+        match keep(&kept, taken) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => get_lost(error)?,
+            moved => return moved.map(|()| kept),
         }
     }
     unreachable!("the copy counter is unbounded")
@@ -557,8 +579,23 @@ pub fn settle(
             };
             if is_same {
                 staging_removed = fsio::remove_on_drive(temp);
-            } else if fsio::entry(temp).is_ok() {
-                kept_originals.push(keep_original_beside(temp, destination)?);
+            } else {
+                drill::point("settle-apart")?;
+                // A recorded name that this volume refuses may still exist on the original drive.
+                let regular_file = |path: &Path| {
+                    fsio::assert_no_symlink(path)?;
+                    match fsio::entry(path) {
+                        Ok(entry) if entry.is_file() => Ok(true),
+                        Ok(_) => Err(replace::changed()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                };
+                if regular_file(temp)? {
+                    // An absent destination is safe too. A directory or other special entry is not.
+                    regular_file(destination)?;
+                    kept_originals.push(keep_original_beside(temp, destination)?);
+                }
             }
         } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
@@ -720,7 +757,8 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
-            Expected::New | Expected::Fresh(_) => Target::New,
+            Expected::New => Target::New,
+            Expected::Fresh(_) => Target::Fresh,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -758,14 +796,18 @@ pub fn publish(
             stamp,
             compared: None,
         };
-        let kept_original = settle_displaced(
-            destination,
-            expected.version(),
-            Some(&mut installed),
-            original,
-            kept.as_ref(),
-            Some(&temp),
-        )?;
+        let kept_original = if is_fresh {
+            None
+        } else {
+            settle_displaced(
+                destination,
+                expected.version(),
+                Some(&mut installed),
+                original,
+                kept.as_ref(),
+                Some(&temp),
+            )?
+        };
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,

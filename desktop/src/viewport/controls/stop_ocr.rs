@@ -4,7 +4,7 @@ use super::{Dialog, Panel, protected::Saving, text};
 use crate::{
     ocr::session::Status,
     pilot_edit::{PageOp, StepTicket},
-    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveAsReceipt},
+    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveReceipt},
     workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Window};
@@ -17,13 +17,14 @@ pub(in crate::viewport) enum AfterOcr {
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
+        by_agent: bool,
         ticket: Box<StepTicket>,
     },
     Equalize,
     Optimize,
-    Save(Saving, Option<SaveAsReceipt>),
+    Save(Saving, Option<SaveReceipt>),
     /// A save whose destination is chosen already.
-    Publish(FailedSave, Option<SaveAsReceipt>),
+    Publish(FailedSave, Option<SaveReceipt>),
 }
 
 pub(in crate::viewport) struct StopOcrDialog {
@@ -119,6 +120,11 @@ impl Viewer {
         {
             return self.stop_ocr_cancelled(question, cx);
         }
+        if let AfterOcr::Save(saving, _) = &question.after
+            && !saving.current(self, cx)
+        {
+            return self.stop_ocr_cancelled(question, cx);
+        }
         // OCR added its result, or an edit in another view came first: the next step is another one.
         if let AfterOcr::Step { ticket, .. } = &question.after
             && !self.shared().is_some_and(|shared| {
@@ -142,7 +148,9 @@ impl Viewer {
                 self.run_page_op_for(op, generation, agent, cx)
             }
             AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
-            AfterOcr::Step { redo, .. } => self.history_stopping_ocr(redo, question.run, cx),
+            AfterOcr::Step { redo, by_agent, .. } => {
+                self.step_history(redo, by_agent, question.run, cx)
+            }
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -518,7 +526,7 @@ mod tests {
                 else {
                     panic!("the question is open");
                 };
-                assert!(changes.only_jobs());
+                assert!(changes.without_save());
             });
         }
         assert!(untouched(&view, cx), "the run goes on until the answer");
@@ -752,7 +760,7 @@ mod tests {
                     jobs: named.into_iter().collect(),
                     ..Default::default()
                 };
-                viewer.save_and_close(Scope::Tab, changes, window, cx);
+                viewer.save_and_close(Scope::Tab, changes, Saving::Save, window, cx);
             });
             cx.run_until_parked();
             assert!(asking(&view, cx));

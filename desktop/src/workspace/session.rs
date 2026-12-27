@@ -17,12 +17,14 @@ pub use history::{
 };
 
 use super::{
+    about, attention,
     checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
-    window::{self, Seed, WorkspaceHandle},
+    window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
+use crate::store::installed::next::Notice as NextNotice;
 use crate::{
     application::grant::Grant,
     assistant::providers::store::UnreadSecrets,
@@ -50,7 +52,10 @@ use futures::{
     },
     future,
 };
-use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowHandle,
+    WindowId,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -265,12 +270,12 @@ type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// Snapshot of every open document's edit state and every tab's note draft taken
+/// Snapshot of each document's edits and review drafts and each tab's note draft taken
 /// when update-restart starts waiting for a post-save reopen. Any difference when
 /// reopen finishes means new work appeared during the wait, so the app stays open.
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
-    documents: BTreeMap<u64, (bool, u64, u64)>,
+    documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
     tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
@@ -280,7 +285,10 @@ impl WorkSnapshot {
         for doc in documents(cx) {
             let doc = doc.read(cx);
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
-            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            documents_map.insert(
+                doc.key,
+                (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+            );
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
@@ -369,6 +377,12 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// Standalone About window on Windows and Linux (at most one at a time).
+    about_window: Option<WindowHandle<about::AboutWindow>>,
+    #[cfg(any(test, not(target_os = "macos")))]
+    about_opening: bool,
+    #[cfg(test)]
+    pub(crate) test_log: Option<(PathBuf, u32)>,
     /// The tab whose Combine list takes a selection from Explorer, and when its last picture came.
     /// A tab keeps its id in another window.
     combining: Option<(String, Instant)>,
@@ -376,12 +390,20 @@ pub struct Session {
     held: Vec<(String, Vec<PathBuf>)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    /// Monotonic identity for each Scan Cleanup preferences write and detached failure notice.
+    next_scan_write_serial: u64,
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
-    scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
+    scan_writes: Vec<ScanWriteEntry>,
+    /// Final detached Scan Cleanup write failures held until a window can show the notice once,
+    /// and retained for preservation until acknowledged by write id or superseded by a later write.
+    pending_scan_failures: Vec<PendingScanFailure>,
     /// The kept versions being written down, and whether that worked. A quit waits for them.
     kept_notes: Vec<(KeptOriginal, future::Shared<oneshot::Receiver<bool>>)>,
-    next_import: Option<crate::store::installed::next::Notice>,
+    next_import: Option<NextNotice>,
+    /// A window can go away without the reader dismissing its notices.
+    next_notices: HashMap<&'static str, (NextNotice, Option<WindowId>)>,
+    next_folders_read: Option<oneshot::Sender<()>>,
     /// What the start did with the exports that Next did not finish.
     next_exports: Exports,
     /// Stands in for the recovery of interrupted exports.
@@ -391,7 +413,23 @@ pub struct Session {
     pub size: Option<(f32, f32)>,
 }
 
-type ScanWrite = futures::future::Shared<oneshot::Receiver<()>>;
+struct ScanWriteEntry {
+    serial: u64,
+    path: PathBuf,
+    owner: Option<u64>,
+    done: ScanWrite,
+}
+
+struct PendingScanFailure {
+    id: u64,
+    path: PathBuf,
+    title: String,
+    detail: String,
+    /// Set once a window has shown this failure so later windows do not repeat it.
+    shown_in: Option<WindowId>,
+}
+
+type ScanWrite = futures::future::Shared<oneshot::Receiver<bool>>;
 
 /// The longest a quit waits for Scan Cleanup choices whose file is still being hashed. Inside the
 /// system's own clock for ending a session.
@@ -427,6 +465,8 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
+    #[cfg(not(target_os = "macos"))]
+    let install_about_close_hook = !cx.has_global::<Session>();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
         writer,
@@ -451,18 +491,57 @@ pub fn install(
         orderly_end: false,
         closed_tabs: Vec::new(),
         front: None,
+        about_window: None,
+        #[cfg(any(test, not(target_os = "macos")))]
+        about_opening: false,
+        #[cfg(test)]
+        test_log: None,
         combining: None,
         held: Vec::new(),
         stable_import: None,
+        next_scan_write_serial: 0,
         scan_writes: Vec::new(),
         kept_notes: Vec::new(),
+        pending_scan_failures: Vec::new(),
         next_import: None,
+        next_notices: HashMap::new(),
+        next_folders_read: None,
         next_exports: Default::default(),
         #[cfg(test)]
         settled_exports: None,
         options,
         size,
     });
+    cx.on_window_closed(|cx, closed| {
+        let session = cx.global_mut::<Session>();
+        session
+            .pending_scan_failures
+            .retain(|failure| failure.shown_in != Some(closed));
+        let mut retry = false;
+        for (_, owner) in session.next_notices.values_mut() {
+            if *owner == Some(closed) {
+                *owner = None;
+                retry = true;
+            }
+        }
+        if retry {
+            cx.defer(show_pending_next);
+        }
+    })
+    .detach();
+    #[cfg(not(target_os = "macos"))]
+    if install_about_close_hook {
+        cx.on_window_closed(|cx, _| {
+            if workspaces(cx).is_empty() && !quit_ended(cx) {
+                cx.defer(|cx| {
+                    if workspaces(cx).is_empty() && !quit_ended(cx) {
+                        close_about_window(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
     super::actions::install(cx);
 }
 
@@ -498,8 +577,44 @@ pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut Ap
     cx.global_mut::<Session>().stable_import = Some(outcome);
 }
 
-pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    cx.global_mut::<Session>().next_import = Some(notice);
+pub fn set_next_import(
+    notice: crate::store::installed::next::Notice,
+    cx: &mut App,
+) -> Option<oneshot::Receiver<()>> {
+    let session = cx.global_mut::<Session>();
+    let wait = if let crate::store::installed::next::Notice::Moved(left) = &notice {
+        // A clean move has only the completion note, after a usable start.
+        if left.is_empty() {
+            return None;
+        }
+        let (read, wait) = oneshot::channel();
+        session.next_folders_read = Some(read);
+        Some(wait)
+    } else {
+        None
+    };
+    session.next_import = Some(notice);
+    wait
+}
+
+/// Only an explicit dismissal or a successful reveal counts. Closing the window does neither.
+pub(super) fn dismiss_next(id: &str, cx: &mut App) {
+    let Some((NextNotice::Moved(folders), _)) = cx.global_mut::<Session>().next_notices.remove(id)
+    else {
+        return;
+    };
+    let Some(read) = cx.global_mut::<Session>().next_folders_read.take() else {
+        return;
+    };
+    let profile = profile(cx);
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(profile) = profile {
+                crate::store::installed::next::acknowledge(&profile, &folders);
+            }
+            let _ = read.send(());
+        })
+        .detach();
 }
 
 pub fn set_next_exports(exports: Exports, cx: &mut App) {
@@ -741,17 +856,34 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
-/// A write of one document's Scan Cleanup choices started; `done` resolves when it ends.
-pub(super) fn scan_write_started(path: PathBuf, done: oneshot::Receiver<()>, cx: &mut App) -> u64 {
-    let writes = &mut cx.global_mut::<Session>().scan_writes;
-    let serial = writes.last().map_or(0, |(last, ..)| last + 1);
-    writes.push((serial, path, done.shared()));
+/// Allocates a monotonic identity for a Scan Cleanup preferences write or detached failure notice.
+pub(super) fn next_scan_write_id(cx: &mut App) -> u64 {
+    let session = cx.global_mut::<Session>();
+    session.next_scan_write_serial += 1;
+    session.next_scan_write_serial
+}
+
+/// A write of one document's Scan Cleanup choices started; `done` carries whether the write stored
+/// its choices when it ends.
+pub(super) fn scan_write_started(
+    path: PathBuf,
+    owner: Option<u64>,
+    done: oneshot::Receiver<bool>,
+    cx: &mut App,
+) -> u64 {
+    let serial = next_scan_write_id(cx);
+    cx.global_mut::<Session>().scan_writes.push(ScanWriteEntry {
+        serial,
+        path,
+        owner,
+        done: done.shared(),
+    });
     serial
 }
 
 pub(super) fn scan_write_ended(serial: u64, cx: &mut App) {
     let writes = &mut cx.global_mut::<Session>().scan_writes;
-    writes.retain(|(started, ..)| *started != serial);
+    writes.retain(|entry| entry.serial != serial);
 }
 
 /// Resolves once the writes under way for the file at `path`, or for every file, have ended.
@@ -763,18 +895,159 @@ pub(super) fn scan_writes(
         .try_global::<Session>()?
         .scan_writes
         .iter()
-        .filter(|(_, file, _)| path.is_none_or(|path| path == file))
-        .map(|(.., done)| done.clone())
+        .filter(|entry| path.is_none_or(|path| path == entry.path))
+        .map(|entry| entry.done.clone())
         .collect::<Vec<_>>();
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
+/// Records a final detached Scan Cleanup write failure for write `id`: shows it immediately if a
+/// workspace window is open, or holds it in the session until a window opens, and retains it for
+/// preservation until acknowledged by write `id` or superseded by a later write for `path`.
+pub(super) fn record_scan_write_failure(
+    id: u64,
+    path: PathBuf,
+    title: String,
+    detail: String,
+    cx: &mut App,
+) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let failures = &mut cx.global_mut::<Session>().pending_scan_failures;
+    if failures
+        .iter()
+        .any(|existing| existing.path == path && existing.id >= id)
+    {
+        return;
+    }
+    failures.retain(|existing| existing.path != path);
+    failures.push(PendingScanFailure {
+        id,
+        path,
+        title,
+        detail,
+        shown_in: None,
+    });
+    show_pending_scan_failures(cx);
+}
+
+/// Acknowledges the retained Scan Cleanup write failure for one specific write `id` when its
+/// notice is dismissed or expires. Never clears a newer failure for the same path.
+pub(super) fn acknowledge_scan_write_failure(id: u64, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    cx.global_mut::<Session>()
+        .pending_scan_failures
+        .retain(|existing| existing.id != id);
+}
+
+/// Clears a retained Scan Cleanup write failure for `path` once a write up to `up_to_id` stores
+/// choices successfully.
+pub(super) fn clear_scan_write_failure(path: &Path, up_to_id: u64, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    cx.global_mut::<Session>()
+        .pending_scan_failures
+        .retain(|existing| !(existing.path == path && existing.id <= up_to_id));
+}
+
+fn show_pending_scan_failures(cx: &mut App) {
+    let Some(handle) = front(cx) else { return };
+    let window_id = handle.window_id();
+    let pending = cx
+        .global::<Session>()
+        .pending_scan_failures
+        .iter()
+        .filter(|failure| failure.shown_in.is_none())
+        .map(|failure| (failure.id, failure.title.clone(), failure.detail.clone()))
+        .collect::<Vec<_>>();
+    if pending.is_empty() {
+        return;
+    }
+    let shown = handle
+        .update(cx, |workspace, _, cx| {
+            for (id, title, detail) in &pending {
+                workspace.add_scan_failure_notice(*id, title.clone(), detail.clone(), cx);
+            }
+        })
+        .is_ok();
+    if shown {
+        let failures = &mut cx.global_mut::<Session>().pending_scan_failures;
+        for (id, _, _) in pending {
+            if let Some(failure) = failures
+                .iter_mut()
+                .find(|failure| failure.id == id && failure.shown_in.is_none())
+            {
+                failure.shown_in = Some(window_id);
+            }
+        }
+    }
+}
+
+/// Resolves once the writes under way for `path`, or for every file, have ended, reporting whether
+/// the final write for each owner stored its choices and no unacknowledged detached failure remains.
+pub(super) fn scan_writes_result(
+    path: Option<&Path>,
+    cx: &App,
+) -> Option<impl Future<Output = bool> + Send + 'static + use<>> {
+    let session = cx.try_global::<Session>()?;
+    let entries = session
+        .scan_writes
+        .iter()
+        .filter(|entry| path.is_none_or(|path| path == entry.path))
+        .map(|entry| {
+            (
+                entry.serial,
+                entry.path.clone(),
+                entry.owner,
+                entry.done.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let unacknowledged_failure = session.pending_scan_failures.iter().any(|failure| {
+        path.is_none_or(|path| path == failure.path)
+            && !entries.iter().any(|(serial, entry_path, _, _)| {
+                *entry_path == failure.path && *serial > failure.id
+            })
+    });
+    if entries.is_empty() && !unacknowledged_failure {
+        return None;
+    }
+    let latest = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, _, owner, _))| owner.map(|owner| (owner, index)))
+        .collect::<HashMap<_, _>>();
+    let tracked = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, _, owner, done))| {
+            let counts = owner.is_none_or(|owner| latest.get(&owner) == Some(&index));
+            (counts, done)
+        })
+        .collect::<Vec<_>>();
+    Some(async move {
+        let mut ok = !unacknowledged_failure;
+        for (counts, done) in tracked {
+            let written = done.await.unwrap_or(false);
+            if counts {
+                ok &= written;
+            }
+        }
+        ok
+    })
+}
+
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once the documents and the windows are on disk. Settings are waited for, but a
-/// settings file that cannot be read or written has its own message and holds neither a quit nor an
-/// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
-/// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
+/// directories. True once the documents, windows, and scan cleanup writes are on disk. Settings are
+/// waited for, but a settings file that cannot be read or written has its own message and holds neither
+/// a quit nor an update, unless a refusal is lost with it (`Settings::refusal_unsaved`). Scan Cleanup
+/// writes are bounded by `SCAN_WRITES_WAIT`; a refusal or timeout counts as not preserved so an
+/// ordinary quit offers Quit Anyway while a system shutdown still ends within its bound.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
@@ -815,10 +1088,9 @@ fn preserve_each(
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
         .collect::<Vec<_>>();
-    let scan_writes = scan_writes(None, cx).map(|writes| {
-        let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
-        future::select(Box::pin(writes), Box::pin(bound))
-    });
+    let scan_writes = scan_writes_result(None, cx);
+    let scan_bound = (!scan_prefs.is_empty() || scan_writes.is_some())
+        .then(|| cx.background_executor().timer(SCAN_WRITES_WAIT));
     let kept_notes = kept_notes_written(cx);
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
@@ -834,20 +1106,29 @@ fn preserve_each(
                 unwritten.push(document);
             }
         }
-        let mut workspace = true;
-        for prefs in scan_prefs {
-            workspace &= prefs.await.unwrap_or(false);
-        }
         let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        workspace &= checkpoints.await.unwrap_or(false);
+        let mut workspace = checkpoints.await.unwrap_or(false);
         workspace &= kept_notes.await;
-        // Last, so that no checkpoint waits for a file to be hashed.
-        if let Some(scan_writes) = scan_writes {
-            drop(scan_writes.await);
+        // Last, and bounded: neither a checkpoint nor a quit waits forever for a file hash or disk.
+        if let Some(bound) = scan_bound {
+            let finish = async move {
+                let mut ok = true;
+                for prefs in scan_prefs {
+                    ok &= prefs.await.unwrap_or(false);
+                }
+                if let Some(writes) = scan_writes {
+                    ok &= writes.await;
+                }
+                ok
+            };
+            workspace &= match future::select(Box::pin(finish), Box::pin(bound)).await {
+                future::Either::Left((ok, _)) => ok,
+                future::Either::Right(_) => false,
+            };
         }
         Preserved {
             workspace,
@@ -914,7 +1195,26 @@ pub fn quit_ended(cx: &App) -> bool {
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
-    cx.global_mut::<Session>().front = Some(window);
+    let (show_next, show_scan) = {
+        let session = cx.global_mut::<Session>();
+        session.front = Some(window);
+        (
+            session
+                .next_notices
+                .values()
+                .any(|(_, owner)| owner.is_none()),
+            session
+                .pending_scan_failures
+                .iter()
+                .any(|failure| failure.shown_in.is_none()),
+        )
+    };
+    if show_next {
+        cx.defer(show_pending_next);
+    }
+    if show_scan {
+        cx.defer(show_pending_scan_failures);
+    }
 }
 
 pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
@@ -924,16 +1224,27 @@ pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
         .collect()
 }
 
+fn is_about_window(window: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .and_then(|session| session.about_window)
+        .is_some_and(|about| about.window_id() == window.window_id())
+}
+
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab. A restored tab that
 /// is still opening is busy, one whose file is gone is not.
 fn restart_state(cx: &App) -> crate::viewport::RestartState {
     let session = cx.global::<Session>();
     let windows = workspaces(cx);
+    let non_auxiliary_windows = cx
+        .windows()
+        .into_iter()
+        .filter(|&window| !is_about_window(window, cx))
+        .count();
     if !(session.settled || session.inspected.is_some())
         || session.quitting.is_some()
         || !session.extracting.is_empty()
         || windows.is_empty()
-        || windows.len() != cx.windows().len()
+        || windows.len() != non_auxiliary_windows
     {
         return crate::viewport::RestartState::Busy;
     }
@@ -958,7 +1269,12 @@ pub fn can_restart(cx: &App) -> bool {
 pub fn front(cx: &App) -> Option<WorkspaceHandle> {
     let windows = workspaces(cx);
     cx.active_window()
-        .and_then(WorkspaceHandle::of)
+        .and_then(|active| {
+            windows
+                .iter()
+                .copied()
+                .find(|w| w.window_id() == active.window_id())
+        })
         .or_else(|| {
             let front = cx.global::<Session>().front?;
             windows
@@ -972,8 +1288,19 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
 /// Activates the front window, or opens a fresh empty workspace window when none
 /// remain (macOS W21 Dock reopen and windowless File > New Tab).
 pub fn reopen(cx: &mut App) {
-    if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-        let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |_, window, _| activate_if_inactive(window));
+        return;
+    }
+    let live = cx.windows();
+    if let Some(window) = cx
+        .active_window()
+        .filter(|window| live.contains(window) && !is_about_window(*window, cx))
+        .or_else(|| live.into_iter().find(|&w| !is_about_window(w, cx)))
+        && window
+            .update(cx, |_, window, _| activate_if_inactive(window))
+            .is_ok()
+    {
         return;
     }
     if !cx.has_global::<Session>() {
@@ -1006,18 +1333,38 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
     .detach();
 }
 
-/// Saves a diagnostic snapshot independently of the active document.
+/// Opens the Save Log period-picker dialog in the front workspace window.
 pub(crate) fn save_log(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                workspace.open_save_log_dialog(window, cx);
+            });
+        }
+    });
+}
+
+/// Prompts for a save location and writes a diagnostic log snapshot for `period`.
+pub(crate) fn save_log_for_period(
+    period: crate::app_log::Period,
+    now: jiff::Timestamp,
+    measured: Option<Arc<String>>,
+    cx: &mut App,
+) {
     use crate::{
         app_log,
-        output::log_file::LogFile,
+        output::{OutputNotice, log_file::LogFile},
         shell::{catalog, settings::Settings},
         ui,
     };
     if !cx.has_global::<Session>() {
         return;
     }
-    with_front_window(cx, |cx| {
+    with_front_window(cx, move |cx| {
         let Some(handle) = front(cx) else { return };
         let Ok(gpu) = handle.update(cx, |_, window, _| crate::task_manager::gpu_info(window))
         else {
@@ -1041,24 +1388,31 @@ pub(crate) fn save_log(cx: &mut App) {
         };
         let words = strings.clone();
         cx.spawn(async move |cx| {
-            let result: Result<Option<PathBuf>, String> = async {
+            let result: Result<Option<PathBuf>, OutputNotice> = async {
+                let dialog_error = |detail| {
+                    OutputNotice::diagnostic(words.text("errors.file.save").to_owned(), detail)
+                };
                 let Some(path) = choice
                     .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| dialog_error(e.to_string()))?
+                    .map_err(|e| dialog_error(e.to_string()))?
                 else {
                     return Ok(None);
                 };
-                // The reader approved the file as it is now, not as the worker finds it.
+                let closed = std::time::SystemTime::now();
                 let (place, chosen) = (path.clone(), words.clone());
                 let file = files::run(place.clone(), cx.background_executor(), move || {
-                    LogFile::choose(path, records, &chosen)
+                    LogFile::choose_since(closed, path, records, &chosen)
                 })
                 .await?;
                 #[cfg(test)]
                 crate::store::drill::point("export:chosen").unwrap();
                 files::run(place, cx.background_executor(), move || {
-                    file.save(language, &graphics, &words).map(Some)
+                    let text = match measured {
+                        Some(text) => Ok(Arc::unwrap_or_clone(text)),
+                        None => app_log::take_snapshot_for(period, language, &graphics, now),
+                    };
+                    file.save(text, &words).map(Some)
                 })
                 .await
             }
@@ -1082,8 +1436,8 @@ pub(crate) fn save_log(cx: &mut App) {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    app_log::error(&format!("cannot save log: {error}"));
-                    add_error_notice(strings.text("errors.file.save").to_owned(), Some(error), cx);
+                    app_log::error(&format!("cannot save log: {}", error.diagnostic_text()));
+                    add_error_notice(error.line, error.detail, cx);
                 }
             });
         })
@@ -1091,7 +1445,7 @@ pub(crate) fn save_log(cx: &mut App) {
     });
 }
 
-fn activate_if_inactive(window: &gpui::Window) {
+pub(crate) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }
@@ -1153,6 +1507,36 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         }
         add_to_combine(tab, paths, cx);
     });
+}
+
+/// Unlike an ordinary activation, the final Next needs a decision now.
+/// A tab in transit has no single list that can accept this batch yet.
+pub(crate) fn admit_combine(files: Vec<(PathBuf, u64)>, cx: &mut App) -> bool {
+    front(cx).is_some_and(|handle| {
+        handle
+            .update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                let tab = workspace.show_combine_page(true, window, cx)?;
+                if workspace.moving(&tab) {
+                    return None;
+                }
+                let list = workspace.combine_list(&tab, cx)?;
+                list.update(cx, |viewer, cx| viewer.combine_admit(files, cx));
+                Some(())
+            })
+            .is_ok_and(|added| added.is_some())
+    })
+}
+
+/// The window that has `tab` now, and its view. A window that is being drawn or changed is left out.
+pub(crate) fn find_tab(
+    tab: &str,
+    cx: &App,
+) -> Option<(WorkspaceHandle, Entity<crate::viewport::Viewer>)> {
+    workspaces(cx).into_iter().find_map(|handle| {
+        let viewer = handle.read(cx).ok()?.tab_viewer(tab)?.clone();
+        Some((handle, viewer))
+    })
 }
 
 /// The Combine list in `tab` while it takes files, and a window that has it.
@@ -1221,27 +1605,106 @@ pub fn close_updates_dialog(cx: &mut App) {
 }
 
 /// Opens Settings at About in the front workspace window.
+#[cfg(test)]
 pub fn show_about(cx: &mut App) {
-    with_front_window(cx, |cx| {
+    in_front_window(WorkspaceWindow::show_about, cx);
+}
+
+pub fn show_acknowledgements(cx: &mut App) {
+    in_front_window(WorkspaceWindow::show_acknowledgements, cx);
+}
+
+fn in_front_window(
+    run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
+    cx: &mut App,
+) {
+    with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
-                workspace.show_about(window, cx);
+                run(workspace, window, cx);
             });
         }
     });
 }
 
+/// Opens the small standalone About window (Windows and Linux) or activates it if already open.
+#[cfg(any(test, not(target_os = "macos")))]
+pub fn show_about_window(cx: &mut App) {
+    if !cx.has_global::<Session>() || quit_ended(cx) {
+        return;
+    }
+    // Defer out of any active window update (for example a menu click handler).
+    cx.defer(|cx| {
+        if !cx.has_global::<Session>()
+            || quit_ended(cx)
+            || (!cfg!(target_os = "macos") && workspaces(cx).is_empty())
+        {
+            return;
+        }
+        if let Some(existing) = cx.global::<Session>().about_window {
+            if existing
+                .update(cx, |_, window, _| activate_if_inactive(window))
+                .is_ok()
+            {
+                return;
+            }
+            cx.global_mut::<Session>().about_window = None;
+        }
+        if cx.global::<Session>().about_opening {
+            return;
+        }
+        cx.global_mut::<Session>().about_opening = true;
+        let task = about::open(cx);
+        cx.spawn(async move |cx| {
+            let opened = task.await;
+            cx.update(|cx| {
+                if !cx.has_global::<Session>() {
+                    return;
+                }
+                cx.global_mut::<Session>().about_opening = false;
+                if let Ok(handle) = opened {
+                    if quit_ended(cx) || (!cfg!(target_os = "macos") && workspaces(cx).is_empty()) {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    } else {
+                        cx.global_mut::<Session>().about_window = Some(handle);
+                    }
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Closes the standalone About window if it is currently open.
+pub fn close_about_window(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = cx.global_mut::<Session>().about_window.take() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// Returns the standalone About window handle if it is currently open.
+#[cfg(test)]
+pub(crate) fn about_window(cx: &App) -> Option<WindowHandle<about::AboutWindow>> {
+    let handle = cx.try_global::<Session>()?.about_window?;
+    cx.windows()
+        .into_iter()
+        .any(|window| window.window_id() == handle.window_id())
+        .then_some(handle)
+}
+
+/// Returns the test-only log directory and session pid override if set.
+#[cfg(test)]
+pub(crate) fn test_log(cx: &App) -> Option<(PathBuf, u32)> {
+    cx.try_global::<Session>()?.test_log.clone()
+}
+
 /// Opens Settings in the front window with the keyboard shortcuts unfolded.
 pub fn show_shortcuts(cx: &mut App) {
-    with_front_window(cx, |cx| {
-        if let Some(handle) = front(cx) {
-            let _ = handle.update(cx, |workspace, window, cx| {
-                activate_if_inactive(window);
-                workspace.show_shortcuts(window, cx);
-            });
-        }
-    });
+    in_front_window(WorkspaceWindow::show_shortcuts, cx);
 }
 
 /// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`
@@ -1371,22 +1834,13 @@ pub(crate) fn present_in(
 /// else a view opens it through its working copy.
 ///
 /// `grant` finds the open tab.
-pub fn open_prepared(path: PathBuf, grant: Option<Grant>, new_tab: bool, cx: &mut App) {
+pub fn open_prepared(path: PathBuf, grant: Option<&Grant>, new_tab: bool, cx: &mut App) {
     open_prepared_in(path, grant, new_tab, None, cx);
-}
-
-/// The grant `open_prepared` looks for an open tab with.
-pub(crate) async fn grant_of(path: &Path, cx: &mut AsyncApp) -> Option<Grant> {
-    let file = path.to_owned();
-    files::run(path.to_owned(), cx.background_executor(), move || {
-        Grant::acquire(file).ok()
-    })
-    .await
 }
 
 pub(crate) fn open_prepared_in(
     path: PathBuf,
-    grant: Option<Grant>,
+    grant: Option<&Grant>,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
@@ -1398,7 +1852,7 @@ pub(crate) fn open_prepared_in(
         for handle in workspaces(cx) {
             let shown = handle
                 .update(cx, |workspace, window, cx| {
-                    workspace.reveal_prepared(&path, &grant, window, cx)
+                    workspace.reveal_prepared(&path, grant, window, cx)
                 })
                 .unwrap_or(false);
             if shown {
@@ -1427,16 +1881,17 @@ pub(crate) fn open_prepared_in(
 /// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
 /// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
 pub fn open_image(path: PathBuf, cx: &mut App) {
-    open_image_in(path, None, cx);
+    open_image_in(path, None, false, cx);
 }
 
 pub(crate) fn open_image_in(
     path: PathBuf,
     target: Option<crate::application::OpenTarget>,
+    external: bool,
     cx: &mut App,
 ) {
     let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error_in("errors.file.open", Some(path), target, cx);
+        show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
         return;
     };
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
@@ -1456,7 +1911,7 @@ pub(crate) fn open_image_in(
         let made = made();
         reporter.done(made);
     });
-    follow_image(path, target, stop, events, cx);
+    follow_image(path, target, external, stop, events, cx);
 }
 
 /// An image that is still being read after this long says so.
@@ -1468,6 +1923,7 @@ type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
 fn follow_image(
     path: PathBuf,
     mut target: Option<crate::application::OpenTarget>,
+    external: bool,
     stop: Stop,
     events: impl Stream<Item = ImageRan> + Unpin + 'static,
     cx: &mut App,
@@ -1564,7 +2020,7 @@ fn follow_image(
                     let key = crate::application::open_error_key(&error.code, Some(&path));
                     let reason = format!("[{}] {}", error.code, error.message);
                     with_front_window(cx, move |cx| {
-                        show_error_with_reason(key, Some(path), Some(reason), target, cx)
+                        show_error_with_reason(key, Some(path), Some(reason), target, external, cx)
                     });
                 }
             }
@@ -1649,7 +2105,7 @@ pub(crate) fn show_error_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    show_error_with_reason(key, path, None, target, cx);
+    show_error_with_reason(key, path, None, target, false, cx);
 }
 
 pub(crate) fn show_error_with_reason(
@@ -1657,14 +2113,25 @@ pub(crate) fn show_error_with_reason(
     path: Option<PathBuf>,
     reason: Option<String>,
     target: Option<crate::application::OpenTarget>,
+    external: bool,
     cx: &mut App,
 ) {
     // macOS runs on without windows, and a file can fail to open then.
     with_front_window(cx, move |cx| {
         let (handle, target_pane) = target_window(target.as_ref(), cx);
         if let Some(handle) = handle {
-            let _ = handle.update(cx, |workspace, _, cx| {
-                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            let _ = handle.update(cx, |workspace, window, cx| {
+                if external {
+                    activate_if_inactive(window);
+                }
+                workspace.open_error_with_reason(
+                    key,
+                    path,
+                    reason,
+                    target_pane.as_deref(),
+                    external,
+                    cx,
+                )
             });
         }
     });
@@ -1690,6 +2157,20 @@ fn offer_recent_restore(can: bool, cx: &mut App) {
 /// Adds a user-visible notice to the front workspace window, if one is open.
 pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
+}
+
+/// Adds a user-visible notice for an external activation to the front workspace window,
+/// bringing it forward and pausing its countdown while the window remains inactive.
+pub(crate) fn add_external_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            activate_if_inactive(window);
+            workspace.add_external_notice(notice, cx);
+        });
+    }
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.
@@ -1789,14 +2270,20 @@ pub fn add_kept_notice(notice: KeptOriginal, cx: &mut App) {
     }
 }
 
-/// Names the copy of recovered changes a Save did not write, in the front workspace window.
-pub fn add_unsaved_copy_notice(copy: PathBuf, cx: &mut App) {
-    if !cx.has_global::<Session>() {
+/// Name each copy separately so dismissing one leaves the others on screen.
+pub fn add_unsaved_copy_notices(copies: Vec<PathBuf>, cx: &mut App) {
+    if copies.is_empty() || !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx)
+            for copy in copies {
+                workspace.add_copy_notice(
+                    "errors.save.savedWithoutLeftOut",
+                    window::CopyNotice::Checked(copy),
+                    cx,
+                );
+            }
         });
     }
 }
@@ -1821,6 +2308,8 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         }
         if is_quit_held_by_a_hanging_save(cx) {
             cx.defer(continue_quit);
+        } else {
+            cx.defer(re_present_quit);
         }
         return;
     }
@@ -1919,7 +2408,7 @@ pub fn ends_app(scope: Scope, cx: &App) -> bool {
     match scope {
         Scope::Tab => false,
         // Only on macOS does the app go on without a window.
-        Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
+        Scope::Window => !cfg!(target_os = "macos") && workspaces(cx).len() <= 1,
         Scope::Quit | Scope::UpdateRestart => true,
     }
 }
@@ -1942,7 +2431,34 @@ pub fn extracted_from(job: &close::Job, cx: &App) -> Option<String> {
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
     if let Some(quitting) = &mut cx.global_mut::<Session>().quitting {
         quitting.answers.record(changes);
+        attention::cancel_reason(attention::Reason::Quit, cx);
         cx.defer(continue_quit);
+    }
+}
+
+/// Brings an already-waiting quit question (or windowless quit attention) back
+/// to the front when the reader asks to quit again.
+pub(super) fn re_present_quit(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let windowless = match &cx.global::<Session>().quitting {
+        Some(quitting) if !quitting.ended && !quitting.preserving => quitting.windowless,
+        _ => return,
+    };
+    if windowless {
+        attention::present_windowless(attention::Reason::Quit, cx);
+        return;
+    }
+    for handle in workspaces(cx) {
+        if matches!(
+            handle.update(cx, |workspace, window, cx| {
+                workspace.present_close_question(Scope::Quit, window, cx)
+            }),
+            Ok(true)
+        ) {
+            return;
+        }
     }
 }
 
@@ -1959,7 +2475,7 @@ fn continue_quit(cx: &mut App) {
         let decision = handle.update(cx, |workspace, window, cx| {
             let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
             if decision == Decision::Prompted {
-                window.activate_window();
+                workspace.present_close_prompt(Scope::Quit, window, cx);
             }
             decision
         });
@@ -1969,7 +2485,14 @@ fn continue_quit(cx: &mut App) {
                 cx.global_mut::<Session>().quitting = Some(quitting);
                 return;
             }
-            Ok(Decision::Blocked) | Err(_) => {
+            Ok(Decision::Blocked) => {
+                quit_stopped(cx);
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    workspace.present_blocked_close(Scope::Quit, window, cx);
+                });
+                return;
+            }
+            Err(_) => {
                 quit_stopped(cx);
                 return;
             }
@@ -1980,15 +2503,66 @@ fn continue_quit(cx: &mut App) {
             let waited = std::mem::replace(&mut quitting.windowless, true);
             let attempt = quitting.attempt;
             cx.global_mut::<Session>().quitting = Some(quitting);
+            attention::present_windowless(attention::Reason::Quit, cx);
             if !waited {
                 limit_extractions(attempt, cx);
             }
+            return;
+        }
+        if !quitting.allow_unpreserved
+            && let Some(writes) = scan_writes_result(None, cx)
+        {
+            quitting.windowless = true;
+            quitting.preserving = true;
+            let attempt = quitting.attempt;
+            cx.global_mut::<Session>().quitting = Some(quitting);
+            let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
+            cx.spawn(async move |cx| {
+                let preserved = match future::select(Box::pin(writes), Box::pin(bound)).await {
+                    future::Either::Left((ok, _)) => ok,
+                    future::Either::Right(_) => false,
+                };
+                cx.update(|cx| {
+                    let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
+                        return;
+                    };
+                    if quitting.attempt != attempt {
+                        cx.global_mut::<Session>().quitting = Some(quitting);
+                        return;
+                    }
+                    if preserved || quitting.allow_unpreserved {
+                        quitting.preserving = false;
+                        if !cx.global::<Session>().extracting.is_empty()
+                            || !workspaces(cx).is_empty()
+                        {
+                            cx.global_mut::<Session>().quitting = Some(quitting);
+                            continue_quit(cx);
+                            return;
+                        }
+                        quitting.windowless = false;
+                        quitting.ended = true;
+                        cx.global_mut::<Session>().quitting = Some(quitting);
+                        close_about_window(cx);
+                        crate::application::shutdown::quit(cx);
+                        return;
+                    }
+                    quitting.windowless = false;
+                    quitting.work_written = false;
+                    cx.global_mut::<Session>().quitting = Some(quitting);
+                    with_front_window(cx, move |cx| {
+                        quit_held(attempt, cx);
+                    });
+                });
+            })
+            .detach();
             return;
         }
         // Nothing takes this quit back: a window that opened now would close with the app.
         quitting.windowless = false;
         quitting.ended = true;
         cx.global_mut::<Session>().quitting = Some(quitting);
+        attention::cancel_reason(attention::Reason::Quit, cx);
+        close_about_window(cx);
         crate::application::shutdown::quit(cx);
         return;
     }
@@ -2062,7 +2636,7 @@ fn settle_quit_preservation(
         let decision = handle.update(cx, |workspace, window, cx| {
             let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
             if decision == Decision::Prompted {
-                window.activate_window();
+                workspace.present_close_prompt(Scope::Quit, window, cx);
             }
             decision
         });
@@ -2074,7 +2648,14 @@ fn settle_quit_preservation(
                 end_called_off(cx);
                 return QuitPreserve::Reconfirm;
             }
-            Ok(Decision::Blocked) | Err(_) => {
+            Ok(Decision::Blocked) => {
+                quit_stopped(cx);
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    workspace.present_blocked_close(Scope::Quit, window, cx);
+                });
+                return QuitPreserve::Reconfirm;
+            }
+            Err(_) => {
                 quit_stopped(cx);
                 return QuitPreserve::Reconfirm;
             }
@@ -2154,7 +2735,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
     };
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            window.activate_window();
+            attention::present(window, attention::Reason::Quit, cx);
             workspace.toasts().update(cx, |host, cx| {
                 host.push(
                     crate::ui::ToastItem::error(
@@ -2164,6 +2745,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
                         Option::<String>::None,
                     )
                     .lifetime(crate::ui::ToastLifetime::Persistent)
+                    .on_dismiss(|_, cx| attention::cancel_reason(attention::Reason::Quit, cx))
                     .action(crate::ui::ToastAction::new(
                         "quit-anyway",
                         quit_label,
@@ -2175,6 +2757,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
                                     });
                                 });
                             }
+                            attention::cancel_reason(attention::Reason::Quit, cx);
                             quit_anyway(cx);
                         },
                     )),
@@ -2182,6 +2765,8 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
                 );
             });
         });
+    } else {
+        attention::present_windowless(attention::Reason::Quit, cx);
     }
 }
 
@@ -2196,7 +2781,10 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
+    attention::cancel_reason(attention::Reason::Quit, cx);
+    cx.global_mut::<Session>().pending_scan_failures.clear();
     stop_extractions(cx);
+    close_about_window(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             if clean {
@@ -2210,6 +2798,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
 }
 
 fn quit_stopped(cx: &mut App) {
+    attention::cancel_reason(attention::Reason::Quit, cx);
     crate::application::shutdown::quit_cancelled();
     end_called_off(cx);
 }
@@ -2249,6 +2838,7 @@ pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx:
 pub fn confirm_update_restart(changes: &Changes, cx: &mut App) {
     if let Some(restarting) = &mut cx.global_mut::<Session>().restarting {
         restarting.answers.record(changes);
+        attention::cancel_reason(attention::Reason::UpdateRestart, cx);
         cx.defer(continue_update_restart);
     }
 }
@@ -2399,7 +2989,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
             let decision =
                 workspace.prepare_close(Scope::UpdateRestart, &restarting.answers, window, cx);
             if decision == Decision::Prompted {
-                window.activate_window();
+                workspace.present_close_prompt(Scope::UpdateRestart, window, cx);
             }
             decision
         });
@@ -2418,11 +3008,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);
@@ -2441,6 +3027,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
 /// event interrupted the install). Dismisses any open update-restart prompt
 /// and leaves every document's unsaved edits untouched.
 pub fn cancel_update_restart(cx: &mut App) {
+    attention::cancel_reason(attention::Reason::UpdateRestart, cx);
     if cx.global_mut::<Session>().restarting.take().is_none() {
         return;
     }
@@ -2456,6 +3043,7 @@ pub fn cancel_update_restart(cx: &mut App) {
 /// (used after a recheck failure or refusal once the updater has left
 /// `Preserving`).
 pub fn clear_update_restart(cx: &mut App) {
+    attention::cancel_reason(attention::Reason::UpdateRestart, cx);
     if !cx.has_global::<Session>() || cx.global_mut::<Session>().restarting.take().is_none() {
         return;
     }
@@ -2466,13 +3054,30 @@ pub fn clear_update_restart(cx: &mut App) {
     }
 }
 
+/// Brings the front window (or requests windowless attention) when an update
+/// restart is held so the reader sees why the restart did not happen.
+pub(crate) fn present_restart_held(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |_, window, cx| {
+            attention::present(window, attention::Reason::UpdateRestart, cx);
+        });
+    } else {
+        attention::present_windowless(attention::Reason::UpdateRestart, cx);
+    }
+}
+
 /// Runs once `Event::Exit` commits the update restart: retires any documents
 /// the user explicitly chose Don't Save on and updates the window checkpoints
 /// before `shutdown::relaunch` flushes and exits.
 pub fn finish_update_restart(cx: &mut App) {
+    attention::cancel_reason(attention::Reason::UpdateRestart, cx);
     if !cx.has_global::<Session>() {
         return;
     }
+    close_about_window(cx);
     let Some(restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
@@ -2666,11 +3271,13 @@ async fn settle_exports(
             crate::output::left(roots.into_iter().flatten())
         })
         .await;
-    crate::jobs::files::run_detached(records, &executor, move || {
-        left.settle(|recovered| {
-            let _ = sender.unbounded_send(recovered);
+    if !left.is_empty() {
+        crate::jobs::files::run_detached(records, &executor, move || {
+            left.settle(|recovered| {
+                let _ = sender.unbounded_send(recovered);
+            });
         });
-    });
+    }
     receiver
 }
 
@@ -2753,7 +3360,7 @@ fn log_waiting_exports(recovery: &Exports) {
 /// front. Without a profile (diagnostic runs) only `initial` opens.
 pub async fn start(
     options: Options,
-    initial: Option<Result<Opened, Error>>,
+    initial: Option<Result<Opened, crate::application::Refused>>,
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
@@ -2857,6 +3464,11 @@ pub async fn start(
             .strings;
         Some(strings.count("errors.workspace.panicRecovery", tabs))
     });
+    let (initial, grant) = match initial {
+        Some(Err(refused)) => (Some(Err(refused.error)), refused.grant),
+        Some(Ok(opened)) => (Some(Ok(opened)), None),
+        None => (None, None),
+    };
     match initial {
         // M18: an image given at start opens as a new PDF of its pages.
         Some(Err(error)) if error.code == "image" && options.file.is_some() => {
@@ -2870,8 +3482,8 @@ pub async fn start(
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            let grant = grant_of(&path, cx).await;
-            cx.update(|cx| open_prepared(path, grant, false, cx));
+            // Nothing is awaited here: every other file waits for the start.
+            cx.update(|cx| open_prepared(path, grant.as_deref(), false, cx));
         }
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {
@@ -2909,7 +3521,11 @@ pub async fn start(
             let settings = cx.global::<Settings>();
             if matches!(
                 settings.error,
-                Some("errors.settings.load" | "errors.settings.storageUnavailable")
+                Some(
+                    "errors.settings.load"
+                        | "errors.settings.storageUnavailable"
+                        | "errors.settings.fileUnusable"
+                )
             ) {
                 let title = settings
                     .active
@@ -2963,9 +3579,11 @@ pub async fn start(
         None => None,
     };
     let mut copies = Vec::new();
+    let mut unchecked_copies = Vec::new();
     let mut unproved = Vec::new();
     if let Some((root, untold)) = &mut untold {
         copies = untold.take_copies(root);
+        unchecked_copies = untold.take_unchecked_copies(root);
         unproved = untold.take_unproved(root);
         cx.update(|cx| {
             let strings = &cx
@@ -3015,6 +3633,7 @@ pub async fn start(
         || !stopped_exports.is_empty()
         || !kept_originals.is_empty()
         || !copies.is_empty()
+        || !unchecked_copies.is_empty()
         || !unproved.is_empty()
     {
         if let Some(profile) = cx.update(|cx| profile(cx)) {
@@ -3046,7 +3665,18 @@ pub async fn start(
                             workspace.add_kept_notice(notice, cx);
                         }
                         for copy in copies {
-                            workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
+                            workspace.add_copy_notice(
+                                "errors.workspace.changesLeftOut",
+                                window::CopyNotice::Checked(copy),
+                                cx,
+                            );
+                        }
+                        for copy in &unchecked_copies {
+                            workspace.add_copy_notice(
+                                "errors.workspace.changesLeftOutUnchecked",
+                                window::CopyNotice::Unchecked(copy.clone()),
+                                cx,
+                            );
                         }
                         for folder in unproved {
                             workspace.add_unproved_notice(folder, cx);
@@ -3079,9 +3709,66 @@ pub async fn start(
             .detach();
     }
     protect_left_out(cx).detach();
+    if !unchecked_copies.is_empty() {
+        verify_left_out_copies(unchecked_copies, cx).detach();
+    }
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Recovery copies that existed at start but could not be checked yet are checked again
+/// while the session runs, because permissions or a full disk can clear in a minute.
+fn verify_left_out_copies(mut pending: Vec<PathBuf>, cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pause = Duration::from_secs(60);
+        while !pending.is_empty() {
+            cx.background_executor().timer(pause).await;
+            let Some(store) = cx.update(|cx| {
+                cx.try_global::<Session>()
+                    .and_then(|session| session.store.clone())
+            }) else {
+                return;
+            };
+            let to_check = std::mem::take(&mut pending);
+            let (checked, still_unchecked) = cx
+                .background_executor()
+                .spawn(async move { left_out::verify_copies(store.root(), &to_check) })
+                .await;
+            pending = still_unchecked;
+            if !checked.is_empty() {
+                let not_shown = cx.update(|cx| {
+                    let open = workspaces(cx);
+                    let active = front(cx);
+                    let mut retry = Vec::new();
+                    for copy in checked {
+                        let target = open
+                            .iter()
+                            .find(|handle| {
+                                handle
+                                    .read(cx)
+                                    .is_ok_and(|workspace| workspace.has_copy_notice(&copy))
+                            })
+                            .copied()
+                            .or(active);
+                        let shown = target.is_some_and(|handle| {
+                            handle
+                                .update(cx, |workspace, _, cx| {
+                                    workspace.promote_unchecked_copy_notice(copy.clone(), cx);
+                                })
+                                .is_ok()
+                        });
+                        if !shown {
+                            retry.push(copy);
+                        }
+                    }
+                    retry
+                });
+                pending.extend(not_shown);
+            }
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    })
 }
 
 /// Work without a manifest that the start could not keep from Electron is tried again while the session runs,
@@ -3164,33 +3851,36 @@ pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &m
     on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
 }
 
-fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    use crate::store::installed::next::{self, Notice};
-    let told = notice.clone();
-    let shown = front(cx)
-        .or_else(|| workspaces(cx).into_iter().next())
-        .is_some_and(|handle| {
-            handle
-                .update(cx, |workspace, _, cx| {
-                    workspace.show_next_import_notice(notice, cx);
-                })
-                .is_ok()
-        });
-    if shown && let Some(profile) = profile(cx) {
-        cx.background_executor()
-            .spawn(async move {
-                match told {
-                    Notice::Moved(_) => next::acknowledge(&profile),
-                    Notice::AppKept(folder) => next::acknowledge_kept_app(&profile, &folder),
-                    Notice::Later
-                    | Notice::Full
-                    | Notice::Shared(_)
-                    | Notice::Linked(_)
-                    | Notice::Unfinished(_) => {}
-                }
+fn tell_about_next(notice: NextNotice, cx: &mut App) {
+    let id = match notice {
+        NextNotice::Complete { advice: None, .. } => "next-moved-notice",
+        NextNotice::Complete { .. } => "next-app-notice",
+        NextNotice::Moved(_) => "next-import-notice",
+        _ => "next-postponed-notice",
+    };
+    cx.global_mut::<Session>()
+        .next_notices
+        .insert(id, (notice, None));
+    show_pending_next(cx);
+}
+
+fn show_pending_next(cx: &mut App) {
+    let Some(handle) = front(cx) else { return };
+    let _ = handle.update(cx, |workspace, _, cx| {
+        let pending = cx
+            .global_mut::<Session>()
+            .next_notices
+            .iter_mut()
+            .filter(|(_, (_, owner))| owner.is_none())
+            .map(|(&id, (notice, owner))| {
+                *owner = Some(handle.window_id());
+                (id, notice.clone())
             })
-            .detach();
-    }
+            .collect::<Vec<_>>();
+        for (id, notice) in pending {
+            workspace.show_next_import_notice(id, notice, cx);
+        }
+    });
 }
 
 /// A working copy the predecessor decrypted says so in its tab only, not in its manifest.

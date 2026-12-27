@@ -16,10 +16,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualität: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarisierung: {value}',
+                binarization: 'Schwarz-Weiß-Verfahren: {value}',
                 normalizeIllumination: 'Beleuchtung: {value}',
                 readingOrder: 'Lesereihenfolge: {value}',
-                thickness: 'S/W-Schwelle: {value}',
+                thickness: 'S/W-Tinte: {value}',
                 crop: 'Zuschnitt: {value}',
                 matchPageSize: 'Seitengröße anpassen: {value}',
                 pageAlignment: 'Ausrichtung: {value}',
@@ -34,6 +34,10 @@ export default {
         settings: {
             title: 'Einstellungen',
             changedFromDefaults: 'Gegenüber den Standardwerten geändert: {settings}',
+            changed: 'Geändert: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '„{name}“ ist ein',
+            changedOff: '„{name}“ ist aus',
             tabs: {
                 document: 'Dokument',
                 page: 'Seite {page}',
@@ -58,7 +62,7 @@ export default {
             contentPlacement: 'Inhaltsplatzierung',
             contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
-                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
+                'Die Korrektur der Seitenkrümmung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
             resetDocument: {
                 confirm: 'Alles auf die Standardwerte zurücksetzen?',
                 body: 'Alle Einstellungen und individuellen Seiteneinstellungen werden auf die Standardwerte zurückgesetzt. Dies kann nicht rückgängig gemacht werden.',
@@ -114,7 +118,8 @@ export default {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
-            editorLabel: 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen.',
+            editorLabel:
+                'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen, oder drücken Sie die Eingabetaste, um einen in der Mitte hinzuzufügen.',
             kindLabel: 'Art des neuen Bereichs',
             picture: 'Bild',
             fill: 'Füllung',
@@ -143,11 +148,18 @@ export default {
         advanced: {
             title: 'Erweitert',
             binarization: {
-                label: 'Binarisierungsverfahren',
+                label: 'Schwarz-Weiß-Verfahren',
                 auto: 'Automatisch',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Ausgewogen (Otsu)',
+                sauvola: 'Schatten und Flecken (Sauvola)',
+                wolf: 'Verblasste Schrift (Wolf)',
+                description: {
+                    auto: 'Empfohlen: nutzt das ausgewogene Standardverfahren für klare Schrift und sauberes Papier.',
+                    otsu: 'Nutzt die allgemeinen Tinten- und Papiertöne der Seite als Ausgangspunkt und passt sie lokal an. Am besten für gleichmäßig beleuchtete Scans.',
+                    sauvola:
+                        'Passt sich an Papier und Tinte in der unmittelbaren Umgebung an. Hilft bei Scans mit Schatten, Flecken oder ungleichmäßigem Papier.',
+                    wolf: 'Nutzt die dunkelsten Töne der Seite als Referenz. Hilft, blasse Schrift auf ungleichmäßigem Papier sichtbar zu machen.',
+                },
             },
             despeckle: {
                 label: 'Fleckenentfernung',
@@ -161,10 +173,10 @@ export default {
             autoDewarpDepth: 'Tiefe der Seitenkrümmung',
             autoDewarpDepthAutomatic: 'Automatisch',
             bwThreshold: {
-                label: 'S/W-Schwelle',
+                label: 'S/W-Tinte',
                 lessInk: 'Weniger Tinte',
                 moreInk: 'Mehr Tinte',
-                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Schwelle wirkt sich auf diese Seite nicht aus.',
+                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Tinte wirkt sich auf diese Seite nicht aus.',
                 previewUnresolved: 'Der Ausgabemodus dieser Seite steht noch nicht fest.',
             },
         },
@@ -196,7 +208,7 @@ export default {
                 other: '{count} Quellseiten',
             }),
             technicalDetails: 'Technische Details',
-            detecting: 'Wird erkannt…',
+            detecting: 'Wird geprüft…',
             includeInOutput: 'In die Ausgabe einbeziehen',
             excludedFromOutput: 'Von der Ausgabe ausgeschlossen',
             includeSelectedInOutput: '{count} ausgewählte Seiten in die Ausgabe einbeziehen',
@@ -214,7 +226,7 @@ export default {
             keepThisSize: 'Diese Größe behalten',
             detectedSingle: 'Als Einzelseite erkannt.',
             detectedSpread: 'Als Doppelseite erkannt.',
-            detectedOffcut: 'Als Seite mit Randstück erkannt.',
+            detectedOffcut: 'Als Seite mit überschüssigem Randstreifen erkannt.',
             cohortConflictSpreadHint: 'Als eine Seite belassen, obwohl die meisten Blätter dieser Größe Doppelseiten sind.',
             cohortConflictSingleHint: 'In zwei Seiten geteilt, obwohl die meisten Blätter dieser Größe Einzelseiten sind.',
             layoutFallbackHint: 'Für dieses Blatt wurde keine sichere Schnittlinie gefunden, daher blieb es ganz.',
@@ -243,7 +255,7 @@ export default {
             sourceUnavailable: 'Quellseiten sind nicht verfügbar',
             sourceUnavailableHint:
                 'Kehren Sie zur Dokumentansicht zurück und öffnen Sie die Scanbereinigung erneut. Wenn das Problem weiterhin besteht, öffnen Sie das Dokument erneut.',
-            detectionPending: 'Seite {page} wird erkannt',
+            detectionPending: 'Seite {page} wird geprüft',
             diagnostics: {
                 modeDecision: 'Modusentscheidung',
                 contentTrim: 'Inhaltsbeschnitt',
@@ -255,17 +267,17 @@ export default {
                     blank: 'Seite scheint leer zu sein',
                     'color-chroma': 'Sichtbare Farbinhalte',
                     'text-with-pictures': 'Text mit Bildbereichen',
-                    'continuous-tone': 'Halbtoninhalt',
+                    'continuous-tone': 'Fotos oder weiche Tonübergänge',
                     'bimodal-text': 'Klare Trennung von Text und Hintergrund',
-                    'uncertain-tonal': 'Unsichere Hinweise; Tonwerte werden erhalten',
+                    'uncertain-tonal': 'Seitentyp unsicher; Grautöne werden erhalten',
                 },
                 layout: 'Seitenlayout',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Durch dokumentweite Hinweise abgeglichen',
-                splitAbstained: 'Die Teilungserkennung hat keine Entscheidung getroffen',
+                reconciled: 'An den Rest des Dokuments angepasst',
+                splitAbstained: 'Es ließ sich nicht sicher entscheiden, wo geteilt werden soll',
                 deskew: 'Schräglagenkorrektur',
                 deskewManualValue: '{angle}° · manuell',
-                binarization: 'Binarisierung',
+                binarization: 'Schwarz-Weiß-Verfahren',
                 contrastIllumination: 'Kontrast / Licht',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Kanten / Strich',
@@ -275,7 +287,7 @@ export default {
                 despeckleFallback: 'Ersatzverfahren zur Fleckenentfernung',
                 fallbackUsed: 'Verwendet',
                 fallbackNotUsed: 'Nicht verwendet',
-                dewarp: 'Automatische Entkrümmung',
+                dewarp: 'Seitenkrümmungskorrektur',
                 dewarpApplied: 'Angewendet · {confidence}',
                 dewarpGated: 'Wegen Qualitätsprüfung nicht angewendet · {confidence}',
                 acceptedTrim: 'Übernommener Beschnitt',
@@ -303,7 +315,7 @@ export default {
             classification: {
                 single: 'Einzelseite',
                 spread: 'Doppelseite',
-                offcut: 'Randstück',
+                offcut: 'Randstreifen',
             },
             override: {
                 auto: 'Automatisch',
@@ -404,7 +416,7 @@ export default {
             },
         },
         rasterNotice:
-            'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden mit der erkannten Quellauflösung (150–600 DPI) gerastert.',
+            'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden als Bilder mit der erkannten Quellauflösung (150–600 DPI) gespeichert.',
         lossNotice:
             'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Eine Seite, deren Krümmung korrigiert oder die anders umgeformt wird, behält nur ihr Bild; ein Lauf, der eine Seite mit Anmerkungen umformen würde, bricht daher ab. Schalten Sie die Korrektur der Seitenkrümmung aus oder „Originalbilder“ ein, um sie zu behalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
@@ -412,14 +424,32 @@ export default {
         cleanUp: 'Bereinigen',
         cleanUpPage: 'Seite {page} bereinigen',
         cleanUpPages: '{count} Seiten bereinigen',
+        cleanUpAll: plural({
+            one: '{count} Seite bereinigen',
+            other: '{count} Seiten bereinigen',
+        }),
+        cleanUpSelected: plural({
+            one: '{count} ausgewählte Seite bereinigen',
+            other: '{count} ausgewählte Seiten bereinigen',
+        }),
+        start: {
+            copy: 'Erstellt eine bereinigte Kopie. Ihr Original bleibt unverändert.',
+            checking: 'Seiten werden geprüft: {done} von {total}. Sie können jetzt starten.',
+            step: 'Seiten werden geprüft',
+            ready: 'Bereit. Starten Sie die Bereinigung oder passen Sie erst eine Seite an.',
+            worthALook: plural({
+                one: '{count} Seite ist einen Blick wert',
+                other: '{count} Seiten sind einen Blick wert',
+            }),
+        },
         estimateExact: 'Quellseiten: {input} → Ausgabeseiten: {output}',
         estimateAbout: 'Quellseiten: {input} → Ausgabeseiten: ca. {output}',
         detectAll: {
-            action: 'Layout aller Seiten erkennen',
-            cancelDetection: 'Seitenerkennung stoppen – bereits erkannte Seiten behalten ihr Ergebnis',
+            action: 'Alle Seiten prüfen',
+            cancelDetection: 'Seitenprüfung stoppen – bereits geprüfte Seiten behalten ihr Ergebnis',
             canceling: 'Wird abgebrochen…',
-            failed: 'Die Seitenerkennung ist fehlgeschlagen.',
-            evidenceMissing: 'Für die Bereinigung müssen erst alle Seiten analysiert sein. Führen Sie die Erkennung erneut aus.',
+            failed: 'Die Seitenprüfung ist fehlgeschlagen.',
+            evidenceMissing: 'Für die Bereinigung müssen erst alle Seiten analysiert sein. Prüfen Sie die Seiten erneut.',
         },
         errors: {
             encrypted: 'Diese PDF-Datei ist verschlüsselt. Geben Sie das Passwort ein und versuchen Sie es erneut.',
@@ -438,16 +468,16 @@ export default {
             panic: 'Die native Scanbereinigungs-Engine ist unerwartet fehlgeschlagen.',
             nativeFailure: 'Die native Scanbereinigungs-Engine konnte den Vorgang nicht abschließen.',
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
+            temporaryFolderUnavailable:
+                'Der Ordner für temporäre Dateien kann nicht verwendet werden. Prüfen Sie den freien Speicherplatz und Ihren Zugriff auf diesen Ordner und versuchen Sie es erneut.',
             sourceMissing: 'Die Quell-PDF ist nicht mehr verfügbar. Sie wurde möglicherweise verschoben oder gelöscht.',
             canceled: 'Die Scanbereinigung wurde abgebrochen.',
-            detectionResultsUnavailable:
-                'Die Ergebnisse der Seitenerkennung sind nicht mehr verfügbar. Führen Sie die Erkennung erneut aus.',
+            detectionResultsUnavailable: 'Die Ergebnisse der Seitenprüfung sind nicht mehr verfügbar. Prüfen Sie die Seiten erneut.',
             internal: 'Die Scanbereinigung ist unerwartet fehlgeschlagen.',
             inkPlacementMissing:
-                'Die Nachweise für die Tintenplatzierung fehlen für eine ausgewählte Seite. Führen Sie die Erkennung erneut aus oder wählen Sie eine andere Ausrichtung.',
+                'Die Nachweise für die Tintenplatzierung fehlen für eine ausgewählte Seite. Prüfen Sie die Seiten erneut oder wählen Sie eine andere Ausrichtung.',
             alreadyRunning: 'Die Scanbereinigung wird bereits ausgeführt.',
-            detectionSubscriptionFailed:
-                'Die Seitenerkennung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
+            detectionSubscriptionFailed: 'Die Seitenprüfung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
             runSubscriptionFailed: 'Die Scanbereinigung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
             runRecoveryFailed: 'Die Scanbereinigung konnte nach der Wiederherstellung der Renderersitzung nicht wiederhergestellt werden.',
             insufficientScratch: 'Auf dem temporären Datenträger ist nicht genug freier Speicher, um dieses Dokument zu analysieren.',
@@ -455,7 +485,7 @@ export default {
                 'Geben Sie Speicherplatz frei und versuchen Sie es erneut: {required} werden benötigt, {available} sind frei.',
         },
         documentChangedBeforeRun:
-            'Das Dokument wurde geändert, während die Erkennung beendet wurde. Prüfen Sie es und starten Sie die Bereinigung erneut.',
+            'Das Dokument wurde geändert, während die Seiten geprüft wurden. Sehen Sie es durch und starten Sie die Bereinigung erneut.',
         runDisabled: {
             noSource: 'Öffnen Sie vor dem Start der Bereinigung eine Quell-PDF.',
             allBlank: 'Keine Seiten übrig. Deaktivieren Sie „Leere Seiten überspringen“.',
@@ -474,7 +504,10 @@ export default {
         },
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
+        settingsReset:
+            'Die gespeicherten Einstellungen für die Bereinigung konnten nicht gelesen werden. Die Standardeinstellungen wurden verwendet.',
         choicesNotStored: {
+            close: 'Beim Schließen von „{name}“ gehen die nicht gespeicherten Bereinigungseinstellungen verloren.',
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
             fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
             tooManyPages:
@@ -498,7 +531,7 @@ export default {
             showDetails: 'Fortschrittsdetails anzeigen. {status}',
             step: {
                 read: 'Seitenbilder lesen',
-                detect: 'Seitenlayout erkennen',
+                detect: 'Seitenlayout prüfen',
                 compare: 'Unsichere Seiten erneut prüfen',
                 prepare: 'Dokument vorbereiten',
                 clean: 'Seiten bereinigen',
@@ -522,7 +555,7 @@ export default {
             detail: {
                 queued: 'Warten auf Start',
                 read: 'Seitenbilder werden gelesen',
-                detect: 'Seitenlayout wird erkannt',
+                detect: 'Seitenlayout wird geprüft',
                 compare: 'Unsichere Seiten werden geprüft',
                 calibrate: 'Seitenplatzierung wird ausgerichtet',
                 starting: 'Bereinigung wird gestartet',
@@ -538,7 +571,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Seite wird dekodiert',
-                background: 'Hintergrund wird normalisiert',
+                background: 'Hintergrund wird ausgeglichen',
                 analyze: 'Seitenlayout wird analysiert',
                 deskew: 'Seite wird begradigt',
                 render: 'Bereinigte Seite wird gerendert',
@@ -561,8 +594,8 @@ export default {
                 other: '{count} Doppelseiten wurden geteilt.',
             }),
             offcuts: plural({
-                one: '{count} Randstück wurde verworfen.',
-                other: '{count} Randstücke wurden verworfen.',
+                one: '{count} überschüssiger Randstreifen wurde entfernt.',
+                other: '{count} überschüssige Randstreifen wurden entfernt.',
             }),
             blank: plural({
                 one: '{count} leere Seite wurde übersprungen.',
@@ -604,6 +637,10 @@ export default {
             'Android hat EVB Viewer geschlossen, bevor „{name}“ geschrieben wurde. Diese Datei ist möglicherweise leer. Ihr Dokument ist unverändert.',
         retryFailed:
             'Das Dokument konnte nicht erneut geöffnet werden. Öffnen Sie es über „Zuletzt verwendete Dateien“ und wählen Sie erneut „Speichern unter“.',
+        resultUnsavedTitle: 'Das fertige Ergebnis konnte nicht gespeichert werden',
+        resultUnsavedDescription:
+            'Geben Sie auf diesem Gerät Speicherplatz frei und versuchen Sie es erneut. EVB behält das Ergebnis, bis Sie es speichern oder verwerfen.',
+        discardResult: 'Ergebnis verwerfen',
     },
     localPdf: {
         saveCopy: 'Kopie speichern',
@@ -654,6 +691,11 @@ export default {
         engineVisibility: 'Verarbeitung pausiert. Lassen Sie EVB Viewer sichtbar oder aktivieren Sie Benachrichtigungen zur Verarbeitung.',
         engineTimeout: 'Android hat das Zeitlimit für die Hintergrundverarbeitung erreicht.',
         engineResume: 'Fortsetzen',
+        savedPhotos: 'Gespeicherte Fotos',
+        choosePhoto: 'Foto aufnehmen oder auswählen',
+        keepPhoto: 'Dieses Foto bleibt in EVB Viewer, bis Sie es löschen.',
+        usePhoto: 'Foto verwenden',
+        deletePhoto: 'Foto löschen',
         engineDiscard: 'Verwerfen',
         updateReady: 'Update bereit. Zum Installieren tippen.',
         updateFailed: 'Update-Download fehlgeschlagen',
@@ -686,6 +728,9 @@ export default {
         dismissStatus: 'Diesen Status ausblenden',
         documentPending: 'Dokument wird vorbereitet…',
         checkingInstance: '{label} wird geprüft…',
+        checking: 'Wird geprüft…',
+        tryAgain: 'Erneut versuchen',
+        openSettings: 'Assistent-Einstellungen',
         instanceDisabled: 'Diese Instanz ist in den Einstellungen deaktiviert.',
         instanceMissing: 'Wählen oder konfigurieren Sie eine Anbieterinstanz in den Einstellungen.',
         signInRequired: 'Melden Sie sich bei dieser Instanz an, um eine Nachricht zu senden.',
@@ -889,6 +934,8 @@ export default {
         presetAddBookmarks: 'Lesezeichen hinzufügen',
         presetNumberPages: 'Seiten nummerieren',
         presetCheckOcr: 'OCR-Status prüfen',
+        presetDoBoth: 'Beides',
+        presetDoBothDescription: 'Seiten nummerieren und Lesezeichen hinzufügen',
     },
     seo: {
         title: 'EVB Viewer Web',
@@ -917,6 +964,7 @@ export default {
         undo: 'Rückgängig',
         redo: 'Wiederholen',
         navigateBack: 'Zurück',
+        navigateBackTo: 'Zurück zu Seite {page}',
         navigateForward: 'Vorwärts',
         toggleSidebar: 'Seitenleiste umschalten',
         annotations: 'Anmerkungen',
@@ -1072,13 +1120,19 @@ export default {
         styleDescription:
             'Wählen Sie oben ein Werkzeug, um Farbe und Größe festzulegen, oder klicken Sie auf eine Anmerkung, um sie zu bearbeiten.',
         styleDescriptionNoAnnotations: 'Wählen Sie oben ein Werkzeug, um Farbe und Größe festzulegen.',
-        keepActive: 'Ausgewähltes Werkzeug aktiv halten',
+        keepActive: 'Werkzeug aktiv halten',
+        moreOptions: 'Weitere Optionen',
+        turnOffMode: '{mode} ausschalten',
+        filteredCount: '{shown} von {total}',
+        removed: 'Anmerkung entfernt',
         addWhiteboardPage: 'Seite hinzufügen',
         penTabletMode: 'Grafiktablett-Modus',
         penTabletModeDescription:
             'Werkzeuge bleiben nach jeder Markierung aktiv. Der Stift nutzt das gewählte Werkzeug, die Maus wählt und verschiebt Anmerkungen, und die Seitentaste oder der Radierer des Stifts entfernt Striche.',
+        penTabletModeHelp:
+            'Werkzeuge bleiben nach jeder Markierung aktiv. Sobald Sie einen Stift benutzen, zeichnet er, und die Maus wählt und verschiebt. Wählen Sie ein Werkzeug mit der Maus, um es mit der Maus zu benutzen. Die Seitentaste oder der Radierer des Stifts entfernt Striche.',
         draw: 'Zeichnen',
-        text: 'Text',
+        text: 'Textfeld',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',
         strikethrough: 'Durchstreichen',
@@ -1105,20 +1159,24 @@ export default {
         pencil: 'Bleistift',
         marker: 'Marker',
         createNotes: 'Notiz hinzufügen',
-        stickyDescription: 'Platzieren Sie eine Haftnotiz auf der Seite.',
-        placeHint: 'Klicken Sie in das Dokument, um eine Haftnotiz zu platzieren.',
+        stickyDescription: 'Platzieren Sie eine Notiz auf der Seite.',
+        placeHint: 'Klicken Sie in das Dokument, um eine Notiz zu platzieren.',
+        pressAgainToStop: 'Zum Beenden erneut drücken.',
+        formFieldTitle: 'Dieses Formular lässt sich hier noch nicht ausfüllen.',
+        formFieldDescription: 'Sie können stattdessen ein Textfeld platzieren.',
+        formFieldAction: 'Textfeld platzieren',
         page: 'Seite',
         annotations: 'Anmerkungen',
-        select: 'Zeichnung auswählen',
+        select: 'Anmerkungen auswählen',
         searchAnnotations: 'Anmerkungen, Text, Autor, Seite suchen...',
         copyOrSave: 'Anmerkungen kopieren oder speichern',
-        copyAll: 'Alle kopieren',
+        copyAll: 'Alle Anmerkungen kopieren',
         copyShown: plural({
-            one: '{count} angezeigte kopieren',
-            other: '{count} angezeigte kopieren',
+            one: '{count} angezeigte Anmerkung kopieren',
+            other: '{count} angezeigte Anmerkungen kopieren',
         }),
-        saveAsText: 'Als Text speichern…',
-        saveAsWord: 'Als Word-Datei speichern…',
+        saveAsText: 'Anmerkungen als Text speichern…',
+        saveAsWord: 'Anmerkungen als Word-Datei speichern…',
         copied: plural({
             one: '{count} Anmerkung kopiert',
             other: '{count} Anmerkungen kopiert',
@@ -1136,6 +1194,9 @@ export default {
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
         inventoryIncompleteDocumentParseFailure: 'Vorhandene Anmerkungen konnten nicht aus dieser PDF-Datei gelesen werden.',
         inventoryIncompleteUnreadablePages: 'Einige Seiten konnten nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
+        incompleteThread: 'Dieser Kommentar kann nicht gelöscht werden, da möglicherweise Antworten fehlen.',
+        inventoryIncompleteUnreadablePageAt: 'Einige Anmerkungen auf Seite {pages} konnten nicht gelesen werden.',
+        inventoryIncompleteUnreadablePagesAt: 'Einige Anmerkungen auf den Seiten {pages} konnten nicht gelesen werden.',
         inventoryIncompleteScanLimit:
             'Dieses Dokument ist zu groß, um vollständig analysiert zu werden, daher fehlen einige Anmerkungen in dieser Liste.',
         noAnnotationsFound: 'Keine Anmerkungen gefunden.',
@@ -1158,9 +1219,9 @@ export default {
         underlineLabel: 'Unterstreichung',
         strikeOutLabel: 'Durchstreichung',
         squiggleLabel: 'Wellenlinie',
-        stickyNoteLabel: 'Haftnotiz',
-        popUpNoteLabel: 'Popup-Notiz',
-        inlineNoteLabel: 'Inline-Notiz',
+        stickyNoteLabel: 'Notiz',
+        popUpNoteLabel: 'Notiz',
+        inlineNoteLabel: 'Textfeld',
         freehandLineLabel: 'Freihandlinie',
         rectangleLabel: 'Rechteck',
         circleLabel: 'Kreis',
@@ -1176,8 +1237,71 @@ export default {
     },
     annotationProperties: {
         color: 'Farbe',
+        customColor: 'Eigene Farbe',
         fill: 'Füllung',
         opacity: 'Deckkraft',
+        picker: {
+            noteColorTitle: 'Notizfarbe',
+            highlightColorTitle: 'Hervorhebungsfarbe',
+            underlineColorTitle: 'Unterstreichungsfarbe',
+            strikethroughColorTitle: 'Durchstreichungsfarbe',
+            squigglyColorTitle: 'Farbe der Wellenlinie',
+            textColorTitle: 'Textfarbe',
+            drawingColorTitle: 'Zeichenfarbe',
+            shapeColorTitle: 'Formfarbe',
+            appliesToThisNote: 'Gilt für diese Notiz',
+            appliesToSelectedOne: 'Gilt für die ausgewählte Anmerkung',
+            appliesToSelectedMany: plural({
+                one: 'Gilt für {count} ausgewählte Anmerkung',
+                other: 'Gilt für {count} ausgewählte Anmerkungen',
+            }),
+            appliesToNewNotes: 'Gilt für neue Notizen',
+            appliesToNewHighlights: 'Gilt für neue Hervorhebungen',
+            appliesToNewUnderlines: 'Gilt für neue Unterstreichungen',
+            appliesToNewStrikethroughs: 'Gilt für neue Durchstreichungen',
+            appliesToNewSquigglies: 'Gilt für neue Wellenlinien',
+            appliesToNewTextBoxes: 'Gilt für neue Textfelder',
+            appliesToNewDrawings: 'Gilt für neue Zeichnungen',
+            appliesToNewShapes: 'Gilt für neue Formen',
+            appliesToNewAnnotations: 'Gilt für neue Anmerkungen',
+            usedLately: 'Zuletzt verwendet',
+            fineTuning: 'Feineinstellung',
+            hue: 'Farbton',
+            saturation: 'Sättigung',
+            lightness: 'Helligkeit',
+            colors: {
+                black: 'Schwarz',
+                white: 'Weiß',
+                gray: 'Grau',
+                mediumGray: 'Mittelgrau',
+                red: 'Rot',
+                orange: 'Orange',
+                yellow: 'Gelb',
+                green: 'Grün',
+                cyan: 'Cyan',
+                blue: 'Blau',
+                purple: 'Violett',
+                pink: 'Rosa',
+            },
+            shadeColors: {
+                gray: 'Grau',
+                red: 'Rot',
+                orange: 'Orange',
+                yellow: 'Gelb',
+                green: 'Grün',
+                cyan: 'Cyan',
+                blue: 'Blau',
+                purple: 'Violett',
+                pink: 'Rosa',
+            },
+            shades: {
+                veryDark: 'Sehr dunkles {color}',
+                dark: 'Dunkles {color}',
+                bright: 'Kräftiges {color}',
+                light: 'Helles {color}',
+                pale: 'Blasses {color}',
+            },
+        },
     },
     ocr: {
         recognitionOptions: 'Erkennungsoptionen',
@@ -1224,7 +1348,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Vorverarbeitung',
+            label: 'Bildbereinigung',
             options: {
                 off: 'Aus',
                 clean: 'Scan bereinigen',
@@ -1324,7 +1448,7 @@ export default {
             earlyPrintUnavailable:
                 'Seite {page} sieht nach einem Frühdruck aus, aber die Frühdruck-Modelle waren nicht verfügbar, daher können langes s (ſ), æ und Ligaturen falsch gelesen werden.',
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
-            sourceDpiLimited: 'Seite {page}: Die Quellauflösung hat die effektive OCR-DPI begrenzt.',
+            sourceDpiLimited: 'Seite {page}: OCR lief mit geringerer Auflösung, was feine Textdetails begrenzen kann.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
             noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },
@@ -1336,7 +1460,7 @@ export default {
         progressStage: {
             modelPrep: 'Sprachmodelle werden heruntergeladen...',
             pdfPrep: 'PDF wird vorbereitet...',
-            dpiInspection: 'Quell-DPI wird geprüft...',
+            dpiInspection: 'Scanauflösung wird geprüft...',
             pageSizeProbing: 'Seitengrößen werden geprüft...',
             merging: 'Durchsuchbares PDF wird zusammengeführt...',
             indexing: 'OCR-Text wird indexiert...',
@@ -1546,6 +1670,9 @@ export default {
         extractSelectedPages: 'Ausgewählte Seiten extrahieren...',
         rotateClockwise: 'Im Uhrzeigersinn drehen',
         rotateCounterclockwise: 'Gegen den Uhrzeigersinn drehen',
+        extractCurrentPage: 'Aktuelle Seite extrahieren...',
+        rotateCurrentPageClockwise: 'Aktuelle Seite im Uhrzeigersinn drehen',
+        rotateCurrentPageCounterclockwise: 'Aktuelle Seite gegen den Uhrzeigersinn drehen',
         rotateViewClockwise: 'Ansicht im Uhrzeigersinn drehen',
         rotateViewCounterclockwise: 'Ansicht gegen den Uhrzeigersinn drehen',
         navigateBack: 'Zurück',
@@ -1572,6 +1699,7 @@ export default {
         saveLog: 'Protokoll speichern…',
         logFileName: '{app} Protokoll',
         guide: 'EVB Viewer-Handbuch',
+        searchCommands: 'Befehle suchen…',
         reportProblem: 'Problem melden…',
         troubleshooting: 'Fehlerbehebung',
         services: 'Dienste',
@@ -1993,6 +2121,9 @@ export default {
         regex: 'Regulären Ausdruck verwenden',
         runSearch: 'Suchen',
         runSearchHint: 'Suchen (Enter)',
+        scopeLabel: 'Suchen in',
+        scopeCurrent: 'Dieses Dokument',
+        scopeAll: 'Alle offenen',
     },
     searchResults: {
         searching: 'Suche läuft…',
@@ -2000,6 +2131,13 @@ export default {
         enterSearchTerm: 'Suchbegriff eingeben',
         enterSearchHint:
             'Die Suche erfolgt seitenweise; Phrasen können daher keine Seitenumbrüche übergreifen. Verwenden Sie doppelte Anführungszeichen ("..."), um Leerzeichen am Anfang oder Ende beizubehalten.',
+        enterSearchAllHint: 'Durchsucht alle geöffneten Dokumente gleichzeitig.',
+        documentsProgress: '{processed} von {total} Dokumenten',
+        inDocuments: plural({
+            one: 'in {count} Dokument',
+            other: 'in {count} Dokumenten',
+        }),
+        documentTruncatedNotice: 'Es werden bis zu {limit} Treffer pro Dokument angezeigt.',
         typeMinChars: plural({
             one: 'Mindestens {count} Zeichen eingeben',
             other: 'Mindestens {count} Zeichen eingeben',
@@ -2012,6 +2150,7 @@ export default {
             'Um fortzufahren, extrahieren Sie die Seiten {nextPage}–{total} in eine neue PDF-Datei und durchsuchen Sie diese.',
         noResultsHint:
             'Versuchen Sie einen anderen Begriff oder führen Sie OCR aus, wenn sichtbarer Text in gescannten Seiten nicht gefunden wird.',
+        noTextHint: 'Diese Seiten enthalten keinen durchsuchbaren Text. Die Texterkennung (OCR) kann ihn hinzufügen.',
         error: 'Suchfehler',
         invalidRegex: 'Prüfen Sie den regulären Ausdruck und versuchen Sie es erneut.',
         regexTooComplex: 'Dieser reguläre Ausdruck ist zu komplex. Vereinfachen Sie ihn und versuchen Sie es erneut.',
@@ -2021,7 +2160,11 @@ export default {
             other: '{count} Ergebnisse',
         }),
         forQuery: 'für „{query}“',
-        showingRange: 'Treffer {start}–{end}. Mit Weiter oder Zurück fortsetzen.',
+        showingRange: 'Treffer {start}–{end}. Mit „Nächster Treffer“ oder „Vorheriger Treffer“ fortsetzen.',
+        position: '{current} von {total}',
+        positionPartial: '{current} von {total}+',
+        wrappedToFirst: 'Weiter beim ersten Ergebnis',
+        wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
@@ -2039,6 +2182,7 @@ export default {
         unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien durchsuchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
+        noRecentFilesHint: 'Öffnen Sie eine Datei oder legen Sie eine hier ab.',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
         preparingBatch: 'Dokument wird vorbereitet...',
         preparingBatchEta: 'Geschätzte Restzeit: {eta}',
@@ -2068,18 +2212,27 @@ export default {
         outlineMenu: 'Lesezeichenaktionen',
         annotationMenu: 'Anmerkungsaktionen',
         deleteAnnotation: 'Anmerkung löschen',
+        deleteAnnotations: plural({
+            one: '{count} Anmerkung löschen',
+            other: '{count} Anmerkungen löschen',
+        }),
+        annotationsSelected: plural({
+            one: '{count} Anmerkung',
+            other: '{count} Anmerkungen',
+        }),
         deleteImage: 'Bild löschen',
-        deleteStickyNote: 'Haftnotiz löschen',
+        deleteStickyNote: 'Notiz löschen',
         deleteHighlight: 'Hervorhebung löschen',
         deleteUnderline: 'Unterstreichung löschen',
         deleteStrikethrough: 'Durchstreichung löschen',
         deleteSquiggly: 'Wellenlinie löschen',
-        openPopUpNote: 'Popup-Notiz öffnen',
+        openPopUpNote: 'Notiz öffnen',
         copyTextToClipboard: 'Text in Zwischenablage kopieren',
         copyWithPageNumber: 'Mit Seitenzahl kopieren',
         citedPage: '(S. {page})',
         citedPages: '(S. {first}–{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
+        searchInDocument: 'Im Dokument suchen',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',
@@ -2148,10 +2301,18 @@ export default {
         exitEditMode: 'Bearbeiten der Lesezeichen beenden',
         controls: 'Lesezeichen-Steuerung',
         addTopLevel: 'Lesezeichen auf oberster Ebene hinzufügen',
+        addBookmark: 'Lesezeichen hinzufügen',
         addFirst: 'Erstes Lesezeichen hinzufügen',
         editBookmark: 'Lesezeichen bearbeiten',
+        rename: 'Umbenennen',
+        moveUp: 'Nach oben verschieben',
+        moveDown: 'Nach unten verschieben',
+        nest: 'Einrücken',
+        moveOut: 'Ausrücken',
         addSiblingAbove: 'Lesezeichen darüber hinzufügen',
         addSiblingBelow: 'Lesezeichen darunter hinzufügen',
+        chooseParent: 'Wählen Sie ein anderes übergeordnetes Lesezeichen.',
+        chooseTarget: 'Wählen Sie ein Lesezeichen zum Umbenennen.',
         addChild: 'Untergeordnetes Lesezeichen hinzufügen',
         collapse: 'Lesezeichen einklappen',
         expand: 'Lesezeichen ausklappen',
@@ -2177,6 +2338,17 @@ export default {
             one: '{count} ausgewähltes Lesezeichen entfernen',
             other: '{count} ausgewählte Lesezeichen entfernen',
         }),
+        delete: 'Löschen',
+        deleteSelectedBookmarks: plural({
+            one: '{count} ausgewähltes Lesezeichen löschen',
+            other: '{count} ausgewählte Lesezeichen löschen',
+        }),
+        defaultPageTitle: 'Seite {page}',
+        removed: 'Lesezeichen entfernt',
+        removedMany: plural({
+            one: '{count} Lesezeichen entfernt',
+            other: '{count} Lesezeichen entfernt',
+        }),
         newBookmark: 'Neues Lesezeichen',
     },
     status: {
@@ -2185,8 +2357,11 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
         saveFailed: 'Speichern fehlgeschlagen',
+        retryCopy: 'Kopie erneut speichern…',
+        saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
+        checkingOriginalFile: 'Originaldatei wird geprüft…',
         fileSizeUnknown: 'Größe: -',
         fileSizeValue: 'Größe: {size}',
         zoomValue: 'Zoom: {zoom} %',
@@ -2213,6 +2388,19 @@ export default {
         justNow: 'Gerade eben',
     },
     pageOps: {
+        attachmentsDamaged: 'Die Liste der angehängten Dateien ist beschädigt. Nicht lesbare Dateien wurden nicht übernommen.',
+        calculationDisabled: 'Einige Formularberechnungen wurden deaktiviert. Prüfen Sie die gespeicherten Werte.',
+        formattingDisabled: 'Die Formatierung einiger Felder wurde deaktiviert.',
+        validationDisabled: 'Die Prüfung einiger Felder wurde deaktiviert. Prüfen Sie die Eingaben.',
+        submitDisabled: 'Einige Aktionen zum Senden des Formulars wurden deaktiviert.',
+        resetDisabled: 'Einige Aktionen zum Zurücksetzen des Formulars wurden deaktiviert.',
+        buttonDisabled: 'Einige Schaltflächenaktionen im Formular wurden deaktiviert.',
+        signatureRemoved: 'Digitale Signaturen wurden entfernt. Prüfen Sie die Originale.',
+        xfaRemoved: 'XFA wurde entfernt. Prüfen Sie die verbleibenden Formularfelder.',
+        scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
+        visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
+        keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
+        importDisabled: 'Der Formulardatenimport wurde deaktiviert.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',
         rotateCw: 'Im Uhrzeigersinn drehen',
@@ -2234,6 +2422,7 @@ export default {
         deselectPageTooltip: 'Seitenauswahl aufheben',
         deselect: 'Auswahl aufheben',
         operationInProgress: 'Seiten werden verarbeitet...',
+        notInserted: 'Nicht eingefügt, Dateityp nicht unterstützt: {names}',
         movePages: 'Seiten verschieben',
         movePagesUp: 'Seiten nach oben verschieben',
         movePagesDown: 'Seiten nach unten verschieben',
@@ -2242,6 +2431,16 @@ export default {
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',
         elapsed: '{time} vergangen',
         exportPages: 'Seiten exportieren',
+        extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
+        extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
+        extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractIncludesMetadata:
+            'Dokument-Metadaten (wie Titel, Autor und Datumsangaben) bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
+        extractOmitMetadata: 'Dokument-Metadaten weglassen',
+        extractAction: 'Extrahieren…',
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -2274,6 +2473,26 @@ export default {
         thirdPartyNoticesLinkLabel: 'Hinweise zu Drittanbieterkomponenten',
         privacyPolicyLinkLabel: 'Datenschutzrichtlinie',
         backToViewer: 'Zurück zum Viewer',
+        backTo: 'Zurück zu „{name}“',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Protokoll speichern',
+        periodLabel: 'Zeitraum',
+        sinceStart: 'Seit dem App-Start',
+        last24Hours: 'Letzte 24 Stunden',
+        last7Days: 'Letzte 7 Tage',
+        everythingKept: 'Alles Gespeicherte',
+        everythingKeptHint: 'Alle gespeicherten Protokolldateien',
+        newest20Mb: 'Neueste 20 MB',
+        sinceDate: 'Seit {date}',
+        fromDate: 'Ab {date}',
+        limitNote: 'Es werden nur die neuesten 20 MB geschrieben.',
+        limitNoteFrom: 'Es werden nur die neuesten 20 MB ab {date} geschrieben.',
+        privacyNotice:
+            'Das Protokoll kann Dateipfade, Kontonamen sowie App- und Systemdaten enthalten. Prüfen Sie es vor dem Teilen. Wählen Sie für einen früheren Absturz einen längeren Zeitraum.',
+        calculatingSize: 'Wird berechnet…',
+        saveAction: 'Protokoll speichern',
     },
     settings: {
         search: 'Einstellungen durchsuchen',
@@ -2293,7 +2512,7 @@ export default {
         general: 'Allgemein',
         author: 'Autorenname',
         authorPlaceholder: 'Ihr Name für Anmerkungen',
-        authorDescription: 'Wird als Autor bei Haftnotizen und Kommentaren angezeigt.',
+        authorDescription: 'Wird als Autor bei Notizen und Kommentaren angezeigt.',
         suppressUnencryptedSaveNotice: 'Vor dem Entfernen des PDF-Passwortschutzes nicht warnen',
         suppressUnencryptedSaveNoticeDescription: 'Das gespeicherte PDF benötigt das ursprüngliche Passwort nicht.',
         warnBeforeUnprotectedSave: 'Vor dem Speichern eines PDFs ohne sein Passwort warnen',
@@ -2498,6 +2717,8 @@ export default {
             'Die App kann sich an ihrem jetzigen Ort nicht selbst aktualisieren, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, bewegen Sie sie in den Ordner „Programme“ und öffnen Sie sie dort.',
         installUpdateFolder:
             'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        installSignInWindows:
+            'Windows konnte das Konto, mit dem Sie angemeldet sind, nicht identifizieren oder öffnen. Melden Sie sich ab und wieder an. Wenn das Problem weiterhin besteht, wenden Sie sich an Ihren Administrator.',
         installStillRunning:
             'Ein anderes Programm hat die Dateien der App noch verwendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Schließen Sie Programme, die mit EVB Viewer arbeiten, zum Beispiel einen KI-Assistenten, und versuchen Sie es erneut.',
         installUnverified:
@@ -2561,6 +2782,12 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull:
+                'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+        },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
             smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
@@ -2613,6 +2840,10 @@ export default {
                 other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
+            onlineOnly:
+                'Diese Datei ist nur online gespeichert und konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
+            partDownloadFailed:
+                'Ein Teil dieses Dokuments konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',
@@ -2627,6 +2858,8 @@ export default {
             djvuComponentsRequired:
                 'Dieser DjVu-Index speichert seine Seiten in separaten Dateien. Öffnen Sie ihn erneut und wählen Sie den Index zusammen mit den Dateien daneben aus.',
             changedWhileOpening: 'Die Datei wurde während des Öffnens geändert. Öffnen Sie sie erneut.',
+            replacedAfterExtract: 'Eine andere Datei trägt inzwischen den Namen des extrahierten PDFs. Es wurde nicht geöffnet.',
+            extractedUnchecked: 'Das extrahierte PDF wurde geschrieben, konnte aber nicht überprüft werden. Es wurde nicht geöffnet.',
             invalid: 'Die Datei ist beschädigt oder kein unterstütztes Dokument.',
             emptyPdf: 'Die PDF-Datei ist leer (0 Byte)',
             noPages: 'Diese PDF-Datei enthält keine Seiten.',
@@ -2749,7 +2982,11 @@ export default {
             originalKept:
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
-                'Einige vom Export ersetzte Dateien konnten noch nicht wiederhergestellt werden. EVB Viewer stellt sie beim nächsten Start wieder her.',
+                'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            unfinishedFile:
+                'Nach einem unterbrochenen Export ist eine versteckte Datei unter {path} geblieben. Sie ist möglicherweise unvollständig. Prüfen Sie sie, bevor Sie sie löschen.',
+            nameTaken:
+                'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:
                 'Ein unterbrochener Export hat frühere Versionen Ihrer Dateien unter versteckten Namen in {folder} hinterlassen: {files}. EVB Viewer versucht es bei jedem Start erneut. Sie können sie auch selbst zurückbenennen.',
             settledOnStart: 'Ein unterbrochener Export wurde jetzt bereinigt. Sie müssen nichts tun.',
@@ -2795,8 +3032,10 @@ export default {
             start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
-            changedReload:
-                'OCR-Ergebnisse wurden nicht angewendet, weil das Dokument geändert wurde. Laden Sie die Datei neu und führen Sie OCR erneut aus.',
+            documentChanged:
+                'Das Dokument wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Führen Sie OCR erneut aus.',
+            fileChanged:
+                'EVB Viewer konnte nicht bestätigen, dass die Datei auf dem Datenträger noch dieselbe ist. Daher wurden die OCR-Ergebnisse nicht angewendet. Sichern Sie nicht gespeicherte Änderungen mit „Speichern unter“. Laden Sie die Datei dann neu und führen Sie OCR erneut aus.',
             noText: 'Kein OCR-Text gefunden. Führen Sie zuerst OCR aus.',
             exportDocx: 'DOCX konnte nicht exportiert werden',
             cancel: 'OCR konnte nicht abgebrochen werden',
@@ -2841,6 +3080,7 @@ export default {
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
             lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
+            lockedReply: 'Dieser Kommentar hat eine gesperrte Antwort in der Datei und kann daher nicht gelöscht werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
             enterText: 'Geben Sie Text für dieses Textfeld ein.',
@@ -2914,8 +3154,11 @@ export default {
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             documentExposed:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen in {path}. Starten Sie keine ältere Version von EVB Viewer, bis diese Dateien in einen anderen Ordner verschoben sind, denn sie würde sie löschen.',
+            earlierDraftMissing: 'Der frühere Entwurf fehlt unter {path}. Nur lesbare Änderungen konnten wiederhergestellt werden.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
+            changesLeftOutUnchecked:
+                'Eine Kopie nicht gespeicherter Änderungen liegt in {path}, konnte aber gerade nicht geprüft werden. Ihr Inhalt ist möglicherweise nicht lesbar oder unvollständig. Die App prüft sie erneut.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             storeLeftOut:
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
@@ -2931,6 +3174,8 @@ export default {
                 'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb arbeitet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
+            graphicsStartUnfinished:
+                'Der vorherige Start wurde nicht abgeschlossen, deshalb arbeitet die App vorerst ohne den Grafiktreiber. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
@@ -2967,6 +3212,8 @@ export default {
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',
+            fileUnusable:
+                'Die Einstellungsdatei konnte nicht verwendet werden. Sie wurde nicht verändert, und vorerst gelten die Standardeinstellungen. Prüfen Sie die Datei und starten Sie EVB Viewer dann neu.',
             recovered:
                 'Die gespeicherten Einstellungen konnten nicht verwendet werden. Die Standardeinstellungen wurden wiederhergestellt. Die vorherige Datei wurde, wenn möglich, als Wiederherstellungskopie behalten.',
             recoveredWithPath:
@@ -3064,6 +3311,7 @@ export default {
         scopeRange: 'Seitenbereich',
         rangePlaceholder: 'z. B. 3-12',
         scopeSelected: 'Ausgewählte Seiten ({count})',
+        scopeSelectedPage: 'Ausgewählte Seite ({page})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
     },
@@ -3217,9 +3465,18 @@ export default {
             '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
         linkedDescription:
             'Der Datenordner von EVB Viewer Next, {path}, ist eine Verknüpfung. Es wurde nichts übernommen. Legen Sie den echten Ordner an die Stelle der Verknüpfung und starten Sie EVB Viewer erneut.',
-        appKeptTitle: 'EVB Viewer Next ist noch installiert',
-        appKeptDescription:
-            'Der Ordner {path} enthält auch Dateien, die nicht zur App gehören. Deshalb wurde dort nichts gelöscht. Verschieben Sie Ihre Dateien an einen anderen Ort, dann entfernt EVB Viewer die alte App bei einem späteren Start.',
+        completeTitle: 'Ihre Arbeit aus EVB Viewer Next ist jetzt in EVB Viewer.',
+        completeDescription: 'Sie können EVB Viewer Next löschen.',
+        checkPersonalFiles: 'Prüfen Sie vor dem Löschen, ob die App eigene Dateien von Ihnen enthält.',
+        checkFolder:
+            'Der Ordner {path} enthält Einträge, die nicht zur App gehören. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
+        unreadable:
+            'Der Ordner {path} konnte nicht vollständig geprüft werden. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
+        hiddenCopy: 'Ein früheres Update hat eine versteckte Kopie von EVB Viewer Next unter {path} hinterlassen.',
+        openFolder: 'Ordner öffnen',
+        showOldFolder: 'Alten Ordner anzeigen',
+        showInFinder: 'Im Finder anzeigen',
+        installedApps: 'Installierte Apps',
         unfinishedDescription:
             'Ein Teil Ihrer Arbeit aus EVB Viewer Next ist nicht angekommen. Der Ordner {path} enthält alles. Fehlt der Ordner, stellen Sie ihn aus einer Sicherung wieder her. Starten Sie dann EVB Viewer erneut.',
     },

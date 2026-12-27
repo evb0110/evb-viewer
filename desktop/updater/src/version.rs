@@ -83,6 +83,15 @@ impl ReleaseTag {
         }
     }
 
+    /// Both products use dated versions. Only Next has its own app identity.
+    pub fn github_tag(&self, product: Channel) -> String {
+        match (product, self.channel()) {
+            (_, Channel::Stable) => self.to_string(),
+            (Channel::Stable, Channel::Nightly) => format!("native-{self}"),
+            (Channel::Nightly, Channel::Nightly) => format!("next-{self}"),
+        }
+    }
+
     pub fn as_tag(&self) -> &str {
         &self.text
     }

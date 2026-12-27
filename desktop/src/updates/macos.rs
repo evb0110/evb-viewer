@@ -116,11 +116,6 @@ impl Installer for Mac {
             .is_ok_and(|staging| macos::start_is_awaited(copy, &staging) == Ok(true))
     }
 
-    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
-        self.newer_copy()
-            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
-    }
-
     /// Both copies share the profile, so the other one starts after the quit.
     fn start(&self, app: &Path, _: &Attempt) -> Result<Release, Blocked> {
         let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());

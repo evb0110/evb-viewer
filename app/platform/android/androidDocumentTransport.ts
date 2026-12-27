@@ -20,21 +20,32 @@ export async function* blobChunks(blob: Blob) {
 
 // One outstanding frame per transfer. Include the transfer UUID and sequence in
 // each message so a late acknowledgement cannot advance a different write.
-async function writeFrame(channel: IOutputChannel, id: string, sequence: number, bytes: ArrayBuffer) {
+async function writeFrame(channel: IOutputChannel, id: string, sequence: number, bytes: ArrayBuffer, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const key = id + ':' + sequence;
     const header = new TextEncoder().encode(key + '\n');
     const frame = new Uint8Array(header.length + bytes.byteLength);
     frame.set(header);
     frame.set(new Uint8Array(bytes), header.length);
     await new Promise<void>((resolve, reject) => {
-        const fail = () => {
+        const fail = (error: unknown = new Error('Android document write failed')) => {
             clear();
-            reject(new Error('Android document write failed'));
+            reject(error);
         };
-        const timeout = window.setTimeout(fail, 30000);
+        const onAbort = () => {
+            try {
+                signal?.throwIfAborted();
+            } catch (error) {
+                fail(error);
+                return;
+            }
+            fail(new DOMException('The operation was aborted', 'AbortError'));
+        };
+        const timeout = window.setTimeout(() => fail(), 30000);
         function clear() {
             window.clearTimeout(timeout);
             channel.removeEventListener('message', receive);
+            signal?.removeEventListener('abort', onAbort);
         }
         function receive(event: Event) {
             if (!('data' in event)) {
@@ -48,6 +59,7 @@ async function writeFrame(channel: IOutputChannel, id: string, sequence: number,
             }
         }
         channel.addEventListener('message', receive);
+        signal?.addEventListener('abort', onAbort, { once: true });
         try {
             channel.postMessage(frame.buffer);
         } catch {
@@ -91,6 +103,7 @@ export async function sendDownloadsDocument(
     }
     const { id, uri } = begun;
     try {
+        options.signal?.throwIfAborted();
         await options.beforeWrite?.(uri);
         let sequence = 0;
         let sent = 0;
@@ -100,7 +113,7 @@ export async function sendDownloadsDocument(
             if (bytes.byteLength > MAX_CHUNK || sent > size) {
                 throw new RangeError('Invalid document chunk');
             }
-            await writeFrame(channel, id, sequence++, bytes);
+            await writeFrame(channel, id, sequence++, bytes, options.signal);
         }
         if (sent !== size) {
             throw new RangeError('Incomplete document');
@@ -137,6 +150,7 @@ export async function sendDocument(
         throw new DOMException('Save a copy cancelled', 'AbortError');
     }
     try {
+        signal?.throwIfAborted();
         // A cancelled system picker did not publish or stage anything. Only
         // after it returns a fresh target do we record the pending witness.
         await beforeWrite?.();
@@ -148,7 +162,7 @@ export async function sendDocument(
             if (bytes.byteLength > MAX_CHUNK || sent > size) {
                 throw new RangeError('Invalid document chunk');
             }
-            await writeFrame(channel, id, sequence++, bytes);
+            await writeFrame(channel, id, sequence++, bytes, signal);
         }
         if (sent !== size) {
             throw new RangeError('Incomplete document');

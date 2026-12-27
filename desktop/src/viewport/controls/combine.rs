@@ -9,10 +9,11 @@
 //! Drag-and-drop from the OS file manager adds files directly to the queue.
 use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     engine::Error,
-    jobs::{self, Stop},
+    jobs::{self, Stop, files},
     pilot_edit::{
         PilotEdit, combine,
         combine_progress::{self, Progress},
@@ -23,7 +24,9 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    store::reach,
     ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
+    worker,
     workspace::{
         close::{Job, JobKind},
         document, session,
@@ -49,7 +52,8 @@ pub(in crate::viewport) struct CombineFile {
     pub id: u64,
     pub path: PathBuf,
     pub name: String,
-    pub size: u64,
+    /// Unknown until it is read off the UI thread.
+    pub size: Option<u64>,
     pub is_image: bool,
     /// Sent by the file manager, in no useful order.
     sent: bool,
@@ -60,7 +64,7 @@ pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
-    text_lost: Vec<combine::LostText>,
+    losses: Vec<combine::FileLoss>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +77,9 @@ struct CombineNotice {
 
 pub(in crate::viewport) struct CombinePage {
     files: Vec<CombineFile>,
-    next_id: u64,
+    /// Unknown endings need a header read. Keep batches in drop order; dropping
+    /// the page or clearing the list cancels delivery of the whole chain.
+    probing: Option<(usize, gpui::Task<()>)>,
     match_widths: bool,
     /// The active run and where it is.
     running: Option<(Stop, Progress)>,
@@ -98,6 +104,8 @@ impl Drop for CombinePage {
         self.stop();
     }
 }
+
+type Additions = (usize, Vec<(u64, PathBuf)>);
 
 type Ran = combine_progress::Ran<Box<Result<CombinedResult, Option<Error>>>>;
 
@@ -158,6 +166,27 @@ fn by_name(a: &Path, b: &Path) -> Ordering {
     natural(&stem(a), &stem(b)).then_with(|| a.cmp(b))
 }
 
+fn prepare(paths: Vec<PathBuf>) -> Vec<Option<CombineFile>> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let size = std::fs::metadata(&path).ok()?.len();
+            if size == 0 {
+                return None;
+            }
+            let format = crate::application::format(&path)?;
+            Some(CombineFile {
+                id: 0,
+                is_image: combine::image_format(format),
+                name: path.file_name()?.to_string_lossy().into_owned(),
+                path,
+                size: Some(size),
+                sent: false,
+            })
+        })
+        .collect()
+}
+
 impl CombinePage {
     #[cfg(test)]
     pub(super) fn list_overflow(&self) -> gpui::Pixels {
@@ -167,7 +196,7 @@ impl CombinePage {
     pub(in crate::viewport) fn new() -> Self {
         Self {
             files: Vec::new(),
-            next_id: 1,
+            probing: None,
             match_widths: true,
             running: None,
             selected: None,
@@ -185,7 +214,6 @@ impl CombinePage {
     pub(super) fn moved(&self) -> Self {
         let mut page = Self::new();
         page.files = self.files.clone();
-        page.next_id = self.next_id;
         page.match_widths = self.match_widths;
         page.selected = self.selected;
         page.reordered = self.reordered;
@@ -193,6 +221,14 @@ impl CombinePage {
         page.notice = self.notice.clone();
         page.next_notice_seq = self.next_notice_seq;
         page
+    }
+
+    pub(super) fn pending_sizes(&self) -> Vec<(u64, PathBuf)> {
+        self.files
+            .iter()
+            .filter(|file| file.size.is_none())
+            .map(|file| (file.id, file.path.clone()))
+            .collect()
     }
 
     pub(super) fn has_files(&self) -> bool {
@@ -232,54 +268,128 @@ impl CombinePage {
         });
     }
 
-    /// Adds supported non-empty files to the queue. Returns the number of skipped inputs.
-    pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
+    /// Adds files with known endings to the queue without touching the disk; sizes arrive later via
+    /// `set_sizes`. Returns the number of skipped inputs and the files to measure.
+    pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> Additions {
         if self.is_busy() {
-            return 0;
+            return (0, Vec::new());
         }
-        self.reordered &= !self.files.is_empty();
         let mut skipped = 0usize;
+        let mut added = Vec::new();
         for path in paths {
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if !combine::combinable(&path) || size == 0 {
+            if crate::application::ending(&path).is_none() {
                 skipped += 1;
                 continue;
             }
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let id = self.next_id;
-            self.next_id += 1;
-            self.files.push(CombineFile {
-                id,
-                is_image: crate::pilot_edit::combine::is_image(&path),
-                path,
-                name,
-                size,
-                sent: false,
-            });
+            let id = self.append(path.clone(), None);
+            added.push((id, path));
         }
         if skipped > 0 {
             self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
         }
-        if self.selected.is_none() && !self.files.is_empty() {
-            self.selected = Some(0);
+        (skipped, added)
+    }
+
+    /// Adds files whose format and size were already read off the UI thread.
+    fn add_prepared(&mut self, paths: Vec<Option<CombineFile>>, strings: &Strings) -> usize {
+        if self.is_busy() {
+            return 0;
+        }
+        self.reordered &= !self.files.is_empty();
+        let skipped = paths.iter().filter(|file| file.is_none()).count();
+        for mut file in paths.into_iter().flatten() {
+            file.id = Self::next_file_id();
+            self.files.push(file);
+            self.selected.get_or_insert(0);
+        }
+        if skipped > 0 {
+            self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
         }
         skipped
     }
 
+    fn next_file_id() -> u64 {
+        // A late size must not reach a reopened page, even for the same path.
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn append(&mut self, path: PathBuf, size: Option<u64>) -> u64 {
+        self.reordered &= !self.files.is_empty();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let id = Self::next_file_id();
+        self.files.push(CombineFile {
+            id,
+            is_image: crate::pilot_edit::combine::is_image(&path),
+            path,
+            name,
+            size,
+            sent: false,
+        });
+        self.selected.get_or_insert(0);
+        id
+    }
+
+    /// Takes the sizes read for added files. An empty or missing file (size 0) leaves the queue, and the notice
+    /// counts it with the `skipped` ones of the same drop. One whose size nobody could tell stays, and the run
+    /// finds out. A run that already has a file keeps it and reports it by name. Returns the number of removed files.
+    fn set_sizes(
+        &mut self,
+        sizes: Vec<(u64, Option<u64>)>,
+        skipped: usize,
+        strings: &Strings,
+    ) -> usize {
+        let mut removed = 0;
+        for (id, size) in sizes {
+            let Some(index) = self.files.iter().position(|file| file.id == id) else {
+                continue;
+            };
+            self.files[index].size = size;
+            if size != Some(0) || self.is_busy() {
+                continue;
+            }
+            self.files.remove(index);
+            self.drag_from = None;
+            self.selected = self
+                .selected
+                .map(|selected| selected - usize::from(selected > index))
+                .filter(|_| !self.files.is_empty())
+                .map(|selected| selected.min(self.files.len() - 1));
+            removed += 1;
+        }
+        if removed > 0 {
+            let skipped = skipped + removed;
+            self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
+        }
+        removed
+    }
+
     /// Adds files the file manager sent. It starts one process for each, and they arrive in any order,
     /// so these rows go by name among themselves. Rows the user added keep their places.
-    fn add_sent(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
+    fn add_sent(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> Additions {
         let before = self.files.len();
-        let skipped = self.add_paths(paths, strings);
+        let additions = self.add_paths(paths, strings);
+        self.sort_sent(before);
+        additions
+    }
+
+    fn add_sent_prepared(&mut self, paths: Vec<Option<CombineFile>>, strings: &Strings) -> usize {
+        let before = self.files.len();
+        let skipped = self.add_prepared(paths, strings);
+        self.sort_sent(before);
+        skipped
+    }
+
+    fn sort_sent(&mut self, before: usize) {
         for file in &mut self.files[before..] {
             file.sent = true;
         }
         if self.reordered {
-            return skipped;
+            return;
         }
         // The user can be choosing or dragging a row while more arrive.
         let id = |row: Option<usize>, files: &[CombineFile]| Some(files.get(row?)?.id);
@@ -301,13 +411,13 @@ impl CombinePage {
             self.files.iter().position(|file| file.id == id)
         };
         (self.selected, self.drag_from) = (row(selected), row(dragged));
-        skipped
     }
 
     pub(super) fn clear_files(&mut self) -> bool {
         if self.is_busy() {
             return false;
         }
+        self.probing = None;
         self.files.clear();
         self.selected = None;
         self.drag_from = None;
@@ -383,7 +493,7 @@ impl Viewer {
         self.controls
             .combine_page
             .as_ref()
-            .is_some_and(CombinePage::is_busy)
+            .is_some_and(|page| page.is_busy() || page.probing.is_some())
     }
 
     /// The combining that ends with this view.
@@ -416,7 +526,7 @@ impl Viewer {
     }
 
     pub(super) fn close_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.combine_busy() {
+        if self.combine_running() {
             return;
         }
         if self.controls.combine_page.take().is_some() {
@@ -430,28 +540,132 @@ impl Viewer {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        self.combine_add(paths, CombinePage::add_paths, cx);
+        self.combine_add(paths, false, cx);
+    }
+
+    pub(crate) fn combine_file_size(path: &Path) -> Option<u64> {
+        let metadata = std::fs::metadata(path).ok()?;
+        (combine::combinable(path) && metadata.is_file() && metadata.len() > 0)
+            .then_some(metadata.len())
+    }
+
+    /// Already checked together off the foreground thread.
+    pub(crate) fn combine_admit(&mut self, files: Vec<(PathBuf, u64)>, cx: &mut Context<Self>) {
+        let page = self
+            .controls
+            .combine_page
+            .as_mut()
+            .expect("idle Combine list");
+        let before = page.files.len();
+        for (path, size) in files {
+            page.append(path, Some(size));
+        }
+        page.sort_sent(before);
+        self.record(json!({"event": "combine-files", "skipped": 0}));
+        cx.notify();
     }
 
     /// Files from outside the app: `CombinePage::add_sent`.
     pub(crate) fn combine_add_sent(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.combine_add(paths, CombinePage::add_sent, cx);
+        self.combine_add(paths, true, cx);
     }
 
-    fn combine_add(
-        &mut self,
-        paths: Vec<PathBuf>,
-        add: fn(&mut CombinePage, Vec<PathBuf>, &Strings) -> usize,
+    fn combine_add(&mut self, paths: Vec<PathBuf>, sent: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.controls.combine_page.as_mut() else {
+            return;
+        };
+        if page.is_running() {
+            return;
+        }
+        if page.probing.is_none()
+            && paths
+                .iter()
+                .all(|path| crate::application::ending(path).is_some())
+        {
+            let strings = cx.global::<Settings>().active.strings.clone();
+            let (skipped, added) = if sent {
+                page.add_sent(paths, &strings)
+            } else {
+                page.add_paths(paths, &strings)
+            };
+            self.record(json!({"event": "combine-files", "skipped": skipped}));
+            cx.notify();
+            self.read_combine_sizes(added, skipped, cx);
+        } else {
+            let previous = page.probing.take();
+            let batch = previous.as_ref().map_or(1, |(id, _)| id + 1);
+            let place = paths.first().cloned().unwrap_or_default();
+            let work =
+                crate::jobs::files::run(place, cx.background_executor(), move || prepare(paths));
+            page.probing = Some((
+                batch,
+                cx.spawn(async move |this, cx| {
+                    if let Some((_, task)) = previous {
+                        task.await;
+                    }
+                    let files = work.await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        let Some(page) = viewer.controls.combine_page.as_mut() else {
+                            return;
+                        };
+                        if page.probing.as_ref().is_some_and(|(id, _)| *id == batch) {
+                            page.probing = None;
+                        }
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let skipped = if sent {
+                            page.add_sent_prepared(files, strings)
+                        } else {
+                            page.add_prepared(files, strings)
+                        };
+                        viewer.record(json!({"event": "combine-files", "skipped": skipped}));
+                        cx.notify();
+                    });
+                }),
+            ));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn read_combine_sizes(
+        &self,
+        added: Vec<(u64, PathBuf)>,
+        skipped: usize,
         cx: &mut Context<Self>,
     ) {
-        let strings = cx.global::<Settings>().active.strings.clone();
-        let skipped = self
-            .controls
-            .combine_page
-            .as_mut()
-            .map_or(0, |page| add(page, paths, &strings));
-        self.record(json!({"event": "combine-files", "skipped": skipped}));
-        cx.notify();
+        let Some((_, first)) = added.first().cloned() else {
+            return;
+        };
+        // A slow or lost network folder must not hold the window, nor the shared workers. A drive that does not
+        // answer tells no size.
+        let sizes = files::run(first, cx.background_executor(), move || {
+            added
+                .into_iter()
+                .map(|(id, path)| {
+                    let file = path.clone();
+                    let asked = move || match std::fs::metadata(&file) {
+                        Ok(found) => Some(if found.is_file() { found.len() } else { 0 }),
+                        // An error of the share or of the rights says nothing of the file. Windows also calls a
+                        // share that is away "not found", but then its folder is not there either.
+                        Err(error) => (crate::store::fsio::is_missing(&error)
+                            && file.parent().is_some_and(Path::is_dir))
+                        .then_some(0),
+                    };
+                    (id, reach::within(&path, reach::patience(), asked).flatten())
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let sizes = sizes.await;
+            let _ = this.update(cx, |viewer, cx| {
+                if let Some(page) = viewer.controls.combine_page.as_mut() {
+                    let strings = &cx.global::<Settings>().active.strings;
+                    let removed = page.set_sizes(sizes, skipped, strings);
+                    viewer.record(json!({"event": "combine-sizes", "removed": removed}));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(in crate::viewport) fn combine_toast(
@@ -501,6 +715,13 @@ impl Viewer {
                 });
             });
         Some(item)
+    }
+
+    /// Ends a held row drag; the files keep their order.
+    pub(in crate::viewport) fn cancel_combine_drag(&mut self) {
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            page.drag_from = None;
+        }
     }
 
     pub(super) fn combine_key(
@@ -616,7 +837,7 @@ impl Viewer {
             return;
         }
         if let Some(page) = self.controls.combine_page.as_mut() {
-            if page.is_running() {
+            if page.is_running() || page.probing.is_some() {
                 return;
             }
             if page.files.is_empty() {
@@ -646,8 +867,9 @@ impl Viewer {
         );
         let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
         let run = stop.clone();
-        std::thread::spawn(move || {
-            let result = jobs::app()
+        worker::run("evb-combine", move |refused| {
+            let result = refused
+                .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
                     combine::combine(&supervisor, owner, &files, match_widths, &stop, &mut |at| {
@@ -668,7 +890,7 @@ impl Viewer {
                         edits,
                         name,
                         pages: combined.pages,
-                        text_lost: combined.text_lost,
+                        losses: combined.losses,
                     })
                 });
             reporter.done(Box::new(result));
@@ -744,13 +966,12 @@ impl Viewer {
         }
         cx.emit(super::super::TabEvent::OpenDocument {
             document: made,
-            text_lost: pending.text_lost,
+            losses: pending.losses,
         });
         cx.notify();
     }
 
     fn combine_event(&mut self, event: Ran, cx: &mut Context<Self>) {
-        let failed = text(cx, "combinePdf.combineFailed");
         match event {
             Ran::Progress(progress) => {
                 if let Some(page) = self.controls.combine_page.as_mut()
@@ -770,27 +991,8 @@ impl Viewer {
                     Err(Some(error)) => {
                         let detail = format!("[{}] {}", error.code, error.message);
                         crate::app_log::error(&format!("combine failed: {detail}"));
-                        let (file, size) = match error.code.as_str() {
-                            "input" => match error.message.split_once('\n') {
-                                Some((file, size)) => (Some(file.to_owned()), Some(size)),
-                                None => (Some(error.message.clone()), None),
-                            },
-                            "too-large" => (None, Some(error.message.as_str())),
-                            _ => (None, None),
-                        };
-                        let toast_detail = file.is_none().then_some(detail);
-                        let reason = size
-                            .map(|size| {
-                                let strings = &cx.global::<Settings>().active.strings;
-                                strings.size_refusal(size, "combinePdf.combineFailed")
-                            })
-                            .filter(|reason| *reason != failed);
-                        let line = match (&file, reason) {
-                            (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
-                            (Some(file), None) => format!("{failed} {file}"),
-                            (None, Some(reason)) => format!("{failed} {reason}"),
-                            (None, None) => failed,
-                        };
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let (line, toast_detail, file) = combine_failure_notice(&error, strings);
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
@@ -823,8 +1025,7 @@ impl Viewer {
         let primary_fg: Hsla = gpui::rgba(palette.primary_fg).into();
         let primary_hover: Hsla = gpui::rgba(palette.primary_hover).into();
         let app_bg: Hsla = gpui::rgba(palette.bg).into();
-        let pane_width = self.effective_pane_width(window);
-        let layout = super::settings_page::start_layout(pane_width, scale);
+        let layout = self.start_layout(scale, window, cx);
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
         let narrow_header = layout.main_width <= COMBINE_NARROW_WIDTH;
@@ -908,11 +1109,11 @@ impl Viewer {
         } else {
             choose_btn = choose_btn
                 .keyboard_control(theme)
-                .hover(move |s| {
+                .map(|btn| {
                     if choose_primary {
-                        s.bg(primary_hover).border_color(primary_hover)
+                        btn.hover(move |s| s.bg(primary_hover).border_color(primary_hover))
                     } else {
-                        s.bg(theme.hover)
+                        btn.control_states(theme.raised, false)
                     }
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1056,7 +1257,7 @@ impl Viewer {
                 if enabled {
                     b = b
                         .keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
                 } else {
                     b = b
@@ -1168,7 +1369,9 @@ impl Viewer {
                     });
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
-                let size_text = format_bytes(file.size, strings);
+                let size_text = file
+                    .size
+                    .map_or_else(String::new, |size| format_bytes(size, strings));
                 let file_kind = super::view::FileTypeKind::from_name(&file.name);
 
                 let row_icon_btn =
@@ -1188,7 +1391,7 @@ impl Viewer {
                         if enabled {
                             b = b
                                 .keyboard_control(theme)
-                                .hover(move |s| s.bg(theme.row_action_hover))
+                                .control_states(theme.row, false)
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 });
@@ -1319,8 +1522,7 @@ impl Viewer {
                         )
                     })
                     .when(is_dragging, |s| s.bg(theme.overlay).opacity(0.85))
-                    .when(selected && !is_dragging, |s| s.bg(theme.hover))
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, selected && !is_dragging)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
@@ -1500,7 +1702,7 @@ impl Viewer {
                 // `combine-progress` owns the single combining progress mark; keep the disabled button static.
                 .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
                 .child(primary_label);
-            if running {
+            if running || page.probing.is_some() {
                 primary_btn = primary_btn
                     .opacity(tokens::OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
@@ -1534,7 +1736,7 @@ impl Viewer {
                     .border_color(theme.border)
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.text)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .children(icon_svg("ph:x", 14.0 * scale, theme.text))
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1671,6 +1873,55 @@ impl Viewer {
     }
 }
 
+fn combine_failure_notice(
+    error: &Error,
+    strings: &crate::shell::catalog::Strings,
+) -> (String, Option<String>, Option<String>) {
+    let detail = format!("[{}] {}", error.code, error.message);
+    // Combine classified the engine error before replacing the message with a filename.
+    if !matches!(error.code.as_str(), "input" | "online-only")
+        && let Some(key) = crate::shell::catalog::disk_full_key(error)
+    {
+        return (strings.text(key).to_owned(), Some(detail), None);
+    }
+    if error.code == "online-only-part" {
+        return (
+            strings.text("errors.file.partDownloadFailed").to_owned(),
+            Some(detail),
+            None,
+        );
+    }
+    if error.code == "online-only" {
+        let file = (!error.message.is_empty()).then(|| error.message.clone());
+        let text = strings.text("errors.file.onlineOnly");
+        let line = match &file {
+            Some(name) => format!("{name}: {text}"),
+            None => text.to_owned(),
+        };
+        return (line, Some(detail), file);
+    }
+    let failed = strings.text("combinePdf.combineFailed");
+    let (file, size) = match error.code.as_str() {
+        "input" => match error.message.split_once('\n') {
+            Some((file, size)) => (Some(file.to_owned()), Some(size)),
+            None => (Some(error.message.clone()), None),
+        },
+        "too-large" => (None, Some(error.message.as_str())),
+        _ => (None, None),
+    };
+    let toast_detail = file.is_none().then_some(detail);
+    let reason = size
+        .map(|size| strings.size_refusal(size, "combinePdf.combineFailed"))
+        .filter(|reason| *reason != failed);
+    let line = match (&file, reason) {
+        (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
+        (Some(file), None) => format!("{failed} {file}"),
+        (None, Some(reason)) => format!("{failed} {reason}"),
+        (None, None) => failed.to_owned(),
+    };
+    (line, toast_detail, file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1697,11 +1948,11 @@ mod tests {
         std::fs::write(&second, b"synthetic PDF").unwrap();
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_paths(vec![first.clone(), second], &strings);
+        page.add_prepared(prepare(vec![first.clone(), second]), &strings);
         let stop = Stop::default();
         page.running = Some((stop.clone(), Progress::new(2)));
         assert!(page.is_busy());
-        page.add_paths(vec![first], &strings);
+        page.add_prepared(prepare(vec![first]), &strings);
         assert!(!page.move_file(0, 1, &strings));
         assert!(!page.clear_files());
         assert!(!page.remove_file(0));
@@ -1725,12 +1976,12 @@ mod tests {
         };
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_sent(file("scan 10.png"), &strings);
-        page.add_paths(file("cover.pdf"), &strings);
-        page.add_sent(file("scan 2.png"), &strings);
+        page.add_sent_prepared(prepare(file("scan 10.png")), &strings);
+        page.add_prepared(prepare(file("cover.pdf")), &strings);
+        page.add_sent_prepared(prepare(file("scan 2.png")), &strings);
         page.drag_from = Some(0);
-        page.add_sent(file("Scan 1.png"), &strings);
-        page.add_sent(file("scan.png"), &strings);
+        page.add_sent_prepared(prepare(file("Scan 1.png")), &strings);
+        page.add_sent_prepared(prepare(file("scan.png")), &strings);
         assert_eq!(
             page.file_names(),
             [
@@ -1746,13 +1997,13 @@ mod tests {
         assert_eq!(page.drag_from, Some(3), "the same file is dragged");
 
         assert!(page.move_file(4, 0, &strings));
-        page.add_sent(file("scan 3.png"), &strings);
+        page.add_sent_prepared(prepare(file("scan 3.png")), &strings);
         assert_eq!(page.files[0].name, "scan 10.png");
         assert_eq!(page.files[5].name, "scan 3.png");
 
         assert!(page.clear_files());
-        page.add_sent(file("b.png"), &strings);
-        page.add_sent(file("a.png"), &strings);
+        page.add_sent_prepared(prepare(file("b.png")), &strings);
+        page.add_sent_prepared(prepare(file("a.png")), &strings);
         assert_eq!(page.file_names(), ["a.png", "b.png"]);
     }
 
@@ -1766,11 +2017,11 @@ mod tests {
         };
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_sent(file("a.png"), &strings);
-        page.add_sent(file("b.png"), &strings);
+        page.add_sent_prepared(prepare(file("a.png")), &strings);
+        page.add_sent_prepared(prepare(file("b.png")), &strings);
         assert!(page.move_file(1, 0, &strings));
         let mut moved = page.moved();
-        moved.add_sent(file("c.png"), &strings);
+        moved.add_sent_prepared(prepare(file("c.png")), &strings);
         assert_eq!(moved.file_names(), ["b.png", "a.png", "c.png"]);
     }
 
@@ -1814,9 +2065,19 @@ mod tests {
         let mut page = CombinePage::new();
         assert!(page.files.is_empty());
 
-        let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
-        assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
+        let (skipped, added) = page.add_paths(vec![empty, a, b, unsupported], &strings);
+        assert_eq!(skipped, 1, "unsupported files must be skipped");
+        assert_eq!(page.file_names(), vec!["empty.pdf", "a.pdf", "b.jp2"]);
+        page.selected = Some(1);
+        let sizes = added
+            .into_iter()
+            .zip([0, 9, 8])
+            .map(|((id, _), size)| (id, Some(size)))
+            .collect();
+        assert_eq!(page.set_sizes(sizes, skipped, &strings), 1);
         assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
+        assert_eq!(page.files[0].size, Some(9));
+        assert_eq!(page.selected, Some(0), "the same row stays selected");
         assert!(!page.files[0].is_image);
         assert!(page.files[1].is_image);
         assert!(
@@ -1839,6 +2100,158 @@ mod tests {
         assert_eq!(page.file_names(), vec!["a.pdf"]);
         assert!(page.clear_files());
         assert!(page.files.is_empty());
+    }
+
+    #[test]
+    fn combine_ignores_sizes_read_for_a_page_since_closed() {
+        let strings = Strings::default();
+        let mut closed = CombinePage::new();
+        let (_, added) = closed.add_paths(vec![PathBuf::from("/local/full.pdf")], &strings);
+        let mut page = CombinePage::new();
+        page.add_paths(vec![PathBuf::from("/local/full.pdf")], &strings);
+        let late = added.into_iter().map(|(id, _)| (id, Some(0))).collect();
+        assert_eq!(page.set_sizes(late, 0, &strings), 0);
+        assert_eq!(page.file_names(), ["full.pdf"]);
+        assert_eq!(page.files[0].size, None);
+    }
+
+    #[gpui::test]
+    fn combine_reads_sizes_after_the_rows_appear(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-sizes", cx);
+        let (full, empty) = (dir.join("full.pdf"), dir.join("empty.pdf"));
+        std::fs::write(&full, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+        let rows = |viewer: &Viewer| {
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            let rows: Vec<_> = page
+                .files
+                .iter()
+                .map(|f| (f.name.clone(), f.size))
+                .collect();
+            (rows, page.notice.is_some())
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![full, empty], cx);
+                let unread = vec![
+                    ("full.pdf".to_owned(), None),
+                    ("empty.pdf".to_owned(), None),
+                ];
+                assert_eq!(
+                    rows(viewer),
+                    (unread, false),
+                    "nothing is read on this thread"
+                );
+                // A handover can arrive while the previous drop is still being sized.
+                viewer.combine_admit(vec![(dir.join("sent.pdf"), 42)], cx);
+                assert_eq!(rows(viewer).0.last().unwrap().1, Some(42));
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            let read = vec![
+                ("full.pdf".to_owned(), Some(9)),
+                ("sent.pdf".to_owned(), Some(42)),
+            ];
+            assert_eq!(rows(viewer), (read, true));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A share that wakes too late, or one that refuses the question, says nothing of the file.
+    #[gpui::test]
+    fn combine_keeps_a_file_whose_drive_tells_no_size_in_time(cx: &mut gpui::TestAppContext) {
+        use crate::store::reach::drills;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-slow-share", cx);
+        cx.executor().allow_parking();
+        let (slow, missing, away) = (
+            dir.join("slow.pdf"),
+            dir.join("missing.pdf"),
+            dir.join("away").join("later.pdf"),
+        );
+        std::fs::write(&slow, b"%PDF-1.4\n").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+            });
+        });
+        let drive = drills::Dead::new(&slow);
+        view.update(cx, |viewer, cx| {
+            viewer.combine_add_paths(vec![slow.clone(), missing.clone(), away.clone()], cx);
+        });
+        cx.run_until_parked();
+        drive.answer();
+        drills::next_start(&slow);
+        view.read_with(cx, |viewer, _| {
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert_eq!(
+                page.file_names(),
+                ["slow.pdf", "later.pdf"],
+                "only the proven missing one in an existing folder is gone"
+            );
+            assert_eq!(page.files[0].size, None);
+            assert_eq!(page.files[1].size, None);
+            assert!(page.notice.is_some());
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn refused_thread_fails_the_combine_and_keeps_the_queue(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-refused", cx);
+        let input = dir.join("one.pdf");
+        std::fs::write(&input, b"%PDF-1.4\n").unwrap();
+        let store = crate::store::Store::open(&dir.join("profile")).unwrap();
+        cx.update(|window, cx| {
+            cx.global_mut::<session::Session>().store = Some(store);
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![input], cx);
+                worker::refusal::during(|| viewer.combine_run(cx));
+                assert!(viewer.combine_running());
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert!(!page.is_busy());
+            assert_eq!(page.file_names(), ["one.pdf"]);
+            let notice = page.notice.as_ref().unwrap();
+            assert!(notice.error_id.is_some() && notice.detail.is_some());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn unnamed_files_keep_drop_order_and_clear_cancels_pending_additions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-unnamed", cx);
+        let photo = dir.join("photo");
+        let document = dir.join("next.pdf");
+        std::fs::write(&photo, b"\xff\xd8\xff\xe0").unwrap();
+        std::fs::write(&document, b"%PDF-1.7").unwrap();
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.open_combine_page(window, cx);
+            viewer.combine_add_paths(vec![photo.clone()], cx);
+            viewer.combine_add_paths(vec![document], cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.combine_names_for_test(), ["photo", "next.pdf"]);
+            viewer.combine_add_paths(vec![photo], cx);
+            assert!(viewer.controls.combine_page.as_mut().unwrap().clear_files());
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |viewer, _| viewer.combine_names_for_test().is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2046,7 +2459,7 @@ mod tests {
             edits,
             name,
             pages: 1,
-            text_lost: Vec::new(),
+            losses: Vec::new(),
         })));
         cx.run_until_parked();
 
@@ -2249,6 +2662,19 @@ mod tests {
             let page = view.read(cx).controls.combine_page.as_ref().unwrap();
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
             assert_eq!(page.selected, Some(2));
+        });
+
+        // Nor after a drag that the window's deactivation ended.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_click(row2, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
         });
 
         // Normal drag-and-drop inside the list still reorders row 0 -> 2.
@@ -2768,5 +3194,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn indirect_recall_notice_keeps_technical_detail_out_of_the_filename() {
+        let strings = crate::shell::catalog::Strings::default();
+        let diagnostic = "Provider not running (os error 362)";
+        let (line, detail, file) =
+            combine_failure_notice(&Error::new("online-only-part", diagnostic), &strings);
+        assert_eq!(file, None);
+        assert!(detail.as_deref().is_some_and(|d| d.contains(diagnostic)));
+        assert!(!line.contains(diagnostic));
+        assert_eq!(
+            line,
+            "Part of this document could not be downloaded. Check your connection and try again."
+        );
+    }
+
+    #[test]
+    fn combine_filenames_are_not_os_diagnostics() {
+        let strings = Strings::default();
+        let name = if cfg!(windows) {
+            "sample (os error 112).pdf"
+        } else {
+            "sample (os error 28).pdf"
+        };
+        for code in ["input", "online-only"] {
+            let (line, _, file) = combine_failure_notice(&Error::new(code, name), &strings);
+            assert_eq!(file.as_deref(), Some(name));
+            assert!(line.contains(name));
+            assert!(!line.contains(strings.text("errors.disk.full")));
+        }
+    }
+
+    #[test]
+    fn combine_failure_notice_surfaces_disk_full_and_online_only() {
+        let strings = crate::shell::catalog::Strings::default();
+        let (line, detail, file) = combine_failure_notice(
+            &Error::new("temporary-disk-full", "write failed (os error 28)").with_reason(
+                crate::engine::UserReason::TemporaryDiskFull(PathBuf::from("/tmp")),
+            ),
+            &strings,
+        );
+        assert_eq!(line, strings.text("errors.disk.temporaryFull"));
+        assert!(detail.is_some());
+        assert!(file.is_none());
+
+        let (app_line, app_detail, app_file) = combine_failure_notice(
+            &Error::new("app-disk-full", "store full").with_reason(
+                crate::engine::UserReason::AppDiskFull(PathBuf::from("/data")),
+            ),
+            &strings,
+        );
+        assert_eq!(app_line, strings.text("errors.disk.appFull"));
+        assert!(app_detail.is_some());
+        assert!(app_file.is_none());
+
+        let (cloud_line, cloud_detail, cloud_file) =
+            combine_failure_notice(&Error::new("online-only", "report.pdf"), &strings);
+        assert_eq!(cloud_file.as_deref(), Some("report.pdf"));
+        assert!(cloud_line.contains("report.pdf"));
+        assert!(cloud_line.contains(strings.text("errors.file.onlineOnly")));
+        assert!(cloud_detail.is_some());
+
+        let (neutral_line, neutral_detail, neutral_file) = combine_failure_notice(
+            &Error::new("disk-full", "write failed (os error 28)"),
+            &strings,
+        );
+        assert_eq!(neutral_line, strings.text("errors.disk.full"));
+        assert!(neutral_detail.is_some());
+        assert!(neutral_file.is_none());
     }
 }

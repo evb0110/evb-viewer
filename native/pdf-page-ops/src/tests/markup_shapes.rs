@@ -3504,7 +3504,7 @@ fn a_mark_too_far_or_too_wide_to_write_stays_as_it_is_and_the_page_still_shows()
     let merged = page_structure_bytes(PageStructureEdit::Merge, &[&bytes, &bytes]).unwrap();
     let edits = [
         PageStructureEdit::Reorder(&[2, 1]),
-        PageStructureEdit::Extract(&[2]),
+        PageStructureEdit::extract(&[2]),
         PageStructureEdit::Delete(&[1]),
     ];
     for edit in edits {

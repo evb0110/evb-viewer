@@ -3,9 +3,9 @@
 
 use super::witness;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `WINDOWS_TRANSIENT_LOCK_RETRY_DELAYS_MS`.
 const WINDOWS_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
@@ -81,15 +81,20 @@ pub fn sync_file(file: &File) -> io::Result<()> {
 
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    sync_dir_for(dir, dir)
+}
+
+fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
+    let _step = super::reach::step(owner);
     sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+        let _ = sync_dir_for(parent, path);
     }
 }
 
@@ -152,30 +157,63 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
+/// Failure of an atomic replacement, telling a failure before `target` was replaced from a
+/// directory-flush failure after the new bytes already took `target`'s name.
+#[derive(Debug)]
+pub enum AtomicWriteError {
+    BeforeReplace(io::Error),
+    AfterReplace(io::Error),
+}
+
+impl AtomicWriteError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::BeforeReplace(error) | Self::AfterReplace(error) => error,
+        }
+    }
+}
+
 /// `writeAtomic`: replaces `target`, one of our own files, with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
+}
+
+/// As `write_atomic`, distinguishing a failure before replacing `target` from a directory-flush
+/// failure after replacement.
+pub fn write_atomic_checked(target: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
     replace_with(target, bytes, &mut OpenOptions::new())
 }
 
 /// `write_atomic` of a file for this user alone.
 pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, private_file(&mut OpenOptions::new()))
+        .map_err(AtomicWriteError::into_io)
 }
 
 /// As `write_atomic`, in a folder of the user, which can be on a drive that never answers.
 pub fn write_atomic_on_drive(target: &Path, bytes: &[u8]) -> io::Result<()> {
     super::reach::still_wanted()?;
-    replace_file(target, bytes, &mut OpenOptions::new())
+    replace_file(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
 }
 
-fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
-    let _write = super::gate::write()?;
+fn replace_with(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let _write = super::gate::write().map_err(AtomicWriteError::BeforeReplace)?;
     replace_file(target, bytes, options)
 }
 
-fn replace_file(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
-    let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
-    ensure_dir(parent)?;
+fn replace_file(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AtomicWriteError::BeforeReplace(invalid("no parent")))?;
+    ensure_dir(parent).map_err(AtomicWriteError::BeforeReplace)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
@@ -189,11 +227,11 @@ fn replace_file(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
-        return Err(error);
+        return Err(AtomicWriteError::BeforeReplace(error));
     }
     #[cfg(test)]
-    super::drill::point("atomic-directory-sync")?;
-    sync_dir(parent)
+    super::drill::point("atomic-directory-sync").map_err(AtomicWriteError::AfterReplace)?;
+    sync_dir_for(parent, target).map_err(AtomicWriteError::AfterReplace)
 }
 
 /// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its
@@ -229,11 +267,76 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     }
     #[cfg(test)]
     super::reach::drills::copy(source);
-    if let Err(error) = fs::copy(source, target) {
+    if let Err(error) = copy_bytes(source, target) {
         let _ = fs::remove_file(target);
         return Err(error);
     }
     Ok(())
+}
+
+/// So little is copied at once that others see soon that the copy goes on (`lease::beat`), also on a slow drive.
+const PIECE: usize = 64 << 10;
+/// Bytes that wait for one flush. A flush shows no progress, so a slow drive gets fewer of them.
+const FLUSHED: std::ops::RangeInclusive<usize> = PIECE..=32 << 20;
+
+fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
+    let mut from = File::open(source)?;
+    let permissions = from.metadata()?.permissions();
+    if clone(source, target).is_ok() {
+        // macOS has copied them, and a file locked in Finder takes none.
+        if fs::metadata(target)?.permissions() == permissions {
+            return Ok(());
+        }
+        return fs::set_permissions(target, permissions);
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode());
+    }
+    let mut to = options.open(target)?;
+    let mut piece = vec![0; PIECE];
+    let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
+    loop {
+        super::reach::still_wanted()?;
+        let read = read_piece(&mut from, &mut piece)?;
+        if read == 0 {
+            break;
+        }
+        to.write_all(&piece[..read])?;
+        super::drill::point("piece-copied")?;
+        super::lease::beat();
+        unflushed += read;
+        if unflushed >= at_once {
+            let since = Instant::now();
+            // The system can tell of lost bytes only once: the last flush may succeed after it.
+            sync_file(&to)?;
+            super::lease::beat();
+            unflushed = 0;
+            at_once = match since.elapsed().as_millis() {
+                ..50 => (at_once * 2).min(*FLUSHED.end()),
+                250.. => (at_once / 2).max(*FLUSHED.start()),
+                _ => at_once,
+            };
+        }
+    }
+    to.set_permissions(permissions)
+}
+
+/// Reads the next bytes, up to a piece, and shows others that this goes on. 0 at the end of the file.
+pub(super) fn read_piece(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
+    let most = into.len().min(PIECE);
+    loop {
+        match file.read(&mut into[..most]) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            read => {
+                super::lease::beat();
+                return read;
+            }
+        }
+    }
 }
 
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
@@ -246,14 +349,18 @@ pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
 
 /// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
 pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
+    place_copy(target, |target| {
+        clone(source, target)?;
+        own(target)
+    })
+}
+
+fn clone(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(test)]
     if NO_CLONE.get() {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    place_copy(target, |target| {
-        reflink_copy::reflink(source, target)?;
-        own(target)
-    })
+    reflink_copy::reflink(source, target)
 }
 
 #[cfg(test)]
@@ -406,6 +513,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
+    let _step = super::reach::step(source);
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -445,6 +553,7 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    let _step = super::reach::step(target);
     let renamed = super::drill::point("move-exclusive-rename")
         .and_then(|()| retry_windows(|| rename_to_missing(source, target)));
     match renamed {
@@ -470,7 +579,7 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     if !is_proved_same_file(source, target)? {
         return Err(super::replace::changed());
     }
-    sync_dir(target.parent().ok_or_else(|| invalid("no parent"))?)?;
+    sync_dir_for(target.parent().ok_or_else(|| invalid("no parent"))?, target)?;
     retry_windows(|| {
         super::reach::still_wanted()?;
         fs::remove_file(source)
@@ -488,20 +597,21 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     move_by(source, target, keep_source_on_error, |source, target| {
+        super::reach::still_wanted()?;
         fs::rename(source, target)
     })
 }
 
-/// `move_to_missing` to a name whose lock the caller does not hold. The last way takes that lock without waiting,
-/// makes an empty file there, which fails when another one has the name, and then replaces only that. A name that
-/// is taken or locked is `AlreadyExists`. An empty file can stay after a crash, and what another program writes
-/// between the last look and the rename is lost.
+/// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
+/// another one has the name, also when a server just gave it to a file as its short one, and then replaces only
+/// that. A name that is taken is `AlreadyExists`. An empty file can stay after a crash, and what another program
+/// writes between the last look and the rename is lost.
 ///
-/// Only for a Save, its recovery and an export, which hold the lock of their document: they reach the last way
-/// through `keep_original_beside`. The recovery of an unfinished export must not: it leaves the files in place.
+/// Only for one that holds the lock of `target`: a Save As or an export to a new name, and `keep_original_beside`.
+/// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
     move_by(source, target, false, |source, target| {
-        let _lock = super::lease::beside(target)?;
+        super::reach::still_wanted()?;
         let made = witness::stat(
             &OpenOptions::new()
                 .write(true)
@@ -515,10 +625,15 @@ pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
         if !is_ours {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        // Each look above and below can have waited for the drive. The empty file stays then, as after a crash.
+        super::reach::still_wanted()?;
         fs::rename(source, target).inspect_err(|_| {
             // A share can answer with an error after it moved the file.
             let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);
-            if is_empty && fs::symlink_metadata(source).is_ok() {
+            if is_empty
+                && fs::symlink_metadata(source).is_ok()
+                && super::reach::still_wanted().is_ok()
+            {
                 let _ = fs::remove_file(target);
             }
         })
@@ -533,6 +648,7 @@ fn move_by(
 ) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    let _step = super::reach::step(source);
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
@@ -587,6 +703,7 @@ fn move_by(
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
 /// `move_to_missing` it fails on a volume without such a step.
 pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let _step = super::reach::step(source);
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -602,6 +719,13 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes a file on a drive of the user, never a directory, while the start still waits for it.
+pub(crate) fn remove_file_on_drive(path: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let _step = super::reach::step(path);
+    retry_windows(|| fs::remove_file(path))
+}
+
 /// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let _write = super::gate::write()?;
@@ -612,8 +736,15 @@ pub fn remove(path: &Path) -> io::Result<()> {
 pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => retry_windows(|| fs::remove_file(path)),
+        Ok(meta) if meta.is_dir() => {
+            super::reach::still_wanted()?;
+            let _step = super::reach::step(path);
+            fs::remove_dir_all(path)
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
         Err(error) => Err(error),
     };
     match result {
@@ -667,6 +798,15 @@ pub(crate) fn name_full_disk(folder: &Path, error: io::Error) -> io::Error {
 pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
     let located = error.get_ref()?.downcast_ref::<Located>()?;
     Some(&located.folder)
+}
+
+/// The largest record of the store that a start reads. `--inspect-profile` has the same bound.
+pub fn max_record() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = super::drill::testing::record_limit() {
+        return limit;
+    }
+    512 * 1024 * 1024
 }
 
 pub fn invalid(message: impl Into<String>) -> io::Error {

@@ -1,5 +1,6 @@
-//! One page range as the reader types it: a page (`7`) or a span (`2-5`, `2–5`, `2—5`, `2..5`).
-//! Lists and their order belong to the callers.
+//! One page range as the reader types it: a page (`7`) or a span (`2-5`, `2–5`, `2—5`, `2..5`),
+//! plus sorting and merging physical pages or inclusive spans into runs.
+//! Parsing policies for comma lists belong to the callers.
 
 /// The two ends in the order typed, each within `1..=total`.
 pub fn ends(text: &str, total: u32) -> Option<(u32, u32)> {
@@ -18,4 +19,54 @@ pub fn ends(text: &str, total: u32) -> Option<(u32, u32)> {
 /// The span in page order, whichever end was typed first.
 pub fn span(text: &str, total: u32) -> Option<(u32, u32)> {
     ends(text, total).map(|(first, last)| (first.min(last), first.max(last)))
+}
+
+/// Sorts, deduplicates and merges inclusive page ranges that overlap or touch.
+/// Reversed spans are normalized to ascending order; callers that reject reversed input
+/// validate before calling.
+pub fn merge_ranges(ranges: impl IntoIterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
+    let mut ranges: Vec<(u32, u32)> = ranges
+        .into_iter()
+        .map(|(first, last)| (first.min(last), first.max(last)))
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (first, last) in ranges {
+        match merged.last_mut() {
+            Some(previous) if first <= previous.1.saturating_add(1) => {
+                previous.1 = previous.1.max(last);
+            }
+            _ => merged.push((first, last)),
+        }
+    }
+    merged
+}
+
+/// Collapses physical pages into sorted, deduplicated inclusive runs.
+pub fn runs(pages: impl IntoIterator<Item = u32>) -> Vec<(u32, u32)> {
+    merge_ranges(pages.into_iter().map(|page| (page, page)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_sort_deduplicate_and_collapse_adjacent_pages() {
+        assert_eq!(runs([]), vec![]);
+        assert_eq!(runs([5, 1, 2, 3, 2, 7]), vec![(1, 3), (5, 5), (7, 7)]);
+        assert_eq!(
+            runs([u32::MAX, u32::MAX - 1]),
+            vec![(u32::MAX - 1, u32::MAX)]
+        );
+    }
+
+    #[test]
+    fn merge_ranges_sorts_and_joins_overlapping_or_touching_spans() {
+        assert_eq!(merge_ranges([]), vec![]);
+        assert_eq!(
+            merge_ranges([(8, 10), (1, 3), (5, 4), (2, 4), (12, 12)]),
+            vec![(1, 5), (8, 10), (12, 12)]
+        );
+    }
 }

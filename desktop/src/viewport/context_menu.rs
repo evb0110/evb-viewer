@@ -8,12 +8,13 @@
 use super::{
     Source, Viewer,
     controls::{Choice, CopyForm},
+    editor::{SWATCHES as ANNOTATION_COLOR_SWATCHES, color_name},
 };
 use crate::{
     application::update,
     history::annotations::{Entity, Kind},
     pilot_edit::NoteDraft,
-    selection::layer::LinkTarget,
+    selection::layer::{LinkTarget, Phrase},
     shell::{
         catalog::Strings,
         commands::{Action, Origin},
@@ -23,16 +24,11 @@ use crate::{
 };
 use gpui::{ClipboardItem, Context, KeyDownEvent, Pixels, Point, Window, point, px};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// Stable's bookmark color presets (`app/constants/pdfColors.ts::BOOKMARK_COLOR_PRESETS`).
 pub(super) const BOOKMARK_COLOR_PRESETS: [&str; 6] = [
     "#1f2937", "#1d4ed8", "#b91c1c", "#047857", "#7c3aed", "#c2410c",
-];
-
-/// Stable's annotation color swatches (`app/constants/pdfColors.ts::ANNOTATION_COLOR_SWATCHES`).
-pub(super) const ANNOTATION_COLOR_SWATCHES: [&str; 9] = [
-    "#111827", "#ef4444", "#f59e0b", "#ffd400", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6",
-    "#ec4899",
 ];
 
 /// Whether `event` is a standard keyboard context-menu trigger (`Shift+F10` or
@@ -63,16 +59,17 @@ pub(super) enum CanvasChoice {
         partial: bool,
     },
     SetAnnotationColor {
-        id: String,
+        ids: Arc<[String]>,
         color: &'static str,
         generation: u64,
     },
     DeleteAnnotation {
-        id: String,
+        ids: Arc<[String]>,
         generation: u64,
     },
     CopySelection,
     CopySelectionParagraphs,
+    SearchSelection(Phrase),
     CopySelectionWithPage,
     MarkupSelection(Action),
     AddNoteHere {
@@ -106,6 +103,7 @@ impl CanvasChoice {
             Self::DeleteAnnotation { .. } => "delete-annotation",
             Self::CopySelection => "copy-selection",
             Self::CopySelectionParagraphs => "copy-selection-paragraphs",
+            Self::SearchSelection(_) => "search-selection",
             Self::CopySelectionWithPage => "copy-selection-with-page",
             Self::MarkupSelection(action) => action.descriptor().0,
             Self::AddNoteHere { .. } => "add-note-here",
@@ -120,6 +118,10 @@ impl CanvasChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BookmarkChoice {
     Edit,
+    MoveUp,
+    MoveDown,
+    Indent,
+    Outdent,
     AddSiblingAbove,
     AddSiblingBelow,
     AddChild,
@@ -133,6 +135,10 @@ impl BookmarkChoice {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Edit => "bookmark-edit",
+            Self::MoveUp => "bookmark-move-up",
+            Self::MoveDown => "bookmark-move-down",
+            Self::Indent => "bookmark-indent",
+            Self::Outdent => "bookmark-outdent",
             Self::AddSiblingAbove => "bookmark-add-sibling-above",
             Self::AddSiblingBelow => "bookmark-add-sibling-below",
             Self::AddChild => "bookmark-add-child",
@@ -204,6 +210,15 @@ fn annotation_supports_color(entity: &Entity) -> bool {
     matches!(entity.kind, Kind::TextMarkup | Kind::Note | Kind::Shape)
 }
 
+/// The colour every one of `entities` has.
+fn shared_color<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Option<String> {
+    let mut colors = entities.into_iter().map(annotation_color);
+    let first = colors.next()??;
+    colors
+        .all(|color| color.as_ref() == Some(&first))
+        .then_some(first)
+}
+
 fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
     if !entries.is_empty() && !matches!(entries.last(), Some(ui::MenuEntry::Separator)) {
         entries.push(ui::MenuEntry::Separator);
@@ -214,7 +229,7 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
     match target {
         LinkTarget::External(url) => strings
             .text("annotations.externalLink")
-            .replace("{url}", url.as_str()),
+            .replace("{url}", &crate::selection::layer::link_address(url)),
         _ => strings.text("annotations.internalLink").to_owned(),
     }
 }
@@ -313,17 +328,28 @@ impl Viewer {
                     has_selection = false;
                 }
             }
+            // On one of several selected annotations the menu is about all of them.
+            let ids: Arc<[String]> = self.editor.selected.clone().into();
+            let group: Vec<_> = ids.iter().filter_map(|id| self.annotation(id)).collect();
+            let count = group.len();
+            let several = count > 1;
+            let current = shared_color(group.iter().copied());
+            let colored = group.iter().all(|entity| annotation_supports_color(entity));
+            let read_only = group
+                .iter()
+                .any(|entity| entity.fields.get("readOnly") == Some(&Value::Bool(true)));
             push_separator(&mut entries);
+            let label = if several {
+                strings.count("contextMenu.annotationsSelected", count)
+            } else {
+                strings.text(annotation_kind_key(&entity)).to_owned()
+            };
             entries.push(ui::MenuEntry::LabelWithDot {
-                label: strings
-                    .text(annotation_kind_key(&entity))
-                    .to_uppercase()
-                    .into(),
-                color: annotation_color(&entity).map(Into::into),
+                label: label.to_uppercase().into(),
+                color: current.clone().map(Into::into),
             });
             let is_image = entity.kind == Kind::PlacedImage;
-            let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
-            if !is_image && NoteDraft::editing(&entity).is_some() {
+            if !several && !is_image && NoteDraft::editing(&entity).is_some() {
                 entries.push(
                     ui::MenuItem::new(
                         Choice::Canvas(CanvasChoice::OpenAnnotationNote {
@@ -336,7 +362,7 @@ impl Viewer {
                     .into(),
                 );
             }
-            if !is_image {
+            if !several && !is_image {
                 let (text, partial) = self.annotation_copy_text(&entity);
                 let disabled = text.is_empty();
                 entries.push(
@@ -348,18 +374,19 @@ impl Viewer {
                     .into(),
                 );
             }
-            if editable && !read_only && annotation_supports_color(&entity) {
-                let current = annotation_color(&entity);
+            if editable && !read_only && colored {
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
                         ui::MenuColorSwatch::new(
                             Choice::Canvas(CanvasChoice::SetAnnotationColor {
-                                id: annot_id.clone(),
+                                ids: ids.clone(),
                                 color: hex,
                                 generation,
                             }),
-                            hex,
+                            color_name(hex)
+                                .map_or(hex, |key| strings.text(key))
+                                .to_owned(),
                             Some(hex),
                         )
                         .selected(current.as_deref() == Some(hex))
@@ -380,11 +407,12 @@ impl Viewer {
             } else if editable {
                 entries.push(
                     ui::MenuItem::new(
-                        Choice::Canvas(CanvasChoice::DeleteAnnotation {
-                            id: annot_id,
-                            generation,
-                        }),
-                        strings.text(annotation_delete_key(&entity)),
+                        Choice::Canvas(CanvasChoice::DeleteAnnotation { ids, generation }),
+                        if several {
+                            strings.count("contextMenu.deleteAnnotations", count)
+                        } else {
+                            strings.text(annotation_delete_key(&entity)).to_owned()
+                        },
                     )
                     .danger()
                     .into(),
@@ -426,6 +454,15 @@ impl Viewer {
                 )
                 .into(),
             );
+            if let Some(phrase) = self.selected_phrase() {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::SearchSelection(phrase)),
+                        strings.text("contextMenu.searchInDocument"),
+                    )
+                    .into(),
+                );
+            }
             if is_pdf {
                 for (action, key) in [
                     (Action::Highlight, "contextMenu.highlight"),
@@ -538,30 +575,32 @@ impl Viewer {
     }
 
     /// A colour from the open annotation menu. The menu stays and marks the colour the
-    /// annotation has now; it closes when the annotation is gone.
+    /// annotations have now; it closes when the annotation is gone.
     fn recolor_from_menu(
         &mut self,
-        id: &str,
+        ids: &[String],
         color: &str,
         generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.targets_current(generation, cx) || self.annotation(id).is_none() {
+        if !self.targets_current(generation, cx)
+            || ids.iter().any(|id| self.annotation(id).is_none())
+        {
             self.close_menu(window, cx);
             return;
         }
-        if self
-            .editor
-            .sticky_draft()
-            .is_none_or(|draft| draft.id() != id)
-        {
-            self.editor.select(Some(id.to_owned()));
+        // Keep the menu's original targets, even if the selection has changed.
+        if self.editor.composing() {
+            self.pick_color(color, cx);
+        } else {
+            self.recolor_annotations(ids, color, cx);
         }
-        self.pick_color(color, cx);
         let now = match self.editor.sticky_draft() {
-            Some(draft) if draft.id() == id => annotation_color(draft.annotation()),
-            _ => self.annotation(id).and_then(annotation_color),
+            Some(draft) if ids.len() == 1 && draft.id() == ids[0] => {
+                annotation_color(draft.annotation())
+            }
+            _ => shared_color(ids.iter().filter_map(|id| self.annotation(id))),
         };
         self.update_menu(
             |entries| {
@@ -617,16 +656,16 @@ impl Viewer {
                     return;
                 }
                 CanvasChoice::SetAnnotationColor {
-                    id,
+                    ids,
                     color,
                     generation,
-                } if open_id.as_deref() == Some(id.as_str()) => {
-                    self.recolor_from_menu(id, color, *generation, window, cx);
+                } if ids.len() == 1 && open_id.as_ref() == ids.first() => {
+                    self.recolor_from_menu(ids, color, *generation, window, cx);
                     cx.notify();
                     return;
                 }
-                CanvasChoice::DeleteAnnotation { id, generation }
-                    if open_id.as_deref() == Some(id.as_str()) =>
+                CanvasChoice::DeleteAnnotation { ids, generation }
+                    if ids.len() == 1 && open_id.as_ref() == ids.first() =>
                 {
                     if self.targets_current(*generation, cx) {
                         self.delete_open_note(window, cx);
@@ -664,18 +703,17 @@ impl Viewer {
                 }
             }
             CanvasChoice::SetAnnotationColor {
-                id,
+                ids,
                 color,
                 generation,
             } => {
-                self.recolor_from_menu(&id, color, generation, window, cx);
+                self.recolor_from_menu(&ids, color, generation, window, cx);
             }
-            CanvasChoice::DeleteAnnotation { id, generation } => {
+            CanvasChoice::DeleteAnnotation { ids, generation } => {
                 if !self.targets_current(generation, cx) {
                     return;
                 }
-                self.editor.select(Some(id));
-                self.delete_annotation(cx);
+                self.delete_annotations(&ids, cx);
             }
             CanvasChoice::CopySelection => {
                 let target = self.document.as_ref().map(|doc| doc.id);
@@ -687,6 +725,9 @@ impl Viewer {
             }
             CanvasChoice::CopySelectionWithPage => {
                 self.copy_selection(CopyForm::WithPage, cx);
+            }
+            CanvasChoice::SearchSelection(phrase) => {
+                self.search_phrase(phrase, window, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);
@@ -751,8 +792,8 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Outline (bookmarks) context menu matching Stable's `PdfOutlineContextMenu.vue`.
-    /// Only opens in bookmark Edit Mode, matching `DocumentBookmarkTreeItem.vue:182`.
+    /// Outline (bookmarks) context menu: opens directly on right-click, `⋯`, or menu key
+    /// whenever the document's bookmarks can be edited.
     pub(super) fn bookmark_context_menu(
         &mut self,
         path: Vec<usize>,
@@ -760,11 +801,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.accepts_input()
-            || !update::accepting(cx)
-            || !self.bookmark_edit_mode()
-            || path.is_empty()
-        {
+        if !self.accepts_input() || !update::accepting(cx) || path.is_empty() {
             return;
         }
         let Some(entries) = self.bookmark_menu_entries(&path, cx) else {
@@ -840,9 +877,8 @@ impl Viewer {
             .selected(color.is_none() && !state.color_mixed),
         )
         .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
-            let label = strings
-                .text("bookmarks.setColor")
-                .replace("{color}", preset);
+            let name = color_name(preset).map_or(preset, |key| strings.text(key));
+            let label = strings.text("bookmarks.setColor").replace("{color}", name);
             ui::MenuColorSwatch::new(
                 item_choice(BookmarkChoice::SetColor(Some(preset))),
                 label,
@@ -857,12 +893,52 @@ impl Viewer {
         }))
         .collect();
 
+        let is_mac = cfg!(target_os = "macos");
+        let alt_key = |arrow: &str| {
+            if is_mac {
+                format!("⌥{arrow}")
+            } else {
+                format!("Alt+{arrow}")
+            }
+        };
+        let delete_hint = if is_mac { "⌦" } else { "Del" };
+
         let mut entries = vec![
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Edit),
-                strings.text("bookmarks.editBookmark"),
+                strings.text("bookmarks.rename"),
             )
+            .shortcut("F2")
             .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::MoveUp),
+                strings.text("bookmarks.moveUp"),
+            )
+            .shortcut(alt_key("↑"))
+            .disabled(!state.can_move_up)
+            .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::MoveDown),
+                strings.text("bookmarks.moveDown"),
+            )
+            .shortcut(alt_key("↓"))
+            .disabled(!state.can_move_down)
+            .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::Indent),
+                strings.text("bookmarks.nest"),
+            )
+            .shortcut(alt_key("→"))
+            .disabled(!state.can_indent)
+            .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::Outdent),
+                strings.text("bookmarks.moveOut"),
+            )
+            .shortcut(alt_key("←"))
+            .disabled(!state.can_outdent)
+            .into(),
+            ui::MenuEntry::Separator,
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddSiblingAbove),
                 strings.text("bookmarks.addSiblingAbove"),
@@ -877,6 +953,7 @@ impl Viewer {
                 item_choice(BookmarkChoice::AddChild),
                 strings.text("bookmarks.addChild"),
             )
+            .disabled(!state.can_add_child)
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuEntry::BookmarkStyle {
@@ -888,23 +965,25 @@ impl Viewer {
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Remove),
                 if state.removed > 1 {
-                    strings.count("bookmarks.removeSelectedBookmarks", state.removed)
+                    strings.count("bookmarks.deleteSelectedBookmarks", state.removed)
                 } else {
-                    strings.text("bookmarks.removeBookmark").to_owned()
+                    strings.text("bookmarks.delete").to_owned()
                 },
             )
+            .shortcut(delete_hint)
             .danger()
             .into(),
         ];
 
         if state.styled > 1 {
-            // Above the style rows, as Stable's scope line.
-            let at = entries
+            // Above the style rows, as the multi-selection scope line.
+            if let Some(at) = entries
                 .iter()
-                .position(|entry| matches!(entry, ui::MenuEntry::Separator))
-                .map_or(0, |separator| separator + 1);
-            let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
-            entries.insert(at, ui::MenuEntry::Label(scope.into()));
+                .position(|entry| matches!(entry, ui::MenuEntry::BookmarkStyle { .. }))
+            {
+                let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
+                entries.insert(at, ui::MenuEntry::Label(scope.into()));
+            }
         }
         Some(entries)
     }
@@ -948,7 +1027,13 @@ mod tests {
             "annotations.circleLabel",
             "annotations.polygonLabel",
             "annotationProperties.color",
+            "bookmarks.addBookmark",
             "bookmarks.editBookmark",
+            "bookmarks.rename",
+            "bookmarks.moveUp",
+            "bookmarks.moveDown",
+            "bookmarks.nest",
+            "bookmarks.moveOut",
             "bookmarks.addSiblingAbove",
             "bookmarks.addSiblingBelow",
             "bookmarks.addChild",
@@ -959,12 +1044,16 @@ mod tests {
             "bookmarks.defaultColor",
             "bookmarks.setColor",
             "bookmarks.removeBookmark",
+            "bookmarks.delete",
+            "bookmarks.defaultPageTitle",
+            "bookmarks.removed",
             "contextMenu.annotationMenu",
             "contextMenu.outlineMenu",
             "contextMenu.addNote",
             "contextMenu.addNoteHere",
             "contextMenu.addNoteToSelection",
             "contextMenu.copyTextToClipboard",
+            "contextMenu.searchInDocument",
             "contextMenu.copyWithPageNumber",
             "contextMenu.citedPage",
             "contextMenu.citedPages",
@@ -988,6 +1077,50 @@ mod tests {
         for key in keys {
             let value = strings.text(key);
             assert_ne!(value, key, "i18n key {key:?} missing from desktop catalog");
+        }
+        assert_eq!(
+            strings.count("contextMenu.annotationsSelected", 5),
+            "5 annotations"
+        );
+        assert_eq!(
+            strings.count("contextMenu.deleteAnnotations", 5),
+            "Delete 5 annotations"
+        );
+    }
+
+    #[test]
+    fn every_offered_colour_has_its_own_name_in_every_language() {
+        use crate::shell::catalog::LANGUAGES;
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for offered in [&ANNOTATION_COLOR_SWATCHES[..], &BOOKMARK_COLOR_PRESETS[..]] {
+                let mut names = Vec::new();
+                for &hex in offered {
+                    let key = color_name(hex).expect("a name for every offered colour");
+                    let name = strings.text(key);
+                    assert_ne!(name, key, "{code} has no name for {hex}");
+                    assert!(!names.contains(&name), "{code} calls two colours {name}");
+                    names.push(name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_has_one_name_in_menu_list_and_tools_in_every_language() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let text = |key| strings.text(key);
+            assert_eq!(
+                text("annotations.popUpNoteLabel"),
+                text("annotations.stickyNoteLabel"),
+                "{code}"
+            );
+            assert_eq!(
+                text("annotations.inlineNoteLabel"),
+                text("annotations.text"),
+                "{code}"
+            );
         }
     }
 
@@ -1076,6 +1209,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_page_menu_searches_the_selected_words(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("menu-search-selection", cx);
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| {
+                let mut text = crate::viewport::find::tests::lines(&["one", "two"]);
+                let at = point(px(22.), px(97.));
+                text.begin(at, 2);
+                viewer.document.as_mut().unwrap().text = text;
+                viewer.canvas_context_menu(at, window, cx);
+                let names = viewer.controls.choices(cx);
+                assert_eq!(
+                    names[..4],
+                    [
+                        "copy-selection",
+                        "copy-selection-paragraphs",
+                        "copy-selection-with-page",
+                        "search-selection"
+                    ]
+                );
+                let choice = viewer
+                    .controls
+                    .menu_choice_matching(
+                        |c| matches!(c, Choice::Canvas(CanvasChoice::SearchSelection(_))),
+                        cx,
+                    )
+                    .unwrap();
+                viewer.chosen(choice, window, cx);
+                assert_eq!(viewer.found().unwrap().query.text, "two");
+            });
+            assert!(requests().is_some());
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn open_menu_closes_when_documents_page_set_changes(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("c3-close-on-page-change", cx);
         let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
@@ -1100,15 +1271,28 @@ mod tests {
     }
 
     #[gpui::test]
-    fn bookmark_context_menu_matches_stable_order_and_mutates_target(cx: &mut TestAppContext) {
+    fn bookmark_context_menu_opens_directly_with_move_actions_and_mutates_target(
+        cx: &mut TestAppContext,
+    ) {
         let (dir, view, cx) = editable_tab("c3-bookmark-menu", cx);
-        // Seed bookmarks catalog metadata so outline edits are enabled on this test tab.
         let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        let entry = |title: &str, page: u64| serde_json::json!({"title": title, "pageIndex": page, "items": []});
         cx.update(|_, cx| {
             shared.update(cx, |shared, cx| {
                 if let Some(edits) = shared.edits.as_mut() {
                     edits.import_metadata(crate::history::metadata::Metadata {
-                        bookmarks: Some(Vec::new()),
+                        bookmarks: Some(vec![
+                            serde_json::json!({
+                                "title": "First",
+                                "pageIndex": 0,
+                                "items": [
+                                    entry("Child A", 0),
+                                    entry("Child B", 1),
+                                    entry("Child C", 2),
+                                ],
+                            }),
+                            entry("Second", 1),
+                        ]),
                         ..Default::default()
                     });
                     cx.notify();
@@ -1120,42 +1304,66 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-                viewer.add_top_level_bookmark(window, cx);
             });
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                // Read mode (default): right-click / bookmark context menu does nothing,
-                // matching Stable `DocumentBookmarkTreeItem.vue:182`.
-                assert!(!viewer.bookmark_edit_mode());
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
-                assert!(
-                    !viewer.controls.menu_open(cx),
-                    "outline context menu must stay closed in read mode"
-                );
-
-                // Edit Mode: menu opens with Stable's exact items and order.
-                viewer.toggle_bookmark_edit_mode(window, cx);
-                assert!(viewer.bookmark_edit_mode());
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                // Opens immediately with no edit mode toggle; a middle nested child enables all four moves.
+                viewer.bookmark_context_menu(vec![0, 1], point(px(60.), px(120.)), window, cx);
                 assert!(viewer.controls.menu_open(cx));
                 let names = viewer.controls.choices(cx);
                 assert_eq!(
-                    &names[..6],
+                    &names[..10],
                     &[
                         "bookmark-edit",
+                        "bookmark-move-up",
+                        "bookmark-move-down",
+                        "bookmark-indent",
+                        "bookmark-outdent",
                         "bookmark-add-sibling-above",
                         "bookmark-add-sibling-below",
                         "bookmark-add-child",
                         "bookmark-toggle-bold",
                         "bookmark-toggle-italic",
                     ],
-                    "bookmark menu must follow Stable's PdfOutlineContextMenu order: {names:?}"
+                    "bookmark menu must expose Rename, Move up/down, Nest, Move out, Add and Style: {names:?}"
                 );
                 assert_eq!(names.last().copied(), Some("bookmark-remove"));
 
-                // Toggle bold, set color, add child, add sibling above, then remove.
+                // Move availability matches tree position, and disabled moves are not selectable choices.
+                let first_state = viewer.bookmark_menu_state(&[0]).expect("first");
+                assert!(!first_state.can_move_up);
+                assert!(first_state.can_move_down);
+                assert!(!first_state.can_indent);
+                assert!(!first_state.can_outdent);
+
+                viewer.bookmark_context_menu(vec![1], point(px(60.), px(120.)), window, cx);
+                let last_root_names = viewer.controls.choices(cx);
+                assert!(last_root_names.contains(&"bookmark-move-up"));
+                assert!(!last_root_names.contains(&"bookmark-move-down"));
+                assert!(last_root_names.contains(&"bookmark-indent"));
+                assert!(!last_root_names.contains(&"bookmark-outdent"));
+
+                let second_state = viewer.bookmark_menu_state(&[1]).expect("second");
+                assert!(second_state.can_move_up);
+                assert!(!second_state.can_move_down);
+                assert!(second_state.can_indent);
+                assert!(!second_state.can_outdent);
+
+                // Move up, move down, nest, and move out via menu choices.
+                let second = viewer.bookmark_identity(&[1]).expect("second");
+                viewer.apply_bookmark_choice(second, BookmarkChoice::MoveUp, window, cx);
+                let moved = viewer.bookmark_identity(&[0]).expect("moved");
+                viewer.apply_bookmark_choice(moved, BookmarkChoice::MoveDown, window, cx);
+                let nested = viewer.bookmark_identity(&[1]).expect("nested");
+                viewer.apply_bookmark_choice(nested, BookmarkChoice::Indent, window, cx);
+                let child_state = viewer.bookmark_menu_state(&[0, 3]).expect("nested child");
+                assert!(child_state.can_outdent);
+                let child = viewer.bookmark_identity(&[0, 3]).expect("nested child");
+                viewer.apply_bookmark_choice(child, BookmarkChoice::Outdent, window, cx);
+
+                // Toggle bold, set color, add child (and commit), add sibling above (and commit), then delete.
                 let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(target, BookmarkChoice::ToggleBold, window, cx);
                 let target = viewer.bookmark_identity(&[0]).expect("target");
@@ -1167,6 +1375,7 @@ mod tests {
                 );
                 let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(target, BookmarkChoice::AddChild, window, cx);
+                viewer.commit_inline_editors(window, cx);
             });
         });
         cx.run_until_parked();
@@ -1178,12 +1387,13 @@ mod tests {
                 assert!(!state.italic);
                 assert_eq!(state.color.as_deref(), Some("#1d4ed8"));
                 assert!(
-                    viewer.bookmark_menu_state(&[0, 0]).is_some(),
-                    "child bookmark must exist at [0, 0]"
+                    viewer.bookmark_menu_state(&[0, 3]).is_some(),
+                    "added child bookmark must exist at [0, 3]"
                 );
 
                 let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(target, BookmarkChoice::AddSiblingAbove, window, cx);
+                viewer.commit_inline_editors(window, cx);
             });
         });
         cx.run_until_parked();
@@ -1198,20 +1408,12 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
                 assert!(
-                    viewer.bookmark_menu_state(&[1]).is_none(),
-                    "removing [0] leaves one root bookmark"
+                    viewer.bookmark_menu_state(&[2]).is_none(),
+                    "removing [0] leaves two root bookmarks"
                 );
-                // Leaving Edit Mode closes any open menu and blocks reopening.
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
-                assert!(viewer.controls.menu_open(cx));
-                viewer.toggle_bookmark_edit_mode(window, cx);
-                assert!(!viewer.bookmark_edit_mode());
-                assert!(!viewer.controls.menu_open(cx));
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
-                assert!(!viewer.controls.menu_open(cx));
             });
         });
         let _ = fs::remove_dir_all(dir);
@@ -1239,7 +1441,6 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-                viewer.toggle_bookmark_edit_mode(window, cx);
             });
         });
 
@@ -1369,6 +1570,7 @@ mod tests {
     #[gpui::test]
     fn annotation_colours_leave_the_menu_open(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("style-menu-annotation", cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let page = viewer.document.as_ref().expect("document").pages[0];
@@ -1393,13 +1595,94 @@ mod tests {
                 edits.expect("edits").live().find_map(annotation_color)
             })
         };
-        for (selector, hex) in [("menu-swatch-1", "#ef4444"), ("menu-swatch-4", "#22c55e")] {
+        for (selector, hex, name) in [
+            ("menu-swatch-1", "#ef4444", "Red"),
+            ("menu-swatch-4", "#22c55e", "Green"),
+        ] {
             let bounds = cx.debug_bounds(selector).expect("annotation swatches");
             cx.simulate_click(bounds.center(), Modifiers::default());
             cx.run_until_parked();
             assert_eq!(colour(cx).as_deref(), Some(hex));
             assert!(cx.update(|_, cx| view.read(cx).menu_open(cx)));
+            let named = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .any(|node| node["aria"]["label"] == name && node["aria"]["toggled"] == "True")
+            });
+            assert!(named, "the chosen colour must be called {name}");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_context_menu_colour_recolors_clicked_mark_without_changing_armed_tool(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("style-menu-armed-tool", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().expect("document").pages[0];
+                let draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_draft(draft, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("note-draft-pin").expect("pin").center();
+        cx.simulate_input("note");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.run_until_parked();
+
+        // Arm the pen and give it a distinct blue colour before right-clicking the existing note.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(crate::viewport::editor::Tool::Draw, cx);
+                assert!(viewer.pick_color("#3b82f6", cx));
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.canvas_context_menu(at, window, cx))
+        });
+        cx.run_until_parked();
+
+        let bounds = cx.debug_bounds("menu-swatch-4").expect("green swatch");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer
+                .document
+                .as_ref()
+                .and_then(|d| d.edits.as_ref())
+                .expect("edits");
+            let note_color = edits.live().find_map(annotation_color);
+            assert_eq!(
+                note_color.as_deref(),
+                Some("#22c55e"),
+                "context-menu swatch must recolour the clicked annotation even while a tool is armed"
+            );
+            assert_eq!(
+                viewer.editor.tool,
+                Some(crate::viewport::editor::Tool::Draw),
+                "context-menu recolour must leave the armed tool in hand"
+            );
+            let styles = &cx.global::<Settings>().active.annotation_styles;
+            assert_eq!(
+                styles.ink_color.as_deref(),
+                Some("#3b82f6"),
+                "context-menu recolour must not overwrite the armed pen colour"
+            );
+            assert_eq!(
+                styles.shape_color.as_deref(),
+                Some("#3b82f6"),
+                "context-menu recolour must not overwrite the shared shape colour"
+            );
+            assert!(viewer.menu_open(cx));
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

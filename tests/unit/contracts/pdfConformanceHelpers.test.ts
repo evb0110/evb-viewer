@@ -1,6 +1,7 @@
 import {
     getPdfLosslessOptimizationSkipReason,
     getPdfOptimizeRefusalReason,
+    hasOnlyStandardPdfTrailerKeys,
     scanPdfMarkerEvidence,
     PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES,
     createPdfConformanceProfile,
@@ -144,5 +145,73 @@ describe('PDF conformance contract helpers', () => {
         expect(profile.isSigned).toBe(false);
         expect(profile.saveRestrictions).toEqual([]);
         expect(getPdfLosslessOptimizationSkipReason(profile)).toBeNull();
+    });
+
+    it('detects private trailer keys across classic trailers, XRef streams, hex-escaped names, /Prev updates, and /XRefStm hybrids', async () => {
+        const enc = new TextEncoder();
+        const buildClassicPdf = (extraTrailerEntries = '') => {
+            const parts: string[] = ['%PDF-1.4\n'];
+            const offsets: number[] = [];
+            const pushObj = (body: string) => {
+                offsets.push(parts.join('').length);
+                parts.push(body);
+            };
+            pushObj('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+            pushObj('2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n');
+            const xrefOffset = parts.join('').length;
+            parts.push('xref\n0 3\n0000000000 65535 f \n');
+            for (const off of offsets) {
+                parts.push(`${String(off).padStart(10, '0')} 00000 n \n`);
+            }
+            parts.push(`trailer\n<< /Size 3 /Root 1 0 R /ID [<01><02>] ${extraTrailerEntries}>>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+            return { bytes: enc.encode(parts.join('')), xrefOffset };
+        };
+
+        const buildXrefStreamPdf = (extraDictEntries = '') => {
+            const parts: string[] = ['%PDF-1.5\n'];
+            parts.push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+            parts.push('2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n');
+            const xrefOffset = parts.join('').length;
+            parts.push(
+                `3 0 obj\n<< /Type /XRef /Size 4 /W [1 2 1] /Root 1 0 R /Length 4 ${extraDictEntries}>>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n`,
+            );
+            parts.push(`startxref\n${xrefOffset}\n%%EOF\n`);
+            return enc.encode(parts.join(''));
+        };
+
+        const standardClassic = buildClassicPdf();
+        await expect(hasOnlyStandardPdfTrailerKeys(standardClassic.bytes)).resolves.toBe(true);
+        await expect(hasOnlyStandardPdfTrailerKeys(new Blob([standardClassic.bytes]))).resolves.toBe(true);
+        await expect(hasOnlyStandardPdfTrailerKeys(buildXrefStreamPdf())).resolves.toBe(true);
+
+        // Private keys in classic trailer, hex-escaped name, and XRef stream must return false.
+        await expect(hasOnlyStandardPdfTrailerKeys(buildClassicPdf('/VendorTag (keep-me) ').bytes)).resolves.toBe(false);
+        await expect(hasOnlyStandardPdfTrailerKeys(buildClassicPdf('/#56endorTag 1 ').bytes)).resolves.toBe(false);
+        await expect(hasOnlyStandardPdfTrailerKeys(buildXrefStreamPdf('/PrivateAppMeta << /Nested 1 >> '))).resolves.toBe(false);
+
+        // Incremental update whose latest trailer is standard must still follow /Prev and catch private keys in an earlier trailer.
+        const baseWithPrivate = buildClassicPdf('/ArchiveCustody (v1) ');
+        const baseText = new TextDecoder('latin1').decode(baseWithPrivate.bytes);
+        const secondXrefOffset = baseWithPrivate.bytes.byteLength;
+        const incremental = enc.encode(
+            `${baseText}xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 3 /Root 1 0 R /Prev ${baseWithPrivate.xrefOffset} >>\nstartxref\n${secondXrefOffset}\n%%EOF\n`,
+        );
+        await expect(hasOnlyStandardPdfTrailerKeys(incremental)).resolves.toBe(false);
+
+        // Hybrid PDF whose classic trailer references /XRefStm carrying a private key must return false.
+        const hybridParts: string[] = ['%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'];
+        const xrefStmOffset = hybridParts.join('').length;
+        hybridParts.push(
+            '3 0 obj\n<< /Type /XRef /Size 4 /W [1 2 1] /Root 1 0 R /Length 4 /HybridPrivate 1 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n',
+        );
+        const classicXrefOffset = hybridParts.join('').length;
+        hybridParts.push(
+            `xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 4 /Root 1 0 R /XRefStm ${xrefStmOffset} >>\nstartxref\n${classicXrefOffset}\n%%EOF\n`,
+        );
+        await expect(hasOnlyStandardPdfTrailerKeys(enc.encode(hybridParts.join('')))).resolves.toBe(false);
+
+        // Non-PDF or truncated inputs fail closed.
+        await expect(hasOnlyStandardPdfTrailerKeys(enc.encode('not a pdf'))).resolves.toBe(false);
+        await expect(hasOnlyStandardPdfTrailerKeys(enc.encode('%PDF-1.7\n%%EOF\n'))).resolves.toBe(false);
     });
 });

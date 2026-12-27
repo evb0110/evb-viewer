@@ -2,11 +2,15 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     num::NonZeroIsize,
     path::PathBuf,
     rc::{Rc, Weak},
     str::FromStr,
-    sync::{Arc, Once, atomic::AtomicBool},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,6 +42,131 @@ use gpui::*;
 /// loop drops it instead of turning window activation into a bare `Alt` tap.
 pub(crate) const SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO: usize = 0x4750_5549;
 
+/// EVB Viewer patch: opaque handle identifying a native Win32 window for
+/// per-window attention cancellation without borrowing `gpui::Window`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AttentionTarget(usize);
+
+fn hwnd_key(hwnd: HWND) -> usize {
+    hwnd.0 as usize
+}
+
+#[derive(Default)]
+struct WindowAttentionTracker {
+    generations: HashMap<usize, u64>,
+    flashing: Vec<usize>,
+}
+
+impl WindowAttentionTracker {
+    fn begin_request(&mut self, key: usize) -> u64 {
+        *self.generations.entry(key).or_insert(0)
+    }
+
+    fn is_current(&self, key: usize, generation: u64) -> bool {
+        self.generations.get(&key) == Some(&generation)
+    }
+
+    fn mark_flashing(&mut self, key: usize) {
+        if !self.flashing.contains(&key) {
+            self.flashing.push(key);
+        }
+    }
+
+    fn cancel_window(&mut self, key: usize) -> bool {
+        if let Some(generation) = self.generations.get_mut(&key) {
+            *generation = generation.wrapping_add(1);
+        }
+        let Some(pos) = self.flashing.iter().position(|&k| k == key) else {
+            return false;
+        };
+        self.flashing.swap_remove(pos);
+        true
+    }
+
+    fn cancel_all(&mut self) -> Vec<usize> {
+        for generation in self.generations.values_mut() {
+            *generation = generation.wrapping_add(1);
+        }
+        std::mem::take(&mut self.flashing)
+    }
+
+    fn untrack(&mut self, key: usize, destroy: bool) {
+        if destroy {
+            self.generations.remove(&key);
+        } else if let Some(generation) = self.generations.get_mut(&key) {
+            *generation = generation.wrapping_add(1);
+        }
+        self.flashing.retain(|&k| k != key);
+    }
+
+    fn on_activated(&mut self, key: usize, is_foreground: bool) {
+        if !is_foreground {
+            return;
+        }
+        self.untrack(key, false);
+    }
+}
+
+thread_local! {
+    static WINDOW_ATTENTION: RefCell<WindowAttentionTracker> = RefCell::default();
+}
+
+fn stop_flash(hwnd: HWND) {
+    if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd,
+            dwFlags: FLASHW_STOP,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        let _ = unsafe { FlashWindowEx(&info) };
+    }
+}
+
+/// EVB Viewer patch: extracts the Win32 `HWND` target for `window`, if backed
+/// by a native Win32 window.
+pub fn attention_target(window: &gpui::Window) -> Option<AttentionTarget> {
+    let handle = rwh::HasWindowHandle::window_handle(window).ok()?;
+    let rwh::RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(AttentionTarget(
+        handle.hwnd.get() as *mut std::ffi::c_void as usize
+    ))
+}
+
+/// EVB Viewer patch: whether `window` is the system foreground window and not
+/// minimized (unlike `GetActiveWindow`, which reflects only this thread's queue).
+pub fn is_window_in_front(window: &gpui::Window) -> bool {
+    let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
+        return window.is_window_active();
+    };
+    let rwh::RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return window.is_window_active();
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut std::ffi::c_void);
+    unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
+}
+
+/// EVB Viewer patch: stops any active taskbar flash for `target` only and
+/// invalidates any queued flash not yet dispatched for that window.
+pub fn cancel_attention_for(target: AttentionTarget) {
+    let was_flashing = WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.cancel_window(target.0));
+    if was_flashing {
+        stop_flash(HWND(target.0 as *mut std::ffi::c_void));
+    }
+}
+
+/// EVB Viewer patch: stops any active taskbar flash requested via `request_attention`
+/// across all windows and invalidates any queued flashes not yet dispatched.
+pub fn cancel_attention() {
+    let windows = WINDOW_ATTENTION.with_borrow_mut(WindowAttentionTracker::cancel_all);
+    for key in windows {
+        stop_flash(HWND(key as *mut std::ffi::c_void));
+    }
+}
+
 pub(crate) struct WindowsWindow {
     inner: Rc<WindowsWindowInner>,
 }
@@ -63,6 +192,11 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    /// Shared with [`TrackedWindow::frame_requested`].
+    pub frame_requested: Arc<AtomicBool>,
+    pub(crate) vsync_waker: Arc<VSyncWaker>,
+    #[cfg(test)]
+    pub(crate) before_ime_tail_for_test: Cell<Option<Box<dyn FnOnce()>>>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -131,6 +265,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         draw_coordinator: Rc<DrawCoordinator>,
+        vsync_waker: Arc<VSyncWaker>,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -180,6 +315,10 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_requested: Arc::new(AtomicBool::new(false)),
+            vsync_waker,
+            #[cfg(test)]
+            before_ime_tail_for_test: Cell::new(None),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -271,6 +410,26 @@ impl WindowsWindowInner {
         }
     }
 
+    pub(crate) fn is_in_front(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() }
+    }
+
+    pub(crate) fn on_window_activated(&self) {
+        let key = hwnd_key(self.hwnd);
+        let is_foreground = self.is_in_front();
+        WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.on_activated(key, is_foreground));
+    }
+
+    pub(crate) fn untrack_attention(&self, destroy: bool) {
+        let key = hwnd_key(self.hwnd);
+        WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.untrack(key, destroy));
+    }
+
+    pub(crate) fn request_frame(&self) {
+        self.state.frame_requested.store(true, Ordering::Release);
+        self.state.vsync_waker.wake();
+    }
+
     /// Whether the window is being presented: shown and not minimized. Windows
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
@@ -293,6 +452,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.draw_coordinator.clone(),
+            context.vsync_waker.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -447,6 +607,7 @@ struct WindowCreateContext {
     windows_build_number: u32,
     graphics: GraphicsSession,
     draw_coordinator: Rc<DrawCoordinator>,
+    vsync_waker: Arc<VSyncWaker>,
     parent_hwnd: Option<HWND>,
 }
 
@@ -475,6 +636,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            vsync_waker,
         } = creation_info;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
@@ -560,6 +722,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            vsync_waker,
             parent_hwnd,
         };
         let creation_result = unsafe {
@@ -637,6 +800,8 @@ impl Drop for WindowsWindow {
         // the GPUI window is gone.
         self.inner.state.callbacks.active_status_change.take();
         self.inner.state.callbacks.visibility_change.take();
+        self.inner.state.callbacks.request_frame.take();
+        self.inner.state.restore_from_minimized.take();
         self.inner.dialog_owner.close();
         unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer
@@ -854,9 +1019,10 @@ impl PlatformWindow for WindowsWindow {
                         return;
                     }
 
-                    // If the window is minimized, restore it.
+                    // If the window is minimized, restore it synchronously on our UI thread
+                    // before requesting foreground activation.
                     if IsIconic(hwnd).as_bool() {
-                        ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
                     }
 
                     SetActiveWindow(hwnd).ok();
@@ -909,22 +1075,34 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn request_attention(&self) {
-        if self.is_active() {
+        let hwnd = self.inner.hwnd;
+        if unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() } {
             return;
         }
-
-        let hwnd = self.inner.hwnd;
+        let key = hwnd_key(hwnd);
+        let generation = WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.begin_request(key));
         self.inner
             .executor
             .spawn(async move {
+                if !WINDOW_ATTENTION.with_borrow(|tracker| tracker.is_current(key, generation)) {
+                    return;
+                }
+                if !unsafe { IsWindow(Some(hwnd)).as_bool() }
+                    || unsafe { GetForegroundWindow() } == hwnd
+                {
+                    return;
+                }
+                // EVB Viewer patch: flash continuously until the window comes to the
+                // foreground or `cancel_attention_for` / `cancel_attention` sends `FLASHW_STOP`.
                 let info = FLASHWINFO {
                     cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
                     hwnd,
-                    dwFlags: FLASHW_ALL,
-                    uCount: 1,
+                    dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+                    uCount: 0,
                     dwTimeout: 0,
                 };
-                unsafe { FlashWindowEx(&info).ok().log_err() };
+                let _ = unsafe { FlashWindowEx(&info) };
+                WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.mark_flashing(key));
             })
             .detach();
     }
@@ -1083,12 +1261,30 @@ impl PlatformWindow for WindowsWindow {
             .set(Some(callback));
     }
 
+    fn schedule_frame(&self) {
+        self.inner.request_frame();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frame_requested = self.state.frame_requested.clone();
+        let vsync_waker = self.state.vsync_waker.clone();
+        Some(Rc::new(move || {
+            frame_requested.store(true, Ordering::Release);
+            vsync_waker.wake();
+        }))
+    }
+
     fn draw(&self, scene: &Scene) {
-        self.state
+        if self
+            .state
             .renderer
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
-            .log_err();
+            .log_err()
+            .is_none()
+        {
+            self.inner.request_frame();
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -1763,7 +1959,13 @@ pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+/// Whether the window is shown and not minimized, yet currently cloaked by
+/// DWM (for example, on an inactive virtual desktop).
+pub(crate) fn is_cloaked_and_shown(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && is_cloaked(hwnd) }
+}
+
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         DwmGetWindowAttribute(
@@ -1829,5 +2031,50 @@ mod tests {
             state.update(MouseButton::Right, point(DevicePixels(10), DevicePixels(0))),
             1
         );
+    }
+
+    #[test]
+    fn per_window_attention_tracker_isolates_windows() {
+        let mut tracker = super::WindowAttentionTracker::default();
+        let hwnd_a = 0x10usize;
+        let hwnd_b = 0x20usize;
+
+        let gen_a = tracker.begin_request(hwnd_a);
+        let gen_b = tracker.begin_request(hwnd_b);
+        assert!(tracker.is_current(hwnd_a, gen_a));
+        assert!(tracker.is_current(hwnd_b, gen_b));
+
+        tracker.mark_flashing(hwnd_a);
+        tracker.mark_flashing(hwnd_b);
+
+        // Cancelling B invalidates only B and leaves A's queued/active flash alone.
+        assert!(tracker.cancel_window(hwnd_b));
+        assert!(!tracker.cancel_window(hwnd_b));
+        assert!(!tracker.is_current(hwnd_b, gen_b));
+        assert!(tracker.is_current(hwnd_a, gen_a));
+
+        // Local activation without foreground keeps the flash and generation intact;
+        // only true foreground clears them.
+        tracker.on_activated(hwnd_a, false);
+        assert!(tracker.is_current(hwnd_a, gen_a));
+
+        // Activating A as foreground invalidates A without affecting a new B request.
+        let gen_b2 = tracker.begin_request(hwnd_b);
+        tracker.mark_flashing(hwnd_b);
+        tracker.on_activated(hwnd_a, true);
+        assert!(!tracker.is_current(hwnd_a, gen_a));
+        assert!(!tracker.cancel_window(hwnd_a));
+        assert!(tracker.is_current(hwnd_b, gen_b2));
+
+        // Global cancel stops every remaining window and invalidates queued tasks.
+        let gen_a2 = tracker.begin_request(hwnd_a);
+        assert_eq!(tracker.cancel_all(), vec![hwnd_b]);
+        assert!(!tracker.is_current(hwnd_a, gen_a2));
+        assert!(!tracker.is_current(hwnd_b, gen_b2));
+
+        // Destroy removes the entry cleanly so stale requests cannot match.
+        let gen_a3 = tracker.begin_request(hwnd_a);
+        tracker.untrack(hwnd_a, true);
+        assert!(!tracker.is_current(hwnd_a, gen_a3));
     }
 }

@@ -13,7 +13,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        tokens,
+        ControlStates as _, Held, StateColors, tokens,
         tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
@@ -55,10 +55,12 @@ pub struct IconButton {
     round_corners: Option<(bool, bool)>,
     icon_color: Option<Hsla>,
     bg_color: Option<Hsla>,
-    hover_bg: Option<Hsla>,
+    states: Option<StateColors>,
+    open: bool,
     hover_fg: Option<Hsla>,
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
+    hover_group: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -116,10 +118,12 @@ impl IconButton {
             round_corners: None,
             icon_color: None,
             bg_color: None,
-            hover_bg: None,
+            states: None,
+            open: false,
             hover_fg: None,
             border_color: None,
             focus: None,
+            hover_group: None,
             on_click: None,
         }
     }
@@ -242,8 +246,15 @@ impl IconButton {
     }
 
     #[allow(dead_code)]
-    pub fn hover_bg(mut self, color: Hsla) -> Self {
-        self.hover_bg = Some(color);
+    pub fn states(mut self, states: StateColors) -> Self {
+        self.states = Some(states);
+        self
+    }
+
+    /// Its menu or popover is open: the look of a pressed button, for as long as that lasts.
+    #[allow(dead_code)]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
         self
     }
 
@@ -256,6 +267,12 @@ impl IconButton {
     #[allow(dead_code)]
     pub fn border_color(mut self, color: Hsla) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// Also draws the button as hovered while the pointer is anywhere in the element group `name`.
+    pub fn hover_group(mut self, name: impl Into<SharedString>) -> Self {
+        self.hover_group = Some(name.into());
         self
     }
 
@@ -298,12 +315,11 @@ impl RenderOnce for IconButton {
         } else {
             theme.text.opacity(0.86)
         });
-        let bg = self.bg_color.or_else(|| selected.then_some(theme.selected));
-        let hover_bg = self.hover_bg.unwrap_or(if selected {
-            theme.selected
+        let held = if self.open {
+            Held::Open
         } else {
-            theme.hover
-        });
+            selected.into()
+        };
         let hover_fg = self
             .hover_fg
             .unwrap_or(if selected { theme.primary } else { theme.text });
@@ -363,7 +379,7 @@ impl RenderOnce for IconButton {
             .h(height)
             .when_some(self.padding_x, |el, px_val| el.px(px_val))
             .text_color(ink)
-            .when_some(bg, |el, color| el.bg(color))
+            .when_some(self.bg_color, |el, color| el.bg(color))
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
@@ -391,14 +407,16 @@ impl RenderOnce for IconButton {
             _ => button.rounded(radius),
         };
 
+        let states = self.states.unwrap_or(theme.bar);
         if self.disabled {
             button = button
+                .when(selected, |el| states.mark_on(el))
                 .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         } else {
             button = button
                 .keyboard_control(theme)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .control_states_in_group(states.lifting(hover_fg), held, self.hover_group)
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
@@ -519,6 +537,106 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert_eq!(clicks.get(), 0);
+    }
+
+    struct ToggleHost;
+
+    impl Render for ToggleHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                IconButton::new("scroll-toggle", "ph:scroll", "Continuous scrolling").pressed(true),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn pressed_toolbar_button_uses_quiet_accent_soft_fill_and_outline_icon(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::shell::icons;
+        use crate::ui::contrast;
+        use gpui::rgba;
+
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+            ToggleHost
+        });
+        let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
+        let away = gpui::point(px(400.), px(400.));
+
+        for dark in [false, true] {
+            cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+            cx.update(|window, cx| {
+                contrast::set(None, cx);
+                cx.global_mut::<Settings>().active.dark = dark;
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = cx
+                .debug_bounds("icon-button:scroll-toggle")
+                .expect("scroll-toggle bounds");
+            cx.update(|window, _| {
+                let palette = contrast::palette(dark);
+                let theme = Theme::new(dark);
+                assert_eq!(
+                    theme.bar.on,
+                    rgba(palette.accent_soft_bg).into(),
+                    "bar.on must match quiet accent_soft_bg (dark={dark})"
+                );
+                let scaled = bounds.scale(window.scale_factor());
+                let fill: gpui::Background = theme.bar.on.into();
+                assert!(
+                    window
+                        .painted_quads()
+                        .iter()
+                        .any(|q| q.bounds == scaled && q.background == fill),
+                    "active button must paint quiet bar.on fill (dark={dark})"
+                );
+            });
+            cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scaled = bounds.scale(window.scale_factor());
+                let hover_fill: gpui::Background = Theme::new(dark).bar.on_hover.into();
+                assert!(
+                    window
+                        .painted_quads()
+                        .iter()
+                        .any(|q| q.bounds == scaled && q.background == hover_fill),
+                    "hovered active button must paint bar.on_hover fill (dark={dark})"
+                );
+            });
+        }
+
+        // Contrast themes keep their own active fill and inset frame (tested in ui::state).
+        cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            contrast::set(Some(contrast::tests::AQUATIC), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx
+            .debug_bounds("icon-button:scroll-toggle")
+            .expect("scroll-toggle bounds");
+        cx.update(|window, cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            let fill: gpui::Background = Theme::new(true).bar.on.into();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.bounds == scaled && q.background == fill),
+                "active button must paint contrast theme bar.on fill"
+            );
+            contrast::set(None, cx);
+        });
+
+        // Ordinary toggle icons keep their outline form; icons whose shape carries meaning stay.
+        assert!(icons::svg("ph:scroll").is_some());
+        assert!(icons::svg(concat!("ph:", "scroll-fill")).is_none());
+        assert!(icons::svg("ph:star-fill").is_some());
+        assert!(icons::svg("ph:eye-slash").is_some());
     }
 
     #[test]

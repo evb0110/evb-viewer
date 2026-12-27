@@ -237,6 +237,12 @@ impl Policy {
         thumbnail_render_overscan_px: 120,
     };
 
+    /// Continuous pages need enough lead to decode the next page while the
+    /// last rows of this one are crossing the screen.
+    pub fn read_ahead_views(&self) -> usize {
+        self.read_ahead_pages.min(2)
+    }
+
     /// Combined CPU + GPU budget across all windows (V-R06).
     pub const fn pool_bytes(&self) -> u64 {
         self.cpu_bytes.saturating_add(self.gpu_bytes)
@@ -497,17 +503,23 @@ impl Ledger {
         self.used() > self.share()
     }
 
-    /// Provisional reservation (used for speculative read-ahead): charges
-    /// `bytes` of CPU raster, or refuses when this window's combined CPU + GPU
-    /// share or the whole pool has no room.
-    pub fn reserve(&mut self, bytes: u64) -> Option<Lease> {
+    /// Whether `reserve(bytes)` would succeed under this window's combined CPU + GPU
+    /// share and the process-wide pool cap, without charging a lease.
+    pub fn can_reserve(&self, bytes: u64) -> bool {
         let share = self.share();
         let total_used = self.pool.total_used();
         let cap = self
             .policy()
             .pool_bytes()
             .max(share.saturating_mul(self.pool.0.borrow().shown() as u64));
-        if self.used().saturating_add(bytes) > share || total_used.saturating_add(bytes) > cap {
+        self.used().saturating_add(bytes) <= share && total_used.saturating_add(bytes) <= cap
+    }
+
+    /// Provisional reservation (used for speculative read-ahead): charges
+    /// `bytes` of CPU raster, or refuses when this window's combined CPU + GPU
+    /// share or the whole pool has no room.
+    pub fn reserve(&mut self, bytes: u64) -> Option<Lease> {
+        if !self.can_reserve(bytes) {
             return None;
         }
         Some(self.reserve_required(bytes))

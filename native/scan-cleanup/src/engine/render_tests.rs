@@ -4081,6 +4081,170 @@ mod tests {
         }
     }
 
+    /// A spread whose halves differ: print on the left, print beside a tonal
+    /// plate and a colored rule on the right.
+    fn spread_with_a_plate_on_the_right() -> (GrayImage, RgbImage) {
+        let mut color = RgbImage::new(1_200, 800, [236, 232, 222]);
+        for row in 0..22 {
+            for column in 0..26 {
+                let top = 70 + row * 30;
+                for left in [60 + column * 18, 660 + column * 18] {
+                    if left >= 900 && top < 400 {
+                        continue;
+                    }
+                    for y in top..top + 13 {
+                        for x in left..left + 11 {
+                            if x < left + 3 || y < top + 3 || y >= top + 10 {
+                                color.set(x, y, [36, 34, 38]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for y in 80..360 {
+            for x in 910..1_130 {
+                let tone = 60 + ((x * 7 + y * 11) % 120) as u8;
+                color.set(x, y, [tone; 3]);
+            }
+        }
+        for y in 372..380 {
+            for x in 910..1_130 {
+                color.set(x, y, [190, 30, 40]);
+            }
+        }
+        let mut gray = GrayImage::new(1_200, 800, 255);
+        for y in 0..800 {
+            for x in 0..1_200 {
+                let [r, g, b] = color.get(x, y).map(u32::from);
+                gray.set(x, y, ((r * 299 + g * 587 + b * 114) / 1_000) as u8);
+            }
+        }
+        (gray, color)
+    }
+
+    #[test]
+    fn a_zone_on_one_half_of_a_spread_leaves_the_other_half_alone() {
+        let (gray, color) = spread_with_a_plate_on_the_right();
+        let zone = normalized_box_polygon(0.08, 0.3, 0.3, 0.6);
+        let picture = |layer| crate::ManualZones {
+            picture: vec![crate::PictureZone {
+                polygon: zone.clone(),
+                layer,
+            }],
+            fill: vec![],
+        };
+        let cases = [
+            ("picture", picture(crate::PictureZoneLayer::Painter2)),
+            ("no picture", picture(crate::PictureZoneLayer::Eraser3)),
+            (
+                "fill",
+                crate::ManualZones {
+                    picture: vec![],
+                    fill: vec![zone.clone()],
+                },
+            ),
+        ];
+        for output_mode in [
+            OutputMode::Bw,
+            OutputMode::Grayscale,
+            OutputMode::Color,
+            OutputMode::Mixed,
+        ] {
+            let render = |manual_zones: crate::ManualZones| {
+                let mut outputs = clean_page_with_color(
+                    &gray,
+                    Some(&color),
+                    &CleanupOptions {
+                        dpi: 150.0,
+                        output_mode,
+                        crop_content: false,
+                        match_page_size: false,
+                        layout: crate::LayoutMode::TwoPage,
+                        manual_split_x: Some(crate::NormalizedSplit {
+                            x: 0.5,
+                            rotation: OrthogonalRotation::None,
+                        }),
+                        manual_zones,
+                        ..CleanupOptions::default()
+                    },
+                    0,
+                )
+                .unwrap()
+                .outputs;
+                assert_eq!(outputs.len(), 2);
+                (outputs.remove(0), outputs.remove(0))
+            };
+            let (plain_left, plain_right) = render(crate::ManualZones::default());
+            for (name, zones) in &cases {
+                let (left, right) = render(zones.clone());
+                assert_eq!(
+                    right.metadata.output_mode, plain_right.metadata.output_mode,
+                    "{name} zone, {output_mode:?}: the other half changed its mode"
+                );
+                assert!(
+                    right.image == plain_right.image
+                        && right.color_image == plain_right.color_image
+                        && right.picture_mask == plain_right.picture_mask,
+                    "{name} zone, {output_mode:?}: the other half changed"
+                );
+                if *name == "picture" && output_mode == OutputMode::Mixed {
+                    let owner = left.picture_mask.as_ref().expect("the zone is a picture");
+                    let (width, height) = (owner.width(), owner.height());
+                    // The zone covers 0.16 to 0.6 of the left half.
+                    assert!(owner.get(width / 4, height / 2));
+                    assert!(owner.get(width * 58 / 100, height / 2));
+                    assert!(!owner.get(width * 8 / 10, height / 2));
+                    assert!(left.image != plain_left.image);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filling_the_right_page_of_a_scanned_spread_preserves_the_left_crop_and_pixels() {
+        let sheet = crate::io::png::decode_gray(
+            include_bytes!("../../tests/fixtures/split/spread-polyglot-05.png"),
+            crate::DEFAULT_MAX_PIXELS,
+            crate::DEFAULT_MAX_DIMENSION,
+        )
+        .unwrap();
+        let mut options = CleanupOptions {
+            dpi: 141.1764705882353,
+            layout: crate::LayoutMode::TwoPage,
+            output_mode: OutputMode::Mixed,
+            crop_content: true,
+            match_page_size: false,
+            ..CleanupOptions::default()
+        };
+        let plain = clean_page(&sheet, &options, 0).unwrap().outputs;
+        // Fill removes picture coverage. Mark a picture first so the edit has a visible effect.
+        options.manual_zones.picture.push(crate::PictureZone {
+            polygon: normalized_box_polygon(0.54, 0.14, 0.96, 0.86),
+            layer: crate::PictureZoneLayer::Painter2,
+        });
+        let before = clean_page(&sheet, &options, 0).unwrap().outputs;
+        options
+            .manual_zones
+            .fill
+            .push(normalized_box_polygon(0.6, 0.2, 0.9, 0.8));
+        let after = clean_page(&sheet, &options, 0).unwrap().outputs;
+        assert_eq!((plain.len(), before.len(), after.len()), (2, 2, 2));
+        for left in [&before[0], &after[0]] {
+            assert_eq!(left.metadata.crop_rect, plain[0].metadata.crop_rect);
+            assert!(left.image == plain[0].image);
+            assert!(left.picture_mask == plain[0].picture_mask);
+        }
+        let center_is_picture = |page: &CleanupResult| {
+            page.picture_mask
+                .as_ref()
+                .is_some_and(|mask| mask.get(mask.width() / 2, mask.height() / 2))
+        };
+        assert!(center_is_picture(&before[1]));
+        assert!(!center_is_picture(&after[1]));
+        assert!(before[1].image != after[1].image);
+    }
+
     #[test]
     fn mixed_picture_zone_preserves_exact_source_tones_including_endpoints() {
         let mut gray = GrayImage::new(180, 120, 255);

@@ -508,11 +508,12 @@ pub(crate) const PROFILE_FILES: [&str; 6] = [
 ];
 
 /// Settings that Next has and `import_settings` does not take from Stable.
-const NEXT_SETTINGS: [&str; 4] = [
+const NEXT_SETTINGS: [&str; 5] = [
     "agentMcpEnabled",
     "usageCountEnabled",
     "suppressDefaultViewerPrompt",
     "nativeWindowPlacement",
+    "recentAnnotationColors",
 ];
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -3199,5 +3200,51 @@ mod tests {
         assert!(merge_profile(&from, &blocked).is_err());
         assert!(!blocked_settings.exists());
         assert_eq!(fs::read(&journal).unwrap(), before);
+    }
+
+    #[test]
+    fn merge_profile_preserves_recent_annotation_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let target = dir.path().join("target");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        write_json(
+            &from.join("settings.json"),
+            &json!({
+                "version": 2,
+                "recentAnnotationColors": ["#22c55e", "#09a570"]
+            }),
+        );
+        write_json(&target.join("settings.json"), &json!({"version": 2}));
+
+        // 1. Copies recentAnnotationColors when the target lacks it.
+        let first = merge_profile(&from, &target).unwrap();
+        assert!(first.any && first.refused.is_empty());
+        assert_eq!(
+            read_json(&target.join("settings.json"))["recentAnnotationColors"],
+            json!(["#22c55e", "#09a570"])
+        );
+
+        // 2. Repeating merge_profile changes nothing.
+        let second = merge_profile(&from, &target).unwrap();
+        assert!(!second.any && second.refused.is_empty());
+
+        // 3. Existing target value wins when both profiles have recentAnnotationColors.
+        let existing = dir.path().join("existing");
+        fs::create_dir_all(&existing).unwrap();
+        write_json(
+            &existing.join("settings.json"),
+            &json!({
+                "version": 2,
+                "recentAnnotationColors": ["#ef4444"]
+            }),
+        );
+        let kept = merge_profile(&from, &existing).unwrap();
+        assert!(!kept.any && kept.refused.is_empty());
+        assert_eq!(
+            read_json(&existing.join("settings.json"))["recentAnnotationColors"],
+            json!(["#ef4444"])
+        );
     }
 }

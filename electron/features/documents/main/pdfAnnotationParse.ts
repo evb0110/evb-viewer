@@ -36,7 +36,10 @@ function decodeHeader(value: unknown, pageIndices: readonly number[] | undefined
     if (read?.length !== pageIndices?.length || read?.some((index, position) => index !== pageIndices![position])) {
         throw new Error('PDF annotation parse sidecar read other pages than requested');
     }
-    return header.output.pageCount;
+    return {
+        pageCount: header.output.pageCount,
+        unreadablePages: header.output.unreadablePages,
+    };
 }
 
 const activeDirectories = new Set<string>();
@@ -88,6 +91,7 @@ async function readAnnotations(path: string, pageIndices: readonly number[] | un
     const entities: IPdfAnnotationParseResult['entities'] = [];
     const foreign: IPdfAnnotationParseResult['foreign'] = [];
     let pageCount: number | undefined;
+    let unreadablePages: IPdfAnnotationParseResult['unreadablePages'];
     let expectedChunkIndex = 0;
     for await (const line of readAnnotationLines(path, signal)) {
         signal.throwIfAborted();
@@ -98,7 +102,9 @@ async function readAnnotations(path: string, pageIndices: readonly number[] | un
             throw new Error('PDF annotation parse sidecar contains invalid JSON', { cause: error });
         }
         if (pageCount === undefined) {
-            pageCount = decodeHeader(value, pageIndices);
+            const header = decodeHeader(value, pageIndices);
+            pageCount = header.pageCount;
+            unreadablePages = header.unreadablePages;
             continue;
         }
         const { chunkIndex, entries } = v.parse(chunkSchema, value, { abortEarly: true });
@@ -119,7 +125,12 @@ async function readAnnotations(path: string, pageIndices: readonly number[] | un
     if (pageCount === undefined) {
         throw new Error('PDF annotation parse sidecar is empty');
     }
-    return { pageCount, entities, foreign };
+    return {
+        pageCount,
+        ...(unreadablePages === undefined ? {} : { unreadablePages }),
+        entities,
+        foreign,
+    };
 }
 
 /** Streams the parsed annotations of `inputPath` (only `pages` when given) into the sidecar at `outputPath`. */

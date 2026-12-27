@@ -60,10 +60,14 @@ pub(crate) struct Readers {
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
     #[cfg(test)]
     start_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    /// What the next open of a just written file gets instead of an engine.
+    #[cfg(test)]
+    written: Arc<Mutex<Option<Arc<Reader>>>>,
 }
 
 pub(super) struct Reader {
     grant: Grant,
+    lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
     viewport_pages: Arc<[u32]>,
@@ -131,6 +135,14 @@ impl Readers {
         self.inert(path, vec![page], Some(catalog), None)
     }
 
+    /// `inert_pdf`, whose reader the next open of a just written file gets.
+    #[cfg(test)]
+    pub(crate) fn inert_written(&self, path: std::path::PathBuf, page: PageBox) -> super::Opened {
+        let opened = self.inert_pdf(path, page);
+        *self.written.lock().unwrap() = Some(opened.reader.clone());
+        opened
+    }
+
     /// How many hold the reader of `path`, whichever revision it reads.
     #[cfg(test)]
     pub(crate) fn holders(&self, path: &std::path::Path) -> usize {
@@ -180,9 +192,9 @@ impl Readers {
         catalog: Option<crate::engine::PdfCatalog>,
         wake: Option<mpsc::SyncSender<()>>,
     ) -> super::Opened {
-        let grant = Grant::acquire(path.clone()).unwrap();
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut reader = Reader::inert(grant, pages);
+        let grant = Grant::acquire(path).unwrap();
+        let revision = crate::engine::file_revision(&grant.path).unwrap();
+        let mut reader = Reader::inert(grant.clone(), pages);
         let inner = Arc::get_mut(&mut reader).unwrap();
         inner.revision = revision;
         inner.catalog = catalog;
@@ -193,14 +205,22 @@ impl Readers {
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
         self.entries.lock().unwrap().push(Arc::downgrade(&reader));
-        super::Opened::open(path, None, self.clone(), None).unwrap()
+        super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
     }
 
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
+        #[cfg(test)]
+        if grant.written().is_some()
+            && let Some(reader) = self.written.lock().unwrap().take()
+        {
+            return Some(reader);
+        }
         let mut readers = self.entries.lock().unwrap();
         readers.retain(|reader| reader.strong_count() != 0);
+        // The last one opened read what the name holds now.
         readers
             .iter()
+            .rev()
             .filter_map(Weak::upgrade)
             .find(|reader| reader.matches(grant, revision))
     }
@@ -220,6 +240,7 @@ impl Readers {
         let mut readers = self.entries.lock().unwrap();
         if let Some(reader) = readers
             .iter()
+            .rev()
             .filter_map(Weak::upgrade)
             .find(|reader| reader.matches(&grant, &revision))
         {
@@ -232,6 +253,7 @@ impl Readers {
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
+            lease: lease.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
             viewport_pages,
@@ -268,6 +290,10 @@ impl Readers {
 }
 
 impl Reader {
+    pub(super) fn lease(&self) -> Option<Arc<ReadLease>> {
+        self.lease.clone()
+    }
+
     pub(super) fn pages(&self) -> Vec<PageBox> {
         self.pages.read().unwrap().clone()
     }
@@ -337,8 +363,10 @@ impl Reader {
     }
 
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
-        self.revision == revision && self.grant.same_document(grant)
-            && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
+        grant.written().is_none()
+            && self.revision == revision
+            && self.grant.same_document(grant)
+            && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
             && self.pid.load(Ordering::Acquire) != 0
@@ -374,6 +402,7 @@ impl Reader {
         let (wake, _) = mpsc::sync_channel(1);
         Arc::new(Self {
             grant,
+            lease: None,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
             viewport_pages: Arc::from([]),
@@ -1576,7 +1605,7 @@ mod tests {
             crate::viewport::Opened::open(path.clone(), None, Readers::default(), None).unwrap();
         let reader = opened.reader.clone();
         let (client, replies) = reader.subscribe();
-        let draw = |generation| {
+        let request = |generation| {
             let mut key = key(1);
             (key.page, key.rect) = (1, [0, 0, 612, 792]);
             let Work::Pdf(tile, _) = demand().work else {
@@ -1590,11 +1619,11 @@ mod tests {
                 ..tile
             };
             client.render(key, tile, Vec::new()).unwrap();
-            let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
-            let Reply::Tile(tile) = message.reply.unwrap() else {
-                panic!("expected the page")
-            };
-            tile.pixels
+            replies.recv_timeout(Duration::from_secs(30)).unwrap()
+        };
+        let draw = |generation| match request(generation).reply.unwrap() {
+            Reply::Tile(tile) => tile.pixels,
+            other => panic!("expected the page, got {other:?}"),
         };
         let before = draw(1);
         let first = reader.pid();
@@ -1612,8 +1641,110 @@ mod tests {
             .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
             .unwrap();
         reader.restart();
-        thread::sleep(Duration::from_millis(500));
+        // Round-trip a non-rendering Release so the worker handles the refused
+        // restart before we check the kept engine PID.
+        client.release().unwrap();
+        let Ok(Reply::Released) = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
+        else {
+            panic!("expected Released after refused restart");
+        };
         assert_eq!(reader.pid(), second);
+        let Ok(Reply::Failed { error, .. }) = request(3).reply else {
+            panic!("expected stale-revision on a fresh render of a changed file");
+        };
+        assert_eq!(error.code, "stale-revision");
+        assert_eq!(reader.pid(), second);
+    }
+
+    /// Page 1 as `reader` draws it.
+    fn first_page(reader: &Arc<Reader>) -> Vec<u8> {
+        let (client, replies) = reader.subscribe();
+        let mut key = key(1);
+        (key.page, key.rect) = (1, [0, 0, 612, 792]);
+        let Work::Pdf(tile, _) = demand().work else {
+            unreachable!()
+        };
+        let tile = TileRequest {
+            generation: 1,
+            page: 1,
+            width: 612,
+            height: 792,
+            ..tile
+        };
+        client.render(key, tile, Vec::new()).unwrap();
+        let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+        let Reply::Tile(tile) = message.reply.unwrap() else {
+            panic!("expected the page")
+        };
+        tile.pixels.to_vec()
+    }
+
+    /// One page, filled with `color`. Every colour of the same length gives a file of the same length.
+    fn colored(color: &str) -> Vec<u8> {
+        let fill = format!("{color} rg 0 0 612 792 re f");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{fill}\nendstream", fill.len()),
+        ];
+        let mut pdf = "%PDF-1.7\n".to_owned();
+        let mut table = "xref\n0 5\n0000000000 65535 f \n".to_owned();
+        for (index, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", pdf.len());
+            pdf += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+        }
+        let at = pdf.len();
+        pdf += &table;
+        pdf += &format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
+        pdf.into_bytes()
+    }
+
+    /// Extract can write over a PDF that is open. On a share without file ids the new file then has the name,
+    /// the size and the time of the old one, but its reader shows the new pages.
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_draws_the_new_pages_of_a_file_written_over_an_open_one() {
+        use crate::store::{drill, witness};
+        drill::testing::no_file_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let put = |bytes: &[u8]| {
+            let staged = dir.path().join("staged.pdf");
+            std::fs::write(&staged, bytes).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&staged);
+            file.and_then(|file| file.set_modified(time)).unwrap();
+            std::fs::rename(&staged, &path).unwrap();
+            witness::path_fact(&path).unwrap()
+        };
+        let open = |readers: &Readers, written: Option<&str>| {
+            let mut grant = Grant::acquire(path.clone()).unwrap();
+            if let Some(content) = written {
+                grant = grant.just_written(content);
+            }
+            crate::viewport::Opened::from_grant(grant, None, readers.clone(), None).unwrap()
+        };
+        let (red, blue) = (colored("1 0 0"), colored("0 0 1"));
+        let readers = Readers::default();
+        let before = put(&blue);
+        let content = witness::content_of_path(&path, blue.len() as u64).unwrap();
+        assert_eq!(put(&red), before, "the metadata tells them apart");
+        let old = open(&readers, None);
+        // Another file had the name for the moment between the check of the bytes and the open.
+        let wrong = open(&readers, Some(&content));
+        let red = first_page(&old.reader);
+        assert!(red == first_page(&wrong.reader));
+        assert_eq!(put(&blue), before);
+
+        let new = open(&readers, Some(&content));
+        let blue = first_page(&new.reader);
+        assert!(blue != red, "the new file shows the old pages");
+        assert!(blue == first_page(&open(&Readers::default(), None).reader));
+        // Its next view shares its reader, and the old tab keeps its pages.
+        assert!(Arc::ptr_eq(&open(&readers, None).reader, &new.reader));
+        assert!(red == first_page(&old.reader));
+        drill::testing::clear();
     }
 
     /// A reader of `path` whose session refuses its next `refused` starts.
@@ -1788,9 +1919,11 @@ mod tests {
         }]);
         queue.withdraw(&sender, Some(&[]));
         let mut session = Session::from_replies(Vec::new());
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        session.on_cancel(cancel_tx);
         let engine = session.replies_for_test();
         let decode = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
+            assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
             let Ok(Reply::Tile(mut tile)) = raster() else {
                 unreachable!()
             };

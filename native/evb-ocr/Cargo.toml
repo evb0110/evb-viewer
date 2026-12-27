@@ -13,6 +13,7 @@ workspace = true
 staged-models = []
 
 [dependencies]
+evb-ml = { version = "0.1.0", path = "../evb-ml" }
 evb-ocr-inference = { version = "0.1.0", path = "../evb-ocr-inference" }
 evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
 unicode-normalization = "0.1"

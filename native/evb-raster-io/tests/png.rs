@@ -2,8 +2,8 @@ use crc32fast::Hasher;
 use evb_raster_io::{
     decode_png, decode_png_composited_rgb, decode_png_gray, encode_png, encode_png_fast,
     png_may_have_chroma, read_png_dimensions, read_png_metadata, read_png_passthrough,
-    write_png_with_dpi, DecodeLimits, PassthroughLimits, PixelBuffer, PngColorType, PngDensity,
-    PngTransparencyKey, RasterError,
+    DecodeLimits, PassthroughLimits, PixelBuffer, PngColorType, PngDensity, PngTransparencyKey,
+    RasterError,
 };
 use flate2::{write::ZlibEncoder, Compression};
 use std::io::Write;
@@ -104,32 +104,11 @@ fn metadata_and_passthrough_reject_oversized_dimensions() {
 }
 
 #[test]
-fn composites_alpha_png_onto_white_and_preserves_requested_dpi() {
+fn composites_alpha_png_onto_white() {
     let rgba = decode_png_composited_rgb(fixture("rgba8.png").as_slice(), DECODE).unwrap();
     assert_eq!(
         rgba.data(),
         &[255, 255, 255, 40, 50, 60, 182, 186, 190, 190, 181, 186,]
-    );
-
-    let encoded = write_png_with_dpi(
-        Vec::new(),
-        PixelBuffer::Rgb {
-            width: 2,
-            height: 1,
-            stride: 6,
-            data: &[1, 2, 3, 4, 5, 6],
-        },
-        300,
-    )
-    .unwrap();
-    assert_eq!(
-        read_png_passthrough(encoded.as_slice(), PASSTHROUGH)
-            .unwrap()
-            .density,
-        Some(PngDensity {
-            x_dpi: 300,
-            y_dpi: 300
-        })
     );
 }
 

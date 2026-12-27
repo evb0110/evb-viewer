@@ -19,6 +19,7 @@ use super::{
     },
     tooltip::TooltipExt as _,
 };
+use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
     shell::{settings::Settings, theme::Theme},
@@ -427,13 +428,14 @@ impl RenderOnce for FieldFrame {
                 .gap(px(SPACE_3XS))
                 .children(self.trailing);
             if show_clear && let Some(clear_label) = self.clear_label {
+                let clear_id = format!("{}-clear", self.id);
                 let field_for_clear = self.field.clone();
                 let on_clear = self.on_clear;
                 let focus_after_clear = focus_handle;
-                let hover_bg = theme.hover;
                 cluster = cluster.child(
                     div()
                         .id((self.id, "clear"))
+                        .debug_selector(move || clear_id.clone())
                         .role(Role::Button)
                         .aria_label(clear_label.clone())
                         .app_tooltip(clear_label, "")
@@ -443,7 +445,7 @@ impl RenderOnce for FieldFrame {
                         .size(px(CONTROL_HEIGHT_XS * scale))
                         .flex_none()
                         .rounded(px(SPACE_SM))
-                        .hover(move |s| s.bg(hover_bg))
+                        .control_states(theme.raised, false)
                         .child(
                             svg()
                                 .path("ph:x")

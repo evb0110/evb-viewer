@@ -68,7 +68,7 @@ function createStandardWasmToolAbi(prefix, entryPoint, extra = {}) {
     };
 }
 
-const threadedMemory = { hasMax: true, shared: true, memory64: false, initial: 128, max: 65536 };
+const threadedMemory = { hasMax: true, shared: true, memory64: false, initial: 256, max: 65536 };
 
 const engineImports = functionImports('evb_host', {
     evb_host_source_len: wasmFunction(['i32'], ['f64']),
@@ -186,7 +186,7 @@ const artifactBuilds = [
         packageName: 'evb-engine',
         publicRelativePath: 'public/wasm/evb-engine-threads.wasm',
         rustTarget: WASM_THREADS_TARGET,
-        // The shared memory starts at a fixed 128 pages (8 MiB), so a host can create it
+        // The shared memory starts at a fixed 256 pages (16 MiB), so a host can create it
         // without reading the module, and may grow to the 4 GiB wasm32 limit
         // (the linker otherwise caps it at its initial size). The reactor
         // startup object, which rustc leaves out of a cdylib, sets up libc and

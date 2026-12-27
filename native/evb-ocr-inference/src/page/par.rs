@@ -63,7 +63,9 @@ pub fn join<A: Send, B: Send>(
     if threads() > 1 {
         return std::thread::scope(|s| {
             let hb = s.spawn(b);
-            let ra = a();
+            // The other branch already occupies one thread. Row operations
+            // inside this branch may divide only the remaining allowance.
+            let ra = with_threads(threads() - 1, a);
             let rb = hb.join().expect("par::join worker panicked");
             (ra, rb)
         });
@@ -144,4 +146,24 @@ pub fn rows_mut<T: Send>(
     }
     let _ = (row, min);
     f(0, out)
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn joining_two_masks_leaves_room_for_the_second_mask_during_row_work() {
+    for budget in [1, 2, 4] {
+        let (mut ids, other) = with_threads(budget, || {
+            join(
+                || map(&[0; 12], 2, |_| std::thread::current().id()),
+                || std::thread::current().id(),
+            )
+        });
+        ids.push(other);
+        assert_eq!(
+            ids.into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            budget
+        );
+    }
 }

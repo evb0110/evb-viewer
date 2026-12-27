@@ -8,6 +8,9 @@ import type { IReleaseSummary, TReleaseArch, TReleasePlatform } from '@releaseSe
 export const NEXT_RELEASE_TAG_PREFIX = 'next-v';
 export const NEXT_ASSET_NAME_PREFIX = 'EVB-Viewer-Next-';
 
+// Native Nightlies may be Mac-only. Windows and Linux share the full matrix.
+export type TPrereleaseTarget = 'next' | 'mac' | 'all';
+
 export type TNextAssetKind = 'installer' | 'updater';
 
 interface INextAssetSpec {
@@ -69,11 +72,12 @@ type TGithubRelease = v.InferOutput<typeof githubReleaseSchema>;
 
 /** Returns V for a `next-v<V>` tag, or null for every other tag (Electron's included). */
 export function parseNextReleaseVersion(tag: string): string | null {
-    if (!tag.startsWith(NEXT_RELEASE_TAG_PREFIX)) {
-        return null;
-    }
-    const electronShapedTag = tag.slice('next-'.length);
-    return parseNightlyTag(electronShapedTag) ? electronShapedTag.slice(1) : null;
+    return parsePrereleaseVersion(tag, 'next-');
+}
+
+function parsePrereleaseVersion(tag: string, prefix: string) {
+    const versionTag = tag.slice(prefix.length);
+    return tag.startsWith(prefix) && parseNightlyTag(versionTag) ? versionTag.slice(1) : null;
 }
 
 export function isNextReleaseAssetName(assetName: string) {
@@ -88,8 +92,14 @@ function parseHttpsUrl(value: string): string | null {
     }
 }
 
-function toCompleteNextRelease(release: TGithubRelease, withdrawnTags: ReadonlySet<string>): INextReleaseResponse | null {
-    const version = parseNextReleaseVersion(release.tag_name);
+function toCompleteRelease(
+    release: TGithubRelease,
+    withdrawnTags: ReadonlySet<string>,
+    target: TPrereleaseTarget,
+): INextReleaseResponse | null {
+    const next = target === 'next';
+    const tag = release.tag_name;
+    const version = parsePrereleaseVersion(tag, next ? 'next-' : 'native-');
     const htmlUrl = parseHttpsUrl(release.html_url);
     if (
         !version ||
@@ -104,7 +114,14 @@ function toCompleteNextRelease(release: TGithubRelease, withdrawnTags: ReadonlyS
     const byName = new Map(release.assets.map((asset) => [asset.name, asset]));
     const assets: INextReleaseAsset[] = [];
     for (const spec of NEXT_ASSET_SPECS) {
-        const name = spec.versioned ? `${NEXT_ASSET_NAME_PREFIX}${version}${spec.file}` : spec.file;
+        if (target === 'mac' && spec.platform !== 'macos') {
+            continue;
+        }
+        const name = spec.versioned
+            ? `${next ? NEXT_ASSET_NAME_PREFIX : 'EVB-Viewer-'}${version}${spec.file}`
+            : next
+              ? spec.file
+              : spec.file.replace(/^next-/u, 'native-nightly-');
         const asset = byName.get(name);
         if (!asset || asset.size === 0 || (asset.state ?? 'uploaded') !== 'uploaded' || !parseHttpsUrl(asset.browser_download_url)) {
             return null;
@@ -130,13 +147,22 @@ function toCompleteNextRelease(release: TGithubRelease, withdrawnTags: ReadonlyS
     };
 }
 
-/** Selects the newest complete, public, non-withdrawn Next prerelease from a GitHub release list. */
-export function selectNextRelease(catalog: readonly unknown[], withdrawnTags: ReadonlySet<string>): INextReleaseResponse | null {
+/** Selects the newest complete, public, non-withdrawn prerelease for the requested product from a GitHub release list. */
+export function selectPrerelease(
+    catalog: readonly unknown[],
+    withdrawnTags: ReadonlySet<string>,
+    target: TPrereleaseTarget,
+): INextReleaseResponse | null {
     const complete = catalog.flatMap((entry) => {
         const parsed = v.safeParse(githubReleaseSchema, entry);
-        const release = parsed.success ? toCompleteNextRelease(parsed.output, withdrawnTags) : null;
+        const release = parsed.success ? toCompleteRelease(parsed.output, withdrawnTags, target) : null;
         return release ? [release] : [];
     });
-    complete.sort((left, right) => compareSemverTags(right.release.tag.slice('next-'.length), left.release.tag.slice('next-'.length)));
+    const offset = target === 'next' ? 'next-'.length : 'native-'.length;
+    complete.sort((left, right) => compareSemverTags(right.release.tag.slice(offset), left.release.tag.slice(offset)));
     return complete[0] ?? null;
+}
+
+export function selectNextRelease(catalog: readonly unknown[], withdrawnTags: ReadonlySet<string>) {
+    return selectPrerelease(catalog, withdrawnTags, 'next');
 }

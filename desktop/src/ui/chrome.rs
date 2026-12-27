@@ -8,6 +8,7 @@
 //! (`window_border()`), its shadow inset and its resize hit zones.
 use super::{tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use gpui::{
     AnyElement, App, Decorations, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Role, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
@@ -257,9 +258,7 @@ pub fn caption_controls(
                         .group("caption-close")
                         .hover(move |style| style.bg(theme.error))
                 })
-                .when(!danger, |button| {
-                    button.hover(move |style| style.bg(theme.subtle_hover))
-                })
+                .when(!danger, |button| button.control_states(theme.strip, false))
                 // Windows answers these through its caption hit test (`HTCLOSE` and so on).
                 .window_control_area(area)
                 .when(cfg!(target_os = "linux"), |button| {
@@ -334,7 +333,7 @@ pub fn window_menu_button(
             .w(px(ROW))
             .h(px(ROW - 1.))
             .text_color(theme.text)
-            .hover(move |style| style.bg(theme.subtle_hover))
+            .control_states(theme.strip, false)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| click(window, cx))
             .child(

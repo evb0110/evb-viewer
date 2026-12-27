@@ -674,6 +674,9 @@ pub struct CleanupOptions {
     /// state, never caller-authored manifest input.
     #[serde(skip, default = "unit_scale")]
     pub placement_scale: f64,
+    /// Margin units shared by the crops that set the matched paper.
+    #[serde(skip)]
+    pub cropped_margin_scale: Option<f64>,
 }
 
 fn unit_scale() -> f64 {
@@ -751,6 +754,7 @@ impl Default for CleanupOptions {
             max_pixels: DEFAULT_MAX_PIXELS,
             max_dimension: DEFAULT_MAX_DIMENSION,
             placement_scale: 1.0,
+            cropped_margin_scale: None,
         }
     }
 }
@@ -1089,6 +1093,9 @@ impl CleanupOptions {
     /// point may be fitted onto an ordinary sheet alongside other pages.
     /// Only a canvas that itself uses placeholder units needs the correction.
     pub(crate) fn matched_margin_scale(&self, width_points: f64, height_points: f64) -> f64 {
+        if let Some(scale) = self.cropped_margin_scale {
+            return scale;
+        }
         let source_dpi = self.source_dpi() / self.placement_scale;
         let long_side_mm = width_points.max(height_points) / 72.0 * 25.4;
         placeholder_scan_dpi(source_dpi, long_side_mm).map_or(1.0, |dpi| dpi / source_dpi)

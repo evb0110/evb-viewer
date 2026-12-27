@@ -15,6 +15,9 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Page operations, exports, and format conversions started via the assistant.
 pub const PAGE_OP_TIMEOUT: Duration = Duration::from_secs(600);
+/// Extract to New PDF: the longest wait for its worker, and time for the file dialog and the answer.
+pub const EXTRACTION_TIMEOUT: Duration =
+    crate::workspace::document::EXTRACTION_WAIT.saturating_add(PAGE_OP_TIMEOUT);
 /// Save completion wait (shared by both `viewport::agent::jobs` and `assistant::bridge`).
 pub const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Long-running OCR job started via the assistant (4 hours).
@@ -50,6 +53,7 @@ mod tests {
         assert!(TOOL_CALL_TIMEOUT >= OCR_TIMEOUT);
         assert!(TOOL_CALL_TIMEOUT >= SAVE_TIMEOUT);
         assert!(TOOL_CALL_TIMEOUT >= PAGE_OP_TIMEOUT);
+        assert!(TOOL_CALL_TIMEOUT >= EXTRACTION_TIMEOUT);
         assert!(TOOL_CALL_TIMEOUT >= CAPTURE_TIMEOUT);
         assert!(SAVE_TIMEOUT >= Duration::from_secs(600));
 

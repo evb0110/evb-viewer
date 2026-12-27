@@ -341,6 +341,34 @@ fn an_export_never_takes_the_place_of_a_whiteboard() {
 }
 
 #[test]
+fn an_interrupted_export_names_a_renumbered_partial_file_without_removing_it() {
+    let b = Batch::new();
+    let folder = b.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+    fs::write(&entry.temp, b"partial or unrelated").unwrap();
+    // The plan was written for an empty file. FAT may renumber it on first write.
+    entry.inode = witness::path_stat(&entry.temp)
+        .unwrap()
+        .unwrap()
+        .ino
+        .wrapping_add(1);
+    record(&folder, std::slice::from_ref(&entry)).unwrap();
+    let recovered = recover([b.store.as_path()]);
+    let notices = recovered.notices(&crate::shell::catalog::Strings::default());
+    assert_eq!(fs::read(&entry.temp).unwrap(), b"partial or unrelated");
+    assert!(!entry.target.exists());
+    let hidden = entry.temp.file_name().unwrap().to_string_lossy();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains(hidden.as_ref())),
+        "{notices:?}"
+    );
+}
+
+#[test]
 fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let b = Batch::new();
     let (journal, files) = b.prepare();
@@ -1382,6 +1410,122 @@ fn a_commit_mark_that_cannot_be_read_undoes_nothing() {
 
 const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
 const CHILD_STORE: &str = "EVB_TEST_EXPORT_STORE";
+const COMPETING_TARGET: &str = "EVB_TEST_COMPETING_TARGET";
+const COMPETING_STORE: &str = "EVB_TEST_COMPETING_STORE";
+const COMPETING_STATE: &str = "EVB_TEST_COMPETING_STATE";
+
+#[test]
+fn competing_export_child() {
+    let Some(target) = std::env::var_os(COMPETING_TARGET) else {
+        return;
+    };
+    let store = PathBuf::from(std::env::var_os(COMPETING_STORE).unwrap());
+    let state = PathBuf::from(std::env::var_os(COMPETING_STATE).unwrap());
+    crate::store::name_locks::begin(&state);
+    let target = PathBuf::from(target);
+    let input = store.join("input.pdf");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(&input, b"source").unwrap();
+    let result = Destination::select(&target, &[&input], &store)
+        .map_err(Failure::from)
+        .and_then(|dest| dest.write(&store, &|| Ok(()), |file| file.write_all(b"second-process")));
+    match result {
+        Ok(_) => {}
+        Err(Failure::Failed(error))
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            std::process::exit(42);
+        }
+        Err(other) => panic!("unexpected competing export result: {other:?}"),
+    }
+}
+
+/// R26-2: a second process exporting to a name displaced by a crashed export is either refused
+/// while recovery holds the destination lock, or keeps its bytes while the displaced original
+/// moves beside it. Recovery must never overwrite the second process's file.
+#[test]
+fn another_process_exporting_to_a_displaced_name_is_never_overwritten_by_recovery() {
+    use crate::store::name_locks;
+    use std::process::Command;
+
+    let run_competing = |target: &Path, store: &Path, state: &Path| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "output::publication::tests::competing_export_child",
+            ])
+            .env(COMPETING_TARGET, target)
+            .env(COMPETING_STORE, store)
+            .env(COMPETING_STATE, state)
+            .status()
+            .unwrap()
+    };
+
+    // Case 1: second process races while recovery holds the destination lock during rename.
+    {
+        let b = Batch::new();
+        let state = b.dir.path().join("state-race");
+        fs::create_dir_all(&state).unwrap();
+        name_locks::begin(&state);
+        let out = b.path("out-race");
+        let cut = Cut::new(out.clone(), &b.store, "s4-displaced");
+        let target = out.join("old.tif");
+        assert!(!target.exists());
+        let other_store = b.dir.path().join("other-store-race");
+        let (t, s, st) = (target.clone(), other_store.clone(), state.clone());
+        let child_code = std::rc::Rc::new(std::cell::Cell::new(None));
+        let recorded = child_code.clone();
+        testing::on("move-exclusive-rename", move || {
+            if recorded.get().is_none() {
+                recorded.set(run_competing(&t, &s, &st).code());
+            }
+            Ok(())
+        });
+        let recovered = recover([b.store.as_path()]);
+        testing::clear();
+        assert!(recovered.problems.is_empty(), "{recovered:?}");
+        assert_eq!(
+            child_code.get(),
+            Some(42),
+            "competing process must be refused while recovery holds the lock"
+        );
+        assert_eq!(cut.files(), cut.settled());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        // After recovery releases the lock, the second process can export normally.
+        assert!(run_competing(&target, &other_store, &state).success());
+        assert_eq!(fs::read(&target).unwrap(), b"second-process");
+    }
+
+    // Case 2: second process finishes writing to the absent name before recovery runs.
+    {
+        let b = Batch::new();
+        let state = b.dir.path().join("state-before");
+        fs::create_dir_all(&state).unwrap();
+        name_locks::begin(&state);
+        let out = b.path("out-before");
+        let _cut = Cut::new(out.clone(), &b.store, "s4-displaced");
+        let target = out.join("old.tif");
+        assert!(!target.exists());
+        let other_store = b.dir.path().join("other-store-before");
+        assert!(run_competing(&target, &other_store, &state).success());
+        assert_eq!(fs::read(&target).unwrap(), b"second-process");
+
+        let recovered = recover([b.store.as_path()]);
+        assert!(recovered.problems.is_empty(), "{recovered:?}");
+        assert_eq!(fs::read(&target).unwrap(), b"second-process");
+        let original = out.join("old (original).tif");
+        assert_eq!(fs::read(&original).unwrap(), b"old");
+        assert_eq!(recovered.kept.len(), 1);
+        assert_eq!(
+            recovered.kept[0].copy.file_name().unwrap(),
+            "old (original).tif"
+        );
+        assert_eq!(Cut::record(&b.store), None);
+    }
+}
 
 /// An export of two files whose process was killed. `old.tif` was there before, `new.tif` was not.
 pub(crate) struct Cut {
@@ -2566,6 +2710,40 @@ fn an_export_replaced_before_it_is_done_is_no_success() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
         // The file, the store and the spool.
         assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}
+
+/// A crash left the export under two names. Only the target that is the export goes with the rollback, not a file
+/// of another program with the same bytes.
+#[test]
+fn a_file_with_the_bytes_of_the_export_that_took_its_place_stays() {
+    for replaced in [false, true] {
+        let b = Batch::new();
+        let target = b.path("new.png");
+        let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+        entry
+            .stage(&mut File::open(&b.output).unwrap(), 5, &mut [0; 3], &|| {
+                Ok(())
+            })
+            .unwrap();
+        // The second link is still counted when the target is another file already.
+        let second = if replaced {
+            b.path("second")
+        } else {
+            target.clone()
+        };
+        if fs::hard_link(&entry.temp, second).is_err() {
+            return;
+        }
+        if replaced {
+            fs::write(&target, b"first").unwrap();
+        }
+        let found = entry
+            .settle(&Looks::default(), Reached::Failure, &mut Vec::new(), None)
+            .unwrap();
+        assert_eq!(found == Found::Export, !replaced);
+        assert!(!entry.temp.exists());
+        assert_eq!(target.exists(), replaced);
     }
 }
 

@@ -57,8 +57,17 @@ fn each_annotation_gives_its_words_note_replies_and_printed_page() {
     ];
     let mut words = found(&[("quote", "the marked words"), ("scan", "")]);
     words.insert("lost".into(), None);
+    assert!(
+        compose(
+            &mut list,
+            &words,
+            &Strings::default(),
+            Some("Incomplete annotation list".into())
+        )
+        .starts_with("Incomplete annotation list\n\n")
+    );
     assert_eq!(
-        compose(&mut list, &words, &Strings::default()),
+        compose(&mut list, &words, &Strings::default(), None),
         "\"the marked words\"\nFirst line\nsecond line\nAnn: Agreed\nWhy?\np. xii (PDF page 12)\n\n\
          [no text under this mark]\np. 13\n\n\
          [the text of this page could not be read]\np. 14\n\n\
@@ -170,8 +179,8 @@ fn the_list_button_copies_all_annotations_or_only_those_found(cx: &mut gpui::Tes
     });
     let copied =
         |cx: &mut gpui::VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
-    press("icon-button:notes-take-out", cx);
-    press("menu-row-Copy all", cx);
+    press("icon-button:annotations-more", cx);
+    press("menu-row-Copy all annotations", cx);
     let all = "\"A😀\"\nCheck\np. 1\n\n\"😀\"\np. 1";
     assert_eq!(copied(cx).as_deref(), Some(all));
     cx.update(|_, cx| {
@@ -186,8 +195,8 @@ fn the_list_button_copies_all_annotations_or_only_those_found(cx: &mut gpui::Tes
         });
         filter.update(cx, |filter, cx| filter.set_text("check", window, cx));
     });
-    press("icon-button:notes-take-out", cx);
-    press("menu-row-Copy 1 shown", cx);
+    press("icon-button:annotations-more", cx);
+    press("menu-row-Copy 1 shown annotation", cx);
     assert_eq!(copied(cx).as_deref(), Some("\"A😀\"\nCheck\np. 1"));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -283,8 +292,18 @@ fn the_button_waits_for_an_annotation_that_says_something(cx: &mut gpui::TestApp
             viewer.show_sidebar_panel(Panel::Annotations, window, cx);
         })
     });
-    press("icon-button:notes-take-out", cx);
-    cx.update(|_, cx| assert!(!view.read(cx).controls.menu_open(cx)));
+    press("icon-button:annotations-more", cx);
+    cx.update(|_, cx| {
+        assert!(
+            view.read(cx).controls.menu_open(cx),
+            "more menu stays open for settings when there are no annotations to export"
+        );
+    });
+    press("menu-row-Copy all annotations", cx);
+    assert!(
+        cx.read_from_clipboard().is_none(),
+        "disabled Copy all annotations row must do nothing when there are no annotations"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

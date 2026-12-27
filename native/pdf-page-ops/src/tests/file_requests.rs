@@ -10,8 +10,8 @@ use crate::{
 use base64::Engine;
 use evb_native_support::NativeErrorCode;
 use lopdf::{
-    dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream,
-    StringFormat,
+    dictionary, Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId,
+    Permissions, Stream, StringFormat,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -261,6 +261,176 @@ fn noop_print_layout_append_writes_zero_sink_bytes() {
     assert_eq!(report.page_count, 1);
     assert_eq!(host.sink_writes.get(), 0);
     assert!(host.sink_bytes().is_empty());
+}
+
+#[test]
+fn dangling_annots_prints_normal_and_composed_while_split_and_extract_stay_strict() {
+    let build_pdf = |annots: Object, extra: Option<(ObjectId, Object)>| -> Vec<u8> {
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let content_1 = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let content_2 = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let page_1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_1,
+            "Annots" => annots,
+        });
+        let page_2 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_2,
+        });
+        if let Some((id, object)) = extra {
+            doc.objects.insert(id, object);
+            doc.max_id = doc.max_id.max(id.0);
+        }
+        doc.objects.insert(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_1.into(), page_2.into()],
+                "Count" => 2,
+            }
+            .into(),
+        );
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+
+    let dangling_pdf = build_pdf(Object::Reference((99, 0)), None);
+
+    // Normal print ("single auto") treats the missing optional /Annots object as empty.
+    let normal_host = MemoryHost::new(vec![dangling_pdf.clone()]);
+    let normal_report = FileRequestRunner::new(normal_host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::PrintLayoutFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"single auto",
+        })
+        .unwrap();
+    assert_eq!(normal_report.page_count, 2);
+    assert_eq!(normal_host.sink_writes.get(), 0);
+
+    // Composed print ("facing auto" and "single portrait") also succeeds with intact sheets.
+    let facing_host = MemoryHost::new(vec![dangling_pdf.clone()]);
+    let facing_report = FileRequestRunner::new(facing_host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::PrintLayoutFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"facing auto",
+        })
+        .unwrap();
+    assert_eq!(facing_report.page_count, 1);
+    let composed = Document::load_mem(&facing_host.sink_bytes()).unwrap();
+    assert_eq!(composed.get_pages().len(), 1);
+
+    let portrait_host = MemoryHost::new(vec![dangling_pdf.clone()]);
+    let portrait_report = FileRequestRunner::new(portrait_host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::PrintLayoutFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"single portrait",
+        })
+        .unwrap();
+    assert_eq!(portrait_report.page_count, 2);
+    assert_eq!(
+        Document::load_mem(&portrait_host.sink_bytes())
+            .unwrap()
+            .get_pages()
+            .len(),
+        2
+    );
+
+    // The shared split/extract annotation reader stays strict on the same dangling /Annots object.
+    let dangling_doc = Document::load_mem(&dangling_pdf).unwrap();
+    let dangling_page_1 = dangling_doc.get_pages()[&1];
+    assert!(crate::read_optional_page_annots(
+        &dangling_doc,
+        dangling_doc.get_dictionary(dangling_page_1).unwrap(),
+    )
+    .unwrap()
+    .is_none());
+    assert!(crate::page_annotation_array(
+        &dangling_doc,
+        dangling_doc.get_dictionary(dangling_page_1).unwrap(),
+    )
+    .is_err());
+    assert!(
+        crate::split_navigation::source_annotation_entries(&dangling_doc, dangling_page_1).is_err()
+    );
+
+    // End-to-end split and extract keep the strict /Annots gate (rejecting wrong-type /Annots),
+    // and print still rejects wrong-type and cyclic /Annots references.
+    let split_payload = serde_json::to_vec(&serde_json::json!({
+        "pages": [
+            {
+                "sourcePageIndex": 0,
+                "rotationQuarterTurns": 0,
+                "outputs": [{ "cropRect": { "x": 0.0, "y": 0.0, "width": 306.0, "height": 792.0 } }]
+            }
+        ]
+    }))
+    .unwrap();
+    let wrong_type_pdf = build_pdf(
+        Object::Reference((99, 0)),
+        Some(((99, 0), Object::Integer(42))),
+    );
+    let split_err = FileRequestRunner::new(MemoryHost::new(vec![wrong_type_pdf.clone()]))
+        .execute(FileRequest {
+            operation: FileOperation::SplitPagesFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: &split_payload,
+        })
+        .unwrap_err();
+    assert!(split_err.to_string().contains("Annots"), "{split_err}");
+
+    let extract_err = FileRequestRunner::new(MemoryHost::new(vec![wrong_type_pdf.clone()]))
+        .execute(FileRequest {
+            operation: FileOperation::ExtractPages,
+            source_count: 1,
+            after_page: 0,
+            pages: &[1],
+            payload: &[],
+        })
+        .unwrap_err();
+    assert!(extract_err.to_string().contains("Annots"), "{extract_err}");
+
+    let cyclic_pdf = build_pdf(
+        Object::Reference((90, 0)),
+        Some(((90, 0), Object::Reference((90, 0)))),
+    );
+    for bad_pdf in [&wrong_type_pdf, &cyclic_pdf] {
+        for payload in [b"single auto".as_slice(), b"facing auto".as_slice()] {
+            assert!(
+                FileRequestRunner::new(MemoryHost::new(vec![bad_pdf.clone()]))
+                    .execute(FileRequest {
+                        operation: FileOperation::PrintLayoutFile,
+                        source_count: 1,
+                        after_page: 0,
+                        pages: &[],
+                        payload,
+                    })
+                    .is_err()
+            );
+        }
+    }
 }
 
 fn word_page_layer(words: &str) -> Vec<u8> {
@@ -600,6 +770,10 @@ fn encrypt_fixture_bytes_with_page_count(password: &str, page_count: usize) -> V
         "Pages" => pages_id,
     });
     document.trailer.set("Root", catalog_id);
+    encrypt_document(document, password)
+}
+
+fn encrypt_document(mut document: Document, password: &str) -> Vec<u8> {
     let encryption_state = EncryptionState::try_from(EncryptionVersion::V2 {
         document: &document,
         owner_password: "test-owner",
@@ -910,4 +1084,367 @@ fn save_restores_original_resources_read_by_range_from_its_source_and_preview_ma
         .unwrap();
     assert_eq!(preview_normal.content, normal.content);
     assert!(save_mutations(&current_bytes, &payload, None).is_err());
+}
+
+#[test]
+fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata() {
+    let contains = |haystack: &[u8], needle: &[u8]| {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    };
+    let read_catalog = |operation: FileOperation, bytes: &[u8]| -> serde_json::Value {
+        let host = MemoryHost::new(vec![bytes.to_vec()]);
+        let report = FileRequestRunner::new(host)
+            .execute(FileRequest {
+                operation,
+                source_count: 1,
+                after_page: 0,
+                pages: &[],
+                payload: &[],
+            })
+            .unwrap();
+        serde_json::from_slice(&report.data).unwrap()
+    };
+    let extract = |bytes: &[u8], pages: &[u32], payload: &[u8]| -> Vec<u8> {
+        let host = MemoryHost::new(vec![bytes.to_vec()]);
+        FileRequestRunner::new(host.clone())
+            .execute(FileRequest {
+                operation: FileOperation::ExtractPages,
+                source_count: 1,
+                after_page: 0,
+                pages,
+                payload,
+            })
+            .unwrap();
+        host.sink_bytes()
+    };
+
+    let mut plain = Document::with_version("1.4");
+    let pages_id = plain.new_object_id();
+    let p1 = plain.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+    });
+    let p2 = plain.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+    });
+    plain.objects.insert(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![p1.into(), p2.into()], "Count" => 2 }
+            .into(),
+    );
+    let catalog_id = plain.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    plain.trailer.set("Root", catalog_id);
+    let mut plain_bytes = Vec::new();
+    plain.save_to(&mut plain_bytes).unwrap();
+
+    let plain_json = read_catalog(FileOperation::ReadOpeningCatalog, &plain_bytes);
+    assert!(plain_json.get("hasAttachments").is_none());
+    assert!(plain_json.get("hasMetadata").is_none());
+
+    let mut doc = Document::load_mem(&plain_bytes).unwrap();
+    doc.get_dictionary_mut(catalog_id)
+        .unwrap()
+        .set("Collection", dictionary! {});
+    let mut empty_portfolio = Vec::new();
+    doc.save_to(&mut empty_portfolio).unwrap();
+    assert!(read_catalog(FileOperation::ReadCatalog, &empty_portfolio)
+        .get("hasAttachments")
+        .is_none());
+    let schema = doc.add_object(dictionary! { "Type" => "CollectionSchema" });
+    let collection = doc.add_object(dictionary! { "Type" => "Collection", "Schema" => schema });
+    doc.get_dictionary_mut(catalog_id)
+        .unwrap()
+        .set("Collection", collection);
+    let mut portfolio = Vec::new();
+    doc.save_to(&mut portfolio).unwrap();
+    for op in [
+        FileOperation::ReadOpeningCatalog,
+        FileOperation::ReadCatalog,
+    ] {
+        assert_eq!(
+            read_catalog(op, &portfolio)["hasAttachments"],
+            serde_json::json!(true),
+            "{op:?}"
+        );
+    }
+    let params = doc.add_object(dictionary! { "Size" => 28 });
+    doc.add_object(Object::string_literal("UNUSED_3578"));
+    let embedded_stream = doc.add_object(Stream::new(
+        dictionary! { "Type" => "EmbeddedFile", "Params" => params },
+        b"SECRET_ATTACHMENT_BYTES_3578".to_vec(),
+    ));
+    let filespec = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("appendix.txt"),
+        "EF" => dictionary! { "F" => embedded_stream },
+    });
+    let embedded_files = doc.add_object(dictionary! {
+        "Names" => vec![Object::string_literal("appendix.txt"), filespec.into()],
+    });
+    let names_dict = doc.add_object(dictionary! {
+        "EmbeddedFiles" => embedded_files,
+    });
+    let xmp_stream = doc.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        b"<x:xmpmeta>SECRET_XMP_METADATA_3578</x:xmpmeta>".to_vec(),
+    ));
+    let info_id = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Confidential Report"),
+        "Author" => Object::string_literal("Internal Team"),
+    });
+    let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    {
+        let catalog = doc.get_dictionary_mut(catalog_id).unwrap();
+        catalog.set("Names", names_dict);
+        catalog.set("AF", vec![filespec.into()]);
+        catalog.set("Metadata", xmp_stream);
+    }
+    doc.trailer.set("Info", info_id);
+    let mut source_bytes = Vec::new();
+    doc.save_to(&mut source_bytes).unwrap();
+    // Mark an earlier revision, then replace the Info object in an incremental update.
+    let old = source_bytes
+        .windows(b"Confidential Report".len())
+        .position(|w| w == b"Confidential Report")
+        .unwrap();
+    source_bytes[old..old + 19].copy_from_slice(b"OLD_REVISION_3578__");
+    let start = String::from_utf8_lossy(&source_bytes)
+        .rsplit("startxref")
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let offset = source_bytes.len();
+    source_bytes.extend(
+        format!(
+            "\n{} 0 obj\n<< /Title (Confidential Report) >>\nendobj\n",
+            info_id.0
+        )
+        .as_bytes(),
+    );
+    let xref = source_bytes.len();
+    source_bytes.extend(format!("xref\n{} 1\n{:010} 00000 n \ntrailer\n<< /Size {} /Root {} 0 R /Info {} 0 R /Prev {} >>\nstartxref\n{}\n%%EOF\n",info_id.0,offset+1,doc.max_id+1,catalog_id.0,info_id.0,start,xref).as_bytes());
+
+    for op in [
+        FileOperation::ReadOpeningCatalog,
+        FileOperation::ReadCatalog,
+    ] {
+        let json = read_catalog(op, &source_bytes);
+        assert_eq!(json["hasAttachments"], serde_json::json!(true), "{op:?}");
+        assert_eq!(json["hasMetadata"], serde_json::json!(true), "{op:?}");
+    }
+
+    // Default extract (empty payload) keeps both attachments and metadata.
+    let kept_bytes = extract(&source_bytes, &[1], &[]);
+    let kept = Document::load_mem(&kept_bytes).unwrap();
+    assert_eq!(kept.get_pages().len(), 1);
+    assert!(kept.catalog().unwrap().has(b"AF"));
+    assert!(kept.catalog().unwrap().has(b"Collection"));
+    assert!(kept.catalog().unwrap().has(b"Metadata"));
+    assert!(kept.trailer.has(b"Info"));
+    assert!(contains(&kept_bytes, b"SECRET_ATTACHMENT_BYTES_3578"));
+    assert!(contains(&kept_bytes, b"SECRET_XMP_METADATA_3578"));
+
+    // Leaving out attachments drops /Names /EmbeddedFiles, /AF, and embedded streams, keeping metadata.
+    let no_attach_bytes = extract(
+        &source_bytes,
+        &[1],
+        br#"{"includeAttachments":false,"includeMetadata":true}"#,
+    );
+    let no_attach = Document::load_mem(&no_attach_bytes).unwrap();
+    assert!(!no_attach.catalog().unwrap().has(b"AF"));
+    assert!(!no_attach.catalog().unwrap().has(b"Collection"));
+    assert!(!no_attach.catalog().unwrap().has(b"Names"));
+    assert!(no_attach.catalog().unwrap().has(b"Metadata"));
+    assert!(no_attach.trailer.has(b"Info"));
+    assert!(!contains(&no_attach_bytes, b"SECRET_ATTACHMENT_BYTES_3578"));
+    assert!(contains(&no_attach_bytes, b"SECRET_XMP_METADATA_3578"));
+
+    // Leaving out metadata drops /Metadata and trailer /Info, keeping attachments.
+    let no_meta_bytes = extract(
+        &source_bytes,
+        &[1],
+        br#"{"includeAttachments":true,"includeMetadata":false}"#,
+    );
+    let no_meta = Document::load_mem(&no_meta_bytes).unwrap();
+    assert!(no_meta.catalog().unwrap().has(b"AF"));
+    assert!(!no_meta.catalog().unwrap().has(b"Metadata"));
+    assert!(!no_meta.trailer.has(b"Info"));
+    assert!(contains(&no_meta_bytes, b"SECRET_ATTACHMENT_BYTES_3578"));
+    assert!(!contains(&no_meta_bytes, b"SECRET_XMP_METADATA_3578"));
+
+    // Leaving out both strips attachments, XMP metadata, and /Info completely.
+    let stripped_bytes = extract(
+        &source_bytes,
+        &[1],
+        br#"{"includeAttachments":false,"includeMetadata":false}"#,
+    );
+    let stripped = Document::load_mem(&stripped_bytes).unwrap();
+    assert_eq!(stripped.get_pages().len(), 1);
+    assert!(!stripped.catalog().unwrap().has(b"AF"));
+    assert!(!stripped.catalog().unwrap().has(b"Names"));
+    assert!(!stripped.catalog().unwrap().has(b"Metadata"));
+    assert!(!stripped.trailer.has(b"Info"));
+    assert!(!contains(&stripped_bytes, b"SECRET_ATTACHMENT_BYTES_3578"));
+    assert!(!contains(&stripped_bytes, b"SECRET_XMP_METADATA_3578"));
+    assert!(!contains(&stripped_bytes, b"Confidential Report"));
+
+    // Walk every xref object loaded by the reader, including unpacked object
+    // stream members and unreachable objects, and decode each stream.
+    fn inspect(bytes: &[u8], files: bool, metadata: bool) {
+        fn append(object: &Object, data: &mut Vec<u8>) {
+            match object {
+                Object::String(s, _) | Object::Name(s) => data.extend(s),
+                Object::Array(a) => a.iter().for_each(|v| append(v, data)),
+                Object::Dictionary(d) => d.iter().for_each(|(_, v)| append(v, data)),
+                Object::Stream(s) => {
+                    s.dict.iter().for_each(|(_, v)| append(v, data));
+                    if s.dict.has(b"Filter") {
+                        data.extend(s.decompressed_content().unwrap());
+                    } else {
+                        data.extend(&s.content);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let doc = Document::load_mem(bytes).unwrap();
+        assert!(!doc.is_encrypted());
+        let mut decoded = Vec::new();
+        for object in doc.objects.values() {
+            append(object, &mut decoded);
+        }
+        for (marker, expected) in [
+            ("SECRET_ATTACHMENT_BYTES_3578", files),
+            ("SECRET_XMP_METADATA_3578", metadata),
+            ("Confidential Report", metadata),
+            ("OLD_REVISION_3578", false),
+            ("UNUSED_3578", false),
+        ] {
+            assert_eq!(
+                decoded
+                    .windows(marker.len())
+                    .any(|w| w == marker.as_bytes()),
+                expected,
+                "{marker}"
+            );
+            if !expected {
+                assert!(
+                    !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                    "{marker}"
+                );
+            }
+        }
+    }
+    inspect(&kept_bytes, true, true);
+    inspect(&no_attach_bytes, false, true);
+    inspect(&no_meta_bytes, true, false);
+    inspect(&stripped_bytes, false, false);
+
+    let mut compressed = doc.clone();
+    compressed
+        .get_object_mut(embedded_stream)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .content = b"SECRET_ATTACHMENT_BYTES_3578".repeat(200);
+    compressed.compress();
+    assert!(compressed
+        .get_object(embedded_stream)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .dict
+        .has(b"Filter"));
+    compressed.trailer.set(
+        "ID",
+        vec![
+            Object::string_literal("0123456789abcdef"),
+            Object::string_literal("abcdef0123456789"),
+        ],
+    );
+    let host = MemoryHost::new(vec![encrypt_document(compressed, "example")]);
+    FileRequestRunner::new(host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::DecryptFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"example",
+        })
+        .unwrap();
+    let unlocked = host.sink_bytes();
+    inspect(&extract(&unlocked, &[1], b""), true, true);
+    inspect(
+        &extract(
+            &unlocked,
+            &[1],
+            br#"{"includeAttachments":false,"includeMetadata":false}"#,
+        ),
+        false,
+        false,
+    );
+
+    for (key, value, payload) in [
+        (
+            "AF",
+            Object::Array(vec![Object::Reference(filespec)]),
+            br#"{"includeAttachments":false}"#.as_slice(),
+        ),
+        (
+            "Metadata",
+            Object::Reference(xmp_stream),
+            br#"{"includeMetadata":false}"#.as_slice(),
+        ),
+        (
+            "Annots",
+            Object::Array(vec![Object::Dictionary(
+                dictionary! {"Subtype"=>"FileAttachment","FS"=>filespec},
+            )]),
+            br#"{"includeAttachments":false,"includeMetadata":false}"#.as_slice(),
+        ),
+        (
+            "SharedSchema",
+            Object::Reference(schema),
+            br#"{"includeAttachments":false}"#.as_slice(),
+        ),
+        (
+            "SharedParams",
+            Object::Reference(params),
+            br#"{"includeAttachments":false}"#.as_slice(),
+        ),
+        (
+            "Private",
+            Object::Reference(embedded_stream),
+            br#"{"includeAttachments":false}"#.as_slice(),
+        ),
+    ] {
+        let mut shared = doc.clone();
+        shared.get_dictionary_mut(p1).unwrap().set(key, value);
+        let mut bytes = Vec::new();
+        shared.save_to(&mut bytes).unwrap();
+        let host = MemoryHost::new(vec![bytes.clone()]);
+        let result = FileRequestRunner::new(host.clone()).execute(FileRequest {
+            operation: FileOperation::ExtractPages,
+            source_count: 1,
+            after_page: 0,
+            pages: &[1],
+            payload,
+        });
+        let error = result.expect_err("must refuse a shared object");
+        assert!(
+            error.to_string().contains("Cannot omit shared PDF data"),
+            "{key}: {error}"
+        );
+        assert!(host.sink_bytes().is_empty());
+        assert!(!extract(&bytes, &[2], payload).is_empty());
+    }
 }

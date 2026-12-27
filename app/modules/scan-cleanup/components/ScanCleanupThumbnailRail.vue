@@ -605,7 +605,7 @@ function isPageActive(page: number, override: IScanCleanupPageOverride) {
     return activePages?.has(page) === true && processedPages?.has(page) !== true && !override.excluded;
 }
 
-// Only pages actively being analyzed show "Detecting…" in the status line;
+// Only pages actively being analyzed show "Checking…" in the status line;
 // the single spinner in the markers slot carries the live activity cue for both
 // detection and cleanup, so queued pages stay quiet and active pages never show
 // two spinners at once.

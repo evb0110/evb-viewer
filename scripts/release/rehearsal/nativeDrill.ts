@@ -127,7 +127,7 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
         await rm(diagnosticsFile, { force: true });
     }
     await stageNativeLeg(target, build, join(out, 'installers'), stage);
-    await verifyNativeFeed(target, build.version, stage);
+    await verifyNativeFeed(target, build.version, stage, build.identity);
 }
 
 async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv) {
@@ -168,7 +168,8 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
 }
 
 async function main() {
-    const release = process.env.EVB_RELEASE_CHANNEL === 'stable' ? 'stable' : 'nightly';
+    const release =
+        process.env.EVB_RELEASE_CHANNEL === 'stable' ? 'stable' : process.env.EVB_NATIVE_NIGHTLY === 'true' ? 'native-nightly' : 'nightly';
     const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? release : 'rehearsal';
     const commit = validateCheckout(identity);
     const signing = takeSigningEnvironment();

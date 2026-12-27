@@ -26,7 +26,7 @@ const TOLD: &str = "told";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
-/// called when the chooser closes, so a worker cannot approve what it finds later.
+/// called once the chooser has closed. `output::in_time` refuses what came before that call.
 pub struct Destination {
     path: PathBuf,
     /// The approval or content of the file the export may replace.
@@ -189,9 +189,18 @@ impl Destination {
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         // First as it is spelled, because the drive may not answer.
         assert_settled(path)?;
+        drill::point("chooser-closed")?;
         let path = fsio::resolve_destination(path)?;
         assert_settled(&path)?;
         check_target(&path, store)?;
+        // The one who asked for an earlier write may have stopped waiting for it, but it can still change
+        // the file until it lets go.
+        if lease::is_held(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This app is still writing the file",
+            ));
+        }
         // A file that appears after this look is not approved, so nobody checks it.
         // A second write can still have the same change time as a recent file.
         // Only a lasting approval lets us postpone reading its bytes until staging.
@@ -273,22 +282,28 @@ impl Destination {
         )
     }
 
-    /// Stream a single document directly into its guarded staging file.
+    /// Stream a single document directly into its guarded staging file. Answers its content as a
+    /// `content-v2` fact.
     pub(super) fn write(
         self,
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
         publication::assert_writable(&self.path)?;
+        let mut content = None;
         Self::install(
             store,
             vec![self],
             CancelUntil::Replacement,
             check,
-            |entry, _| entry.write(&mut write),
+            |entry, _| {
+                entry.write(&mut write)?;
+                content = entry.exported.clone();
+                Ok(())
+            },
         )?;
-        Ok(())
+        Ok(content.ok_or_else(replace::changed)?)
     }
 
     fn install(
@@ -579,7 +594,7 @@ impl Entry {
             )?;
         } else {
             current()?;
-            fsio::move_to_missing(&self.temp, &self.target, false)?;
+            fsio::move_to_new(&self.temp, &self.target)?;
             fsio::sync_parent(&self.target);
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
@@ -662,7 +677,10 @@ impl Entry {
                         && (self.approved.is_none() || self.approved == self.exported)
                         && witness::same_length(self.before.as_deref(), Some(&stat.fact()))));
             let is_staged = matches_stage && !may_be_original;
-            never_left = is_staged && stat.nlink == 1;
+            // A move that a crash cut short leaves both names on one file. Without the staged name nothing
+            // tells that file from a copy of another program, so in doubt the target stays.
+            never_left = is_staged
+                && !(stat.nlink > 1 && linked_names(&self.temp, &self.target).unwrap_or(false));
             if is_staged || linked_names(&self.temp, &self.backup)? {
                 remove_hidden(&self.temp)?;
             } else if self.staged.is_none() {
@@ -731,15 +749,13 @@ impl Entry {
                 restore(&self.backup, &self.target, exported, kept, journal)?;
             }
         }
-        fsio::sync_parent(&self.target);
         Ok(found)
     }
 }
 
-/// Not from a thread that stayed behind in its drive.
+/// Not from a thread that stayed behind in its drive, and never a directory.
 fn remove_hidden(path: &Path) -> io::Result<()> {
-    reach::still_wanted()?;
-    fs::remove_file(path)
+    fsio::remove_file_on_drive(path)
 }
 
 /// Equal bytes alone cannot prove a previous hard link. The hidden file
@@ -769,7 +785,6 @@ fn restore(
             if awaits_settling(copy) {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            let _lock = lease::beside(copy)?;
             if let Some(folder) = journal {
                 // Name the copy durably before moving the last proof of the original volume.
                 let fact = witness::path_fact(path)?.ok_or_else(replace::changed)?;
@@ -968,6 +983,9 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
                 }
             }
         }
+        if let Some(first) = files.first() {
+            fsio::sync_parent(&first.target);
+        }
     }
     // A drive that went away meanwhile looks settled too.
     let is_away = || {
@@ -1004,6 +1022,8 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
+    /// Nonempty files left at reservation names without proof of ownership.
+    unfinished: Vec<PathBuf>,
     pub problems: Vec<Problem>,
     pub stopped: Vec<Stopped>,
     /// A record is settled that the reader was told is waiting.
@@ -1150,6 +1170,12 @@ impl Recovered {
     /// The others.
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
         let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
+        notices.extend(self.unfinished.iter().map(|path| {
+            crate::ocr::session::fill(
+                strings.text("errors.export.unfinishedFile"),
+                &[("path", path.display().to_string())],
+            )
+        }));
         // The reader's own file is out of sight, so this one comes at every start.
         let hidden = self.problems.iter().filter_map(|it| it.notice(strings));
         notices.extend(hidden);
@@ -1182,6 +1208,7 @@ impl Recovered {
 
     pub fn extend(&mut self, other: Self) {
         self.kept.extend(other.kept);
+        self.unfinished.extend(other.unfinished);
         self.problems.extend(other.problems);
         self.stopped.extend(other.stopped);
         self.is_wait_over |= other.is_wait_over;
@@ -1217,10 +1244,14 @@ pub(crate) struct Left {
     problems: Vec<Problem>,
 }
 
+/// So many files of an export show whether its drive still delivers. They are in one folder. A drive that stops
+/// at a later file only costs time: this start waits longer for it, and the record keeps every file.
+const WATCHED: usize = 24;
+
 struct Record {
     store: PathBuf,
     folder: PathBuf,
-    first: Option<PathBuf>,
+    watched: Vec<PathBuf>,
     all_new: bool,
 }
 
@@ -1249,6 +1280,10 @@ fn reserve_targets(folder: &Path, files: &[Entry]) {
 }
 
 impl Left {
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty() && self.problems.is_empty()
+    }
+
     fn find(&mut self, store: &Path) -> io::Result<()> {
         let root = store.join("export-recovery");
         fsio::assert_no_symlink(&root)?;
@@ -1272,13 +1307,17 @@ impl Left {
             if let Some(files) = &files {
                 reserve_targets(&folder, files);
             }
+            let watched = files
+                .iter()
+                .flat_map(|files| files.iter())
+                .flat_map(|file| [&file.target, &file.temp, &file.backup])
+                .take(WATCHED)
+                .cloned()
+                .collect();
             self.records.push(Record {
                 store: store.to_owned(),
                 folder,
-                first: files
-                    .as_ref()
-                    .and_then(|files| files.first())
-                    .map(|file| file.target.clone()),
+                watched,
                 all_new: files.as_deref().is_some_and(is_all_new),
             });
         }
@@ -1296,6 +1335,12 @@ impl Left {
                 ..Default::default()
             });
         }
+        // All at once, so that they share the time a silent drive costs.
+        let firsts = self
+            .records
+            .iter()
+            .filter_map(|record| record.watched.first().cloned());
+        reach::silent(firsts);
         for record in self.records {
             each(record.settle());
         }
@@ -1303,38 +1348,38 @@ impl Left {
 }
 
 impl Record {
-    /// Bound the actual work, including rename and flush. Successful reads from a cache say
-    /// nothing about a stuck write. The worker owns both locks until its last call returns.
+    /// Settles under `reach::work`, which bounds both silent drives and stuck rename/flush steps
+    /// (`reach::step`). The worker owns both locks until its last call returns.
     fn settle(self) -> Recovered {
         let Self {
             store,
             folder,
-            first,
+            watched,
             all_new,
         } = self;
-        let Some(target) = first else {
+        let Some(target) = watched.first().cloned() else {
             return recover_record(&store, &folder, None);
         };
         let record = folder.clone();
         let asked = target.clone();
-        let limit = reach::patience().min(reach::BRIEF);
-        if let Some(recovery) = reach::within(&target, limit, move || {
-            if reach::still_wanted().is_err() {
-                return Recovered::default();
+        let settled = (!reach::is_known_silent(&target))
+            .then(|| {
+                reach::work(&watched, move || {
+                    recover_record(&store, &record, Some(&asked))
+                })
+            })
+            .flatten();
+        settled.unwrap_or_else(|| {
+            let error = format!("the drive of {} does not answer", target.display());
+            let problem = Problem {
+                is_told: all_new,
+                ..io::Error::new(io::ErrorKind::TimedOut, error).into()
+            };
+            Recovered {
+                problems: vec![problem.of(&folder)],
+                ..Default::default()
             }
-            recover_record(&store, &record, Some(&asked))
-        }) {
-            return recovery;
-        }
-        let error = format!("the drive of {} does not answer", target.display());
-        let problem = Problem {
-            is_told: all_new,
-            ..io::Error::new(io::ErrorKind::TimedOut, error).into()
-        };
-        Recovered {
-            problems: vec![problem.of(&folder)],
-            ..Default::default()
-        }
+        })
     }
 }
 
@@ -1349,11 +1394,13 @@ fn recover_record(store: &Path, folder: &Path, asked: Option<&Path>) -> Recovere
     let mut recovered = Recovered::default();
     let was_told = folder.join(TOLD).is_file();
     match recover_one(store, folder, asked, &mut recovered) {
-        // A kept original and an export that stopped have notices of their own.
+        // A kept original, an unfinished file and an export that stopped have notices of their own.
         Ok(true) => {
             unsettled().remove(folder);
-            recovered.is_wait_over =
-                was_told && recovered.kept.is_empty() && recovered.stopped.is_empty();
+            recovered.is_wait_over = was_told
+                && recovered.kept.is_empty()
+                && recovered.unfinished.is_empty()
+                && recovered.stopped.is_empty();
         }
         Ok(false) => {} // A live or unknown owner still has the plan.
         Err(problem) => recovered.problems.push(problem.of(folder)),
@@ -1529,7 +1576,18 @@ fn settle_record(
             match drill::point("export-settle")
                 .and_then(|()| file.settle(&looks, reached, &mut kept, Some(folder)))
             {
-                Ok(state) => found.push(state),
+                Ok(state) => {
+                    // FAT on macOS can give the first write a new file number before
+                    // the plan records the staged bytes. A different file could also
+                    // have taken the name. Name what remains, never claim or remove it.
+                    if file.staged.is_none()
+                        && fs::symlink_metadata(&file.temp)
+                            .is_ok_and(|m| m.is_file() && m.len() > 0)
+                    {
+                        recovered.unfinished.push(file.temp.clone());
+                    }
+                    found.push(state);
+                }
                 Err(error) => settled = settled.and(Err(error)),
             }
         }

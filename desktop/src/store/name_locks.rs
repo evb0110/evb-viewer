@@ -18,21 +18,25 @@
 //! folder must be local: a program that synchronises it can put another file in the place of a lock.
 use super::{fsio, gate, place::Slots, reach};
 use std::{
+    collections::HashMap,
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) const COMMON: &str = "native-save.lock";
 /// Not a name that Electron takes for the folder of a profile, whose old ones it removes.
 pub(crate) const FOLDER: &str = "native-save-names";
-/// How long all locks of one Save together are tried for.
+/// How long all locks of one Save together are tried for while no other writer shows progress.
 #[cfg(not(test))]
 pub(super) const PATIENCE: Duration = reach::BRIEF;
 #[cfg(test)]
 pub(super) const PATIENCE: Duration = Duration::from_millis(500);
+
+/// How often at most a writer that gets on shows it (`Held::beat`).
+pub(super) const BEAT: Duration = Duration::from_millis(250);
 
 #[cfg(not(test))]
 static STATE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -69,55 +73,91 @@ pub(super) fn state() -> Option<PathBuf> {
 
 /// The locks of one writer, until this is dropped or the process is gone. None before `begin`.
 #[derive(Default)]
-pub(super) struct Held(Vec<File>);
+pub(super) struct Held {
+    /// Taken by this writer alone.
+    own: Vec<File>,
+    /// The common one, while writers of other names hold it too.
+    shared: Option<File>,
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
         // A fork in another thread can keep a file open until its exec, so closing it is not enough.
-        for file in &self.0 {
+        for file in self.own.iter().chain(&self.shared) {
             let _ = file.unlock();
+        }
+    }
+}
+
+impl Held {
+    /// Shows the other processes that this writer gets on: a large file can take longer than they wait. The time
+    /// of a lock says nothing else, and never that it is free. Nor is it changed on the shared one: another of its
+    /// holders can hang.
+    pub(super) fn beat(&self) {
+        for file in &self.own {
+            let _ = file.set_modified(SystemTime::now());
         }
     }
 }
 
 enum Try {
     Held(Held),
-    Busy,
+    /// The lock that another writer has, by its place here, and its time.
+    Busy(usize, Option<SystemTime>),
     /// The locks of the names cannot be used. The common one may still work.
     NoTable,
 }
 
 /// The locks of `slots`, or of every name without them. None when those of the names cannot be used. Fails while
-/// another process holds one of them for `limit`, when the common one cannot be used, and once the store is
-/// given away.
+/// another process holds one of them for `limit` and shows no progress, when the common one cannot be used, and
+/// once the store is given away.
 pub(super) fn take(slots: Option<&Slots>, limit: Duration) -> io::Result<Option<Held>> {
     let Some(state) = state() else {
         return Ok(Some(Held::default()));
     };
     drop(gate::write()?);
-    let (dir, slots) = (state.clone(), slots.cloned());
-    // The folder of the user can be on a drive that does not answer too. A late lock is given back at once.
-    let found = reach::within(&state, limit + reach::BRIEF, move || {
-        let since = Instant::now();
-        loop {
-            // Nothing is held between two tries, so two exports cannot wait for each other.
-            match attempt(&dir, slots.as_ref()) {
-                Ok(Try::Busy) if since.elapsed() < limit => {
-                    std::thread::sleep(Duration::from_millis(5));
+    let found: io::Result<Try> = loop {
+        let (dir, slots) = (state.clone(), slots.cloned());
+        // The folder of the user can be on a drive that does not answer too. A late lock is given back at once.
+        let found = reach::within(&state, limit + reach::BRIEF, move || {
+            let since = Instant::now();
+            let (mut seen, mut gets_on) = (HashMap::new(), false);
+            loop {
+                // Nothing is held between two tries, so two exports cannot wait for each other.
+                let found = attempt(&dir, slots.as_ref())?;
+                if let Try::Busy(lock, time) = found {
+                    gets_on |= seen.insert(lock, time).is_some_and(|last| last != time);
+                    if since.elapsed() < limit {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
                 }
-                done => return done,
+                return Ok((found, gets_on));
             }
+        });
+        match found.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into())) {
+            Ok((Try::Busy(..), true)) => {
+                reach::still_wanted()?;
+                // Who waits for this one here sees that it does not hang.
+                super::lease::beat();
+            }
+            found => break found.map(|(found, _)| found),
         }
-    });
-    match found.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into())) {
+    };
+    match found {
         Ok(Try::Held(held)) => Ok(Some(held)),
         Ok(Try::NoTable) => Ok(None),
-        Ok(Try::Busy) => Err(still_waits()),
+        Ok(Try::Busy(..)) => Err(still_waits()),
         Err(error) => {
             stderr_line!("evb-viewer-next: the lock of all Saves cannot be used: {error}");
             Err(io::Error::new(io::ErrorKind::TimedOut, Unknown(state)))
         }
     }
+}
+
+fn busy(lock: usize, file: &File) -> Try {
+    let time = file.metadata().and_then(|found| found.modified());
+    Try::Busy(lock, time.ok())
 }
 
 fn attempt(state: &Path, slots: Option<&Slots>) -> io::Result<Try> {
@@ -128,17 +168,21 @@ fn attempt(state: &Path, slots: Option<&Slots>) -> io::Result<Try> {
     };
     match locked {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(Try::Busy),
+        Err(TryLockError::WouldBlock) => return Ok(busy(usize::MAX, &common)),
         Err(TryLockError::Error(error)) => return Err(error),
     }
-    let mut held = Held(vec![common]);
+    let mut held = Held::default();
+    match slots {
+        Some(_) => held.shared = Some(common),
+        None => held.own.push(common),
+    }
     for slot in slots.into_iter().flatten() {
         let Ok(file) = open(&state.join(FOLDER).join(format!("{slot:03x}"))) else {
             return Ok(Try::NoTable);
         };
         match file.try_lock() {
-            Ok(()) => held.0.push(file),
-            Err(TryLockError::WouldBlock) => return Ok(Try::Busy),
+            Ok(()) => held.own.push(file),
+            Err(TryLockError::WouldBlock) => return Ok(busy(usize::from(*slot), &file)),
             Err(TryLockError::Error(_)) => return Ok(Try::NoTable),
         }
     }
@@ -235,6 +279,54 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         taken.unwrap();
+    }
+
+    /// Another process that writes a large file is waited for as long as it shows that it gets on.
+    #[test]
+    fn a_writer_elsewhere_that_gets_on_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        begin(dir.path());
+        let slots = super::super::place::slots(&[Path::new("Report 2026.pdf")]);
+        let Ok(Try::Held(left)) = attempt(dir.path(), slots.as_ref()) else {
+            panic!("the name is not free");
+        };
+        let writer = std::thread::spawn(move || {
+            for _ in 0..40 {
+                left.beat();
+                // chance-ok: the writer takes four times as long as the other one waits without progress
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let taken = take(slots.as_ref(), PATIENCE).unwrap();
+        assert!(taken.is_some());
+        writer.join().unwrap();
+    }
+
+    /// Many writers share the common lock. One that gets on says nothing of another one that hangs.
+    #[test]
+    fn one_that_wants_every_name_is_refused_beside_a_writer_that_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        begin(dir.path());
+        let slots = |name: &str| super::super::place::slots(&[Path::new(name)]);
+        let _hangs = testing::left(dir.path(), Path::new("Hangs.pdf"));
+        let Ok(Try::Held(healthy)) = attempt(dir.path(), slots("Healthy.pdf").as_ref()) else {
+            panic!("the name is not free");
+        };
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(20);
+            while stopped.recv_timeout(Duration::from_millis(50)).is_err() {
+                healthy.beat();
+                if Instant::now() > until {
+                    return false;
+                }
+            }
+            true
+        });
+        let refused = take(None, PATIENCE).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+        let _ = stop.send(());
+        assert!(writer.join().unwrap(), "it waited for the healthy one");
     }
 
     /// A step that hangs has its own slots only, and nobody gets from them to the lock of all names.

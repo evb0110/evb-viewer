@@ -3,11 +3,16 @@ use super::{
     publication::{Destination, Failure},
     snapshot::check,
 };
-use crate::{engine::Error, jobs::Stop, shell::catalog::Strings};
+use crate::{
+    engine::{Error, UserReason},
+    jobs::Stop,
+    shell::catalog::Strings,
+};
 use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// An approved destination for a new PDF.
@@ -17,7 +22,29 @@ pub struct PdfCopy {
     store: PathBuf,
 }
 
+/// A PDF this app wrote, by which it is known again.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub path: PathBuf,
+    /// The `content-v2` fact of its bytes.
+    pub content: String,
+}
+
 impl PdfCopy {
+    /// As `select`, for a worker that begins after the chooser `closed`.
+    pub fn select_since(
+        closed: SystemTime,
+        path: PathBuf,
+        inputs: &[&Path],
+        store: &Path,
+        strings: &Strings,
+    ) -> Result<Self, Error> {
+        let copy = Self::select(path, inputs, store, strings)?;
+        super::in_time(&copy.path, closed, strings)
+            .map_err(|notice| Error::new("destination", notice.line))?;
+        Ok(copy)
+    }
+
     /// Captures the destination's state. A name without `.pdf` gets it, but never replaces a file.
     pub fn select(
         mut path: PathBuf,
@@ -31,14 +58,18 @@ impl PdfCopy {
         if !chosen {
             path.as_mut_os_string().push(".pdf");
         }
-        let destination = Destination::select(&path, inputs, store)
-            .map_err(|error| Error::new("destination", Failure::from(error).notice(strings)))?;
+        let destination = Destination::select(&path, inputs, store).map_err(|error| {
+            Error::new(
+                "destination",
+                super::OutputNotice::selection_failure(&path, error, strings).line,
+            )
+        })?;
         // Appending a suffix cannot grant permission to overwrite the resulting name.
         if !chosen && destination.existed() {
-            return Err(Error::new(
-                "destination",
-                strings.text("errors.export.writeFailed"),
-            ));
+            return Err(
+                Error::new("destination", strings.text("errors.export.nameTaken"))
+                    .with_reason(UserReason::OutputNameTaken),
+            );
         }
         Ok(Self {
             destination,
@@ -50,7 +81,8 @@ impl PdfCopy {
     /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
     pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
-        self.write_unless(&Stop::default(), output, strings)
+        let written = self.write_unless(&Stop::default(), output, strings)?;
+        Ok(written.path)
     }
 
     /// As `write`. A stop before the promotion leaves the destination as it was.
@@ -59,22 +91,53 @@ impl PdfCopy {
         stop: &Stop,
         output: &Path,
         strings: &Strings,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<Written, Error> {
         let Self {
             destination,
             path,
             store,
         } = self;
-        destination
+        let content = destination
             .write(&store, &|| check(stop), |file| {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
             .map_err(|failure| match failure {
                 Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
-                failure => Error::new("destination", failure.notice(strings)),
+                Failure::Failed(_) => Error::new("destination", failure.notice(strings)),
+                // The notice says which file is where.
+                Failure::Kept(..) | Failure::Recovery(..) => {
+                    Error::new("destination", failure.notice(strings))
+                        .with_reason(UserReason::PublicationUncertain)
+                }
             })?;
-        Ok(path)
+        Ok(Written { path, content })
+    }
+}
+
+/// The next write over a file in `folder` ends with that file kept beside the new one, or still under its
+/// hidden name.
+#[cfg(test)]
+pub(crate) fn disturb_next_write(folder: &Path, is_kept: bool) {
+    use crate::store::drill::testing::on;
+    if is_kept {
+        let folder = folder.to_owned();
+        on("export-committed", move || {
+            for entry in std::fs::read_dir(&folder)? {
+                let hidden = entry?.path();
+                if hidden.extension().is_some_and(|kind| kind == "tmp") {
+                    std::fs::write(&hidden, b"written by another program")?;
+                }
+            }
+            Ok(())
+        });
+    } else {
+        on("export-installed", || {
+            Err(io::Error::other("the disk went away"))
+        });
+        on("export-restore", || {
+            Err(io::Error::other("the disk went away"))
+        });
     }
 }
 
@@ -136,6 +199,94 @@ mod tests {
             let left = fs::read(&target).ok();
             assert_eq!(left.as_deref(), existed.then_some(b"old-bytes".as_slice()));
             assert_no_stage_files(dir.path());
+        }
+    }
+
+    /// The wait for a write can end before the write does. Until then nobody may choose its name.
+    #[test]
+    fn a_name_is_refused_until_its_last_writer_is_done() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let candidate = dir.path().join("candidate.pdf");
+        let target = dir.path().join("copy.pdf");
+        fs::write(&candidate, b"new-bytes").unwrap();
+        let select = {
+            let (target, store) = (target.clone(), store.clone());
+            move || PdfCopy::select(target.clone(), &[], &store, &Strings::default())
+        };
+        let copy = select().unwrap();
+        let stop = Stop::default();
+        let (stopping, again) = (stop.clone(), select.clone());
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        for point in ["export-promote", "export-committed"] {
+            let (stopping, again, asked) = (stopping.clone(), again.clone(), asked.clone());
+            let told = strings.text("errors.export.alreadyRunning").to_owned();
+            testing::on(point, move || {
+                let error = again().err().expect("the name was given to another write");
+                assert!(error.message.contains(&told), "{error}");
+                asked.set(asked.get() + 1);
+                if point == "export-committed" {
+                    stopping.stop();
+                }
+                Ok(())
+            });
+        }
+        copy.write_unless(&stop, &candidate, &strings).unwrap();
+        testing::clear();
+        assert_eq!(asked.get(), 2);
+        assert!(select().is_ok());
+    }
+
+    /// A volume without a step that replaces nothing first gets an empty file, which can stay. The next write to
+    /// that name replaces it.
+    #[test]
+    fn an_empty_file_that_a_write_left_refuses_no_other_write() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let candidate = dir.path().join("candidate.pdf");
+        let target = dir.path().join("copy.pdf");
+        fs::write(&candidate, b"new-bytes").unwrap();
+        let cut = || Err(io::Error::other("the process ends"));
+        for point in [
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+        ] {
+            testing::on(point, cut);
+        }
+        testing::on("move-reserved", cut);
+        let select = || PdfCopy::select(target.clone(), &[], &store, &strings).unwrap();
+        select().write(&candidate, &strings).unwrap_err();
+        testing::clear();
+        assert_eq!(fs::read(&target).unwrap(), b"");
+        select().write(&candidate, &strings).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-bytes");
+        let names = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(names, 2 + usize::from(store.exists()));
+    }
+
+    /// The new file is there, or the replaced one is not back yet: the write did not simply fail.
+    #[test]
+    fn a_write_that_left_another_file_behind_is_uncertain_and_names_it() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        for (is_kept, named) in [(true, "copy (original).pdf"), (false, "copy.pdf")] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("store");
+            let candidate = dir.path().join("candidate.pdf");
+            let target = dir.path().join("copy.pdf");
+            fs::write(&candidate, b"new-bytes").unwrap();
+            fs::write(&target, b"old-bytes").unwrap();
+            let copy = PdfCopy::select(target.clone(), &[], &store, &strings).unwrap();
+            disturb_next_write(dir.path(), is_kept);
+            let error = copy.write(&candidate, &strings).unwrap_err();
+            testing::clear();
+            assert_eq!(error.user_reason, Some(UserReason::PublicationUncertain));
+            assert!(error.message.contains(named), "{error}");
         }
     }
 
@@ -287,6 +438,21 @@ mod tests {
         }
         assert_eq!(fs::read(&source).unwrap(), b"source-bytes");
         assert_no_stage_files(dir.path());
+    }
+
+    /// The reader typed "taken" and never saw that "taken.pdf" is there.
+    #[test]
+    fn a_name_completed_to_that_of_a_file_asks_for_another_name() {
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let taken = dir.path().join("taken.pdf");
+        fs::write(&taken, b"taken-bytes").unwrap();
+        let error = PdfCopy::select(dir.path().join("taken"), &[], &store, &strings)
+            .err()
+            .expect("the file was never chosen");
+        assert_eq!(error.message, strings.text("errors.export.nameTaken"));
+        assert_eq!(fs::read(&taken).unwrap(), b"taken-bytes");
     }
 
     #[cfg(unix)]

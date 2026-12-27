@@ -131,7 +131,10 @@ export async function openDocumentPaths(
         const sourceEntry = await browserDocumentStore.ensureEntry(sourcePath).catch(() => null);
         // An output already written to a user-picked file handle is durable on disk and opens clean,
         // whereas a transient in-memory/OPFS output (e.g. Scan Cleanup) still needs Save As.
-        const isGenerated = sourceEntry?.kind === 'output' && !sourceEntry.saveHandle;
+        // A finished result found again after a restart is known only by its unsaved bytes.
+        const sourceState = sourceEntry?.kind === 'source' ? sourceEntry.doc?.state() : undefined;
+        const isUnsavedResult = sourceState?.dirty === true && sourceState.destination === null;
+        const isGenerated = isUnsavedResult || (sourceEntry?.kind === 'output' && !sourceEntry.saveHandle);
         // A picked file opens with its present bytes: the working copy's baseline is their witness.
         // A transient generated output has never been saved to disk, so its working copy starts unsaved and recoverable.
         const workingPath = await browserDocumentStore.cloneAsWorkingCopy(
@@ -159,7 +162,9 @@ export async function openDocumentPaths(
                     originalPath: sourcePath,
                 } satisfies TOpenFileResult;
             }
-            if (!isGenerated) {
+            if (isGenerated) {
+                await browserDocumentStore.handOver(sourcePath);
+            } else {
                 await touchRecentFileForOpen(sourcePath, request);
             }
             browserDocumentStore.unload(sourcePath);
@@ -199,6 +204,7 @@ export async function openDocumentPaths(
         retention: 'durable',
     });
     const workingPath = await browserDocumentStore.cloneAsWorkingCopy(originalPath, undefined, undefined, undefined, { unsaved: true });
+    await browserDocumentStore.handOver(originalPath);
     await touchRecentFileForOpen(originalPath, request);
     browserDocumentStore.unload(originalPath);
 

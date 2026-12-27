@@ -315,34 +315,7 @@ impl LineStrokeBudget {
                 .total_cmp(&right.2.center_y)
                 .then_with(|| left.2.center_x.total_cmp(&right.2.center_x))
         });
-        let mut grouped = Vec::<Vec<(u32, StrokeBudgetComponent)>>::new();
-        let mut group_medians = Vec::<f64>::new();
-        for (label, _, component) in measured {
-            let mut best = None;
-            for (index, &center) in group_medians.iter().enumerate() {
-                let distance = (component.center_y - center).abs();
-                if distance <= maximum_center_gap
-                    && best.is_none_or(|(_, best_distance)| distance < best_distance)
-                {
-                    best = Some((index, distance));
-                }
-            }
-            if let Some((index, _)) = best {
-                let group = &mut grouped[index];
-                group.push((label, component));
-                // `measured` is sorted by `center_y` ascending, so every group stays
-                // sorted by `center_y` and its median updates in O(1).
-                let middle = group.len() / 2;
-                group_medians[index] = if group.len().is_multiple_of(2) {
-                    (group[middle - 1].1.center_y + group[middle].1.center_y) * 0.5
-                } else {
-                    group[middle].1.center_y
-                };
-            } else {
-                group_medians.push(component.center_y);
-                grouped.push(vec![(label, component)]);
-            }
-        }
+        let (grouped, group_medians) = group_stroke_budget_components(measured, maximum_center_gap);
         let mut lines = Vec::new();
         let mut offenders = Vec::new();
         let mut budget_scratch = Vec::new();
@@ -403,7 +376,7 @@ impl LineStrokeBudget {
         })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn local_budget_at(&self, center_x: f64, center_y: f64) -> Option<LocalStrokeBudget> {
         let mut scratch = Vec::new();
         self.local_budget_at_with_scratch(center_x, center_y, &mut scratch)
@@ -427,6 +400,39 @@ impl LineStrokeBudget {
             .0;
         local_stroke_budget_with_scratch(line, center_x, self.dpi, scratch)
     }
+}
+
+fn group_stroke_budget_components(
+    measured: Vec<(u32, usize, StrokeBudgetComponent)>,
+    maximum_center_gap: f64,
+) -> (Vec<Vec<(u32, StrokeBudgetComponent)>>, Vec<f64>) {
+    // `measured` is sorted ascending by finite `center_y` and `maximum_center_gap >= 2.0`,
+    // so `group_medians` remains strictly increasing and always <= the next `center_y`.
+    // Therefore only the last group can ever be the closest match.
+    let mut grouped = Vec::<Vec<(u32, StrokeBudgetComponent)>>::new();
+    let mut group_medians = Vec::<f64>::new();
+    for (label, _, component) in measured {
+        let matches_last = group_medians
+            .last()
+            .is_some_and(|&center| (component.center_y - center).abs() <= maximum_center_gap);
+        if matches_last {
+            let index = grouped.len() - 1;
+            let group = &mut grouped[index];
+            group.push((label, component));
+            // `measured` is sorted by `center_y` ascending, so every group stays
+            // sorted by `center_y` and its median updates in O(1).
+            let middle = group.len() / 2;
+            group_medians[index] = if group.len().is_multiple_of(2) {
+                (group[middle - 1].1.center_y + group[middle].1.center_y) * 0.5
+            } else {
+                group[middle].1.center_y
+            };
+        } else {
+            group_medians.push(component.center_y);
+            grouped.push(vec![(label, component)]);
+        }
+    }
+    (grouped, group_medians)
 }
 
 fn local_stroke_budget_with_scratch(
@@ -4029,7 +4035,7 @@ fn tile_paper_deviation(image: &GrayImage) -> f64 {
 }
 
 #[inline]
-fn accumulate_histogram_u32_4way(
+pub(crate) fn accumulate_histogram_u32_4way(
     slice: &[u8],
     h0: &mut [u32; 256],
     h1: &mut [u32; 256],
@@ -8293,5 +8299,89 @@ mod tests {
             kept >= 60,
             "expected faint 224-on-240 print to stay black under page fallback, got {kept}"
         );
+    }
+
+    #[test]
+    fn group_stroke_budget_components_matches_all_groups_scan() {
+        let mut measured = Vec::new();
+        let mut label = 1u32;
+        for line in 0..80 {
+            let base_y = 40.0 + line as f64 * 18.0;
+            for col in 0..45 {
+                let jitter = ((line * 13 + col * 7) % 7) as f64 - 3.0;
+                measured.push((
+                    label,
+                    12usize,
+                    StrokeBudgetComponent {
+                        center_x: 50.0 + col as f64 * 22.0,
+                        center_y: base_y + jitter * 0.6,
+                        ridge_width_px: 2.0,
+                    },
+                ));
+                label += 1;
+            }
+        }
+        // Include exact gap-boundary steps too.
+        for extra in 0..10 {
+            measured.push((
+                label,
+                12,
+                StrokeBudgetComponent {
+                    center_x: 100.0 + extra as f64 * 10.0,
+                    center_y: 1600.0 + extra as f64 * 6.0,
+                    ridge_width_px: 2.0,
+                },
+            ));
+            label += 1;
+        }
+        measured.sort_by(|left, right| {
+            left.2
+                .center_y
+                .total_cmp(&right.2.center_y)
+                .then_with(|| left.2.center_x.total_cmp(&right.2.center_x))
+        });
+
+        let gap = 6.0;
+        let (got_groups, got_medians) = group_stroke_budget_components(measured.clone(), gap);
+
+        let mut want_groups = Vec::<Vec<(u32, StrokeBudgetComponent)>>::new();
+        let mut want_medians = Vec::<f64>::new();
+        for (lbl, _, component) in measured {
+            let mut best = None;
+            for (index, &center) in want_medians.iter().enumerate() {
+                let distance = (component.center_y - center).abs();
+                if distance <= gap && best.is_none_or(|(_, best_distance)| distance < best_distance)
+                {
+                    best = Some((index, distance));
+                }
+            }
+            if let Some((index, _)) = best {
+                let group = &mut want_groups[index];
+                group.push((lbl, component));
+                let middle = group.len() / 2;
+                want_medians[index] = if group.len().is_multiple_of(2) {
+                    (group[middle - 1].1.center_y + group[middle].1.center_y) * 0.5
+                } else {
+                    group[middle].1.center_y
+                };
+            } else {
+                want_medians.push(component.center_y);
+                want_groups.push(vec![(lbl, component)]);
+            }
+        }
+
+        assert_eq!(got_medians.len(), want_medians.len());
+        for (a, b) in got_medians.iter().zip(&want_medians) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert_eq!(got_groups.len(), want_groups.len());
+        for (g, w) in got_groups.iter().zip(&want_groups) {
+            assert_eq!(g.len(), w.len());
+            for ((gl, gc), (wl, wc)) in g.iter().zip(w) {
+                assert_eq!(gl, wl);
+                assert_eq!(gc.center_x.to_bits(), wc.center_x.to_bits());
+                assert_eq!(gc.center_y.to_bits(), wc.center_y.to_bits());
+            }
+        }
     }
 }

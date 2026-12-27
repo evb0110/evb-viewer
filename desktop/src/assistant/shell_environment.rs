@@ -265,7 +265,7 @@ unset BANNER
 export PATH=/login/bin
 export MULTI='one=two
 three'
-/bin/sleep 10 &
+/bin/sleep 60 &
 /bin/sh -c "$2"
 printf 'BANNER=after\n'"#,
         );
@@ -276,7 +276,8 @@ printf 'BANNER=after\n'"#,
         assert_eq!(value(vars, "PATH"), Some(OsStr::new("/login/bin")));
         assert_eq!(value(vars, "MULTI"), Some(OsStr::new("one=two\nthree")));
         assert_eq!(value(vars, "BANNER"), None);
-        assert!(start.elapsed() < Duration::from_secs(4));
+        // chance-ok: background child sleeps 60 s so returning under 30 s proves inherited pipe was not awaited
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

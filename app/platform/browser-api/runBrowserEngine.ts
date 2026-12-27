@@ -19,6 +19,8 @@ import { stopPrefetchingBrowserPdfOpenEngines } from './warmBrowserPdfOpenEngine
 interface IBrowserOptions extends IEngineOptions {
     /** A new private stage in the browser document store. */
     outputPath?: string | undefined;
+    /** Asks a host that keeps finished results to keep this one until `hold` is released. */
+    hold?: boolean | undefined;
 }
 
 const ENGINE_STAGE_DIR = 'engine-stage';
@@ -427,7 +429,7 @@ async function runService(job: Exclude<Job, { kind: 'fingerprint' }>, inputs: re
             await output.stream().pipeTo(await file.createWritable(), options.signal ? { signal: options.signal } : {});
         },
     });
-    return { report: result.report, output: null };
+    return { ...result, output: null };
 }
 
 // WebAssembly address space belongs to one heavy document operation at a time.

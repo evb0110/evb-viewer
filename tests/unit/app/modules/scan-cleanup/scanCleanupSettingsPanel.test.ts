@@ -81,11 +81,25 @@ const CollapsibleStub = defineComponent({
     inheritAttrs: false,
     setup:
         (_props, { slots }) =>
-        () =>
-            slots.default?.({ open: false }),
+        () => [slots.default?.({ open: false }), slots.content?.()],
 });
 
 const EmptyStub = defineComponent({ setup: () => () => null });
+
+const SelectStub = defineComponent({
+    inheritAttrs: false,
+    props: {
+        wrapValue: Boolean,
+    },
+    setup:
+        (props, { attrs }) =>
+        () =>
+            h('div', {
+                ...attrs,
+                'data-app-select': '',
+                'data-wrap-value': props.wrapValue ? 'true' : 'false',
+            }),
+});
 
 const CheckboxStub = defineComponent({
     props: {
@@ -155,7 +169,7 @@ function mountPanel(props: Record<string, unknown>, onInspectPage?: (page: numbe
     const render = (): VNode => h(ScanCleanupSettingsPanel, baseProps as never);
     const app = createApp(defineComponent({ setup: () => render }));
     app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
-    app.component('AppSelect', EmptyStub);
+    app.component('AppSelect', SelectStub);
     app.component('AppCheckbox', CheckboxStub);
     app.component('AppButton', ButtonStub);
     app.component('AppPopover', PassThroughStub);
@@ -164,6 +178,7 @@ function mountPanel(props: Record<string, unknown>, onInspectPage?: (page: numbe
     app.component('AppDropdownMenu', PassThroughStub);
     app.component('AppFormField', PassThroughStub);
     app.component('AppInputNumber', EmptyStub);
+    app.component('AppSlider', EmptyStub);
     app.mount(host);
     cleanups.add(() => {
         app.unmount();
@@ -413,5 +428,23 @@ describe('ScanCleanupSettingsPanel page output reason', () => {
             pageFacts,
         });
         expect(multiPageHost.querySelector('[data-page-output-reason]')).toBeNull();
+    });
+});
+
+describe('ScanCleanupSettingsPanel binarization description', () => {
+    it('explains every black-and-white method and wires aria-describedby and wrapping on the select', () => {
+        for (const method of ['auto', 'otsu', 'sauvola', 'wolf'] as const) {
+            const host = mountPanel({
+                tab: 'document',
+                settings: createSettings({ binarization: method }),
+            });
+            const note = host.querySelector('[data-binarization-description]');
+            expect(note?.textContent).toBe(`scanCleanup.advanced.binarization.description.${method}`);
+            expect(note?.id).toBeTruthy();
+
+            const select = host.querySelector('[data-app-select][aria-label="scanCleanup.advanced.binarization.label"]');
+            expect(select?.getAttribute('aria-describedby')).toBe(note?.id);
+            expect(select?.getAttribute('data-wrap-value')).toBe('true');
+        }
     });
 });

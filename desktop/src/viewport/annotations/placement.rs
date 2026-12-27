@@ -5,6 +5,7 @@ use crate::shell::{
     settings::Settings,
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::ControlStates as _;
 use gpui::{
     AvailableSpace, Bounds, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, Pixels,
     Point, Role, Size, canvas, div, point, prelude::*, px, size,
@@ -135,13 +136,8 @@ impl Viewer {
                         .rounded_full()
                         .border_1()
                         .border_color(if apply { theme.primary } else { theme.border })
-                        .bg(if apply {
-                            theme.selected
-                        } else {
-                            theme.elevated
-                        })
-                        .text_color(theme.strong)
-                        .hover(move |b| b.bg(theme.hover))
+                        .when(!apply, |el| el.bg(theme.elevated).text_color(theme.strong))
+                        .control_states(theme.raised, apply)
                         .py_1()
                         .px_3()
                         .child(label)

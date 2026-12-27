@@ -1122,9 +1122,23 @@ fn an_update_that_leaves_the_app_closed_says_so() {
             with_exit(InstallerExit::UntrackedCode(32)),
             Some("The setup of the update has not finished yet."),
         ),
-        // Without the rights of an administrator it has started nothing.
+        // Setup refused before it could start changing the installation.
         (with_exit(InstallerExit::UntrackedCode(1223)), None),
+        (with_exit(InstallerExit::UntrackedCode(1245)), None),
         (with_exit(InstallerExit::UntrackedCode(1260)), None),
+        (
+            with_exit(InstallerExit::TreeUnconfirmed(1245)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..with_exit(InstallerExit::Code(1245))
+            },
+            Some(
+                "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator.",
+            ),
+        ),
         (
             with_exit(InstallerExit::Code(3010)),
             Some("The update is only complete after a restart."),
@@ -1273,6 +1287,7 @@ fn the_result_names_what_was_in_the_way() {
         (32, "still-running"),
         (112, "no-space"),
         (1223, "not-authorized"),
+        (1245, "needs-sign-in"),
         (1260, "needs-administrator"),
         (2, "other"),
     ] {
@@ -1585,6 +1600,17 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
     for valid in [true, false] {
         let fixture = Fixture::new();
         let platform = FakePlatform::new();
+        // The stage names a setup by the digest that the release gives for it.
+        let claimed = if valid {
+            Sha256::digest(bytes).into()
+        } else {
+            [0; 32]
+        };
+        fs::rename(
+            fixture.staging.join(&name),
+            fixture.staging.join(evb_updater::staged_setup(&claimed)),
+        )
+        .unwrap();
         let assets = [(metadata, feed.as_bytes()), (name.as_str(), bytes.as_slice())].map(|(asset, content)| {
             let digest = if !valid && asset == name { "0".repeat(64) } else { sha256(content) };
             json!({"name": asset, "size": content.len(), "state": "uploaded", "digest": format!("sha256:{digest}"),

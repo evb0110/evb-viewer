@@ -223,6 +223,22 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
 }
 
 #[test]
+fn a_native_nightly_updates_the_installed_viewer_package() {
+    let release = Release::for_product(LINUX, "v0.2.1-nightly.20261226.10", true);
+    let mut dpkg = Dpkg::new();
+    dpkg.installed
+        .replace(Some(complete("0.2.1~nightly.20261226.9")));
+    dpkg.fields.package = "evb-viewer".into();
+    dpkg.fields.version = "0.2.1~nightly.20261226.10".into();
+    let input = sent("v0.2.1-nightly.20261226.10", BYTES, COMMIT);
+    assert_eq!(
+        serve_with(&release, &dpkg, &input),
+        [Reply::Ready, Reply::Committed, Reply::Installed]
+    );
+    assert_eq!(dpkg.installs.get(), 1);
+}
+
+#[test]
 fn only_the_selected_release_is_accepted() {
     let release = Release::new(LINUX, TAG);
     for (wanted, problem) in [
@@ -512,8 +528,31 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
     fs::hard_link(built, &helper).unwrap();
     let script = |name: &str, text: &str| {
         let path = place.path().join(name);
-        fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child process so concurrent forks cannot inherit a write fd (ETXTBSY).
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "rm -f -- \"$1\" && cat > \"$1\" && chmod 0755 -- \"$1\"",
+                "sh",
+            ])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("#!/bin/sh\n{text}\n").as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
     let (opened, told) = (place.path().join("opened"), place.path().join("told"));
     script(

@@ -167,6 +167,47 @@ pub fn start_external(
     configured_token: Option<String>,
     workspace: Arc<dyn Workspace>,
 ) -> io::Result<Running> {
+    start_external_inner(
+        access,
+        profile,
+        port,
+        rebind_retry,
+        configured_token,
+        workspace,
+        None,
+    )
+}
+
+#[cfg(test)]
+pub fn start_external_with_listener(
+    access: &Cancel,
+    profile: &Path,
+    port: u16,
+    rebind_retry: Duration,
+    configured_token: Option<String>,
+    workspace: Arc<dyn Workspace>,
+    reserved: Option<std::net::TcpListener>,
+) -> io::Result<Running> {
+    start_external_inner(
+        access,
+        profile,
+        port,
+        rebind_retry,
+        configured_token,
+        workspace,
+        reserved,
+    )
+}
+
+fn start_external_inner(
+    access: &Cancel,
+    profile: &Path,
+    port: u16,
+    rebind_retry: Duration,
+    configured_token: Option<String>,
+    workspace: Arc<dyn Workspace>,
+    #[cfg_attr(not(test), allow(unused_variables))] reserved: Option<std::net::TcpListener>,
+) -> io::Result<Running> {
     let token = token::external(profile, configured_token)?;
     if access.is_cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
@@ -174,14 +215,23 @@ pub fn start_external(
     let identity = identity(port, false, Some(profile));
     let served = identity.clone();
     let bearer = token.clone();
+    let make_handler = move |port| -> Arc<dyn http::Handler> {
+        Arc::new(McpHandler {
+            identity: Identity { port, ..served },
+            workspace,
+            auth: Auth::Bearer(bearer),
+        })
+    };
+    #[cfg(test)]
+    let server = match reserved {
+        Some(listener) if listener.local_addr().is_ok_and(|addr| addr.port() == port) => {
+            http::Server::bind_listener(access.clone(), listener, make_handler)?
+        }
+        _ => http::Server::bind_until_retrying(access.clone(), port, rebind_retry, make_handler)?,
+    };
+    #[cfg(not(test))]
     let server =
-        http::Server::bind_until_retrying(access.clone(), port, rebind_retry, move |port| {
-            Arc::new(McpHandler {
-                identity: Identity { port, ..served },
-                workspace,
-                auth: Auth::Bearer(bearer),
-            })
-        })?;
+        http::Server::bind_until_retrying(access.clone(), port, rebind_retry, make_handler)?;
     Ok(Running { server })
 }
 

@@ -16,7 +16,7 @@ use crate::{
     ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
-        document::{self, FailedSave, SharedDocument},
+        document::{self, FailedSave, SaveFailure, SaveKind, SharedDocument},
         session::Session,
     },
 };
@@ -86,9 +86,49 @@ impl PasswordDialog {
 pub(in crate::viewport) enum Saving {
     Save,
     SaveAs,
+    /// A copy in a folder that the reader picks (`save_new_copy`), in place of the attempt that failed.
+    NewCopy(Option<SaveFailure>),
     Repair,
+    Retry(SaveFailure),
+    /// Explicitly named by the close dialog after a failed copy.
+    Original(PathBuf),
     /// A Save As whose file is already picked.
     Picked(FailedSave),
+}
+
+impl Saving {
+    /// The chooser of the copy that `failed`: a folder for one under a name of its own, else a name.
+    pub(super) fn another_copy(failed: Option<SaveFailure>) -> Self {
+        match failed {
+            Some(failed) if failed.kind == SaveKind::NewCopy => Self::NewCopy(Some(failed)),
+            _ => Self::SaveAs,
+        }
+    }
+
+    pub(in crate::viewport) fn current(&self, viewer: &Viewer, cx: &Context<Viewer>) -> bool {
+        match self {
+            Self::Save if viewer.controls.closing.is_some() => !viewer
+                .shared()
+                .is_some_and(|doc| doc.read(cx).unresolved_copy),
+            Self::Original(path) => viewer.saved_path(cx) == Some(path.as_path()),
+            Self::Retry(failure) => {
+                viewer
+                    .shared()
+                    .is_some_and(|shared| shared.read(cx).failed_save == Some(*failure))
+                    && viewer
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| failure.owner == Some((cx.entity_id(), doc.id)))
+            }
+            // Its own chooser, also one that was closed again, leaves the attempt as it is. An attempt belongs
+            // to one document.
+            Self::NewCopy(Some(failure)) => viewer.shared().is_some_and(|shared| {
+                let last = shared.read(cx).failed_save;
+                last.is_some_and(|last| last.is_attempt(failure))
+            }),
+            _ => true,
+        }
+    }
 }
 
 pub(in crate::viewport) struct UnprotectedDialog {
@@ -96,7 +136,7 @@ pub(in crate::viewport) struct UnprotectedDialog {
     /// The save writes another file, so there is no original to spare.
     copy: bool,
     dont_show: bool,
-    receipt: Option<super::super::editor::SaveAsReceipt>,
+    receipt: Option<super::super::editor::SaveReceipt>,
 }
 
 /// What the reader can choose in the unprotected-save question.
@@ -380,6 +420,16 @@ impl Viewer {
         matches!(&self.controls.dialog, Some(Dialog { panel: Panel::Password(password), .. }) if !password.checking)
     }
 
+    pub(crate) fn has_password_dialog(&self) -> bool {
+        matches!(
+            &self.controls.dialog,
+            Some(Dialog {
+                panel: Panel::Password(_),
+                ..
+            })
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn show_password_for_test(
         &mut self,
@@ -640,7 +690,7 @@ impl Viewer {
 
     /// Save, Save As or Repair PDF and Save, after the unprotected-save notice when the document asks
     /// for it (`unencryptedSaveNoticeGate`).
-    pub(super) fn save_guarded(
+    pub(in crate::viewport) fn save_guarded(
         &mut self,
         saving: Saving,
         window: &mut Window,
@@ -652,10 +702,13 @@ impl Viewer {
     pub(super) fn save_guarded_with_receipt(
         &mut self,
         saving: Saving,
-        receipt: Option<super::super::editor::SaveAsReceipt>,
+        receipt: Option<super::super::editor::SaveReceipt>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !saving.current(self, cx) {
+            return self.settle_close(false, cx);
+        }
         // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
@@ -665,8 +718,8 @@ impl Viewer {
                 FailedSave::Save | FailedSave::Repair => false,
             };
             match &saving {
-                Saving::SaveAs => true,
-                Saving::Repair => false,
+                Saving::SaveAs | Saving::NewCopy(_) => true,
+                Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
                 Saving::Picked(intent) => copies(intent),
                 Saving::Save => self.retained_output(),
             }
@@ -680,8 +733,8 @@ impl Viewer {
         // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
         let picks = match saving {
             Saving::Save => self.save_picks_a_file(cx),
-            Saving::SaveAs | Saving::Picked(_) => true,
-            Saving::Repair => false,
+            Saving::SaveAs | Saving::NewCopy(_) | Saving::Picked(_) => true,
+            Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
         };
         if writes && !picks && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
@@ -709,13 +762,29 @@ impl Viewer {
     fn run_save(
         &mut self,
         saving: Saving,
-        receipt: Option<super::super::editor::SaveAsReceipt>,
+        receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
+        // The questions above resume through the same guard. No asynchronous step remains between this
+        // comparison and the write or its chooser.
+        if !saving.current(self, cx) {
+            return self.settle_close(false, cx);
+        }
         match saving {
-            Saving::Save => self.save(cx),
+            Saving::Retry(failure) => match failure.kind {
+                SaveKind::Save => self.save_with_receipt(receipt, cx),
+                SaveKind::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
+                SaveKind::SaveAs => self.save_as_with_receipt(receipt, cx),
+                SaveKind::NewCopy => self.save_new_copy(receipt, cx),
+            },
+            Saving::Original(_) => self.publish_with_receipt(FailedSave::Save, receipt, cx),
+            Saving::Save => self.save_with_receipt(receipt, cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
-            Saving::Repair => self.repair_and_save(cx),
+            Saving::NewCopy(_) => self.save_new_copy(receipt, cx),
+            // Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
+            // validated, then published to its destination like a Save. A copy that fails validation
+            // writes nothing and says so.
+            Saving::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
             Saving::Picked(intent) => self.publish_with_receipt(intent, receipt, cx),
         }
     }
@@ -725,7 +794,7 @@ impl Viewer {
     pub(in crate::viewport) fn ask_unprotected(
         &mut self,
         intent: FailedSave,
-        mut receipt: Option<super::super::editor::SaveAsReceipt>,
+        mut receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         let viewer = cx.entity();
@@ -788,15 +857,19 @@ impl Viewer {
             Some(answer @ (Answer::SaveCopy | Answer::Continue)) => {
                 let save_copy = *answer == Answer::SaveCopy;
                 let copy = save_copy || dialog.copy;
-                let saving = if save_copy {
-                    Saving::SaveAs
-                } else {
-                    dialog.saving.clone()
-                };
+                let mut saving = dialog.saving.clone();
                 let dont_show = dialog.dont_show;
                 let receipt = dialog.receipt.take();
                 if let Some(dialog) = self.controls.dialog.take() {
                     window.focus(&dialog.previous, cx);
+                }
+                if !saving.current(self, cx) {
+                    self.settle_close(false, cx);
+                    cx.notify();
+                    return;
+                }
+                if save_copy && !matches!(saving, Saving::NewCopy(_)) {
+                    saving = Saving::SaveAs;
                 }
                 // The acknowledgement belongs to this open of the document, not to its path.
                 if let Some(shared) = self.shared().cloned() {

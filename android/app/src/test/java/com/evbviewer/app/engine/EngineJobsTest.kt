@@ -1,6 +1,8 @@
 package com.evbviewer.app.engine
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -77,6 +79,185 @@ class EngineJobsTest {
         reconnected.acknowledge(id)
         assertEquals("{}", service().status())
         assertFalse(dir.exists())
+    }
+
+    @Test fun restartFinishesInterruptedDisposalButKeepsAnUnmarkedJob() {
+        val jobs = service()
+        stage()
+        jobs.submit(id)
+        jobs.execute(id) { _, _ -> }
+        val metadata = dir.resolve("state.json")
+        val saved = tmp.root.resolve("saved-state")
+        assertTrue(metadata.renameTo(saved))
+        val dotId = UUID.randomUUID().toString()
+        val dotDiscarded = root.resolve(".${dotId.drop(1)}")
+        assertTrue(dotDiscarded.mkdirs())
+        // The process stopped just after renaming a complete job in place. Its state still says complete.
+        dir.copyRecursively(dotDiscarded)
+        dotDiscarded.resolve("state.json").writeText(JSONObject(saved.readText()).put("id", dotId).toString())
+        // Also sweep a legacy .discarded folder left behind by earlier builds.
+        val legacyId = UUID.randomUUID().toString()
+        val legacyDiscarded = root.resolve(".discarded").resolve(legacyId)
+        assertTrue(legacyDiscarded.mkdirs())
+        dir.copyRecursively(legacyDiscarded)
+        legacyDiscarded.resolve("state.json").writeText(JSONObject(saved.readText()).put("id", legacyId).toString())
+        assertEquals("firstsecond", dotDiscarded.resolve("scratch/nested/output.pdf").readText())
+        assertEquals("firstsecond", legacyDiscarded.resolve("scratch/nested/output.pdf").readText())
+        assertEquals("{}", service().status())
+        assertFalse(dotDiscarded.exists())
+        assertFalse(root.resolve(".discarded").exists())
+        assertEquals("firstsecond", dir.resolve("scratch/nested/output.pdf").readText())
+        assertTrue(saved.renameTo(metadata))
+        assertEquals(id, JSONObject(service().status()).getString("id"))
+        assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+    }
+
+    @Test fun failedRecursiveDeleteIsRetriedAfterCancellationAndAcknowledgement() {
+        for (completed in listOf(false, true)) {
+            val jobs = service()
+            stage()
+            jobs.submit(id)
+            if (completed) jobs.execute(id) { _, _ -> } else jobs.pause(id, "interrupted")
+            // A real child deletion fails after the in-place rename. Restore access for the second restart.
+            val source = if (completed) EngineJobs.output(root, id) else {
+                val scratch = dir.resolve("scratch").apply { mkdir() }
+                dir.resolve("input-0").copyTo(scratch.resolve("checkpoint"))
+            }
+            val originalKey = Files.readAttributes(dir.toPath(), BasicFileAttributes::class.java).fileKey()
+            val relative = source.canonicalFile.relativeTo(dir.canonicalFile)
+            val pending = root.resolve(".${id.drop(1)}")
+            val kept = pending.resolve(relative)
+            val bytes = source.readBytes()
+            try {
+                org.junit.Assume.assumeTrue(source.parentFile!!.setWritable(false) && !source.parentFile!!.canWrite())
+                if (completed) jobs.acknowledge(id) else assertTrue(jobs.cancel(id))
+                assertFalse(dir.exists())
+                assertEquals(listOf(pending.name), root.listFiles().orEmpty().map { it.name })
+                assertEquals(id.length, pending.name.length)
+                assertEquals(originalKey, Files.readAttributes(pending.toPath(), BasicFileAttributes::class.java).fileKey())
+                assertArrayEquals(bytes, kept.readBytes())
+                assertEquals("{}", service().status())
+                assertArrayEquals(bytes, kept.readBytes())
+            } finally {
+                for (parent in listOf(source.parentFile, kept.parentFile)) {
+                    if (parent!!.exists()) parent.setWritable(true)
+                }
+            }
+            assertEquals("{}", service().status())
+            assertFalse(pending.exists())
+        }
+    }
+
+    @Test fun discardSucceedsWhenMkdirInRootIsRefused() {
+        for (completed in listOf(false, true)) {
+            val jobs = service()
+            stage()
+            jobs.submit(id)
+            if (completed) jobs.execute(id) { _, _ -> } else jobs.pause(id, "interrupted")
+            // Refuse mkdir(".discarded") in root; in-place dot rename allocates no directory and sweeps it.
+            val refusedMkdir = root.resolve(".discarded").apply { writeText("no-mkdir") }
+            if (completed) jobs.acknowledge(id) else assertTrue(jobs.cancel(id))
+            assertFalse(dir.exists())
+            assertFalse(refusedMkdir.exists())
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+            assertEquals("{}", service().status())
+        }
+    }
+
+    @Test fun recoversAndDiscardsV020FoldersWithoutMkdirAndSweepsLegacyDiscarded() {
+        val completeId = UUID.randomUUID().toString()
+        val pausedId = UUID.randomUUID().toString()
+        val legacyId = UUID.randomUUID().toString()
+        val interruptedId = UUID.randomUUID().toString()
+        root.mkdirs()
+
+        // 0.2.0 complete job folder with no .discarded directory in root.
+        val completeDir = root.resolve(completeId).apply { mkdirs() }
+        completeDir.resolve("scratch/nested").apply { mkdirs() }.resolve("output.pdf").writeText("firstsecond")
+        completeDir.resolve("result.json").writeText(
+            JSONObject().put("output", "nested/output.pdf").put("report", "done").toString(),
+        )
+        completeDir.resolve("staging-old.part").writeText("partial")
+        completeDir.resolve("state.json").apply {
+            writeText(
+                JSONObject().put("id", completeId).put("kind", "images-to-pdf")
+                    .put("phase", "complete").put("size", 11).toString(),
+            )
+            setLastModified(2_000L)
+        }
+
+        // Older 0.2.0 paused job folder.
+        val pausedDir = root.resolve(pausedId).apply { mkdirs() }
+        pausedDir.resolve("job.json").writeText("""{"kind":"ocr","options":{"models":["eng"]},"count":1}""")
+        pausedDir.resolve("input-0").writeText("pdf-bytes")
+        pausedDir.resolve("state.json").apply {
+            writeText(
+                JSONObject().put("id", pausedId).put("kind", "ocr")
+                    .put("phase", "paused").put("reason", "interrupted").toString(),
+            )
+            setLastModified(1_000L)
+        }
+
+        // Leftover .discarded folder from 126177d46c and an interrupted dot-renamed folder.
+        val legacyDir = root.resolve(".discarded").resolve(legacyId).apply { mkdirs() }
+        legacyDir.resolve("state.json").writeText(
+            JSONObject().put("id", legacyId).put("kind", "images-to-pdf").put("phase", "complete").put("size", 11).toString(),
+        )
+        legacyDir.resolve("scratch/nested").apply { mkdirs() }.resolve("output.pdf").writeText("stale")
+        val interruptedDir = root.resolve(".${interruptedId.drop(1)}").apply { mkdirs() }
+        interruptedDir.resolve("state.json").writeText(
+            JSONObject().put("id", interruptedId).put("kind", "ocr").put("phase", "paused").toString(),
+        )
+
+        val recovered = service()
+        assertFalse(root.resolve(".discarded").exists())
+        assertFalse(interruptedDir.exists())
+        assertFalse(completeDir.resolve("staging-old.part").exists())
+        assertEquals(completeId, JSONObject(recovered.status()).getString("id"))
+        assertEquals("firstsecond", EngineJobs.output(root, completeId).readText())
+
+        // Refuse mkdir(".discarded") while discarding both recovered 0.2.0 jobs.
+        root.resolve(".discarded").writeText("no-mkdir")
+        recovered.acknowledge(completeId)
+        assertFalse(completeDir.exists())
+        assertFalse(root.resolve(".discarded").exists())
+        assertEquals(pausedId, JSONObject(recovered.status()).getString("id"))
+
+        root.resolve(".discarded").writeText("no-mkdir")
+        assertTrue(recovered.cancel(pausedId))
+        assertFalse(pausedDir.exists())
+        assertFalse(root.resolve(".discarded").exists())
+        assertTrue(root.listFiles().orEmpty().isEmpty())
+        assertEquals("{}", service().status())
+    }
+
+    @Test fun failedDisposalMoveLeavesTheJobAvailableToDiscardAgain() {
+        val jobs = service()
+        stage()
+        jobs.submit(id)
+        jobs.execute(id) { _, _ -> }
+        val obstruction = root.resolve(".${id.drop(1)}").apply {
+            mkdirs()
+            resolve("busy").writeText("busy")
+        }
+        assertThrows(java.io.IOException::class.java) { jobs.acknowledge(id) }
+        assertEquals(id, JSONObject(jobs.status()).getString("id"))
+        assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+        assertTrue(obstruction.deleteRecursively())
+        jobs.acknowledge(id)
+        assertFalse(dir.exists())
+        assertEquals("{}", service().status())
+    }
+
+    @Test fun failedInitialStateWriteKeepsInputsOutOfJobRecovery() {
+        val jobs = service()
+        stage()
+        val staged = tmp.root.resolve("staging/$id")
+        assertTrue(staged.resolve("state.json").mkdir())
+        assertThrows(java.io.IOException::class.java) { jobs.submit(id) }
+        assertFalse(dir.exists())
+        assertEquals("first", staged.resolve("input-0").readText())
+        assertEquals("{}", service().status())
     }
 
     @Test fun cancellationWinsAgainstLateWrites() {
@@ -218,5 +399,123 @@ class EngineJobsTest {
         assertEquals("complete", JSONObject(jobs.status()).getString("phase"))
         jobs.acknowledge(id)
         assertFalse(dir.exists())
+    }
+
+    @Test fun unreadableJobsStayOnDiskWithoutBlockingTheSlot() {
+        // 1. Corrupt state.json must not crash recovery or block new jobs.
+        val corruptId = UUID.randomUUID().toString()
+        val corruptDir = root.resolve(corruptId).apply { mkdirs() }
+        corruptDir.resolve("state.json").writeText("{not-json")
+        val afterCorrupt = service()
+        assertEquals("{}", afterCorrupt.status())
+        assertTrue(corruptDir.exists())
+
+        // 2. Complete job missing result.json cannot be read by engineStatus and must not deadlock the slot.
+        val missingResultId = UUID.randomUUID().toString()
+        val missingResultDir = root.resolve(missingResultId).apply { mkdirs() }
+        missingResultDir.resolve("state.json").writeText(
+            JSONObject().put("id", missingResultId).put("kind", "ocr").put("phase", "complete").toString(),
+        )
+        val afterMissingResult = service()
+        assertEquals("{}", afterMissingResult.status())
+        assertTrue(missingResultDir.exists())
+
+        // 3. Complete job whose declared output file is missing must not deadlock the slot.
+        val missingOutputId = UUID.randomUUID().toString()
+        val missingOutputDir = root.resolve(missingOutputId).apply { mkdirs() }
+        missingOutputDir.resolve("state.json").writeText(
+            JSONObject().put("id", missingOutputId).put("kind", "images-to-pdf").put("phase", "complete").toString(),
+        )
+        missingOutputDir.resolve("result.json").writeText(
+            JSONObject().put("output", "nested/missing.pdf").put("report", JSONObject()).toString(),
+        )
+        val afterMissingOutput = service()
+        assertEquals("{}", afterMissingOutput.status())
+        assertTrue(missingOutputDir.exists())
+
+        // Slot is free to accept a new job.
+        stage()
+        afterMissingOutput.submit(id)
+        assertEquals("queued", JSONObject(afterMissingOutput.status()).getString("phase"))
+    }
+
+    @Test fun olderJobsRemainAvailableAfterTheNewestIsResolved() {
+        val olderId = UUID.randomUUID().toString()
+        val newerId = UUID.randomUUID().toString()
+        val olderDir = root.resolve(olderId).apply { mkdirs() }
+        val newerDir = root.resolve(newerId).apply { mkdirs() }
+        val olderState = olderDir.resolve("state.json").apply {
+            writeText(JSONObject().put("id", olderId).put("kind", "ocr").put("phase", "paused").toString())
+            setLastModified(1_000L)
+        }
+        val newerState = newerDir.resolve("state.json").apply {
+            writeText(JSONObject().put("id", newerId).put("kind", "ocr").put("phase", "paused").toString())
+            setLastModified(2_000L)
+        }
+        assertTrue(olderState.lastModified() < newerState.lastModified())
+
+        val recovered = service()
+        assertEquals(newerId, JSONObject(recovered.status()).getString("id"))
+        assertTrue(olderDir.exists())
+        assertTrue(newerDir.exists())
+        assertTrue(recovered.cancel(newerId))
+        assertEquals(olderId, JSONObject(recovered.status()).getString("id"))
+    }
+
+    @Test fun retriesUnavailableMetadataWithoutLosingTheOnlyFinishedCopy() {
+        val app = service()
+        stage()
+        app.submit(id)
+        app.execute(id) { _, _ -> }
+        val output = EngineJobs.output(root, id)
+        assertFalse(dir.resolve("input-0").exists())
+        for (name in listOf("state.json", "result.json")) {
+            val file = dir.resolve(name)
+            val saved = tmp.root.resolve(name)
+            assertTrue(file.renameTo(saved))
+            val restarted = service()
+            assertEquals("firstsecond", output.readText())
+            assertTrue(saved.renameTo(file))
+            assertEquals(id, JSONObject(restarted.status()).getString("id"))
+            assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+        }
+        service().acknowledge(id)
+        assertFalse(dir.exists())
+    }
+
+    @Test fun metadataAloneCannotProveACompleteResult() {
+        val app = service()
+        stage()
+        app.submit(id)
+        app.execute(id) { _, _ -> }
+        val output = EngineJobs.output(root, id)
+        val result = dir.resolve("result.json")
+        val valid = result.readText()
+        for (bad in listOf(
+            JSONObject(valid).apply { remove("report") },
+            JSONObject(valid).apply { remove("output") },
+            JSONObject(valid).put("output", JSONObject.NULL),
+        )) {
+            result.writeText(bad.toString())
+            assertEquals("{}", service().status())
+            assertEquals("firstsecond", output.readText())
+        }
+        result.writeText(valid)
+        output.writeText("first")
+        assertEquals("{}", service().status())
+        assertEquals("first", output.readText())
+        output.appendText("second")
+        assertEquals(id, JSONObject(service().status()).getString("id"))
+    }
+
+    @Test fun modelInstallCleansStalePartFilesLeftByKilledImport() {
+        val pins = JSONObject().put("eng", JSONObject().put("size", 3).put("sha256",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+        val modelDir = tmp.newFolder("ocr-models-part")
+        val stale = modelDir.resolve("staging-killed.part").apply { writeText("partial-model") }
+        val store = ModelStore(modelDir, pins)
+        store.install("eng", "abc".byteInputStream())
+        assertFalse(stale.exists())
+        assertEquals("abc", store.verified("eng").readText())
     }
 }

@@ -808,7 +808,7 @@ describe('Electron E2E - annotation controls', () => {
         for (let attempt = 0; attempt < 32; attempt += 1) {
             const active = await page.evaluate(() => {
                 const element = document.activeElement;
-                return element instanceof HTMLButtonElement && element.getAttribute('aria-label') === 'Text';
+                return element instanceof HTMLButtonElement && element.getAttribute('aria-label') === 'Text Box';
             });
             if (active) {
                 textToolFocused = true;

@@ -188,13 +188,13 @@ impl Case {
         let candidate = path.join("New copy.app");
         fs::create_dir_all(&stage).unwrap();
         make_bundle(&candidate, new, edition);
-        let zip = stage.join(fixture::artifact_name(new));
+        let zip = stage.join(format!("EVB-Viewer-{new}-arm64.zip"));
         zip_app(&candidate, &zip);
         let manifest = HandoffManifest {
             schema: HANDOFF_SCHEMA,
             target: target.clone(),
             version: new.to_owned(),
-            channel: HandoffChannel::Nightly,
+            channel: HandoffChannel::Stable,
             cohort: None,
             app: None,
         };

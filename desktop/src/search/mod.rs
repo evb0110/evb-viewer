@@ -17,12 +17,13 @@ use crate::{
     application::grant::Grant,
     djvu,
     engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
+    worker,
 };
 use futures::channel::mpsc as channel;
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
@@ -49,6 +50,10 @@ const MAX_REGEX_QUERY: usize = 512;
 const FIRST_BATCH: usize = 8;
 const SECOND_BATCH: usize = 256;
 const MAX_BATCH: usize = 1024;
+/// Minimum pages per worker before fanning a PDF wave out across more workers.
+const MIN_PARALLEL_BATCH: u32 = 32;
+/// Bounded in-flight `page-text` requests for DjVu whole-book search.
+const DJVU_PIPELINE: usize = 16;
 const PROGRESS_STRIDE: u32 = 64;
 const RECORD_WRITER_CAPACITY: usize = 64 * 1024;
 const DJVU_TIMEOUT: Duration = Duration::from_secs(120);
@@ -61,6 +66,112 @@ fn pdf_batch_size(batch_index: usize, following: bool) -> u32 {
         3 => (SECOND_BATCH * 2) as u32,
         _ => MAX_BATCH as u32,
     }
+}
+
+/// Plans the next PDF search extraction wave. Batch 0 stays a single small
+/// batch (`FIRST_BATCH`) for immediate provisional hits; later waves take the
+/// same total page budget from `pdf_batch_size` and divide it evenly across up
+/// to `max_wave` workers so no straggler worker holds the wave open.
+fn plan_pdf_wave(
+    next: u32,
+    effective_pages: u32,
+    batch_index: &mut usize,
+    max_wave: usize,
+    following: bool,
+) -> Vec<Vec<u32>> {
+    if next > effective_pages {
+        return Vec::new();
+    }
+    let remaining = effective_pages - next + 1;
+    if *batch_index == 0 {
+        let size = pdf_batch_size(0, following).min(remaining);
+        *batch_index += 1;
+        return vec![(next..next + size).collect()];
+    }
+    let wave_slots = max_wave.max(1);
+    let mut budget = 0u32;
+    for _ in 0..wave_slots {
+        budget = budget.saturating_add(pdf_batch_size(*batch_index, following));
+        *batch_index += 1;
+    }
+    let wave_pages = remaining.min(budget);
+    let workers = if wave_pages <= MIN_PARALLEL_BATCH {
+        1
+    } else {
+        (wave_pages as usize)
+            .div_ceil(MIN_PARALLEL_BATCH as usize)
+            .min(wave_slots)
+    };
+    let base = (wave_pages as usize) / workers;
+    let extra = (wave_pages as usize) % workers;
+    let mut batches = Vec::with_capacity(workers);
+    let mut cursor = next;
+    for slot in 0..workers {
+        let len = (base + usize::from(slot < extra)) as u32;
+        batches.push((cursor..cursor + len).collect());
+        cursor += len;
+    }
+    batches
+}
+
+/// Drives bounded in-flight DjVu `page-text` requests in strict page order,
+/// skipping unavailable pages and stopping immediately on cancellation or stop.
+fn pipeline_djvu_pages(
+    total: u32,
+    depth: usize,
+    mut is_available: impl FnMut(u32) -> bool,
+    mut cancelled: impl FnMut() -> bool,
+    mut send: impl FnMut(u32) -> Result<(), Error>,
+    mut recv: impl FnMut(u32) -> Result<PageText, Error>,
+    mut on_page: impl FnMut(u32, PageText) -> Result<bool, Error>,
+) -> (Result<u32, Error>, bool) {
+    let depth = depth.max(1);
+    let mut next_to_send = 1u32;
+    let mut in_flight = VecDeque::with_capacity(depth);
+    let mut result = Ok(total);
+
+    for page in 1..=total {
+        if cancelled() {
+            result = Err(Error::new("cancelled", "search cancelled"));
+            break;
+        }
+        while in_flight.len() < depth && next_to_send <= total {
+            let candidate = next_to_send;
+            next_to_send += 1;
+            if is_available(candidate) {
+                if let Err(error) = send(candidate) {
+                    result = Err(error);
+                    break;
+                }
+                in_flight.push_back(candidate);
+            }
+        }
+        if result.is_err() {
+            break;
+        }
+        let text = if !is_available(page) {
+            PageText::Unavailable
+        } else {
+            let queued = in_flight.pop_front();
+            debug_assert_eq!(queued, Some(page));
+            match recv(page) {
+                Ok(text) => text,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        };
+        match on_page(page, text) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    (result, !in_flight.is_empty())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -153,16 +264,23 @@ pub struct Window {
 }
 
 /// The engine's account of what an index could not take.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub page_count: u32,
     pub pages_scanned: u32,
+    #[serde(default)]
+    pub pages_written: u32,
     /// The document's text passed the index's total size limit.
     pub truncated: bool,
     /// Some page's text could not be read.
     #[serde(default)]
     pub incomplete_text: bool,
+    #[serde(default)]
+    pub missing_text_page_sample: Vec<u32>,
+    /// Every page was read, and none has any text. The worker knows it, not the engine.
+    #[serde(skip)]
+    pub wordless: bool,
 }
 
 /// What the worker tells its document's views.
@@ -203,7 +321,7 @@ pub struct Request {
 #[derive(Clone)]
 pub enum Source {
     Pdf {
-        path: PathBuf,
+        grant: Grant,
         pages: u32,
     },
     Djvu {
@@ -223,6 +341,16 @@ pub struct Pool {
 type Subscription = (Search, channel::UnboundedReceiver<Event>);
 
 impl Pool {
+    /// Drops the cached index worker thread and its temporary scratch directory.
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
+    #[cfg(test)]
+    pub fn has_worker(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Stand in for the index thread so a view test can observe each
     /// submitted job until it is cancelled, without running an engine.
     #[cfg(test)]
@@ -249,6 +377,16 @@ impl Pool {
             && indexed == revision
         {
             return Ok(Search::attach(sender.clone()));
+        }
+        // Non-ignored tests have no engine unless they stand in with `observe_requests`;
+        // spawning an unmanaged `evb-search` thread lets a late `Event::Failed` wake a
+        // GPUI `TestScheduler` after `end_test()` and abort via `Checked::drop`.
+        #[cfg(test)]
+        if engine.file_name() == Some(std::ffi::OsStr::new(engine::NO_TEST_ENGINE)) {
+            return Err(Error::new(
+                "engine",
+                "search engine is unavailable in non-ignored tests",
+            ));
         }
         let (requests, inbox) = mpsc::channel();
         let index = Index {
@@ -359,6 +497,21 @@ fn budgeted(text: PageText, total_bytes: &mut usize) -> PageText {
             PageText::Text { text, incomplete }
         }
         other => other,
+    }
+}
+
+/// The page records of an index being built.
+struct Records {
+    file: BufWriter<File>,
+    /// No page written so far has text or may have some that could not be read.
+    wordless: bool,
+}
+
+impl Records {
+    fn write(&mut self, page: u32, text: &PageText) -> io::Result<()> {
+        self.wordless &=
+            matches!(text, PageText::Text { text, incomplete: false } if text.trim().is_empty());
+        write_record(&mut self.file, page, text)
     }
 }
 
@@ -505,8 +658,19 @@ struct Follow<'a> {
 }
 
 impl Index {
+    // A cold tab can outlive the file at its path. Check the original
+    // reader's handle and the path, even for a cached index.
+    fn check_source(&self) -> Result<(), Error> {
+        match &self.source {
+            Source::Pdf { grant, .. } => grant.recheck(),
+            Source::Djvu {
+                grant, components, ..
+            } => djvu::recheck(grant, components),
+        }
+    }
+
     fn run(self, inbox: mpsc::Receiver<Work>) {
-        let mut index: Option<PathBuf> = None;
+        let mut index: Option<(PathBuf, bool)> = None;
         for work in inbox {
             let worker = Worker {
                 index: &self,
@@ -528,7 +692,7 @@ impl Index {
             }
             let started = Instant::now();
             // Something that cleans the temp folder took the index of a file left open: read again.
-            if index.as_ref().is_some_and(|path| !path.exists()) {
+            if index.as_ref().is_some_and(|(path, _)| !path.exists()) {
                 index = None;
             }
             if index.is_none() {
@@ -544,7 +708,7 @@ impl Index {
                         finished: false,
                     });
                 match worker.build(&mut follow) {
-                    Ok(path) => index = Some(path),
+                    Ok(built) => index = Some(built),
                     Err(error) => {
                         if let Some(request) = &work.request
                             && !worker.cancelled()
@@ -558,21 +722,32 @@ impl Index {
                     }
                 }
             }
-            let (Some(request), Some(index)) = (&work.request, &index) else {
+            let (Some(request), Some((index, wordless))) = (&work.request, &index) else {
                 continue;
             };
             let generation = request.generation;
-            let answer = worker.lookup(index, request);
+            let answer = self
+                .check_source()
+                .and_then(|()| worker.lookup(index, request))
+                .and_then(|window| {
+                    self.check_source()?;
+                    Ok(window)
+                });
             if worker.cancelled() {
                 continue;
             }
             let event = match answer {
-                Ok(window) => Event::Results {
-                    generation,
-                    window,
-                    elapsed: started.elapsed(),
-                    provisional: false,
-                },
+                Ok(mut window) => {
+                    if let Some(coverage) = &mut window.coverage {
+                        coverage.wordless = *wordless;
+                    }
+                    Event::Results {
+                        generation,
+                        window,
+                        elapsed: started.elapsed(),
+                        provisional: false,
+                    }
+                }
                 Err(error) => Event::Failed {
                     generation,
                     message: error,
@@ -658,13 +833,13 @@ impl Worker<'_> {
         &self,
         follow: &mut Option<Follow>,
         records: &Path,
-        file: &mut BufWriter<File>,
+        file: &mut Records,
     ) -> Result<(), Error> {
         let Some(follow) = follow.as_mut().filter(|f| !f.finished) else {
             return Ok(());
         };
-        file.flush()?;
-        let committed = file.stream_position()?;
+        file.file.flush()?;
+        let committed = file.file.stream_position()?;
         if committed <= follow.searched {
             return Ok(());
         }
@@ -681,6 +856,7 @@ impl Worker<'_> {
                     "pages": null}}}),
             &mut |_, _| {},
         );
+        self.index.check_source()?;
         follow.searched = committed;
         // A failure only ends the provisional matches: the index answers.
         let Ok(result) = result else {
@@ -730,7 +906,9 @@ impl Worker<'_> {
         });
     }
 
-    fn build(&self, follow: &mut Option<Follow>) -> Result<PathBuf, Error> {
+    /// The index, and whether no page of the document has text.
+    fn build(&self, follow: &mut Option<Follow>) -> Result<(PathBuf, bool), Error> {
+        self.index.check_source()?;
         let folder = self.index.scratch.path();
         if !folder.is_dir() {
             let mut builder = fs::DirBuilder::new();
@@ -750,10 +928,13 @@ impl Worker<'_> {
             .read(true)
             .write(true)
             .open(&records)?;
-        let mut file = BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file);
+        let mut file = Records {
+            file: BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file),
+            wordless: true,
+        };
         let page_count = match &self.index.source {
-            Source::Pdf { path, pages } => {
-                self.read_pdf(path, *pages, &mut file, &records, follow)?;
+            Source::Pdf { grant, pages } => {
+                self.read_pdf(&grant.path, *pages, &mut file, &records, follow)?;
                 Some(*pages)
             }
             // Coverage counts the whole document, also when the index ends early.
@@ -763,7 +944,8 @@ impl Worker<'_> {
                 components,
             } => Some(self.read_djvu(grant, revision, components, &mut file, &records, follow)?),
         };
-        file.flush()?;
+        file.file.flush()?;
+        let wordless = file.wordless;
         drop(file);
         let result = self.job(
             &[&records],
@@ -780,7 +962,7 @@ impl Worker<'_> {
         let index = self.index.scratch.path().join("index");
         fs::rename(output, &index)?;
         fs::remove_file(&records)?;
-        Ok(index)
+        Ok((index, wordless))
     }
 
     /// Extracts one batch of PDF pages (`ocrTextVisibility` + chunked `search:text`).
@@ -831,7 +1013,7 @@ impl Worker<'_> {
         &self,
         path: &Path,
         pages: u32,
-        file: &mut BufWriter<File>,
+        file: &mut Records,
         records: &Path,
         follow: &mut Option<Follow>,
     ) -> Result<(), Error> {
@@ -845,32 +1027,21 @@ impl Worker<'_> {
             .clamp(1, 4);
         while next <= effective_pages {
             let following = follow.as_ref().is_some_and(|f| !f.finished);
-            let wave_len = if batch_index == 0 { 1 } else { max_wave };
-            let mut wave_batches: Vec<Vec<u32>> = Vec::with_capacity(wave_len);
-            while wave_batches.len() < wave_len && next <= effective_pages {
-                let size = pdf_batch_size(batch_index, following);
-                batch_index += 1;
-                let batch: Vec<u32> =
-                    (next..=effective_pages.min(next.saturating_add(size - 1))).collect();
-                next = batch.last().unwrap() + 1;
-                wave_batches.push(batch);
-            }
+            let wave_batches =
+                plan_pdf_wave(next, effective_pages, &mut batch_index, max_wave, following);
+            next = wave_batches
+                .last()
+                .and_then(|batch| batch.last())
+                .map_or(effective_pages.saturating_add(1), |last| last + 1);
             let wave_results: Vec<Result<ExtractedBatch, Error>> = if wave_batches.len() == 1 {
                 vec![self.extract_pdf_batch(path, &wave_batches[0], &sidecar)]
             } else {
-                thread::scope(|scope| {
-                    let handles: Vec<_> = wave_batches
-                        .iter()
-                        .map(|batch| scope.spawn(|| self.extract_pdf_batch(path, batch, &sidecar)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| {
-                            h.join()
-                                .unwrap_or_else(|_| Err(Error::new("search", "worker panicked")))
-                        })
-                        .collect()
+                worker::each("evb-search-batch", &wave_batches, |batch| {
+                    self.extract_pdf_batch(path, batch, &sidecar)
                 })
+                .into_iter()
+                .map(|batch| batch.unwrap_or_else(|_| Err(Error::new("search", "worker panicked"))))
+                .collect()
             };
             for (batch, res) in wave_batches.into_iter().zip(wave_results) {
                 let (mut decoded, mut texts, reported_count) = res?;
@@ -888,7 +1059,7 @@ impl Worker<'_> {
                         return Ok(());
                     };
                     let text = budgeted(text, &mut total_bytes);
-                    write_record(file, page, &text)?;
+                    file.write(page, &text)?;
                     let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
                     if at_stride || text == PageText::OverBudget {
                         self.progress(page, pages);
@@ -901,6 +1072,7 @@ impl Worker<'_> {
                     }
                 }
             }
+            self.index.check_source()?;
             self.follow(follow, records, file)?;
         }
         Ok(())
@@ -990,52 +1162,61 @@ impl Worker<'_> {
         statuses
     }
 
-    /// Electron's `djvuSearchDocument`: every page's zones, in order.
+    /// Electron's `djvuSearchDocument`: every page's zones, in order, with
+    /// bounded pipelining to avoid per-page IPC round-trip stalls.
     fn read_djvu(
         &self,
         grant: &Grant,
         revision: &str,
         components: &[(engine::ComponentGrant, String)],
-        file: &mut BufWriter<File>,
+        file: &mut Records,
         records: &Path,
         follow: &mut Option<Follow>,
     ) -> Result<u32, Error> {
         let (mut session, document) = djvu::reopen(grant, revision, components, DJVU_TIMEOUT)?;
         let total = document.page_count;
-        let mut result = Ok(total);
         let mut total_bytes = 0;
         let mut follow_batch = 0usize;
         let mut next_follow = FIRST_BATCH as u32;
-        for page in 1..=total {
-            if self.cancelled() {
-                result = Err(Error::new("cancelled", "search cancelled"));
-                break;
-            }
-            let text = if document.pages[page as usize - 1].is_none() {
-                PageText::Unavailable
-            } else {
-                session.read_djvu(
-                    u64::from(page),
-                    json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
-                )?;
-                djvu_reply(page, session.next(DJVU_TIMEOUT), || {
-                    djvu::recheck(grant, components)
-                })?
-            };
-            let text = budgeted(text, &mut total_bytes);
-            write_record(file, page, &text)?;
-            self.progress(page, total);
-            let over = text == PageText::OverBudget;
-            if page >= next_follow || page == total || over {
-                self.follow(follow, records, file)?;
-                follow_batch += 1;
-                let step =
-                    pdf_batch_size(follow_batch, follow.as_ref().is_some_and(|f| !f.finished));
-                next_follow = page.saturating_add(step);
-            }
-            if over {
-                break;
-            }
+        let (result, has_in_flight) = {
+            let session_cell = std::cell::RefCell::new(&mut session);
+            pipeline_djvu_pages(
+                total,
+                DJVU_PIPELINE,
+                |page| document.pages[page as usize - 1].is_some(),
+                || self.cancelled(),
+                |page| {
+                    session_cell.borrow_mut().read_djvu_pipelined(
+                        u64::from(page),
+                        json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
+                    )
+                },
+                |page| {
+                    let reply = wait_djvu_page(&self.work.stop, |timeout| {
+                        session_cell.borrow_mut().next(timeout)
+                    })?;
+                    djvu_reply(page, reply, || djvu::recheck(grant, components))
+                },
+                |page, text| {
+                    let text = budgeted(text, &mut total_bytes);
+                    file.write(page, &text)?;
+                    self.progress(page, total);
+                    let over = text == PageText::OverBudget;
+                    if page >= next_follow || page == total || over {
+                        self.follow(follow, records, file)?;
+                        follow_batch += 1;
+                        let step = pdf_batch_size(
+                            follow_batch,
+                            follow.as_ref().is_some_and(|f| !f.finished),
+                        );
+                        next_follow = page.saturating_add(step);
+                    }
+                    Ok(!over)
+                },
+            )
+        };
+        if has_in_flight {
+            let _ = session.cancel(u64::from(total));
         }
         let _ = session.close();
         result
@@ -1108,6 +1289,26 @@ pub(crate) fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
         geometry.page_number,
         text::page_text(text.content.as_ref(), ViewBox::from_view(geometry.view)),
     ))
+}
+
+/// Dropping the independent reader on cancellation kills its in-flight page.
+fn wait_djvu_page<T>(
+    stop: &AtomicBool,
+    mut next: impl FnMut(Duration) -> Option<T>,
+) -> Result<Option<T>, Error> {
+    let deadline = Instant::now() + DJVU_TIMEOUT;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "search cancelled"));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        if let Some(reply) = next(left.min(Duration::from_millis(50))) {
+            return Ok(Some(reply));
+        }
+    }
 }
 
 /// The answer to one DjVu page's text request. A page the engine refuses is
