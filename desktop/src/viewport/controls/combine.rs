@@ -650,7 +650,10 @@ impl Viewer {
                             && file.parent().is_some_and(Path::is_dir))
                         .then_some(0),
                     };
-                    (id, reach::within(&path, reach::patience(), asked).flatten())
+                    (
+                        id,
+                        reach::within(&path, reach::patience_for(&path), asked).flatten(),
+                    )
                 })
                 .collect::<Vec<_>>()
         });

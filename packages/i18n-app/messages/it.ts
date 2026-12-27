@@ -38,20 +38,36 @@ export default {
             changedOn: '{name}: sì',
             changedOff: '{name}: no',
             tabs: {
-                document: 'Documento',
+                document: 'Tutte le pagine',
                 page: 'Pagina {page}',
                 pages: '{count} pagine',
             },
             scope: {
                 pageCustomized: 'Questa pagina ha impostazioni personalizzate',
             },
-            applyThisPageTo: 'Copia le impostazioni di questa pagina in…',
+            applyThisPageTo: 'Usa queste impostazioni per',
             rotation: 'Rotazione',
             rotationDegrees: '{value}°',
             mixed: '— Misto',
             override: 'Impostazione specifica',
             resetToDocument: 'Ripristina dal documento',
             manualSplit: 'Linea divisoria',
+            divider: 'Divisore',
+            movedByHand: 'Spostato a mano',
+            findAutomatically: 'Trova automaticamente',
+            changedHere: 'Modificato qui: {changes}',
+            changedFields: {
+                output: 'output',
+                layout: 'layout',
+                rotation: 'rotazione',
+                margins: 'margini',
+                divider: 'divisore',
+                crop: 'ritaglio',
+                zones: 'zone',
+                deskew: 'angolo',
+                placement: 'posizionamento',
+                excluded: 'esclusa',
+            },
             contentBox: 'Riquadro del contenuto',
             automatic: 'Automatico',
             manual: 'Manuale',
@@ -71,7 +87,7 @@ export default {
             applyScopes: {
                 menuLabel: 'Copia in',
                 allPages: 'Tutte le pagine',
-                fromHere: 'Da questa pagina in poi',
+                fromHere: 'Pagine da qui in poi',
                 selectedPages: 'Pagine selezionate',
                 everyOther: 'Una pagina sì e una no',
             },
@@ -249,6 +265,11 @@ export default {
             },
             outputModeFollowDocument: 'Segui il documento',
             outputModeFollowDocumentWithMode: 'Segui il documento · {mode}',
+            changed: 'Modificata',
+            sameAsAllPages: 'Come tutte le pagine',
+            outputChosenForPage: 'Per questa pagina è stato scelto «{mode}».',
+            outputAllPagesUse: 'Tutte le pagine usano «{mode}».',
+            outputForThisPage: '«{mode}» per questa pagina',
             processed: 'Elaborato',
             processing: 'Elaborazione pagina {page}',
             sourceLoading: 'Caricamento delle pagine di origine…',
@@ -421,6 +442,7 @@ export default {
         imageOnly: 'Le pagine vengono ricostruite come immagini.',
         details: 'Dettagli',
         cleanUp: 'Pulisci',
+        stop: 'Interrompi',
         cleanUpPage: 'Pulisci pagina {page}',
         cleanUpPages: 'Pulisci {count} pagine',
         cleanUpAll: plural({
@@ -433,7 +455,7 @@ export default {
         }),
         start: {
             copy: 'Crea una copia pulita. L’originale resta invariato.',
-            checking: 'Controllo delle pagine: {done} di {total}. Puoi già iniziare.',
+            checking: 'Controllo delle pagine: {done} di {total}',
             step: 'Controllo delle pagine',
             ready: 'Pronto. Avvia la pulizia o regola prima una pagina.',
             worthALook: plural({
@@ -441,8 +463,7 @@ export default {
                 other: '{count} pagine meritano un’occhiata',
             }),
         },
-        estimateExact: 'Pagine di origine: {input} → pagine di output: {output}',
-        estimateAbout: 'Pagine di origine: {input} → pagine di output: circa {output}',
+        estimateExact: '{input} scansioni diventano {output} pagine',
         detectAll: {
             action: 'Controlla tutte le pagine',
             cancelDetection: 'Interrompi il controllo delle pagine: le pagine già controllate mantengono il risultato',
@@ -2899,9 +2920,13 @@ export default {
             fileReadOnly:
                 'Questo PDF è di sola lettura o bloccato, quindi EVB Viewer non è riuscito a salvarlo. Togli al file l’attributo di sola lettura o il blocco e salva di nuovo, oppure scegli «Salva con nome» per salvare le modifiche in un nuovo file.',
             takesLong:
-                'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome. Per continuare, chiudi l’app e riavviala: le tue modifiche sono conservate su questo computer e torneranno.',
+                'Il salvataggio di {fileName} sta richiedendo più tempo del previsto. Le tue modifiche non sono ancora protette su questo computer e l’app continua a provare.',
+            takesLongKept:
+                'Il salvataggio di {fileName} sta richiedendo più tempo del previsto. Finché non termina, questa scheda non può salvare, nemmeno con un altro nome. Le tue modifiche sono conservate su questo computer, quindi puoi chiudere l’app e riavviarla e torneranno.',
             driveSilent:
                 'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
+            choiceTimedOut:
+                'La verifica non è terminata in tempo, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova o usa «Salva con nome» su un altro disco.',
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',

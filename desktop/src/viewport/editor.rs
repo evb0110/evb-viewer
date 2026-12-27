@@ -2080,6 +2080,7 @@ impl Viewer {
             "permission-denied" => "errors.save.permissionDenied",
             "file-busy" => "errors.save.fileBusy",
             "drive-silent" => "errors.save.driveSilent",
+            "choice-timed-out" => "errors.save.choiceTimedOut",
             "conflict" => "errors.save.originalChanged",
             "working-copy-missing" => "errors.save.workingCopyMissing",
             "too-large" => "errors.save.tooLargeForEdit",
@@ -2780,7 +2781,7 @@ impl Viewer {
 }
 
 /// The Save As to `path`, which the chooser gave when it `closed`, with the version there that it replaces. A drive
-/// that delivers has as long as it needs. One that does not answer refuses the choice, so the tab can close.
+/// that delivers has as long as it needs. A check that does not finish in time refuses the choice, so the tab can close.
 fn look_at_choice(
     path: std::path::PathBuf,
     changed: Option<std::path::PathBuf>,
@@ -2802,8 +2803,12 @@ fn look_at_choice(
         }
         Ok(Some(FailedSave::SaveAs { path, fact }))
     };
-    reach::while_it_delivers(&asked, reach::patience(), look)
-        .unwrap_or_else(|| Err(Error::new("drive-silent", "The drive does not answer.")))
+    reach::while_it_delivers(&asked, reach::patience_for(&asked), look).unwrap_or_else(|| {
+        Err(Error::new(
+            "choice-timed-out",
+            "The check did not finish in time.",
+        ))
+    })
 }
 
 /// Whether another file took the name since the reader chose it. `false` where the drive does not tell in time:

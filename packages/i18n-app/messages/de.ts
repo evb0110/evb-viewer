@@ -39,20 +39,36 @@ export default {
             changedOn: '„{name}“ ist ein',
             changedOff: '„{name}“ ist aus',
             tabs: {
-                document: 'Dokument',
+                document: 'Alle Seiten',
                 page: 'Seite {page}',
                 pages: '{count} Seiten',
             },
             scope: {
                 pageCustomized: 'Diese Seite hat eigene Einstellungen',
             },
-            applyThisPageTo: 'Einstellungen dieser Seite kopieren nach…',
+            applyThisPageTo: 'Diese Einstellungen verwenden für',
             rotation: 'Drehung',
             rotationDegrees: '{value}°',
             mixed: '— Gemischt',
             override: 'Überschreibung',
             resetToDocument: 'Auf Dokumenteinstellung zurücksetzen',
             manualSplit: 'Trennlinie',
+            divider: 'Trennlinie',
+            movedByHand: 'Von Hand verschoben',
+            findAutomatically: 'Automatisch finden',
+            changedHere: 'Hier geändert: {changes}',
+            changedFields: {
+                output: 'Ausgabe',
+                layout: 'Layout',
+                rotation: 'Drehung',
+                margins: 'Ränder',
+                divider: 'Trennlinie',
+                crop: 'Zuschnitt',
+                zones: 'Bereiche',
+                deskew: 'Winkel',
+                placement: 'Platzierung',
+                excluded: 'ausgeschlossen',
+            },
             contentBox: 'Inhaltsrahmen',
             automatic: 'Automatisch',
             manual: 'Manuell',
@@ -72,7 +88,7 @@ export default {
             applyScopes: {
                 menuLabel: 'Kopieren nach',
                 allPages: 'Alle Seiten',
-                fromHere: 'Ab dieser Seite',
+                fromHere: 'Seiten ab hier',
                 selectedPages: 'Ausgewählte Seiten',
                 everyOther: 'Jede zweite Seite',
             },
@@ -249,6 +265,11 @@ export default {
             },
             outputModeFollowDocument: 'Dokumenteinstellung übernehmen',
             outputModeFollowDocumentWithMode: 'Dokumenteinstellung übernehmen · {mode}',
+            changed: 'Geändert',
+            sameAsAllPages: 'Wie alle Seiten',
+            outputChosenForPage: 'Für diese Seite wurde „{mode}“ gewählt.',
+            outputAllPagesUse: 'Alle Seiten verwenden „{mode}“.',
+            outputForThisPage: '„{mode}“ für diese Seite',
             processed: 'Verarbeitet',
             processing: 'Seite {page} wird verarbeitet',
             sourceLoading: 'Quellseiten werden geladen…',
@@ -422,6 +443,7 @@ export default {
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
         details: 'Details',
         cleanUp: 'Bereinigen',
+        stop: 'Stoppen',
         cleanUpPage: 'Seite {page} bereinigen',
         cleanUpPages: '{count} Seiten bereinigen',
         cleanUpAll: plural({
@@ -434,7 +456,7 @@ export default {
         }),
         start: {
             copy: 'Erstellt eine bereinigte Kopie. Ihr Original bleibt unverändert.',
-            checking: 'Seiten werden geprüft: {done} von {total}. Sie können jetzt starten.',
+            checking: 'Seiten werden geprüft: {done} von {total}',
             step: 'Seiten werden geprüft',
             ready: 'Bereit. Starten Sie die Bereinigung oder passen Sie erst eine Seite an.',
             worthALook: plural({
@@ -442,8 +464,7 @@ export default {
                 other: '{count} Seiten sind einen Blick wert',
             }),
         },
-        estimateExact: 'Quellseiten: {input} → Ausgabeseiten: {output}',
-        estimateAbout: 'Quellseiten: {input} → Ausgabeseiten: ca. {output}',
+        estimateExact: '{input} Scans werden zu {output} Seiten',
         detectAll: {
             action: 'Alle Seiten prüfen',
             cancelDetection: 'Seitenprüfung stoppen – bereits geprüfte Seiten behalten ihr Ergebnis',
@@ -2931,9 +2952,13 @@ export default {
             fileReadOnly:
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
             takesLong:
-                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
+                'Das Speichern von {fileName} dauert länger als erwartet. Ihre Änderungen sind auf diesem Computer noch nicht gesichert, und die App versucht es weiter.',
+            takesLongKept:
+                'Das Speichern von {fileName} dauert länger als erwartet. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Ihre Änderungen sind auf diesem Computer gesichert; Sie können die App beenden und neu starten, dann kommen sie zurück.',
             driveSilent:
                 'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            choiceTimedOut:
+                'Die Prüfung wurde nicht rechtzeitig abgeschlossen, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
