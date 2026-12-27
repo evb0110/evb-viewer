@@ -1,5 +1,94 @@
 use super::*;
 
+fn check_corner_contact(print: impl Fn(usize, usize) -> bool + Sync) {
+    let (w, h) = (1200, 2000);
+    let ink =
+        BinaryImage::from_fn_parallel(w, h, |x, y| y < 40 || (x, y) == (599, 40) || print(x, y));
+    let mut page = GrayImage::new(w, h, 255);
+    let mask = border_artifact_mask_from_binary_without_horizontal_rails(&page, &ink);
+    for y in 0..70 {
+        for x in 0..w {
+            if ink.get(x, y) {
+                page.set(x, y, 0);
+            }
+            assert!(
+                !print(x, y) || !mask.get(x, y),
+                "printed ink claimed at ({x},{y})"
+            );
+        }
+    }
+    for y in (200..1700).step_by(30) {
+        for x in (150..1050).step_by(16) {
+            for j in 0..14 {
+                page.set(x, y + j, 0);
+                page.set(x + 8, y + j, 0);
+            }
+            for i in 0..9 {
+                page.set(x + i, y, 0);
+            }
+        }
+    }
+    let crop = crate::content::detect_content_and_margins(&page, 150., None, Some([0.; 4]))
+        .content
+        .unwrap();
+    for y in 0..70 {
+        for x in 0..w {
+            if print(x, y) {
+                assert!(
+                    crop.x <= x as f64
+                        && crop.y <= y as f64
+                        && crop.right() > x as f64
+                        && crop.bottom() > y as f64,
+                    "missing ({x},{y}) from {crop:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn diagonal_bed_contact_keeps_the_stem() {
+    check_corner_contact(|x, y| x == 600 && (41..61).contains(&y));
+}
+
+#[test]
+fn diagonal_bed_contact_keeps_the_digit() {
+    check_corner_contact(|x, y| {
+        (600..608).contains(&x)
+            && (41..49).contains(&y)
+            && (x == 600 || x == 607 || y == 41 || y == 48)
+    });
+}
+
+#[test]
+fn diagonal_bed_contact_keeps_the_frame_corner() {
+    check_corner_contact(|x, y| {
+        (x == 600 && (41..49).contains(&y)) || (y == 41 && (600..636).contains(&x))
+    });
+}
+
+#[test]
+fn diagonal_edge_contact_keeps_an_interior_rule() {
+    let ink = BinaryImage::from_fn_parallel(1200, 2000, |x, y| {
+        (x, y) == (2, 2) || (x, y) == (3, 3) || ((4..904).contains(&x) && (4..10).contains(&y))
+    });
+    let page = GrayImage::new(1200, 2000, 255);
+    let mask = border_artifact_mask_from_binary_without_horizontal_rails(&page, &ink);
+    assert_eq!(mask.count_black(), 0);
+}
+
+#[test]
+fn a_stippled_bed_ends_before_a_connected_printed_stem() {
+    let page = GrayImage::new(400, 600, 255);
+    let ink = BinaryImage::from_fn_parallel(400, 600, |x, y| {
+        y < 40 || (y < 50 && (x + y).is_multiple_of(3)) || (x == 200 && (50..57).contains(&y))
+    });
+    let bed = border_artifact_mask_from_binary_without_horizontal_rails(&page, &ink);
+    assert!(bed.get(200, 40));
+    assert!(!bed.get(200, 49));
+    assert!((50..57).all(|y| !bed.get(200, y)));
+}
+
 #[test]
 fn a_fore_edge_rail_reports_the_column_its_inner_edge_reaches() {
     let mut page = BinaryImage::new(800, 1000);
