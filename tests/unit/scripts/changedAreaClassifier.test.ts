@@ -1311,7 +1311,6 @@ describe('changed-area classifier', () => {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: nativeBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
                 packaging_scripts: { result: packagingScripts ? 'success' : 'skipped' },
-                desktop_native_linux_build: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_roundtrip: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_windows_exe: {
@@ -1398,7 +1397,6 @@ describe('changed-area classifier', () => {
                 expect.arrayContaining([
                     'changed_areas',
                     'build_native_linux',
-                    'desktop_native_linux_build',
                     'desktop_native_linux_tests',
                     'desktop_native_linux_roundtrip',
                     'desktop_native_windows_exe',
@@ -1408,7 +1406,7 @@ describe('changed-area classifier', () => {
                     ...ALL_JOBS,
                 ]),
             );
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 9);
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 8);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
@@ -1857,11 +1855,7 @@ describe('changed-area classifier', () => {
             needs.desktop_native = { result: 'failure' };
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('desktop_native: failure');
 
-            for (const linuxJob of [
-                'desktop_native_linux_build',
-                'desktop_native_linux_tests',
-                'desktop_native_linux_roundtrip',
-            ] as const) {
+            for (const linuxJob of ['desktop_native_linux_tests', 'desktop_native_linux_roundtrip'] as const) {
                 for (const result of ['failure', 'cancelled', 'skipped'] as const) {
                     const broken = makeNeeds(['desktop/src/main.rs']);
                     broken[linuxJob] = { result };
@@ -1979,8 +1973,7 @@ describe('changed-area classifier', () => {
                     ]),
                 );
                 expect(expandDesktopNativeMatrix(false, true)).toEqual([]);
-                expect(jobs.desktop_native_linux_build?.needs).toBe('changed_areas');
-                expect(jobs.desktop_native_linux_tests?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
+                expect(jobs.desktop_native_linux_tests?.needs).toBe('changed_areas');
                 expect(jobs.desktop_native_linux_tests?.strategy?.matrix.lane).toEqual([
                     'shard-1',
                     'shard-2',
@@ -1988,7 +1981,7 @@ describe('changed-area classifier', () => {
                     'shard-4',
                     'layout',
                 ]);
-                expect(jobs.desktop_native_linux_roundtrip?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
+                expect(jobs.desktop_native_linux_roundtrip?.needs).toBe('changed_areas');
                 expect(gate.steps.some(({ name }) => name === 'Verify Linux desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
                 expect(jobs.desktop_engine_tests?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
@@ -2195,7 +2188,6 @@ describe('changed-area classifier', () => {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: selection.selected.includes('strict_build') ? 'success' : 'skipped' },
                 packaging_scripts: { result: 'skipped' },
-                desktop_native_linux_build: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_roundtrip: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
@@ -2866,7 +2858,6 @@ describe('changed-area classifier', () => {
                     'unit',
                     'unit_wasm',
                     'desktop_native',
-                    'desktop_native_linux_build',
                     'desktop_native_linux_tests',
                     'desktop_native_linux_roundtrip',
                     'desktop_native_windows_exe',

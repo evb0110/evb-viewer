@@ -189,14 +189,6 @@ export const CI_LANES = [
 
     // --- EVB Viewer Next (GPUI desktop) push vs breakpoint lanes ---
     {
-        id: 'desktop_native_linux_build',
-        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_build' }],
-        tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: DESKTOP_NATIVE_INPUTS,
-        platform: 'linux-x64',
-        reason: 'Compiles the Linux desktop test binaries once and emits the time-balanced shard manifest',
-    },
-    {
         id: 'desktop_native_linux_tests',
         workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_tests' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
@@ -848,11 +840,7 @@ export function buildCiRunLaneSummary(options: {
         if (lane.matrix) {
             return matrixLabels.has(lane.matrix.label);
         }
-        if (
-            lane.id === 'desktop_native_linux_build' ||
-            lane.id === 'desktop_native_linux_tests' ||
-            lane.id === 'desktop_native_linux_roundtrip'
-        ) {
+        if (lane.id === 'desktop_native_linux_tests' || lane.id === 'desktop_native_linux_roundtrip') {
             return options.selected.includes('desktop_native');
         }
         if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests') {

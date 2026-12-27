@@ -306,7 +306,7 @@ async function cmdRun(
     const timing = {
         setupSeconds: Number(process.env.SETUP_S || 0),
         downloadSeconds: Number(process.env.DOWNLOAD_S || 0),
-        compileSeconds: 0,
+        compileSeconds: Number(process.env.COMPILE_S || 0),
         runSeconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
     };
     fs.mkdirSync(path.dirname(path.resolve(receiptArg)), { recursive: true });
@@ -315,7 +315,7 @@ async function cmdRun(
         `${JSON.stringify({ lane, mainSha256: meta.mainSha256, passed: passed.sort(), failed: [], timing })}\n`,
     );
     process.stdout.write(
-        `TIMING lane=${lane} setup=${timing.setupSeconds}s download=${timing.downloadSeconds}s compile=0s run=${timing.runSeconds}s tests=${passed.length}\n`,
+        `TIMING lane=${lane} setup=${timing.setupSeconds}s download=${timing.downloadSeconds}s compile=${timing.compileSeconds}s run=${timing.runSeconds}s tests=${passed.length} sha256=${meta.mainSha256.slice(0, 12)}\n`,
     );
 }
 
