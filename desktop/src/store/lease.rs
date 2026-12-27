@@ -147,7 +147,11 @@ pub fn lock_destinations<'a>(
     destinations: impl IntoIterator<Item = &'a Path>,
 ) -> io::Result<DestinationLock> {
     let destinations: Vec<_> = destinations.into_iter().collect();
-    lock(&destinations, reach::patience(), name_locks::PATIENCE)
+    lock(
+        &destinations,
+        reach::patience_for_all(&destinations),
+        name_locks::PATIENCE,
+    )
 }
 
 /// `here` and `elsewhere`: how long it waits for a step of this process and of another one that shows no progress.

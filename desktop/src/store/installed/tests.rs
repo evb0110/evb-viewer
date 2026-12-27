@@ -1423,6 +1423,126 @@ fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
     }
 }
 
+/// Twenty files whose metadata and open succeed but whose reads block—across a nonstandard mount
+/// path and two distinct alias folders—cost only one parallel startup wait rather than twenty
+/// serial waits, while a healthy slow file beside them still recovers.
+#[test]
+fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recovers() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let folders = [
+        copy.base.join("data").join("books"),
+        copy.base.join("alias-a").join("books"),
+        copy.base.join("alias-b").join("books"),
+    ];
+    for folder in &folders {
+        fs::create_dir_all(folder).unwrap();
+    }
+
+    let mut ids = Vec::new();
+    let mut files = Vec::new();
+    let mut drives = Vec::new();
+    for index in 0..20usize {
+        let id = format!("dead-{index:02}");
+        let folder = if index < 10 {
+            &folders[0]
+        } else if index < 15 {
+            &folders[1]
+        } else {
+            &folders[2]
+        };
+        let path = folder.join(format!("book-{index:02}.pdf"));
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let dir = copy.document(&id);
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(path.to_string_lossy().into());
+        if index < 16 {
+            manifest.current = None;
+        } else {
+            manifest.pending_publish = Some(manifest::PendingPublish {
+                destination: path.to_string_lossy().into(),
+                witness: Some("size:9".into()),
+                temp: None,
+                baseline: None,
+                extra: Default::default(),
+            });
+        }
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        drives.push(Dead::in_reads(&path));
+        ids.push(id);
+        files.push(path);
+    }
+
+    // One healthy slow file beside them whose recovery also needs its bytes.
+    let slow_id = "healthy-slow".to_owned();
+    let slow_file = folders[0].join("healthy-slow.pdf");
+    fs::write(&slow_file, b"%PDF-1.4 healthy\n").unwrap();
+    {
+        let dir = copy.document(&slow_id);
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(slow_file.to_string_lossy().into());
+        manifest.current = None;
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+    let slow_drive = Dead::in_reads(&slow_file);
+    let wake_slow = std::thread::spawn(move || {
+        // chance-ok: simulates a healthy slow read that finishes well before the 1.5s limit
+        std::thread::sleep(Duration::from_millis(300));
+        slow_drive.answer();
+    });
+
+    let all_ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(slow_id.as_str()))
+        .collect();
+    copy.window("one", &all_ids);
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    let elapsed = since.elapsed();
+    wake_slow.join().unwrap();
+
+    // chance-ok: twenty blocking-read files must share one 1.5s parallel wait rather than twenty serial waits (~30s)
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "twenty blocking-read files should cost one parallel wait, took {elapsed:?}"
+    );
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    for (index, id) in ids.iter().enumerate() {
+        assert!(
+            crate::store::reach::is_known_silent(&files[index]),
+            "blocking-read file {id} must be marked silent in the initial parallel batch"
+        );
+        if index < 16 {
+            assert!(store.waits_for_drive(id));
+        }
+    }
+    assert!(
+        !crate::store::reach::is_known_silent(&slow_file),
+        "healthy slow file beside dead reads must not be marked silent"
+    );
+    assert!(!store.waits_for_drive(&slow_id));
+    let slow_doc = DocumentDirectory::open(&store, &slow_id).unwrap();
+    assert!(!slow_doc.is_away());
+
+    for drive in drives {
+        drive.answer();
+    }
+    for file in files.iter().chain(std::iter::once(&slow_file)) {
+        next_start(file);
+    }
+    drop(prepared.lock);
+}
+
 #[test]
 fn an_unreadable_window_record_is_set_aside_and_the_others_open() {
     let copy = Copy::new();

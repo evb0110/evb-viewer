@@ -178,12 +178,33 @@ pub(crate) fn still_wanted() -> io::Result<()> {
 
 /// Those of `files` whose drive does not answer. A missing file and one that may not be read answer.
 pub(crate) fn silent(files: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
+    silent_with_reads(files, std::iter::empty())
+}
+
+/// Those of `files` (and `read_bytes`) whose drive does not answer. A missing file and one that may
+/// not be read answer. For files in `read_bytes`, also reads one small sample of bytes (skipping
+/// files marked online-only in the cloud) so a drive that opens files but never delivers bytes costs
+/// one wait across all recovery files on any mount path or drive alias.
+pub(crate) fn silent_with_reads(
+    files: impl IntoIterator<Item = PathBuf>,
+    read_bytes: impl IntoIterator<Item = PathBuf>,
+) -> BTreeSet<PathBuf> {
+    let read_bytes: BTreeSet<_> = read_bytes.into_iter().collect();
     let known = |file: &PathBuf| is_known_silent(file);
-    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = files.into_iter().partition(known);
+    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = files
+        .into_iter()
+        .chain(read_bytes.iter().cloned())
+        .partition(known);
     if ask.is_empty() {
         return silent;
     }
-    let found = asked(ask, limit(), look);
+    let found = asked_with(
+        ask,
+        |left| limit_for_all(left),
+        move |file, progress| {
+            look_file(file, read_bytes.contains(file), progress);
+        },
+    );
     for file in &found {
         leave_out(file, None, false);
     }
@@ -254,7 +275,7 @@ pub(crate) fn work<T: Send + 'static>(
     if drills::limit().is_none() {
         return Some(work());
     }
-    watched(files, limit(), work)
+    watched(files, limit_for_all(files), work)
         .map_err(|(file, work, arrives)| leave_out(&file, Some(work), arrives))
         .ok()
 }
@@ -328,7 +349,7 @@ pub(crate) fn while_it_delivers<T: Send + 'static>(
     if drills::limit().is_none() {
         return Some(work());
     }
-    watched(&[file.to_owned()], silence.min(limit()), work).ok()
+    watched(&[file.to_owned()], silence.min(limit_for(file)), work).ok()
 }
 
 /// Nothing in this start asks for `file` again.
@@ -533,9 +554,20 @@ fn lock() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Left>> {
 }
 
 /// `look` calls its second argument after each step, which is progress of the whole.
+#[cfg(test)]
 fn asked(
     files: BTreeSet<PathBuf>,
     silence: Duration,
+    look: impl Fn(&Path, &dyn Fn()) + Send + Sync + 'static,
+) -> BTreeSet<PathBuf> {
+    asked_with(files, |_| silence, look)
+}
+
+/// `look` calls its second argument after each step, which is progress of the whole.
+/// `silence` picks the wait for the files that have not answered yet.
+fn asked_with(
+    files: BTreeSet<PathBuf>,
+    mut silence: impl FnMut(&BTreeSet<PathBuf>) -> Duration,
     look: impl Fn(&Path, &dyn Fn()) + Send + Sync + 'static,
 ) -> BTreeSet<PathBuf> {
     let look = Arc::new(look);
@@ -555,7 +587,7 @@ fn asked(
     drop(tx);
     let mut left = files;
     while !left.is_empty() {
-        match rx.recv_timeout(silence) {
+        match rx.recv_timeout(silence(&left)) {
             Ok(Some(file)) => {
                 left.remove(&file);
             }
@@ -586,7 +618,9 @@ pub(crate) fn let_go(thread: &thread::JoinHandle<()>) {
 fn let_go(_: &thread::JoinHandle<()>) {}
 
 /// A network drive can answer the first question from memory, but it is asked again at an open.
-fn look(file: &Path, progress: &dyn Fn()) {
+/// When `sample_bytes` is true, also reads one small piece unless the file is marked online-only in
+/// the cloud, so a drive that opens files but never delivers bytes is caught in the same wait.
+fn look_file(file: &Path, sample_bytes: bool, progress: &dyn Fn()) {
     #[cfg(test)]
     drills::wait(file);
     #[cfg(target_os = "macos")]
@@ -594,9 +628,20 @@ fn look(file: &Path, progress: &dyn Fn()) {
     let is_file = std::fs::metadata(file).is_ok_and(|meta| meta.is_file());
     progress();
     // The open of a pipe or a device could wait for something else than a drive.
-    if is_file {
-        drop(open(file));
+    if !is_file {
+        return;
     }
+    let is_cloud = sample_bytes && crate::application::online::is_online_only_direct(file);
+    let Ok(mut opened) = open(file) else {
+        return;
+    };
+    if !sample_bytes || is_cloud {
+        return;
+    }
+    progress();
+    #[cfg(test)]
+    drills::read(file);
+    let _ = opened.read(&mut [0; PIECE as usize]);
 }
 
 /// This thread gets an error instead of a download for a file or folder that is only in the cloud.
@@ -623,29 +668,184 @@ fn leave_in_the_cloud() {
     };
 }
 
-/// How long work that shows no progress may take before the app calls its drive silent.
-pub(crate) fn patience() -> Duration {
+/// Lexical drive or share root of `path`, without touching the file system. `None` when the drive
+/// cannot be told without asking it, so callers use the full wait.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Drive {
+    Letter(u8),
+    Share(String, String),
+    #[cfg(any(unix, test))]
+    Mount(PathBuf),
+}
+
+fn drive_of(path: &Path) -> Option<Drive> {
+    if let Some(raw) = path.to_str() {
+        if let Some(rest) = raw
+            .strip_prefix(r"\\?\")
+            .or_else(|| raw.strip_prefix(r"\\.\"))
+        {
+            if rest.len() >= 4
+                && rest.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
+                && matches!(rest.as_bytes()[3], b'\\' | b'/')
+            {
+                return unc_share(&rest[4..]);
+            }
+            if raw.starts_with(r"\\?\") {
+                return windows_letter(rest, true);
+            }
+            return None;
+        }
+        if (raw.starts_with(r"\\") && !raw.starts_with(r"\\\"))
+            || (raw.starts_with("//") && !raw.starts_with("///"))
+        {
+            return unc_share(&raw[2..]);
+        }
+        if let Some(drive) = windows_letter(raw, false) {
+            return Some(drive);
+        }
+        // Keep malformed `//...` paths from collapsing into Unix mount roots.
+        if raw.starts_with("//") {
+            return None;
+        }
+    }
+    #[cfg(unix)]
+    {
+        unix_mount(path)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+fn unc_share(rest: &str) -> Option<Drive> {
+    let mut parts = rest.split(['\\', '/']);
+    let server = parts.next()?;
+    let share = parts.next()?;
+    if matches!(server, "" | "." | ".." | "?") || matches!(share, "" | "." | "..") {
+        return None;
+    }
+    if parts.any(|part| part == "..") {
+        return None;
+    }
+    Some(Drive::Share(
+        server.to_ascii_lowercase(),
+        share.to_ascii_lowercase(),
+    ))
+}
+
+fn windows_letter(raw: &str, allow_bare_drive: bool) -> Option<Drive> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let rest = match bytes.get(2) {
+        Some(b'\\' | b'/') => &raw[3..],
+        None if allow_bare_drive => "",
+        _ => return None,
+    };
+    if rest.split(['\\', '/']).any(|part| part == "..") {
+        return None;
+    }
+    Some(Drive::Letter(bytes[0].to_ascii_uppercase()))
+}
+
+#[cfg(any(unix, test))]
+fn unix_mount(path: &Path) -> Option<Drive> {
+    use std::path::Component;
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in components {
+        match component {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    let depth = match parts.first().and_then(|part| part.to_str()) {
+        Some("Volumes") if parts.len() >= 2 => 2,
+        Some("mnt") if parts.len() >= 2 => 2,
+        Some("media") if parts.len() >= 3 => 3,
+        Some("run")
+            if parts.get(1).and_then(|part| part.to_str()) == Some("media") && parts.len() >= 4 =>
+        {
+            4
+        }
+        Some("run")
+            if parts.get(1).and_then(|part| part.to_str()) == Some("user")
+                && parts.get(3).and_then(|part| part.to_str()) == Some("gvfs")
+                && parts.len() >= 5 =>
+        {
+            5
+        }
+        _ => return None,
+    };
+    let mut root = PathBuf::from("/");
+    for part in &parts[..depth] {
+        root.push(part);
+    }
+    Some(Drive::Mount(root))
+}
+
+fn same_drive_is_silent(file: &Path, silent: &BTreeMap<PathBuf, Left>) -> bool {
+    let Some(drive) = drive_of(file) else {
+        return false;
+    };
+    silent
+        .keys()
+        .any(|known| drive_of(known).as_ref() == Some(&drive))
+}
+
+fn limit_for_in<P: AsRef<Path>>(
+    files: impl IntoIterator<Item = P>,
+    silent: &BTreeMap<PathBuf, Left>,
+) -> Duration {
+    let mut any = false;
+    for file in files {
+        any = true;
+        if !same_drive_is_silent(file.as_ref(), silent) {
+            return SILENCE;
+        }
+    }
+    after(any)
+}
+
+/// How long the app waits on `file`'s drive: shorter only when another file on the same drive or
+/// share root is already known silent; full time otherwise (including when the drive cannot be told
+/// without asking it).
+pub(crate) fn patience_for(file: &Path) -> Duration {
+    limit_for(file)
+}
+
+/// How long the app waits on all of `files`: shorter only when every file is on a drive or share
+/// root already known silent; full time if any file is on another or unknown drive.
+pub(crate) fn patience_for_all<P: AsRef<Path>>(files: impl IntoIterator<Item = P>) -> Duration {
+    limit_for_all(files)
+}
+
+fn after(is_same_drive_silent: bool) -> Duration {
+    if is_same_drive_silent { LATER } else { SILENCE }
+}
+
+fn limit_for(file: &Path) -> Duration {
+    // A test of a silent drive does not wait as long. All others keep the real limit, because a busy
+    // computer is no silent drive.
     #[cfg(test)]
     if let Some(limit) = drills::limit() {
         return limit;
     }
-    SILENCE
+    after(same_drive_is_silent(file, &lock()))
 }
 
-#[cfg(not(test))]
-fn limit() -> Duration {
-    after(!lock().is_empty())
-}
-
-fn after(is_one_silent: bool) -> Duration {
-    if is_one_silent { LATER } else { SILENCE }
-}
-
-#[cfg(test)]
-fn limit() -> Duration {
-    // A test of a silent drive does not wait as long. All others keep the real limit, because a busy
-    // computer is no silent drive.
-    drills::limit().unwrap_or(after(false))
+fn limit_for_all<P: AsRef<Path>>(files: impl IntoIterator<Item = P>) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = drills::limit() {
+        return limit;
+    }
+    limit_for_in(files, &lock())
 }
 
 /// Drives that do not answer, for tests.
@@ -1133,8 +1333,295 @@ mod tests {
     }
 
     #[test]
-    fn a_second_silent_drive_costs_less_than_the_first() {
-        assert_eq!((after(false), after(true)), (SILENCE, LATER));
+    fn a_silent_file_only_shortens_patience_for_its_own_drive() {
+        let mut known = BTreeMap::new();
+        known.insert(PathBuf::from(r"\\srv\dead\a.pdf"), Left::default());
+        for same in [
+            r"\\srv\dead\sub\b.pdf",
+            "//SRV/DEAD/c.pdf",
+            r"\\?\UNC\srv\dead\d.pdf",
+        ] {
+            assert_eq!(
+                limit_for_in(&[PathBuf::from(same)], &known),
+                LATER,
+                "{same} shares a root with the silent share"
+            );
+        }
+        for other in [
+            r"\\srv\good\a.pdf",
+            r"\\other\dead\a.pdf",
+            r"\\srv\dead\..\good\a.pdf",
+            "//?/C:/book.pdf",
+            r"C:\book.pdf",
+            r"Z:\book.pdf",
+            "/Users/alice/book.pdf",
+            "/tmp/book.pdf",
+            "relative/book.pdf",
+        ] {
+            assert_eq!(
+                limit_for_in(&[PathBuf::from(other)], &known),
+                SILENCE,
+                "{other} must not be shortened by another share"
+            );
+        }
+        // Mixed batch keeps full time if any file is on another or unknown drive.
+        assert_eq!(
+            limit_for_in(
+                &[
+                    PathBuf::from(r"\\srv\dead\b.pdf"),
+                    PathBuf::from(r"\\srv\dead\c.pdf")
+                ],
+                &known
+            ),
+            LATER
+        );
+        assert_eq!(
+            limit_for_in(
+                &[
+                    PathBuf::from(r"\\srv\dead\b.pdf"),
+                    PathBuf::from(r"\\srv\good\c.pdf")
+                ],
+                &known
+            ),
+            SILENCE
+        );
+        assert_eq!(limit_for_in(std::iter::empty::<&Path>(), &known), SILENCE);
+
+        // Windows drive letters scope per letter and ignore drive-relative or `..` paths.
+        known.clear();
+        known.insert(PathBuf::from(r"Z:\dead.pdf"), Left::default());
+        assert_eq!(
+            limit_for_in(&[PathBuf::from("z:/sub/other.pdf")], &known),
+            LATER
+        );
+        assert_eq!(
+            limit_for_in(&[PathBuf::from(r"\\?\Z:\other.pdf")], &known),
+            LATER
+        );
+        for other in [
+            r"C:\local.pdf",
+            r"Y:\other.pdf",
+            r"Z:\..\other.pdf",
+            "Z:relative.pdf",
+        ] {
+            assert_eq!(
+                limit_for_in(&[PathBuf::from(other)], &known),
+                SILENCE,
+                "{other} must keep full patience"
+            );
+        }
+
+        // A silent file whose drive cannot be told never shortens any other path.
+        known.clear();
+        known.insert(PathBuf::from("/Users/alice/dead.pdf"), Left::default());
+        for path in [
+            "/Users/alice/other.pdf",
+            "/tmp/other.pdf",
+            r"\\srv\dead\a.pdf",
+            r"Z:\a.pdf",
+        ] {
+            assert_eq!(
+                limit_for_in(&[PathBuf::from(path)], &known),
+                SILENCE,
+                "unknown-drive silent file must not shorten {path}"
+            );
+        }
+
+        // Unix mount roots match per mount, reject `..`, and never match plain local folders.
+        for (a, same, other, escape) in [
+            (
+                "/Volumes/Dead/a.pdf",
+                "/Volumes/Dead/sub/b.pdf",
+                "/Volumes/Good/a.pdf",
+                "/Volumes/Dead/../Good/a.pdf",
+            ),
+            (
+                "/mnt/dead/a.pdf",
+                "/mnt/dead/sub/b.pdf",
+                "/mnt/good/a.pdf",
+                "/mnt/dead/../good/a.pdf",
+            ),
+            (
+                "/media/alice/dead/a.pdf",
+                "/media/alice/dead/sub/b.pdf",
+                "/media/alice/good/a.pdf",
+                "/media/alice/dead/../good/a.pdf",
+            ),
+            (
+                "/run/media/alice/dead/a.pdf",
+                "/run/media/alice/dead/sub/b.pdf",
+                "/run/media/alice/good/a.pdf",
+                "/run/media/alice/dead/../good/a.pdf",
+            ),
+            (
+                "/run/user/1000/gvfs/dead/a.pdf",
+                "/run/user/1000/gvfs/dead/sub/b.pdf",
+                "/run/user/1000/gvfs/good/a.pdf",
+                "/run/user/1000/gvfs/dead/../good/a.pdf",
+            ),
+        ] {
+            let root = unix_mount(Path::new(a));
+            assert!(root.is_some(), "{a}");
+            assert_eq!(unix_mount(Path::new(same)), root, "{same}");
+            assert_ne!(unix_mount(Path::new(other)), root, "{other}");
+            assert_eq!(unix_mount(Path::new(escape)), None, "{escape}");
+        }
+        assert_eq!(unix_mount(Path::new("/Users/alice/book.pdf")), None);
+        assert_eq!(unix_mount(Path::new("/home/alice/book.pdf")), None);
+        assert_eq!(unix_mount(Path::new("/tmp/book.pdf")), None);
+
+        // Live `SILENT` map via `patience_for` / `patience_for_all`: same share gets LATER,
+        // another share or mixed batch gets SILENCE.
+        let live_dead = PathBuf::from(r"\\srv-live-scope\dead\a.pdf");
+        let live_sibling = PathBuf::from(r"\\srv-live-scope\dead\sub\b.pdf");
+        let live_other = PathBuf::from(r"\\srv-live-scope\good\a.pdf");
+        give_up(&live_dead);
+        let same_limit = patience_for(&live_sibling);
+        let other_limit = patience_for(&live_other);
+        let batch_same = patience_for_all([live_sibling.as_path()]);
+        let batch_mixed = patience_for_all([live_sibling.as_path(), live_other.as_path()]);
+        let _ = ask_again(std::slice::from_ref(&live_dead));
+        assert_eq!(same_limit, LATER);
+        assert_eq!(other_limit, SILENCE);
+        assert_eq!(batch_same, LATER);
+        assert_eq!(batch_mixed, SILENCE);
+    }
+
+    #[test]
+    fn a_mixed_probe_keeps_full_patience_until_only_the_silent_drive_remains() {
+        let mut known = BTreeMap::new();
+        known.insert(
+            PathBuf::from(r"\\srv-mix\dead\already.pdf"),
+            Left::default(),
+        );
+        let good = PathBuf::from(r"\\srv-mix\good\ok.pdf");
+        let dead = PathBuf::from(r"\\srv-mix\dead\sibling.pdf");
+        let mut asked_limits = Vec::new();
+        let good_name = good.clone();
+        let left = asked_with(
+            BTreeSet::from([good.clone(), dead.clone()]),
+            |remaining| {
+                let d = limit_for_in(remaining, &known);
+                asked_limits.push((remaining.len(), d));
+                if d == LATER {
+                    Duration::from_millis(200)
+                } else {
+                    SHORT
+                }
+            },
+            move |file, _| {
+                if file != good_name {
+                    forever();
+                }
+            },
+        );
+        assert_eq!(left, BTreeSet::from([dead]));
+        assert_eq!(asked_limits, [(2, SILENCE), (1, LATER)]);
+    }
+
+    #[test]
+    fn many_files_on_one_dead_share_at_start_cost_one_wait() {
+        let known = BTreeMap::new();
+        let good = PathBuf::from(r"\\srv-start\good\ok.pdf");
+        let dead: BTreeSet<_> = (1..=4)
+            .map(|n| PathBuf::from(format!(r"\\srv-start\dead\doc-{n}.pdf")))
+            .collect();
+        let mut all = dead.clone();
+        all.insert(good.clone());
+        let mut asked_limits = Vec::new();
+        let good_name = good.clone();
+        let left = asked_with(
+            all,
+            |remaining| {
+                let d = limit_for_in(remaining, &known);
+                asked_limits.push((remaining.len(), d));
+                Duration::from_millis(200)
+            },
+            move |file, _| {
+                if file != good_name {
+                    forever();
+                }
+            },
+        );
+        assert_eq!(left, dead);
+        assert_eq!(asked_limits, [(5, SILENCE), (4, SILENCE)]);
+    }
+
+    #[test]
+    fn silent_with_reads_catches_blocking_reads_in_one_wait_and_skips_cloud_files() {
+        assert_eq!(unix_mount(Path::new("/data/books/doc-0.pdf")), None);
+        assert_ne!(
+            drive_of(Path::new(r"Y:\books\a.pdf")),
+            drive_of(Path::new(r"Z:\books\b.pdf"))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = [
+            dir.path().join("data").join("books"),
+            dir.path().join("alias-a").join("books"),
+            dir.path().join("alias-b").join("books"),
+        ];
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut dead_files = Vec::new();
+        let mut drives = Vec::new();
+        for index in 0..20usize {
+            let folder = &folders[index % folders.len()];
+            let path = folder.join(format!("dead-{index:02}.pdf"));
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            drives.push(drills::Dead::in_reads(&path));
+            dead_files.push(path);
+        }
+
+        // Healthy slow file in read_bytes: finishes reading before the timeout and is not silent.
+        let slow = folders[0].join("slow.pdf");
+        std::fs::write(&slow, b"%PDF-1.4 slow\n").unwrap();
+        let slow_drive = drills::Dead::in_reads(&slow);
+        let wake_slow = thread::spawn(move || {
+            // chance-ok: simulates a slow healthy read that completes before the 1.5s limit
+            thread::sleep(Duration::from_millis(300));
+            slow_drive.answer();
+        });
+
+        // Cloud-only file in read_bytes: excluded from sample reads, so never blocks or downloads.
+        let cloud = folders[0].join("cloud.pdf");
+        std::fs::write(&cloud, b"%PDF-1.4 cloud\n").unwrap();
+        let _cloud_mark = crate::application::online::FakeOnline::mark(&cloud);
+        drives.push(drills::Dead::in_reads(&cloud));
+
+        // Plain metadata-only file (not in read_bytes): open succeeds without a sample read.
+        let metadata_only = folders[0].join("metadata-only.pdf");
+        std::fs::write(&metadata_only, b"%PDF-1.4 meta\n").unwrap();
+        drives.push(drills::Dead::in_reads(&metadata_only));
+
+        let read_bytes: Vec<_> = dead_files
+            .iter()
+            .cloned()
+            .chain([slow.clone(), cloud.clone()])
+            .collect();
+        let since = Instant::now();
+        let found = silent_with_reads([metadata_only.clone()], read_bytes);
+        let elapsed = since.elapsed();
+        wake_slow.join().unwrap();
+
+        // chance-ok: twenty blocking-read files share one 1.5s parallel wait rather than twenty serial waits
+        assert!(
+            elapsed < Duration::from_secs(8),
+            "parallel sample-read probe should cost one wait, took {elapsed:?}"
+        );
+        let expected: BTreeSet<_> = dead_files.iter().cloned().collect();
+        assert_eq!(found, expected);
+        assert!(!is_known_silent(&slow));
+        assert!(!is_known_silent(&cloud));
+        assert!(!is_known_silent(&metadata_only));
+
+        for drive in drives {
+            drive.answer();
+        }
+        for file in dead_files.iter().chain([&slow, &cloud, &metadata_only]) {
+            drills::next_start(file);
+        }
     }
 
     #[test]

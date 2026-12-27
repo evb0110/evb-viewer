@@ -2334,12 +2334,14 @@ impl WorkspaceWindow {
             }
             Notice::Complete { advice, marks } => {
                 use evb_updater::successor::NextApp;
+                #[cfg(target_os = "linux")]
+                const LINUX_REMOVE_COMMAND: &str = "sudo apt remove evb-viewer-next";
                 let path_text = |key, path: &Path| {
                     strings
                         .text(key)
                         .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display()))
                 };
-                let message = match &advice {
+                let mut message = match &advice {
                     Some(NextApp::CheckFolder(path)) => path_text("nextImport.checkFolder", path),
                     Some(NextApp::Unreadable(path)) => path_text("nextImport.unreadable", path),
                     Some(NextApp::Hidden(path)) => path_text("nextImport.hiddenCopy", path),
@@ -2356,6 +2358,25 @@ impl WorkspaceWindow {
                     }
                     None | Some(NextApp::Missing) => String::new(),
                 };
+                let warn_default = matches!(
+                    advice,
+                    Some(
+                        NextApp::Installed(_)
+                            | NextApp::CheckFolder(_)
+                            | NextApp::Unreadable(_)
+                            | NextApp::Hidden(_)
+                    )
+                ) && crate::default_app::status(cx)
+                    == crate::default_app::Status::NotDefault;
+                if warn_default {
+                    message.push(' ');
+                    message.push_str(strings.text("nextImport.chooseDefaultBeforeRemoving"));
+                }
+                #[cfg(target_os = "linux")]
+                if matches!(advice, Some(NextApp::Installed(_))) {
+                    message.push('\n');
+                    message.push_str(LINUX_REMOVE_COMMAND);
+                }
                 let title = if advice.is_none() {
                     strings.text("nextImport.completeTitle")
                 } else {
@@ -2368,7 +2389,7 @@ impl WorkspaceWindow {
                         })
                         .detach();
                 });
-                match advice {
+                let item = match advice {
                     Some(NextApp::CheckFolder(folder) | NextApp::Unreadable(folder)) => item
                         .action(ui::ToastAction::new(
                             "open-next-folder",
@@ -2402,17 +2423,29 @@ impl WorkspaceWindow {
                             |_, cx| cx.open_url("ms-settings:appsfeatures"),
                         ));
                         #[cfg(target_os = "linux")]
-                        let item = {
-                            let command = "sudo apt remove evb-viewer-next";
-                            item.description(format!(
-                                "{}\n{command}",
-                                strings.text("nextImport.completeDescription")
-                            ))
-                            .copy_text(command)
-                        };
+                        let item = item.copy_text(LINUX_REMOVE_COMMAND);
                         item
                     }
                     _ => item,
+                };
+                if warn_default {
+                    let weak = cx.weak_entity();
+                    item.action(ui::ToastAction::new(
+                        "open-settings",
+                        strings.text("stableImport.openSettings").to_owned(),
+                        move |window, cx| {
+                            let _ = weak.update(cx, |workspace, cx| {
+                                workspace.dispatch_viewer_action(
+                                    Action::Reader(Command::Settings),
+                                    Origin::Platform,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        },
+                    ))
+                } else {
+                    item
                 }
             }
             Notice::Later => info(

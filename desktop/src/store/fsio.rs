@@ -12,6 +12,11 @@ const WINDOWS_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
+    #[cfg(test)]
+    if let Some(byte) = FIXED_HEX.get() {
+        buffer.fill(byte);
+        return super::witness::hex(&buffer);
+    }
     getrandom::fill(&mut buffer).expect("the system random source is available");
     super::witness::hex(&buffer)
 }
@@ -232,8 +237,12 @@ fn replace_file(
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(AtomicWriteError::BeforeReplace)?;
     let written = (|| {
-        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         sync_file(&file)?;
         drop(file);
@@ -257,10 +266,11 @@ fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = target.with_file_name(name);
-    let placed = copy(&temp).and_then(|()| {
+    copy(&temp)?;
+    let placed = (|| {
         let _write = super::gate::write()?;
         rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
-    });
+    })();
     if placed.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -282,8 +292,13 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     }
     #[cfg(test)]
     super::reach::drills::copy(source);
-    if let Err(error) = copy_bytes(source, target) {
-        let _ = fs::remove_file(target);
+    #[cfg(test)]
+    super::drill::point("copy-new-checked")?;
+    let mut created = false;
+    if let Err(error) = copy_bytes(source, target, &mut created) {
+        if created {
+            let _ = fs::remove_file(target);
+        }
         return Err(error);
     }
     Ok(())
@@ -291,13 +306,23 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
 
 /// So little is copied at once that others see soon that the copy goes on (`lease::beat`), also on a slow drive.
 const PIECE: usize = 64 << 10;
-/// Bytes that wait for one flush. A flush shows no progress, so a slow drive gets fewer of them.
-const FLUSHED: std::ops::RangeInclusive<usize> = PIECE..=32 << 20;
+/// Bytes that wait for one flush, separate from `PIECE` progress beats: first flush at 8 MiB,
+/// growing to 32 MiB on fast disks and never dropping below 8 MiB when a flush is slow.
+const FLUSHED: std::ops::RangeInclusive<usize> = (8 << 20)..=(32 << 20);
 
-fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
+fn next_flush_size(at_once: usize, elapsed: Duration) -> usize {
+    match elapsed.as_millis() {
+        ..50 => (at_once * 2).min(*FLUSHED.end()),
+        250.. => (at_once / 2).max(*FLUSHED.start()),
+        _ => at_once,
+    }
+}
+
+fn copy_bytes(source: &Path, target: &Path, created: &mut bool) -> io::Result<()> {
     let mut from = File::open(source)?;
     let permissions = from.metadata()?.permissions();
     if clone(source, target).is_ok() {
+        *created = true;
         // macOS has copied them, and a file locked in Finder takes none.
         if fs::metadata(target)?.permissions() == permissions {
             return Ok(());
@@ -312,6 +337,7 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
         options.mode(permissions.mode());
     }
     let mut to = options.open(target)?;
+    *created = true;
     let mut piece = vec![0; PIECE];
     let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
     loop {
@@ -330,11 +356,7 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
             sync_file(&to)?;
             super::lease::beat();
             unflushed = 0;
-            at_once = match since.elapsed().as_millis() {
-                ..50 => (at_once * 2).min(*FLUSHED.end()),
-                250.. => (at_once / 2).max(*FLUSHED.start()),
-                _ => at_once,
-            };
+            at_once = next_flush_size(at_once, since.elapsed());
         }
     }
     to.set_permissions(permissions)
@@ -382,6 +404,8 @@ fn clone(source: &Path, target: &Path) -> io::Result<()> {
 thread_local! {
     /// Makes this thread's disks ones that cannot clone.
     pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pins `random_hex` on this thread to a repeated byte for collision tests.
+    pub(super) static FIXED_HEX: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
 /// Lets the owner of a new copy read, write and remove it.
@@ -699,17 +723,35 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
 /// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let _write = super::gate::write()?;
-    remove_on_drive(path)
-}
-
-/// As `remove`, on a drive of the user, which may never answer.
-pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => {
             super::reach::still_wanted()?;
             let _step = super::reach::step(path);
             fs::remove_dir_all(path)
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if !is_missing(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Removes a file on a drive of the user, which may never answer. A missing path is not an error;
+/// a folder at that name is refused and stays untouched.
+pub fn remove_on_drive(path: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let result = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "refused to remove a directory",
+            ));
         }
         Ok(_) => {
             let _step = super::reach::step(path);
@@ -876,4 +918,95 @@ fn plain(path: PathBuf) -> PathBuf {
         }
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::drill::testing as hooks;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[test]
+    fn copy_new_beats_every_64_kib_and_flushes_first_at_8_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.bin");
+        let target = dir.path().join("copy.bin");
+        let failed_target = dir.path().join("failed.bin");
+        let bytes = vec![0x5a; 9 << 20];
+        fs::write(&source, &bytes).unwrap();
+
+        let pieces = Rc::new(Cell::new(0usize));
+        let flushes_at = Rc::new(RefCell::new(Vec::new()));
+        let piece_counter = pieces.clone();
+        let flush_pieces = pieces.clone();
+        let flush_log = flushes_at.clone();
+
+        NO_CLONE.set(true);
+        hooks::on("piece-copied", move || {
+            piece_counter.set(piece_counter.get() + 1);
+            Ok(())
+        });
+        hooks::on("full-sync", move || {
+            flush_log.borrow_mut().push(flush_pieces.get());
+            Ok(())
+        });
+        let copied = copy_new(&source, &target);
+        hooks::clear();
+        NO_CLONE.set(false);
+        copied.unwrap();
+
+        assert_eq!(pieces.get(), (9 << 20) / PIECE);
+        assert_eq!(*flushes_at.borrow(), vec![(8 << 20) / PIECE]);
+        assert_eq!(fs::read(&target).unwrap().len(), bytes.len());
+
+        // A flush error during copy fails the copy and removes the partial file.
+        NO_CLONE.set(true);
+        hooks::on("full-sync", || Err(io::Error::other("writeback lost")));
+        let failed = copy_new(&source, &failed_target);
+        hooks::clear();
+        NO_CLONE.set(false);
+        assert!(failed.is_err());
+        assert!(!failed_target.exists());
+    }
+
+    #[test]
+    fn copy_flush_schedule_starts_at_8_mib_grows_to_32_mib_and_never_drops_below_8_mib() {
+        let mib = |n: usize| n << 20;
+        assert_eq!(*FLUSHED.start(), mib(8));
+        assert_eq!(*FLUSHED.end(), mib(32));
+
+        let fast = Duration::from_millis(5);
+        assert_eq!(next_flush_size(mib(8), fast), mib(16));
+        assert_eq!(next_flush_size(mib(16), fast), mib(32));
+        assert_eq!(next_flush_size(mib(32), fast), mib(32));
+
+        let medium = Duration::from_millis(100);
+        assert_eq!(next_flush_size(mib(8), medium), mib(8));
+        assert_eq!(next_flush_size(mib(16), medium), mib(16));
+
+        let slow = Duration::from_secs(5);
+        assert_eq!(next_flush_size(mib(32), slow), mib(16));
+        assert_eq!(next_flush_size(mib(16), slow), mib(8));
+        assert_eq!(next_flush_size(mib(8), slow), mib(8));
+
+        let flushes_for_300_mib = |elapsed: Duration| {
+            let (mut remaining, mut unflushed, mut at_once, mut flushes) =
+                (mib(300), 0usize, *FLUSHED.start(), 0usize);
+            while remaining > 0 {
+                let read = remaining.min(PIECE);
+                remaining -= read;
+                unflushed += read;
+                if unflushed >= at_once {
+                    flushes += 1;
+                    unflushed = 0;
+                    at_once = next_flush_size(at_once, elapsed);
+                }
+            }
+            flushes
+        };
+        assert_eq!(flushes_for_300_mib(fast), 10);
+        assert_eq!(flushes_for_300_mib(medium), 37);
+        assert_eq!(flushes_for_300_mib(slow), 37);
+    }
 }

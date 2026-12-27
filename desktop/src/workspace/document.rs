@@ -395,17 +395,22 @@ impl SharedDocument {
         PathBuf::from(format!("document-{}/store", self.key))
     }
 
-    /// Whether a Save has run for so long that its drive may never answer. A Quit goes on without it and asks
-    /// nothing: `DuringSave` keeps the unsaved work, and the next start finds out what became of the file.
+    /// Whether a Save has run for so long that its drive may never answer. A Quit can leave it behind once
+    /// `DuringSave` keeps the complete unsaved work, and the next start finds out what became of the file.
     pub fn save_hangs(&self) -> bool {
         self.saving && self.saving_since.elapsed() >= LONG_SAVE
     }
 
-    /// Whether the unsaved work as it is now, not as an earlier `flush_drafts` found it, is on the disk beside
-    /// the Save.
+    /// Whether the complete unsaved work as it is now, not a partial draft or an earlier `flush_drafts`, is
+    /// on the disk beside the Save.
     pub fn is_kept_beside_save(&self) -> bool {
-        let wanted = self.edits.as_ref().map(|edits| self.drafting(edits));
-        self.drafts.stored == wanted
+        !self.drafts.partial
+            && self.drafts.failure.is_none()
+            && self.drafts.queued.is_none()
+            && self.edits.as_ref().is_some_and(|edits| {
+                !edits.recovering_drafts()
+                    && self.drafts.stored.as_ref() == Some(&self.drafting(edits))
+            })
             && self
                 .during_save
                 .as_ref()
@@ -1299,7 +1304,19 @@ impl SharedDocument {
         let written = files::run_apart(cx.background_executor(), move || during.write());
         cx.spawn(async move |this, cx| {
             if written.await {
-                let _ = sender.send(true);
+                let _ = this.update(cx, |document, _| {
+                    let partial = document
+                        .drafts
+                        .queued
+                        .as_ref()
+                        .map_or(document.drafts.partial, |queued| queued.partial);
+                    let complete = !partial
+                        && !document
+                            .edits
+                            .as_ref()
+                            .is_some_and(PilotEdit::recovering_drafts);
+                    let _ = sender.send(complete);
+                });
                 return;
             }
             let _ = this.update(cx, |document, _| {
@@ -1431,12 +1448,15 @@ impl SharedDocument {
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         let (number, needs_writer) = during.update(edits, wanted.notes.clone());
-        self.drafts.stored = None;
+        let dropped_stored = self.drafts.stored.take().is_some();
         self.drafts.queued = Some(Queued {
             number,
             content: wanted,
             partial: !complete,
         });
+        if dropped_stored {
+            cx.notify();
+        }
         if needs_writer {
             cx.background_executor()
                 .spawn(async move { during.write() })
@@ -1628,6 +1648,7 @@ impl SharedDocument {
             self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
             let stored = self.drafts.stored.take();
+            let partial = self.drafts.partial;
             self.drafts.reset();
             self.know_scan_source(cx);
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
@@ -1636,7 +1657,7 @@ impl SharedDocument {
                 // The Save's worker writes it as soon as it has the directory.
                 let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
                 let (number, _) = during.update(edits, wanted.notes.clone());
-                if stored.as_ref() == Some(&wanted) {
+                if !partial && complete && stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
                     self.drafts.stored = stored;
                 } else {

@@ -375,6 +375,8 @@ pub struct Session {
     about_opening: bool,
     #[cfg(test)]
     pub(crate) test_log: Option<(PathBuf, u32)>,
+    #[cfg(test)]
+    pause_before_notices: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// The tab whose Combine list takes a selection from Explorer, and when its last picture came.
     /// A tab keeps its id in another window.
     combining: Option<(String, Instant)>,
@@ -485,6 +487,8 @@ pub fn install(
         about_opening: false,
         #[cfg(test)]
         test_log: None,
+        #[cfg(test)]
+        pause_before_notices: None,
         combining: None,
         held: Vec::new(),
         stable_import: None,
@@ -2226,6 +2230,13 @@ fn write_kept_note(notice: KeptOriginal, cx: &mut App) {
 /// How long a quit waits for the disk of the profile to take the kept versions.
 const KEPT_NOTES_WAIT: Duration = Duration::from_secs(5);
 
+fn has_unwritten_kept_notes(cx: &App) -> bool {
+    cx.global::<Session>()
+        .kept_notes
+        .iter()
+        .any(|(_, noted)| !matches!(noted.peek(), Some(Ok(true))))
+}
+
 /// Whether all of them are on the disk. One that a quit saw fail is tried again by the next quit: only a wait
 /// learns how a note ended (`peek`).
 fn kept_notes_written(cx: &mut App) -> gpui::Task<bool> {
@@ -2499,19 +2510,37 @@ fn continue_quit(cx: &mut App) {
             }
             return;
         }
-        if !quitting.allow_unpreserved
-            && let Some(writes) = scan_writes_result(None, cx)
-        {
+        let scan_writes = (!quitting.allow_unpreserved)
+            .then(|| scan_writes_result(None, cx))
+            .flatten();
+        let kept_notes = (!quitting.allow_unpreserved && has_unwritten_kept_notes(cx))
+            .then(|| kept_notes_written(cx));
+        if scan_writes.is_some() || kept_notes.is_some() {
             quitting.windowless = true;
             quitting.preserving = true;
             let attempt = quitting.attempt;
             cx.global_mut::<Session>().quitting = Some(quitting);
-            let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
+            let scan_bound = scan_writes
+                .is_some()
+                .then(|| cx.background_executor().timer(SCAN_WRITES_WAIT));
             cx.spawn(async move |cx| {
-                let preserved = match future::select(Box::pin(writes), Box::pin(bound)).await {
-                    future::Either::Left((ok, _)) => ok,
-                    future::Either::Right(_) => false,
+                let scan_ok = async move {
+                    let (Some(writes), Some(bound)) = (scan_writes, scan_bound) else {
+                        return true;
+                    };
+                    match future::select(Box::pin(writes), Box::pin(bound)).await {
+                        future::Either::Left((ok, _)) => ok,
+                        future::Either::Right(_) => false,
+                    }
                 };
+                let kept_ok = async move {
+                    match kept_notes {
+                        Some(notes) => notes.await,
+                        None => true,
+                    }
+                };
+                let (scan_ok, kept_ok) = future::join(scan_ok, kept_ok).await;
+                let preserved = scan_ok && kept_ok;
                 cx.update(|cx| {
                     let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
                         return;
@@ -2524,6 +2553,7 @@ fn continue_quit(cx: &mut App) {
                         quitting.preserving = false;
                         if !cx.global::<Session>().extracting.is_empty()
                             || !workspaces(cx).is_empty()
+                            || (!quitting.allow_unpreserved && has_unwritten_kept_notes(cx))
                         {
                             cx.global_mut::<Session>().quitting = Some(quitting);
                             continue_quit(cx);
@@ -2651,11 +2681,15 @@ fn settle_quit_preservation(
             }
         }
     }
-    // The reader could type on after the work beside a Save that hangs was written.
+    // The reader could type on after the work beside a Save that hangs was written, or startup
+    // could finish recovering kept originals while preservation was in flight.
     let is_newer = |document: &SharedDocument| {
         document.save_hangs() && document.unsaved() && !document.is_kept_beside_save()
     };
-    if !force && documents(cx).any(|document| is_newer(document.read(cx))) {
+    if !force
+        && (documents(cx).any(|document| is_newer(document.read(cx)))
+            || has_unwritten_kept_notes(cx))
+    {
         quitting.preserving = false;
         cx.global_mut::<Session>().quitting = Some(quitting);
         cx.defer(continue_quit);
@@ -3276,26 +3310,32 @@ pub async fn start(
             let Brought { kept, waiting } = profile
                 .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
                 .unwrap_or_default();
-            claim_with(&checkpoints, &waiting).map(|mut restore| {
-                restore.kept_originals.splice(..0, kept);
-                (restore, checkpoints)
-            })
+            (kept, claim_with(&checkpoints, &waiting), checkpoints)
         });
-        match task.await {
-            Ok((mut restore, checkpoints)) => {
+        let (brought_kept, claimed, checkpoints) = task.await;
+        match claimed {
+            Ok(mut restore) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
-                if !restore.claim.unreadable.is_empty() {
+                let unreadable = restore.claim.unreadable.len();
+                if unreadable > 0 {
                     session_restore_issue = true;
-                    let count = restore.claim.unreadable.len();
-                    cx.update(|cx| {
-                        log(
-                            json!({"event": "unreadable-checkpoints", "count": count}),
-                            cx,
-                        )
-                    });
                 }
+                restore.kept_originals.splice(..0, brought_kept);
                 kept_originals = std::mem::take(&mut restore.kept_originals);
-                let windows = cx.update(|cx| restore_windows(restore, &checkpoints, &options, cx));
+                // Register recovered kept-original receipts in the same UI turn as the recovery
+                // result, before windows are restored, so an early Quit always waits for them.
+                let windows = cx.update(|cx| {
+                    if unreadable > 0 {
+                        log(
+                            json!({"event": "unreadable-checkpoints", "count": unreadable}),
+                            cx,
+                        );
+                    }
+                    for notice in &kept_originals {
+                        write_kept_note(notice.clone(), cx);
+                    }
+                    restore_windows(restore, &checkpoints, &options, cx)
+                });
                 let expected = windows.len();
                 for mapped in windows {
                     if mapped.await.is_ok() {
@@ -3316,12 +3356,16 @@ pub async fn start(
             Err(error) => {
                 empty_start = false;
                 session_restore_issue = true;
+                kept_originals = brought_kept;
                 stderr_line!("evb-viewer-next: the previous session cannot be read: {error}");
                 cx.update(|cx| {
+                    for notice in &kept_originals {
+                        write_kept_note(notice.clone(), cx);
+                    }
                     log(
                         json!({"event": "claim-failed", "error": error.to_string()}),
                         cx,
-                    )
+                    );
                 });
             }
         }
@@ -3438,6 +3482,13 @@ pub async fn start(
             }
         });
     }
+    #[cfg(test)]
+    if let Some((reached, resume)) =
+        cx.update(|cx| cx.global_mut::<Session>().pause_before_notices.take())
+    {
+        let _ = reached.send(());
+        let _ = resume.await;
+    }
     let left_store = cx.update(|cx| {
         let store = cx.global::<Session>().store.as_ref();
         store.map(|store| (store.root().to_owned(), store.unrecorded()))
@@ -3532,21 +3583,6 @@ pub async fn start(
         || !unchecked_copies.is_empty()
         || !unproved.is_empty()
     {
-        if let Some(profile) = cx.update(|cx| profile(cx)) {
-            for notice in &kept_originals {
-                let (profile, notice) = (profile.clone(), notice.clone());
-                let file = notice.original.clone();
-                let remember = move || {
-                    if let Err(error) = crate::store::kept_notices::remember(&profile, &notice) {
-                        stderr_line!(
-                            "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                            notice.original.display()
-                        );
-                    }
-                };
-                files::run_detached(file, cx.background_executor(), remember);
-            }
-        }
         let shown = cx.update(|cx| {
             front(cx).is_some_and(|handle| {
                 handle

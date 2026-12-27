@@ -664,6 +664,22 @@ fn an_edit_is_stored_while_the_drive_of_its_file_is_silent(cx: &mut TestAppConte
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Pumps the test executor until the background side-write beside a hanging Save settles, or fails
+/// with a clear message at the turn limit.
+fn wait_until_kept_beside_save(
+    shared: &gpui::Entity<SharedDocument>,
+    case: &str,
+    cx: &mut TestAppContext,
+) {
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.read(|cx| shared.read(cx).is_kept_beside_save()) {
+            return;
+        }
+    }
+    panic!("{case}: typed work beside hanging Save was not kept within 100 executor turns");
+}
+
 /// The drive goes silent in the middle of a Save, for good. Quit ends the app without that Save, and the next
 /// start has the old file and everything that was typed before and during the Save. The last window's close
 /// button does the same, and so does a second Quit when the first one waits for the Save the reader chose.
@@ -736,6 +752,8 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
             let notice = cx.update(|cx| tab.update(cx, |viewer, cx| viewer.notice(cx)));
             notice.is_some_and(|notice| notice.title.contains("start the app again"))
         };
+        assert!(!says(cx), "{case}");
+        wait_until_kept_beside_save(&shared, case, cx);
         assert!(!says(cx), "{case}");
         cx.update(|cx| shared.update(cx, |shared, _| shared.age_save_for_test()));
         assert!(says(cx), "{case}");
@@ -817,11 +835,7 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
             quit(cx);
         });
         // The work is written. The quit still waits for the window's checkpoint.
-        cx.run_until_parked();
-        assert!(
-            cx.read(|cx| shared.read(cx).is_kept_beside_save()),
-            "{case}"
-        );
+        wait_until_kept_beside_save(&shared, case, cx);
         assert_eq!(cx.read(|cx| workspaces(cx).len()), 1, "{case}");
         if !is_kept {
             drill::on("meanwhile", || Err(io::Error::other("full")));
@@ -860,6 +874,188 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         end(cx);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// After 10 seconds a long Save starts with neutral wording and only advises quitting and
+/// restarting once the complete current state (no failed write, no partial draft) is stored
+/// beside the Save.
+#[gpui::test]
+fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut TestAppContext) {
+    use crate::{
+        history::annotations::{Entity, Identity, Kind},
+        workspace::document::FailedSave,
+    };
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("long-save-honest-notice");
+    let disk = Disk::open(&root, cx);
+    let file = root.join("Book.pdf");
+    std::fs::write(&file, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let shared = cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        register(&shared, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        shared
+    });
+    disk.settle(cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    // Begin Save, then type a newer note before the Save worker acquires the directory, so
+    // `DuringSave` has no place or receipt yet when the 10-second notice appears.
+    let intent = FailedSave::SaveAs {
+        path: root.join("Copy.pdf"),
+        fact: None,
+    };
+    let revision = crate::engine::file_revision(&file).unwrap();
+    let pages = std::sync::Arc::from([PAGE, PAGE]);
+    let ticket = cx.update(|cx| {
+        let ticket = shared
+            .update(cx, |shared, cx| {
+                shared.begin_save(intent, &revision, pages, cx).unwrap()
+            })
+            .unwrap();
+        viewer.update(cx, |viewer, cx| {
+            viewer.type_note_for_test(written("Unsaved note"), cx);
+        });
+        ticket
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        shared.update(cx, |shared, cx| {
+            shared.age_save_for_test();
+            cx.notify();
+        });
+    });
+
+    let long_save_title = |cx: &mut TestAppContext| -> String {
+        cx.update(|cx| {
+            let notice = viewer
+                .update(cx, |viewer, cx| viewer.notice(cx))
+                .expect("long-save toast must be present");
+            assert_eq!(notice.id.as_ref(), "viewer-long-save-test");
+            notice.title.to_string()
+        })
+    };
+
+    // 1. Before DuringSave has written a receipt, the notice must NOT promise recovery or advise quitting.
+    assert!(!cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let before_kept = long_save_title(cx);
+    assert!(
+        before_kept.starts_with("Saving Book.pdf takes longer than expected."),
+        "must start with neutral wording: {before_kept}"
+    );
+    assert!(
+        before_kept.contains("not protected") && !before_kept.contains("quit"),
+        "must not promise recovery or advise quitting before drafts are kept: {before_kept}"
+    );
+
+    // 2. Run the Save worker until publication stalls (after `during.begin` + `during.write`).
+    let (hangs, hung) = mpsc::channel();
+    let (answer, answered) = mpsc::channel::<()>();
+    let save = std::thread::spawn(move || {
+        drill::on("s3-copied", move || {
+            hangs.send(()).unwrap();
+            let _ = answered.recv();
+            std::panic::resume_unwind(Box::new(crate::store::drill::Forced))
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    });
+    hung.recv_timeout(Duration::from_secs(60)).unwrap();
+    wait_until_kept_beside_save(&shared, "after-during-write", cx);
+    let kept_notice = long_save_title(cx);
+    assert!(
+        kept_notice.starts_with("Saving Book.pdf takes longer than expected."),
+        "must keep neutral opening: {kept_notice}"
+    );
+    assert!(
+        kept_notice.contains("stored on this computer") && kept_notice.contains("quit"),
+        "must offer quit-and-restart advice once complete state is kept: {kept_notice}"
+    );
+
+    // 3. Place an unprotectable picture so `with_drafts` produces a partial draft (`partial == true`).
+    let lease = cx.update(|cx| {
+        shared.update(cx, |shared, cx| {
+            let generation = shared.generation;
+            let lease = shared.reserve_picture(generation, cx).unwrap();
+            shared.set_picture(
+                &lease,
+                Some(Entity {
+                    kind: Kind::PlacedImage,
+                    identity: Identity {
+                        id: "unprotectable-picture".into(),
+                        pdf_ref: None,
+                    },
+                    page_index: 0,
+                    revision: 1,
+                    persisted_revision: -1,
+                    deleted: false,
+                    author: None,
+                    materialized: false,
+                    image_data: None,
+                    fields: Default::default(),
+                }),
+                cx,
+            );
+            lease
+        })
+    });
+    cx.run_until_parked();
+    let mut partial_flush = cx.update(|cx| shared.update(cx, |shared, cx| shared.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        partial_flush.try_recv().unwrap(),
+        Some(false),
+        "flush_drafts must not claim a partial draft beside a hanging Save is complete"
+    );
+    assert!(
+        !cx.read(|cx| shared.read(cx).is_kept_beside_save()),
+        "partial draft must not satisfy is_kept_beside_save"
+    );
+    let partial_notice = long_save_title(cx);
+    assert!(
+        partial_notice.contains("not protected") && !partial_notice.contains("quit"),
+        "partial draft must not promise recovery or advise quitting: {partial_notice}"
+    );
+
+    // 4. Clearing the unprotectable picture restores complete protection.
+    cx.update(|cx| {
+        shared.update(cx, |shared, cx| shared.set_picture(&lease, None, cx));
+    });
+    drop(lease);
+    cx.run_until_parked();
+    let mut complete_flush =
+        cx.update(|cx| shared.update(cx, |shared, cx| shared.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(complete_flush.try_recv().unwrap(), Some(true));
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let recovered_notice = long_save_title(cx);
+    assert!(
+        recovered_notice.contains("stored on this computer") && recovered_notice.contains("quit"),
+        "complete state must restore quit-and-restart advice: {recovered_notice}"
+    );
+
+    // 5. Typing while the local disk refuses side writes immediately withdraws the promise.
+    drill::on("meanwhile", || Err(io::Error::other("full")));
+    cx.update(|cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.type_note_for_test(written("After disk full"), cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let failed_notice = long_save_title(cx);
+    assert!(
+        failed_notice.contains("not protected") && !failed_notice.contains("quit"),
+        "failed side write must withdraw recovery promise: {failed_notice}"
+    );
+
+    drill::clear();
+    drop(answer);
+    save.join().unwrap();
+    drop((shared, viewer));
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// The disk of the profile does not take the note about a kept version. A quit says so and stays, and the next
@@ -901,6 +1097,281 @@ fn a_quit_stays_until_a_kept_version_is_written_down(cx: &mut TestAppContext) {
             .unwrap()
             .contains("Book (original).pdf")
     );
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// An original recovered at startup goes through the tracked local note path: a Quit waits for
+/// its local receipt without queuing behind the reader's folder, holds if the profile disk refuses,
+/// and retries on the next Quit.
+#[gpui::test]
+fn a_quit_waits_for_a_kept_version_recovered_at_startup(cx: &mut TestAppContext) {
+    use crate::store::{fsio, kept_notices, manifest, publication};
+    let root = crate::store::testing::scratch("startup-kept-note-waits");
+    let root = fsio::resolve_destination(&root).unwrap();
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let pdf = root.join("Book.pdf");
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+
+    // First session creates a store directory and workspace checkpoint for Book.pdf.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        let seed = disk.seed("Book.pdf", Some(written("Before crash")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+
+    // Simulate an interrupted publish whose displaced original is brought back at the next start.
+    let displaced = publication::displaced_path(&pdf);
+    std::fs::write(&displaced, b"%PDF-1.4 externally modified before crash\n").unwrap();
+    let docs_dir = disk.store.root().join(manifest::DOCUMENTS_DIR);
+    let doc_dir = std::fs::read_dir(&docs_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let manifest_path = doc_dir.join(manifest::MANIFEST_NAME);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    record["pendingPublish"] = serde_json::json!({
+        "destination": pdf.to_string_lossy(),
+        "witness": "size:999",
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    // Block the profile's kept-notices file so the initial local receipt fails.
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let _readers = cx.update(|cx| {
+        cx.global_mut::<Session>().orderly_end = false;
+        cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE)
+    });
+
+    // Start the session: claim_with recovers the displaced original and surfaces the kept notice.
+    let options = disk.options.clone();
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    disk.settle(cx);
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+
+    // Quit must hold while the profile disk refuses to store the startup kept-original notice.
+    cx.update(quit);
+    disk.settle(cx);
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "quit must wait for and hold on an unwritten startup kept-original notice"
+    );
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+
+    // Make the profile writable: the next Quit retries the local receipt and completes.
+    std::fs::remove_dir(&list).unwrap();
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "quit must complete once the local receipt is written"
+    );
+    let written_list = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        written_list.contains("Book (original).pdf"),
+        "startup kept-original notice must be persisted locally: {written_list}"
+    );
+
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Even when Quit arrives after startup receives recovered kept-original copies and restores
+/// windows, before startup finishes showing notices, Quit still waits for the local receipt and
+/// holds if the profile disk refuses.
+#[gpui::test]
+fn a_quit_before_startup_notices_waits_for_recovered_kept_original_receipt(
+    cx: &mut TestAppContext,
+) {
+    use crate::store::{fsio, kept_notices, manifest, publication};
+    let root = crate::store::testing::scratch("startup-kept-note-before-notices");
+    let root = fsio::resolve_destination(&root).unwrap();
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let pdf = root.join("Book.pdf");
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+
+    // First session creates a store directory and workspace checkpoint for Book.pdf.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        let seed = disk.seed("Book.pdf", Some(written("Before crash")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+
+    // Simulate an interrupted publish whose displaced original is brought back at the next start.
+    let displaced = publication::displaced_path(&pdf);
+    std::fs::write(&displaced, b"%PDF-1.4 externally modified before crash\n").unwrap();
+    let docs_dir = disk.store.root().join(manifest::DOCUMENTS_DIR);
+    let doc_dir = std::fs::read_dir(&docs_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let manifest_path = doc_dir.join(manifest::MANIFEST_NAME);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    record["pendingPublish"] = serde_json::json!({
+        "destination": pdf.to_string_lossy(),
+        "witness": "size:999",
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    // Block the profile's kept-notices file and pause start() before notices are shown.
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let (reached_tx, mut reached_rx) = futures::channel::oneshot::channel();
+    let (resume_tx, resume_rx) = futures::channel::oneshot::channel();
+    let _readers = cx.update(|cx| {
+        cx.global_mut::<Session>().orderly_end = false;
+        cx.global_mut::<Session>().pause_before_notices = Some((reached_tx, resume_rx));
+        cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE)
+    });
+
+    let options = disk.options.clone();
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    disk.settle(cx);
+    assert_eq!(
+        reached_rx.try_recv(),
+        Ok(Some(())),
+        "start must pause after restoring windows and before showing notices"
+    );
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+
+    // Quit while startup is still paused before notices: it must wait for the receipt and hold.
+    cx.update(quit);
+    disk.settle(cx);
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "quit before startup notices must still wait for and hold on an unwritten kept-original receipt"
+    );
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+
+    // Unblock the profile while still paused before notices: the next Quit writes the receipt.
+    std::fs::remove_dir(&list).unwrap();
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "quit must complete once the local receipt is written"
+    );
+    let written_list = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        written_list.contains("Book (original).pdf"),
+        "kept-original evidence must be persisted for the next start: {written_list}"
+    );
+
+    let _ = resume_tx.send(());
+    disk.settle(cx);
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Windowless Quit uses the same bounded wait for kept-original receipts as ordinary Quit:
+/// a failed receipt holds the quit and opens a front window, and retrying after the profile
+/// becomes writable finishes the quit and writes the receipt.
+#[gpui::test]
+fn a_windowless_quit_waits_for_kept_original_receipt_and_holds_on_failure(cx: &mut TestAppContext) {
+    use crate::store::{
+        fsio,
+        kept_notices::{self, KeptCause, KeptOriginal},
+    };
+    let root = crate::store::testing::scratch("windowless-kept-note-holds");
+    let root = fsio::resolve_destination(&root).unwrap();
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let pdf = root.join("Book.pdf");
+    let kept_path = root.join("Book (original).pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&kept_path, b"%PDF-1.4 original\n").unwrap();
+
+    // Open a window with this profile, then close it so the app is running windowless.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        let seed = disk.seed("Book.pdf", None, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    for handle in cx.read(workspaces) {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+
+    // Block the profile's kept-notices file so the local receipt fails.
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let notice = KeptOriginal::new(&pdf, kept_path, KeptCause::FailedSave);
+    cx.update(|cx| remember_kept_originals(vec![notice], cx));
+    disk.settle(cx);
+
+    // Windowless Quit must hold on the failed receipt and open a front window with the held toast.
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        !cx.read(quit_ended),
+        "windowless quit must not end while a kept-original receipt failed"
+    );
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "held windowless quit must open a front window to tell the reader"
+    );
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+
+    // Unblock the profile, return to windowless state, and Quit again: the retry succeeds.
+    std::fs::remove_dir(&list).unwrap();
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        cx.read(quit_ended),
+        "windowless quit must finish once the kept-original receipt is written"
+    );
+    let written_list = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        written_list.contains("Book (original).pdf"),
+        "windowless quit retry must persist the kept-original notice: {written_list}"
+    );
+
     cx.update(cancel_quit);
     end(cx);
     std::fs::remove_dir_all(root).unwrap();

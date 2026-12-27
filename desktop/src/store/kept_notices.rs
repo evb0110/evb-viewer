@@ -686,7 +686,7 @@ impl FileState {
             return Self::Unknown;
         }
         let target = path.to_path_buf();
-        let limit = reach::patience().min(reach::BRIEF);
+        let limit = reach::patience_for(path).min(reach::BRIEF);
         reach::within(path, limit, move || match witness::path_fact(&target) {
             Ok(Some(fact)) => Self::Fact(fact),
             Ok(None) => Self::Absent,
@@ -1257,6 +1257,7 @@ pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> i
 }
 
 /// Remembers a copy a save kept, beside those remembered before.
+#[cfg(test)]
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     if is_listed(profile, notice) {
         return Ok(());

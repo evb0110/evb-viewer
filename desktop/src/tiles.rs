@@ -1889,6 +1889,55 @@ impl<I> Tiles<I> {
             .map(|(_, pair)| pair)
     }
 
+    /// Best already-committed full-page raster for `(document, revision, page, rotation)`
+    /// regardless of raster bucket width, preferring a full-page reader tile over a
+    /// smaller rail thumbnail so Scan Cleanup can show Original immediately on open.
+    pub fn whole_page_stand_in<'a>(&'a self, probe: &'a TileKey) -> Option<(&'a TileKey, &'a I)> {
+        let engine = self.entries.iter().filter_map(|(key, entry)| {
+            if key.document != probe.document
+                || key.page != probe.page
+                || key.rotation != probe.rotation
+                || (!entry.thumbnail && key.rect != [0, 0, key.raster.0, key.raster.1])
+            {
+                return None;
+            }
+            let image = match &entry.state {
+                State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
+                    image
+                }
+                _ => return None,
+            };
+            let rank = (
+                key.revision == probe.revision,
+                key.appearance == probe.appearance,
+                !entry.thumbnail,
+                key.raster.0,
+                entry.painted,
+            );
+            Some((rank, (key, image)))
+        });
+        let disk = self.disk_thumbnails.iter().filter_map(|(key, entry)| {
+            if key.document != probe.document
+                || key.page != probe.page
+                || key.rotation != probe.rotation
+            {
+                return None;
+            }
+            let rank = (
+                key.revision == probe.revision,
+                key.appearance == probe.appearance,
+                false,
+                key.raster.0,
+                entry.painted,
+            );
+            Some((rank, (key, &entry.image)))
+        });
+        engine
+            .chain(disk)
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, pair)| pair)
+    }
+
     /// Whether every key in `keys` (non-empty) has an image ready to paint
     /// (D33 complete reveal).
     pub fn all_ready<'a>(&self, keys: impl IntoIterator<Item = &'a TileKey>) -> bool {
