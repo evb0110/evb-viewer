@@ -2758,3 +2758,50 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
     assert_eq!(marked("ice"), [51., 87.]);
     assert_eq!(marked("ce"), [67., 87.]);
 }
+
+#[test]
+fn stored_ocr_marks_keep_old_and_new_quotations() {
+    use crate::pilot_edit::geometry::Rect;
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 200., 200.],
+        user_unit: 1.,
+        rotation: 90,
+    };
+    let item = |s: &str, dir: &str, y: f64| {
+        json!({
+            "str":s,"dir":dir,"transform":[20.,0.,0.,20.,10.,y],"width":70.,
+            "height":20.,"fontName":"f","hasEOL":true
+        })
+    };
+    let text = Inventory::from_data(json!({
+        "kind":"text","content":{"styles":{"f":{"glyphlessFont":true,"ascent":1.,"descent":0.,
+        "charWidths":{"m":500,"i":500,"l":500,"o":500,"n":500}}},
+        "items":[item("million","ltr",100.),item("אבmilגד","rtl",50.),item("iimAmWW","ltr",20.)]}
+    }))
+    .unwrap();
+    let old = [10., 100., 30., 120.];
+    assert_eq!(text.words_in(&[old]), "mi");
+    assert_eq!(text.words_in(&[old, old]), "mi");
+    let read = |r| text.words_under(page, &[Rect::from_pdf(page, r).unwrap()]);
+    assert_eq!(read(old), "mi");
+    // Old m and new A have exactly the same two boundaries.
+    assert_eq!(read([30., 20., 40., 40.]), "m");
+    assert_eq!(read([9., 99., 35., 121.]), "mi");
+    assert_eq!(read([8., 49., 82., 121.]), "million אבmilגד");
+    let ltr = [(0, 1), (0, 2), (1, 4), (4, 7), (0, 7)];
+    let rtl = [(8, 10), (10, 12), (13, 15), (8, 15)];
+    for (start, end) in ltr.into_iter().chain(rtl) {
+        let selection = text.select(start, end).unwrap();
+        let rects: Vec<_> = selection
+            .quads
+            .iter()
+            .map(|&[l, t, r, _, _, b, ..]| [l, b, r, t])
+            .collect();
+        let marks: Vec<_> = rects
+            .iter()
+            .map(|&r| Rect::from_pdf(page, r).unwrap())
+            .collect();
+        assert_eq!(text.words_in(&rects), selection.text);
+        assert_eq!(text.words_under(page, &marks), selection.text);
+    }
+}

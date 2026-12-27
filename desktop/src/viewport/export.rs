@@ -544,6 +544,9 @@ impl Viewer {
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
                 .dismissible(false);
+            item.countdown = total > 0
+                && !matches!(active, Running::SystemPrint(_))
+                && self.export.estimate.left().is_some();
             if !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
@@ -1057,7 +1060,12 @@ impl Viewer {
                                 .bg(theme.primary),
                         ),
                 )
-                .child(div().text_color(theme.muted).child(count))
+                .child(
+                    div()
+                        .text_color(theme.muted)
+                        .children(estimate.left().map(|_| crate::ui::motion::Countdown))
+                        .child(count),
+                )
                 .into_any_element(),
         )
     }

@@ -6220,68 +6220,110 @@ mod tests {
         });
         cx.run_until_parked();
 
-        for scale in [1.0_f32, 1.25, 1.5] {
-            cx.update(|window, cx| {
-                cx.global_mut::<Settings>()
-                    .active
-                    .set_scale_override_for_test(Some(scale));
-                view.update(cx, |v, cx| {
-                    v.scan.settings_tab = super::SettingsTab::Document;
-                    cx.notify();
+        use crate::shell::catalog::{Strings, language};
+        for locale in ["en", "de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+            let strings = Strings::new(language(locale));
+            for scale in [1.0_f32, 1.25, 1.5] {
+                cx.update(|window, cx| {
+                    cx.global_mut::<Settings>().active.strings = strings.clone();
+                    cx.global_mut::<Settings>()
+                        .active
+                        .set_scale_override_for_test(Some(scale));
+                    view.update(cx, |v, cx| {
+                        v.scan.settings_tab = super::SettingsTab::Document;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
                 });
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
+                cx.run_until_parked();
 
-            let rot_label = cx
-                .debug_bounds("scan-doc-rotation-label")
-                .expect("doc rotation label drawn");
-            let rot_ctrl = cx
-                .debug_bounds("scan-doc-rotation-control")
-                .expect("doc rotation control drawn");
-            let margins_label = cx
-                .debug_bounds("scan-doc-margins-label")
-                .expect("doc margins label drawn");
-            let min_needed = px(56.0 * scale);
-            assert!(
-                rot_label.size.width >= min_needed,
-                "Rotation label must not be cut at scale {scale}: {rot_label:?}"
-            );
-            assert!(
-                margins_label.size.width >= min_needed,
-                "Margins label must not be cut at scale {scale}: {margins_label:?}"
-            );
-            if scale >= 1.25 {
-                assert!(
-                    rot_label.bottom() <= rot_ctrl.top() + px(1.0),
-                    "Rotation row must stack at scale {scale} in default 320 px panel: label={rot_label:?} ctrl={rot_ctrl:?}"
+                let rot_label = cx
+                    .debug_bounds("scan-doc-rotation-label")
+                    .expect("doc rotation label drawn");
+                let rot_ctrl = cx
+                    .debug_bounds("scan-doc-rotation-control")
+                    .expect("doc rotation control drawn");
+                let margins_label = cx
+                    .debug_bounds("scan-doc-margins-label")
+                    .expect("doc margins label drawn");
+                // A content-sized label may be shorter than the former 56 px
+                // allowance. Every word must fit at its actual weight and scale.
+                let needed = |cx: &mut gpui::VisualTestContext,
+                              key: &'static str,
+                              size: f32,
+                              weight: FontWeight| {
+                    cx.update(|window, _| {
+                        strings
+                            .text(key)
+                            .split_whitespace()
+                            .map(|word| {
+                                let mut run = window.text_style().to_run(word.len());
+                                run.font.weight = weight;
+                                window
+                                    .text_system()
+                                    .shape_line(
+                                        word.to_owned().into(),
+                                        px(size * scale),
+                                        &[run],
+                                        None,
+                                    )
+                                    .width
+                            })
+                            .fold(px(0.), Pixels::max)
+                    })
+                };
+                let rotation = needed(
+                    cx,
+                    "scanCleanup.settings.rotation",
+                    tokens::TEXT_SIZE_SECONDARY,
+                    FontWeight::MEDIUM,
                 );
-            }
+                let margins = needed(
+                    cx,
+                    "scanCleanup.margins.title",
+                    tokens::TEXT_SIZE_BODY_SM,
+                    FontWeight::SEMIBOLD,
+                );
+                assert!(
+                    rot_label.size.width + px(0.5) >= rotation,
+                    "{locale} Rotation needs {rotation:?} at {scale}: {rot_label:?}"
+                );
+                assert!(
+                    margins_label.size.width + px(0.5) >= margins,
+                    "{locale} Margins needs {margins:?} at {scale}: {margins_label:?}"
+                );
+                if scale >= 1.25 {
+                    assert!(
+                        rot_label.bottom() <= rot_ctrl.top() + px(1.0),
+                        "Rotation row must stack at scale {scale} in default 320 px panel: label={rot_label:?} ctrl={rot_ctrl:?}"
+                    );
+                }
 
-            // Switch to This Page tab and check its Rotation row too.
-            cx.update(|window, cx| {
-                view.update(cx, |v, cx| {
-                    v.scan.settings_tab = super::SettingsTab::Page;
-                    cx.notify();
+                // Switch to This Page tab and check its Rotation row too.
+                cx.update(|window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.scan.settings_tab = super::SettingsTab::Page;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
                 });
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
-            let page_rot_label = cx
-                .debug_bounds("scan-page-rotation-label")
-                .expect("page rotation label drawn");
-            let page_rot_ctrl = cx
-                .debug_bounds("scan-page-rotation-control")
-                .expect("page rotation control drawn");
-            assert!(
-                page_rot_label.size.width >= min_needed,
-                "Page Rotation label must not be cut at scale {scale}: {page_rot_label:?}"
-            );
-            if scale >= 1.25 {
+                cx.run_until_parked();
+                let page_rot_label = cx
+                    .debug_bounds("scan-page-rotation-label")
+                    .expect("page rotation label drawn");
+                let page_rot_ctrl = cx
+                    .debug_bounds("scan-page-rotation-control")
+                    .expect("page rotation control drawn");
                 assert!(
-                    page_rot_label.bottom() <= page_rot_ctrl.top() + px(1.0),
-                    "Page Rotation row must stack at scale {scale} in default 320 px panel: label={page_rot_label:?} ctrl={page_rot_ctrl:?}"
+                    page_rot_label.size.width + px(0.5) >= rotation,
+                    "{locale} Page Rotation needs {rotation:?} at scale {scale}: {page_rot_label:?}"
                 );
+                if scale >= 1.25 {
+                    assert!(
+                        page_rot_label.bottom() <= page_rot_ctrl.top() + px(1.0),
+                        "Page Rotation row must stack at scale {scale} in default 320 px panel: label={page_rot_label:?} ctrl={page_rot_ctrl:?}"
+                    );
+                }
             }
         }
         cx.update(|_, cx| {
@@ -6300,6 +6342,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
                 v.scan.settings_width = 1200.;
+                v.scan.advanced_open = true;
                 v.scan_edit(|o| o.margins_mm = Margins::all(20.), cx);
             });
             window.draw(cx).clear(cx);
