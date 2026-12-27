@@ -402,10 +402,18 @@ fn scan_filter_keeps_resolved_selection_until_plain_click(cx: &mut TestAppContex
         assert!(review.settle(serial, Ok(updated)));
     });
     draw(cx);
-    cx.read(|cx| assert_eq!(view.read(cx).scan.rail.displayed_pages, [2, 4]));
-    let row = cx.debug_bounds("scan-row-label-4").unwrap();
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.rail.displayed_pages, [2, 4]);
+        assert_eq!(scan.page, 2);
+        assert_eq!(scan.selected.iter().copied().collect::<Vec<_>>(), [2]);
+    });
+    // The warning button inside the label handles its own click.
+    let warning = cx
+        .debug_bounds("icon-button:scan-page-attention-4")
+        .unwrap();
     cx.simulate_click(
-        row.center(),
+        warning.center(),
         Modifiers {
             control: true,
             ..Default::default()
@@ -427,7 +435,12 @@ fn scan_filter_keeps_resolved_selection_until_plain_click(cx: &mut TestAppContex
         assert_eq!(v.scan.rail.displayed_pages, [2, 4]);
         assert_eq!(v.scan.scope, EditScope::Selected);
     });
-    click(cx, "scan-row-label-4");
+    let row = cx.debug_bounds("scan-row-label-4").unwrap();
+    cx.simulate_click(
+        row.center() - gpui::point(px(40.), px(0.)),
+        Modifiers::none(),
+    );
+    draw(cx);
     margin(cx, 17.);
     cx.read(|cx| {
         let v = view.read(cx);

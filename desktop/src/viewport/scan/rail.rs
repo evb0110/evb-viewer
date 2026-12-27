@@ -997,11 +997,11 @@ impl Viewer {
                                                 .icon_color(warning_color)
                                                 .states(theme.row)
                                                 .disabled(busy)
-                                                .on_click(move |_, _, cx| {
+                                                .on_click(move |event, _, cx| {
                                                     inspect_entity.update(cx, |viewer, cx| {
                                                         viewer.scan_select_page(
                                                             page,
-                                                            Modifiers::default(),
+                                                            event.modifiers(),
                                                             cx,
                                                         );
                                                         viewer.scan.settings_tab =
