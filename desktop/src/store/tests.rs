@@ -5181,15 +5181,32 @@ fn a_dismissed_notice_does_not_come_back_for_a_reused_kept_name() {
         let shown = kept_notices::find(&profile, &book);
         assert_eq!(shown.len(), 1, "has_from={has_from}: {shown:?}");
         assert_eq!(shown[0].kept, kept);
-        assert_eq!(shown[0].cause, KeptCause::FailedSave);
-        kept_notices::forget(&profile, &shown[0]).unwrap();
-
-        kept_notices::begin(&profile);
-        assert_eq!(
-            told(&profile, &book),
-            [],
-            "has_from={has_from}: stale earlier receipt must not come back after dismissal"
-        );
+        if has_from {
+            assert_eq!(shown[0].cause, KeptCause::FailedSave);
+            kept_notices::forget(&profile, &shown[0]).unwrap();
+            kept_notices::begin(&profile);
+            assert_eq!(
+                told(&profile, &book),
+                [],
+                "stale receipt with a different recorded version must be retired on dismissal"
+            );
+        } else {
+            assert_eq!(shown[0].cause, KeptCause::Unverified);
+            kept_notices::forget(&profile, &shown[0]).unwrap();
+            kept_notices::begin(&profile);
+            let remaining = kept_notices::find(&profile, &book);
+            assert_eq!(
+                remaining,
+                [KeptOriginal::new(
+                    &book,
+                    kept.clone(),
+                    KeptCause::Unverified
+                )],
+                "without version evidence, the second receipt stays neutrally until dismissed"
+            );
+            kept_notices::forget(&profile, &remaining[0]).unwrap();
+            assert_eq!(told(&profile, &book), []);
+        }
     }
 }
 
@@ -5599,6 +5616,12 @@ fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
         assert_eq!(shown[0].kept, kept);
         assert_eq!(shown[0].cause, KeptCause::OtherProgram);
         kept_notices::forget(&profile, &shown[0]).unwrap();
+        // `first` carried no version fact proving its bytes were replaced, so it stays neutrally until dismissed.
+        let remaining = kept_notices::find(&profile, &book);
+        assert_eq!(remaining.len(), 1, "{remaining:?}");
+        assert_eq!(remaining[0].kept, kept);
+        assert_eq!(remaining[0].cause, KeptCause::Unverified);
+        kept_notices::forget(&profile, &remaining[0]).unwrap();
         assert_eq!(told(&profile, &book), []);
     }
 
@@ -5627,11 +5650,14 @@ fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
         );
     }
 
-    // 4. Admission order in the list file governs supersession even when wall-clock `seen` jumps backwards.
+    // 4. Positive version evidence governs supersession even when wall-clock `seen` jumps backwards.
     {
-        let (fixture, profile) = listing("listed-order-over-clock");
+        let (fixture, profile) = listing("listed-evidence-over-clock");
         let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
         let kept = fsio::resolve_destination(&fixture.file("Book (original).pdf", EDIT_B)).unwrap();
+        let stale = fixture.file("Stale.pdf", EXTERNAL);
+        let stale_fact = witness::path_fact(&stale).unwrap().unwrap();
+        fs::remove_file(&stale).unwrap();
         let current_fact = witness::path_fact(&kept).unwrap().unwrap();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -5640,13 +5666,12 @@ fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
         let pdf_key = kept_notices::normalize_key(&book);
         let kept_text = kept.to_string_lossy().into_owned();
         let record_key =
-            |cause: &str, receipt: &str, seen: u64, order: u64, version: Option<&str>| {
+            |cause: &str, receipt: &str, seen: u64, plain: bool, version: Option<&str>| {
                 let record = json!({
                     "cause": cause,
                     "receipt": receipt,
                     "seen": seen,
-                    "order": order,
-                    "plain": order == 1,
+                    "plain": plain,
                     "from": null,
                     "version": version,
                     "taken": false,
@@ -5656,14 +5681,14 @@ fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
             };
         let mut entries = serde_json::Map::new();
         entries.insert(pdf_key.clone(), json!(&kept_text));
-        // Earlier admission (order 1) has a far-future `seen` timestamp; newer admission (order 2) has an older `seen`.
+        // Stale entry has a far-future `seen`; current version has an older `seen`.
         entries.insert(
             record_key(
                 "other-program",
                 "aaaa1111aaaa1111",
                 now_ms + 60_000,
-                1,
-                None,
+                true,
+                Some(stale_fact.as_str()),
             ),
             json!(&kept_text),
         );
@@ -5672,7 +5697,7 @@ fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
                 "failed-save",
                 "bbbb2222bbbb2222",
                 now_ms.saturating_sub(60_000),
-                2,
+                false,
                 Some(current_fact.as_str()),
             ),
             json!(&kept_text),
@@ -5686,9 +5711,164 @@ fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
         let shown = kept_notices::find(&profile, &book);
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(shown[0].cause, KeptCause::FailedSave);
-        // Dismissing order 2 retires order 1 despite order 1 having a larger `seen`.
+        // Dismissing the proven current receipt retires the stale receipt despite its larger `seen`.
         kept_notices::forget(&profile, &shown[0]).unwrap();
         assert_eq!(told(&profile, &book), []);
+    }
+}
+
+/// A deferred initial note whose copy was moved away before admission never attributes another save's bytes
+/// to itself or retires the newer receipt, whether or not the deferred notice carried pre-move evidence.
+#[test]
+fn deferred_note_does_not_retire_a_newer_receipt() {
+    for with_failed_expect in [true, false] {
+        let (fixture, profile) = listing(&format!("listed-deferred-note-{with_failed_expect}"));
+        let list = kept_notices::path(&profile);
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+
+        let (kept, notice_a) = if with_failed_expect {
+            // Antivirus / locked list: Save A's pre-move `expect` fails and Save A proceeds via its owed record.
+            let mut doc = fixture.open_from(&book);
+            fs::create_dir(&list).unwrap();
+            let kept = save_beside_a_change(&mut doc, &book);
+            hooks::clear();
+            let notice_a = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+            fs::remove_dir(&list).unwrap();
+            (kept, notice_a)
+        } else {
+            let kept =
+                fsio::resolve_destination(&fixture.file("Book (original).pdf", EXTERNAL)).unwrap();
+            let notice_a = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+            (kept, notice_a)
+        };
+
+        // A's first note is held back; A's copy is moved away; B is kept under the now-free name.
+        fs::rename(&kept, book.with_file_name("Moved-A.pdf")).unwrap();
+        let hidden = publication::displaced_path(&book);
+        fs::write(&hidden, EDIT_B).unwrap();
+        let kept_b =
+            publication::keep_original_beside(&hidden, &book, Some(KeptCause::FailedSave)).unwrap();
+        assert_eq!(kept_b, kept);
+
+        // Now A's delayed note and normalization run, followed by dismissing A.
+        let noted_a = kept_notices::note(&profile, &notice_a).unwrap();
+        kept_notices::remember_noted(&profile, &notice_a, &noted_a).unwrap();
+        kept_notices::forget(&profile, &notice_a).unwrap();
+
+        // After a restart, B's notice must still be there with B's cause.
+        kept_notices::begin(&profile);
+        assert_eq!(
+            told(&profile, &book),
+            [(kept.clone(), KeptCause::FailedSave)],
+            "with_failed_expect={with_failed_expect}: B's notice must survive A's late note and dismissal"
+        );
+    }
+}
+
+/// Absence of an `order` field is not proof of being older: an orderless entry written after an ordered
+/// entry (for example by 0.2.0 or an older build) survives dismissal of the ordered entry and a later save.
+#[test]
+fn orderless_entry_written_after_ordered_entry_survives() {
+    let (fixture, profile) = listing("listed-orderless-after-ordered");
+    let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+    let kept = fsio::resolve_destination(&fixture.file("Book (original).pdf", EDIT_B)).unwrap();
+    let current_fact = witness::path_fact(&kept).unwrap().unwrap();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let pdf_key = kept_notices::normalize_key(&book);
+    let kept_text = kept.to_string_lossy().into_owned();
+
+    let ordered = json!({
+        "cause": "other-program",
+        "receipt": "1111aaaa1111aaaa",
+        "seen": now_ms.saturating_sub(2_000),
+        "order": 1,
+        "plain": true,
+        "from": null,
+        "version": current_fact,
+        "taken": false,
+    })
+    .to_string();
+    // Written later without `order` or `version`, as an older build writes its JSON struct.
+    let orderless = json!({
+        "cause": "failed-save",
+        "receipt": "2222bbbb2222bbbb",
+        "seen": now_ms,
+        "plain": false,
+        "from": null,
+        "taken": false,
+    })
+    .to_string();
+    let mut entries = serde_json::Map::new();
+    entries.insert(pdf_key.clone(), json!(&kept_text));
+    entries.insert(
+        format!("{pdf_key}\n{ordered}\n{kept_text}"),
+        json!(&kept_text),
+    );
+    entries.insert(
+        format!("{pdf_key}\n{orderless}\n{kept_text}"),
+        json!(&kept_text),
+    );
+    fs::write(
+        kept_notices::path(&profile),
+        serde_json::Value::Object(entries).to_string(),
+    )
+    .unwrap();
+
+    // Dismissing the ordered, proven entry leaves the orderless entry intact and told neutrally.
+    let shown = kept_notices::find(&profile, &book);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+    kept_notices::forget(&profile, &shown[0]).unwrap();
+
+    kept_notices::begin(&profile);
+    let after = kept_notices::find(&profile, &book);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].kept, kept);
+    assert_eq!(after[0].cause, KeptCause::Unverified);
+
+    // A newer save taking the same visible name also keeps the orderless entry until it is dismissed itself.
+    fs::remove_file(&kept).unwrap();
+    let mut doc = fixture.open_from(&book);
+    assert_eq!(save_beside_a_change(&mut doc, &book), kept);
+    hooks::clear();
+    let proven = kept_notices::find(&profile, &book);
+    assert_eq!(proven.len(), 1, "{proven:?}");
+    assert_eq!(proven[0].cause, KeptCause::OtherProgram);
+    kept_notices::forget(&profile, &proven[0]).unwrap();
+
+    kept_notices::begin(&profile);
+    let surviving = kept_notices::find(&profile, &book);
+    assert_eq!(surviving.len(), 1, "{surviving:?}");
+    assert_eq!(surviving[0].cause, KeptCause::Unverified);
+    kept_notices::forget(&profile, &surviving[0]).unwrap();
+    assert_eq!(told(&profile, &book), []);
+
+    // A plain 0.2.0 entry written after a deferred save with failed `expect` also survives that save's late note.
+    {
+        let (fixture, profile) = listing("listed-020-plain-after-deferred");
+        let list = kept_notices::path(&profile);
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let mut doc = fixture.open_from(&book);
+        fs::create_dir(&list).unwrap();
+        let kept = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        let notice_a = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+        fs::remove_dir(&list).unwrap();
+
+        fs::rename(&kept, book.with_file_name("Moved-A.pdf")).unwrap();
+        fs::write(&kept, EDIT_B).unwrap();
+        let plain_020 = json!({ kept_notices::normalize_key(&book): kept.to_string_lossy() });
+        fs::write(&list, plain_020.to_string()).unwrap();
+
+        let noted_a = kept_notices::note(&profile, &notice_a).unwrap();
+        kept_notices::remember_noted(&profile, &notice_a, &noted_a).unwrap();
+        kept_notices::forget(&profile, &notice_a).unwrap();
+
+        kept_notices::begin(&profile);
+        assert_eq!(told(&profile, &book), [(kept, KeptCause::OtherProgram)]);
     }
 }
 

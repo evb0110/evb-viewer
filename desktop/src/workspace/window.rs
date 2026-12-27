@@ -2057,12 +2057,19 @@ impl WorkspaceWindow {
                 .as_ref()
                 .is_some_and(|shown| shown.original == kept.original && shown.kept == kept.kept)
         }) {
-            if existing
-                .kept_original
-                .as_ref()
-                .is_some_and(|shown| !kept.replaces(shown))
-            {
+            let Some(shown) = existing.kept_original.as_ref() else {
                 return;
+            };
+            if !kept.replaces(shown) {
+                return;
+            }
+            if !kept.same_receipt(shown) {
+                let old_id = existing.id;
+                existing.id = self.next_notice_id;
+                self.next_notice_id += 1;
+                self.toasts.update(cx, |host, cx| {
+                    host.remove(&format!("window-notice-{old_id}"), cx);
+                });
             }
             existing.text = text;
             existing.persistent = true;
