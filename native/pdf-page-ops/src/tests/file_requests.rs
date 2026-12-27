@@ -1811,4 +1811,95 @@ fn read_opening_metadata_matches_separate_reads_across_edge_cases() {
     assert_eq!(inc_meta["pageCount"], inc_geo["pageCount"]);
     assert_eq!(inc_meta["pages"], inc_geo["pages"]);
     assert_eq!(inc_meta["catalog"], inc_cat);
+
+    // 5. Lazy /OpenAction page lookup variants match separate reads identically:
+    // absent, direct destination array, inline /GoTo array, non-GoTo, integer index, and indirect /OpenAction.
+    let indirect_action = {
+        let mut variant = Document::load_mem(&normal).unwrap();
+        let action_id = variant.add_object(dictionary! {
+            "S" => "GoTo",
+            "D" => Object::Array(vec![p2.into(), Object::Name(b"Fit".to_vec())]),
+        });
+        variant
+            .get_dictionary_mut(catalog_id)
+            .unwrap()
+            .set("OpenAction", action_id);
+        let mut out = Vec::new();
+        variant.save_to(&mut out).unwrap();
+        out
+    };
+    let variants: Vec<(&str, Option<Object>, Option<u64>)> = vec![
+        ("absent", None, None),
+        (
+            "direct-array",
+            Some(Object::Array(vec![p2.into(), Object::Name(b"Fit".to_vec())])),
+            Some(1),
+        ),
+        (
+            "inline-goto-array",
+            Some(
+                dictionary! {
+                    "S" => "GoTo",
+                    "D" => Object::Array(vec![p2.into(), Object::Name(b"Fit".to_vec())]),
+                }
+                .into(),
+            ),
+            Some(1),
+        ),
+        (
+            "non-goto",
+            Some(dictionary! { "S" => "URI", "URI" => Object::string_literal("https://example.invalid") }.into()),
+            None,
+        ),
+        (
+            "integer-index",
+            Some(Object::Array(vec![1.into(), Object::Name(b"Fit".to_vec())])),
+            Some(1),
+        ),
+    ];
+    for (label, open_action, expected_index) in variants {
+        let mut variant = Document::load_mem(&normal).unwrap();
+        let cat_dict = variant.get_dictionary_mut(catalog_id).unwrap();
+        match open_action {
+            Some(obj) => cat_dict.set("OpenAction", obj),
+            None => {
+                let _ = cat_dict.remove(b"OpenAction");
+            }
+        }
+        let mut bytes = Vec::new();
+        variant.save_to(&mut bytes).unwrap();
+        let cat_only: serde_json::Value =
+            serde_json::from_slice(&run(FileOperation::ReadOpeningCatalog, &bytes).unwrap().data)
+                .unwrap();
+        let combined: serde_json::Value = serde_json::from_slice(
+            &run(FileOperation::ReadOpeningMetadata, &bytes)
+                .unwrap()
+                .data,
+        )
+        .unwrap();
+        assert_eq!(combined["catalog"], cat_only, "variant={label}");
+        assert_eq!(
+            combined["catalog"]["openingPageIndex"].as_u64(),
+            expected_index,
+            "variant={label}"
+        );
+    }
+    let ind_cat: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadOpeningCatalog, &indirect_action)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    let ind_meta: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadOpeningMetadata, &indirect_action)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    assert_eq!(ind_meta["catalog"], ind_cat, "variant=indirect-action");
+    assert_eq!(
+        ind_meta["catalog"]["openingPageIndex"].as_u64(),
+        Some(1),
+        "variant=indirect-action"
+    );
 }

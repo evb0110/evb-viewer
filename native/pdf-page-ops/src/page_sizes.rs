@@ -1283,8 +1283,211 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
     })?)
 }
 
+const OPENING_CACHE_BLOCK_BYTES: usize = 16 * 1024;
+const OPENING_CACHE_MAX_BLOCKS: usize = 16;
+
+struct BlockCacheSlot {
+    block_index: u64,
+    last_used: u64,
+    data: Vec<u8>,
+}
+
+struct BlockCacheState {
+    clock: u64,
+    slots: Vec<BlockCacheSlot>,
+}
+
+/// Fixed-block LRU cache over `ByteSource` bounded to 256 KiB (16 x 16 KiB).
+/// Avoids the quadratic span-merging copies and tiny tail reads of `RangeCacheSource`
+/// when walking thousands of nearby page dictionaries in a single metadata pass.
+struct AlignedBlockCache<S> {
+    inner: S,
+    len: u64,
+    state: std::cell::RefCell<BlockCacheState>,
+}
+
+impl<S: ByteSource> AlignedBlockCache<S> {
+    fn new(inner: S, len: u64) -> Self {
+        Self {
+            inner,
+            len,
+            state: std::cell::RefCell::new(BlockCacheState {
+                clock: 0,
+                slots: Vec::with_capacity(OPENING_CACHE_MAX_BLOCKS),
+            }),
+        }
+    }
+
+    fn read_block(&self, block_start: u64, buf: &mut Vec<u8>) -> Result<()> {
+        let want = (self.len - block_start).min(OPENING_CACHE_BLOCK_BYTES as u64) as usize;
+        buf.resize(want, 0);
+        let mut filled = 0usize;
+        while filled < want {
+            let n = self
+                .inner
+                .read_at(block_start + filled as u64, &mut buf[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        buf.truncate(filled);
+        Ok(())
+    }
+}
+
+impl<S: ByteSource> ByteSource for AlignedBlockCache<S> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if offset >= self.len {
+            return self.inner.read_at(offset, buf);
+        }
+        let max_copy = (self.len - offset).min(buf.len() as u64) as usize;
+        let mut copied = 0usize;
+        let mut state = self.state.borrow_mut();
+        while copied < max_copy {
+            let pos = offset + copied as u64;
+            let block_index = pos / OPENING_CACHE_BLOCK_BYTES as u64;
+            let in_block = (pos % OPENING_CACHE_BLOCK_BYTES as u64) as usize;
+            state.clock = state.clock.wrapping_add(1);
+            let tick = state.clock;
+            let slot_idx = if let Some(idx) = state
+                .slots
+                .iter()
+                .position(|slot| slot.block_index == block_index)
+            {
+                state.slots[idx].last_used = tick;
+                idx
+            } else {
+                let block_start = block_index * OPENING_CACHE_BLOCK_BYTES as u64;
+                let idx = if state.slots.len() < OPENING_CACHE_MAX_BLOCKS {
+                    state.slots.push(BlockCacheSlot {
+                        block_index,
+                        last_used: tick,
+                        data: Vec::new(),
+                    });
+                    state.slots.len() - 1
+                } else {
+                    let victim = state
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, slot)| slot.last_used)
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0);
+                    state.slots[victim].block_index = block_index;
+                    state.slots[victim].last_used = tick;
+                    victim
+                };
+                if let Err(error) = self.read_block(block_start, &mut state.slots[idx].data) {
+                    state.slots.swap_remove(idx);
+                    return Err(error);
+                }
+                idx
+            };
+            let data = &state.slots[slot_idx].data;
+            if in_block >= data.len() {
+                break;
+            }
+            let take = (max_copy - copied).min(data.len() - in_block);
+            buf[copied..copied + take].copy_from_slice(&data[in_block..in_block + take]);
+            copied += take;
+            if in_block + take == data.len() && data.len() < OPENING_CACHE_BLOCK_BYTES {
+                break;
+            }
+        }
+        Ok(copied)
+    }
+}
+
+/// Lazily tracks only the page-object lookup state needed by `/OpenAction`.
+enum OpenActionPageLookup {
+    /// No `/OpenAction`, or one that cannot resolve to a page object reference.
+    None,
+    /// Inline destination array `[page_id 0 R ...]` (direct or inside inline `/GoTo`).
+    DirectTarget {
+        wanted: ObjectId,
+        found: Option<u32>,
+    },
+    /// Indirect `/OpenAction`, bare page reference, or named destination: keep walk-order IDs.
+    Table(Vec<ObjectId>),
+}
+
+impl OpenActionPageLookup {
+    fn for_catalog(catalog: Option<&Dictionary>, declared_page_count: u32) -> Result<Self> {
+        let Some(open_action) = catalog.and_then(|c| c.get(b"OpenAction").ok()) else {
+            return Ok(Self::None);
+        };
+        match open_action {
+            Object::Null => return Ok(Self::None),
+            Object::Array(items) => {
+                return Ok(match items.first() {
+                    Some(Object::Reference(wanted)) => Self::DirectTarget {
+                        wanted: *wanted,
+                        found: None,
+                    },
+                    _ => Self::None,
+                });
+            }
+            Object::Dictionary(action) => {
+                if let Ok(Object::Name(subtype)) = action.get(b"S") {
+                    if subtype.as_slice() != b"GoTo" {
+                        return Ok(Self::None);
+                    }
+                    match action.get(b"D") {
+                        Err(_) => return Ok(Self::None),
+                        Ok(Object::Array(items)) => {
+                            return Ok(match items.first() {
+                                Some(Object::Reference(wanted)) => Self::DirectTarget {
+                                    wanted: *wanted,
+                                    found: None,
+                                },
+                                _ => Self::None,
+                            });
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(declared_page_count as usize)
+            .map_err(|_| "Page-geometry table exceeds available memory")?;
+        Ok(Self::Table(ids))
+    }
+
+    #[inline]
+    fn record(&mut self, page_id: ObjectId, page_index: u32) {
+        match self {
+            Self::None => {}
+            Self::DirectTarget { wanted, found } => {
+                if page_id == *wanted && found.is_none() {
+                    *found = Some(page_index);
+                }
+            }
+            Self::Table(ids) => ids.push(page_id),
+        }
+    }
+
+    fn lookup(&self, page_id: ObjectId) -> Option<u32> {
+        match self {
+            Self::None => None,
+            Self::DirectTarget { wanted, found } => {
+                (*wanted == page_id).then_some(*found).flatten()
+            }
+            Self::Table(ids) => ids
+                .iter()
+                .position(|&candidate| candidate == page_id)
+                .and_then(|idx| u32::try_from(idx).ok()),
+        }
+    }
+}
+
 /// Reads exact opening page geometry and opening catalog fields in one indexed
-/// pass and one page-tree walk, reusing a single range cache over `bytes`.
+/// pass and one page-tree walk, reusing a single bounded block cache over `bytes`.
 /// Catalog subgraphs remain fallible so a damaged optional catalog entry never
 /// prevents an otherwise readable PDF from opening.
 pub(crate) fn read_opening_metadata<S: ByteSource>(bytes: S, len: u64) -> Result<Vec<u8>> {
@@ -1303,7 +1506,7 @@ pub(crate) fn read_opening_metadata<S: ByteSource>(bytes: S, len: u64) -> Result
             "Failed to parse PDF structure",
         ))
     };
-    let cached = crate::pdf_source::RangeCacheSource::new(&bytes);
+    let cached = AlignedBlockCache::new(&bytes, len);
     let reader = crate::pdf_source::Reader::new(&cached, len).map_err(map_open_error)?;
     let index = reader.index().map_err(map_open_error)?;
     let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
@@ -1354,10 +1557,8 @@ pub(crate) fn read_opening_metadata<S: ByteSource>(bytes: S, len: u64) -> Result
     pages
         .try_reserve_exact(declared_page_count as usize)
         .map_err(|_| "Page-geometry table exceeds available memory")?;
-    let mut page_index_by_id = HashMap::new();
-    page_index_by_id
-        .try_reserve(declared_page_count as usize)
-        .map_err(|_| "Page-geometry table exceeds available memory")?;
+    let mut open_action_lookup =
+        OpenActionPageLookup::for_catalog(target.document.catalog().ok(), declared_page_count)?;
     let mut page_number = 0_u32;
     let mut inheritance = PageTreeInheritanceStack::default();
     let mut geometry_cache = PageGeometryCache::default();
@@ -1374,7 +1575,7 @@ pub(crate) fn read_opening_metadata<S: ByteSource>(bytes: S, len: u64) -> Result
                     ),
                 ));
             }
-            page_index_by_id.insert(page_id, page_number - 1);
+            open_action_lookup.record(page_id, page_number - 1);
             let state = inheritance.page_state(&target.document, page_id, ancestors);
             let (_, _, page_view) =
                 geometry_cache.resolve_page_boxes(&target.document, page_id, state)?;
@@ -1429,7 +1630,7 @@ pub(crate) fn read_opening_metadata<S: ByteSource>(bytes: S, len: u64) -> Result
             match crate::catalog::read_pdf_opening_page_index_with_lookup(
                 &target.document,
                 declared_page_count,
-                |id| Ok(page_index_by_id.get(&id).copied()),
+                |id| Ok(open_action_lookup.lookup(id)),
             ) {
                 Ok(page_index) => {
                     map.insert(

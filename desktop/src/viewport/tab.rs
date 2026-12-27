@@ -7027,4 +7027,403 @@ pub(super) mod tests {
         cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn o2_first_second_changed_damaged_and_imported_match_main(cx: &mut TestAppContext) {
+        use crate::{
+            engine::UserReason,
+            history::annotations::{Entity as AnnEntity, Identity, Kind},
+            pilot_edit::kinds::blank_inventory,
+            workspace::document::FailedSave,
+        };
+
+        let dir = crate::store::testing::scratch("o2-first-second-unit");
+        install(cx, Some(dir.clone()), None);
+        cx.update(crate::field::install);
+
+        let make_opened = |path: &std::path::Path| {
+            let grant = Grant::acquire(path.to_path_buf()).unwrap();
+            let revision = grant.revision().unwrap();
+            let file = crate::pilot_edit::OpenedFile::from_grant(&grant);
+            (
+                grant.clone(),
+                revision.clone(),
+                super::Opened {
+                    grant: grant.clone(),
+                    lease: None,
+                    path: path.to_path_buf(),
+                    revision,
+                    pages: vec![PAGE],
+                    reader: Reader::inert(grant, vec![PAGE]),
+                    source: Source::Pdf(json!({"intent": "display"})),
+                    file,
+                    untouched_whiteboard: false,
+                },
+            )
+        };
+
+        // 1. Damaged file: editing/saving in the first second (before first sharp paint)
+        // wakes deferred import; once import reports parse failure, Save refuses with
+        // AnnotationsUnreadable — identical to main's eager import.
+        let mut damaged_outcomes = Vec::new();
+        for defer in [false, true] {
+            let path = dir.join(format!("damaged-{defer}.pdf"));
+            fs::write(&path, b"%PDF-1.4\n% damaged\n%%EOF\n").unwrap();
+            let (_grant, revision, opened) = make_opened(&path);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut viewer = Viewer::new(test_options(), format!("dmg-{defer}"), window, cx);
+                viewer.next_document += 1;
+                viewer.opened(viewer.next_document, Ok(opened), cx);
+                viewer
+            });
+            let outcome = cx.update(|_, cx| {
+                let shared = view.read(cx).shared().unwrap().clone();
+                if !defer {
+                    shared.update(cx, |doc, cx| doc.ensure_import(cx));
+                }
+                shared.update(cx, |doc, cx| {
+                    assert_eq!(doc.import_deferred(), defer);
+                    let first_err = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save returns busy while reading")
+                        .err()
+                        .unwrap();
+                    assert!(!doc.import_deferred());
+                    assert!(doc.importing_annotations());
+                    // Deliver the parse failure deterministically (no sleep).
+                    doc.apply_imported_for_test(Err(Error::new("corrupt", "broken xref")), cx);
+                    assert!(doc.annotations_unreadable());
+                    let after_err = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save refuses unreadable annotations")
+                        .err()
+                        .unwrap();
+                    doc.cancel_import(cx);
+                    (
+                        first_err.code.clone(),
+                        first_err.reason,
+                        after_err.code.clone(),
+                        after_err.reason,
+                    )
+                })
+            });
+            assert_eq!(outcome.0, "busy");
+            assert_eq!(outcome.1, Some(UserReason::SaveReadingAnnotations));
+            assert_eq!(outcome.2, "busy");
+            assert_eq!(outcome.3, Some(UserReason::AnnotationsUnreadable));
+            damaged_outcomes.push(outcome);
+        }
+        assert_eq!(damaged_outcomes[0], damaged_outcomes[1]);
+
+        // 2. Changed file: replacing bytes on disk before deferred work runs prevents
+        // remember_content from binding the new bytes to the opened fact, matching main.
+        let changed_path = dir.join("changed.pdf");
+        fs::write(&changed_path, b"%PDF-1.4\n% v1\n%%EOF\n").unwrap();
+        let grant_v1 = Grant::acquire(changed_path.clone()).unwrap();
+        let fact_v1 = grant_v1.fact();
+        let opened_v1 = crate::pilot_edit::OpenedFile::from_grant(&grant_v1);
+        let edits_deferred = PilotEdit::on(changed_path.clone(), None, opened_v1);
+        fs::write(
+            &changed_path,
+            b"%PDF-1.4\n% v2 external modification with different size\n%%EOF\n",
+        )
+        .unwrap();
+        edits_deferred.remember_content(64 << 20);
+        assert!(
+            edits_deferred.opened_content(&fact_v1).is_none(),
+            "deferred hash must not claim replaced disk bytes match the opened fact"
+        );
+
+        // 3. Imported annotations + first-second edit: editing before first sharp paint
+        // wakes import; early Save waits with SaveReadingAnnotations; once import completes
+        // both the imported PDF annotation and the first-second edit are live and ready.
+        let existing = AnnEntity {
+            identity: Identity {
+                id: "pdf-existing-1".into(),
+                pdf_ref: Some("12 0 R".into()),
+            },
+            page_index: 0,
+            kind: Kind::TextBox,
+            revision: 0,
+            persisted_revision: 0,
+            author: None,
+            materialized: false,
+            fields: json!({
+                "rect": [40.0, 500.0, 260.0, 560.0],
+                "text": "EXISTING",
+                "color": "#111111",
+                "fontSize": 14.0,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            image_data: None,
+            deleted: false,
+        };
+        let mut imported_outcomes = Vec::new();
+        for defer in [false, true] {
+            let path = dir.join(format!("imported-{defer}.pdf"));
+            fs::write(&path, b"%PDF-1.4\n% with-annots\n%%EOF\n").unwrap();
+            let (_grant, revision, opened) = make_opened(&path);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut viewer = Viewer::new(test_options(), format!("imp-{defer}"), window, cx);
+                viewer.next_document += 1;
+                viewer.opened(viewer.next_document, Ok(opened), cx);
+                viewer
+            });
+            let texts = cx.update(|_, cx| {
+                let shared = view.read(cx).shared().unwrap().clone();
+                if !defer {
+                    shared.update(cx, |doc, cx| doc.ensure_import(cx));
+                }
+                // Reader adds an edit during the first second before first sharp paint.
+                let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
+                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                    .unwrap();
+                shared.update(cx, |doc, cx| {
+                    doc.set_edits("imp-tab", next, cx);
+                    assert!(!doc.import_deferred(), "editing wakes deferred import");
+                    assert!(doc.importing_annotations());
+                    let wait_err = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save must wait while import runs")
+                        .err()
+                        .unwrap();
+                    assert_eq!(wait_err.code, "busy");
+                    assert_eq!(wait_err.reason, Some(UserReason::SaveReadingAnnotations));
+
+                    // Deliver the imported PDF annotation deterministically.
+                    let mut inv = blank_inventory(1);
+                    inv.0.push(existing.clone());
+                    doc.apply_imported_for_test(Ok(inv), cx);
+                    let edits = doc.edits.as_ref().unwrap();
+                    assert!(edits.ready());
+                    assert!(edits.dirty());
+                    let mut live_texts: Vec<String> = edits
+                        .live()
+                        .filter_map(|e| e.fields["text"].as_str().map(str::to_string))
+                        .collect();
+                    live_texts.sort();
+                    live_texts
+                })
+            });
+            assert_eq!(
+                texts,
+                vec!["EXISTING".to_string(), "FIRST_SECOND".to_string()]
+            );
+            imported_outcomes.push(texts);
+        }
+        assert_eq!(imported_outcomes[0], imported_outcomes[1]);
+
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires matching evb-engine beside the test executable"]
+    fn o2_first_second_real_engine_changed_damaged_and_imported_match_main(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{engine, engine::UserReason, store::Store, workspace::document::FailedSave};
+
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("o2-first-second-real");
+        let store = Store::open(&dir.join("store")).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        cx.update(crate::field::install);
+
+        let wait_import = |cx: &mut gpui::VisualTestContext, shared: &Entity<SharedDocument>| {
+            while cx.read(|cx| shared.read(cx).importing_annotations()) {
+                cx.run_until_parked();
+                if cx.read(|cx| shared.read(cx).importing_annotations()) {
+                    std::thread::yield_now();
+                }
+            }
+            cx.run_until_parked();
+        };
+
+        let attach_presenting =
+            |cx: &mut gpui::VisualTestContext, path: &std::path::Path, tag: &str| {
+                let grant = Grant::acquire(path.to_path_buf()).unwrap();
+                let revision = grant.revision().unwrap();
+                let file = crate::pilot_edit::OpenedFile::from_grant(&grant);
+                let opened = super::Opened {
+                    grant: grant.clone(),
+                    lease: None,
+                    path: path.to_path_buf(),
+                    revision: revision.clone(),
+                    pages: vec![PAGE],
+                    reader: Reader::inert(grant, vec![PAGE]),
+                    source: Source::Pdf(json!({"intent": "display"})),
+                    file,
+                    untouched_whiteboard: false,
+                };
+                let view = cx.update(|window, cx| {
+                    cx.new(|cx| {
+                        let mut viewer = Viewer::new(test_options(), tag.into(), window, cx);
+                        viewer.next_document += 1;
+                        viewer.opened(viewer.next_document, Ok(opened), cx);
+                        viewer
+                    })
+                });
+                let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+                (view, shared, revision)
+            };
+
+        // Seed a valid PDF that already has a saved FreeText annotation on disk.
+        let seed_path = dir.join("seed-with-annot.pdf");
+        fs::write(&seed_path, recovery_label_blank_pdf()).unwrap();
+        let seed_rev = engine::file_revision(&seed_path).unwrap();
+        let mut seed_edits = PilotEdit::new(seed_path.clone(), Some(store.clone()));
+        seed_edits.import(vec![], &seed_rev).unwrap();
+        seed_edits
+            .free_text(0, PAGE, [40., 500., 260., 560.], 14., "EXISTING")
+            .unwrap();
+        seed_edits.save(None, &seed_rev, &[PAGE]).unwrap();
+
+        let (anchor_view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "o2-real-anchor".into(), window, cx)
+        });
+        let _ = anchor_view;
+
+        // A. File with real imported annotations: deferred (first-second edit & save) vs main.
+        let mut imported_saved_sets = Vec::new();
+        for defer in [false, true] {
+            let path = dir.join(format!("real-imported-{defer}.pdf"));
+            fs::copy(&seed_path, &path).unwrap();
+            let (_view, shared, revision) = attach_presenting(cx, &path, &format!("ri-{defer}"));
+            cx.update(|_, cx| {
+                if !defer {
+                    shared.update(cx, |doc, cx| doc.ensure_import(cx));
+                }
+                let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
+                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                    .unwrap();
+                shared.update(cx, |doc, cx| {
+                    doc.set_edits("ri-tab", next, cx);
+                    let wait = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save must wait while real import runs")
+                        .err()
+                        .unwrap();
+                    assert_eq!(wait.code, "busy");
+                    assert_eq!(wait.reason, Some(UserReason::SaveReadingAnnotations));
+                });
+            });
+            wait_import(cx, &shared);
+            let ticket = cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save starts after import")
+                        .expect("save ticket")
+                })
+            });
+            let done = ticket.run();
+            cx.update(|_, cx| {
+                shared
+                    .update(cx, |doc, cx| doc.finish_save(done, cx))
+                    .expect("save settles");
+            });
+            let mut on_disk: Vec<String> = PilotEdit::read_annotations(&path)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| e.fields["text"].as_str().map(str::to_string))
+                .collect();
+            on_disk.sort();
+            assert_eq!(
+                on_disk,
+                vec!["EXISTING".to_string(), "FIRST_SECOND".to_string()]
+            );
+            imported_saved_sets.push(on_disk);
+        }
+        assert_eq!(imported_saved_sets[0], imported_saved_sets[1]);
+
+        // B. Changed file on disk: overwrite before deferred import runs; Save refuses with
+        // the exact same conflict error as main and preserves the external file bytes.
+        let mut changed_codes = Vec::new();
+        for defer in [false, true] {
+            let path = dir.join(format!("real-changed-{defer}.pdf"));
+            fs::copy(&seed_path, &path).unwrap();
+            let (_view, shared, revision) = attach_presenting(cx, &path, &format!("rc-{defer}"));
+            let external = recovery_label_blank_pdf();
+            fs::write(&path, &external).unwrap();
+            cx.update(|_, cx| {
+                if !defer {
+                    shared.update(cx, |doc, cx| doc.ensure_import(cx));
+                }
+                let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
+                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "OVERWRITE_ATTEMPT")
+                    .unwrap();
+                shared.update(cx, |doc, cx| {
+                    doc.set_edits("rc-tab", next, cx);
+                });
+            });
+            wait_import(cx, &shared);
+            let ticket = cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save begins")
+                        .expect("save ticket")
+                })
+            });
+            let done = ticket.run();
+            let err = cx.update(|_, cx| {
+                shared
+                    .update(cx, |doc, cx| doc.finish_save(done, cx))
+                    .expect_err("save must reject externally changed file")
+            });
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                external,
+                "external bytes must not be overwritten"
+            );
+            changed_codes.push(err.code);
+        }
+        assert_eq!(changed_codes[0], changed_codes[1]);
+
+        // C. Damaged PDF: first-second edit/save wakes real engine import, which fails and
+        // makes Save refuse with AnnotationsUnreadable — identical to main.
+        let mut damaged_reasons = Vec::new();
+        for defer in [false, true] {
+            let path = dir.join(format!("real-damaged-{defer}.pdf"));
+            fs::write(&path, b"%PDF-1.4\n% broken body without xref\n%%EOF\n").unwrap();
+            let (_view, shared, revision) = attach_presenting(cx, &path, &format!("rd-{defer}"));
+            cx.update(|_, cx| {
+                if !defer {
+                    shared.update(cx, |doc, cx| doc.ensure_import(cx));
+                }
+                shared.update(cx, |doc, cx| {
+                    let wait = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save waits while import tries damaged file")
+                        .err()
+                        .unwrap();
+                    assert_eq!(wait.code, "busy");
+                    assert_eq!(wait.reason, Some(UserReason::SaveReadingAnnotations));
+                });
+            });
+            wait_import(cx, &shared);
+            let reason = cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    assert!(doc.annotations_unreadable());
+                    let err = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                        .expect("save refuses unreadable annotations")
+                        .err()
+                        .unwrap();
+                    doc.cancel_import(cx);
+                    (err.code, err.reason)
+                })
+            });
+            assert_eq!(
+                reason,
+                ("busy".to_string(), Some(UserReason::AnnotationsUnreadable))
+            );
+            damaged_reasons.push(reason);
+        }
+        assert_eq!(damaged_reasons[0], damaged_reasons[1]);
+
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
 }

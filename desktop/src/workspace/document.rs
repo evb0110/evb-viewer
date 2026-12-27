@@ -793,6 +793,19 @@ impl SharedDocument {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn apply_imported_for_test(
+        &mut self,
+        read: Result<crate::pilot_edit::kinds::Inventoried, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(stop) = self.importing.take() {
+            stop.stop();
+        }
+        self.deferred_import = false;
+        self.imported(read, cx);
+    }
+
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
     /// saves to. A file this app has just written is a new document.
     pub fn shows(&self, grant: &Grant) -> bool {
