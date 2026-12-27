@@ -203,6 +203,62 @@ mod tests {
     }
 
     #[test]
+    fn grayscale_preview_preserves_a_small_colon_and_removes_the_rail() {
+        for paper in [225, 240, 250] {
+            for rail in [0, 135] {
+                let mut page = grainy_sheet(900, 1200, paper);
+                for y in (130..1070).step_by(35) {
+                    for x in (100..780).step_by(14) {
+                        for row in y..y + 14 {
+                            page.row_mut(row)[x..x + 2].fill(0);
+                            page.row_mut(row)[x + 8..x + 10].fill(0);
+                        }
+                        for row in y..y + 2 {
+                            page.row_mut(row)[x..x + 9].fill(0);
+                        }
+                    }
+                }
+                for row in 0..1200 {
+                    page.row_mut(row)[890..].fill(rail);
+                }
+                // A 9 pt colon at preview scale, isolated dust and two
+                // offset grains of the same size.
+                for (x, y) in [(883, 5), (883, 13), (500, 40), (600, 40), (608, 48)] {
+                    for j in y..y + 2 {
+                        page.row_mut(j)[x..x + 2].fill(20);
+                    }
+                }
+                let output = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi: 150.,
+                        source_dpi: Some(600.),
+                        layout: crate::LayoutMode::Single,
+                        output_mode: OutputMode::Grayscale,
+                        crop_content: false,
+                        manual_skew_degrees: Some(0.),
+                        ..Default::default()
+                    },
+                );
+                let image = output.image.to_gray();
+                for y in [5, 13] {
+                    assert!(
+                        image.get(883, y) < 128 && image.get(884, y) < 128,
+                        "paper {paper}, rail {rail}, y {y}"
+                    );
+                }
+                for (x, y) in [(898, 40), (500, 40), (600, 40), (608, 48)] {
+                    assert_eq!(
+                        image.get(x, y),
+                        255,
+                        "paper {paper}, rail {rail}, ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sparse_marks_keep_their_tone_and_whole_leaf_on_white_paper() {
         for scale in [1usize, 2, 4] {
             let dpi = (150 * scale) as f64;
