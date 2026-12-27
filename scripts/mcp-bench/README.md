@@ -1,0 +1,25 @@
+# Assistant tool benchmark
+
+Opt-in only. Each question starts a new CLI process, a new stdio MCP session and a generated PDF. Real model requests incur costs. Use isolated test accounts. Set BENCH_CLAUDE and BENCH_CODEX to absolute paths of the authenticated command line programs. Never publish runs. They include provider event logs and local paths.
+
+Run from this directory on a POSIX host with Python 3.13, PyMuPDF 2.3 and Rust 2024. Use a virtual environment. The Rust target is independent of GPUI.
+
+```sh
+cargo build --locked
+python run.py baseline 3 "$(python -c 'print(*range(28),sep=",")')" 012
+python grade.py runs/baseline seal
+```
+
+Arguments are a fresh alphanumeric run name, repeats, comma-separated task indexes and model digits (0 Haiku, 1 Luna, 2 Astra). Up to four sessions run concurrently with a 150-second limit each. Existing directories are skipped, even incomplete ones. Check counts. During development omit seal and use only tasks 0–15. Reserve invoice tasks 16–23 and fault/targeting probes 24–27 for stage boundaries.
+
+scores.json contains one row per attempt in this order
+
+- model, task, repeat (all zero-based)
+- MCP calls, refusals including transport faults, CLI input tokens including cache hits, elapsed seconds
+- live success, wrong write flag, infrastructure status, success including publication
+
+Inspect calls and PDF state for every failure. A correct edit left dirty counts only as live success. The wrong-write detector checks intermediate action IDs and selected state invariants, including changes later undone. It cannot certify all intermediate states. For read-only and conversational tasks check the answer against the generated facts or expected response and check for writes. Timeouts count as failures. Missing token usage must be reported separately.
+
+## Scope
+
+The binary imports Viewer's MCP dispatcher, schemas, bookmark algorithms, tab projection and turn guards directly. Python supplies a synchronous Workspace over real generated PDF bytes using PyMuPDF. The bridge is private stdin/stdout, without HTTP authentication. This measures the tool contract, not GPUI, native search, annotation placement, confirmation UI, OCR execution, save durability or undo implementation. Only the fixture operations are implemented. Label plans, matching, colors, annotation summaries and page operations are simplified. No owner document or Viewer profile is needed. CLI flags restrict advertised tools to those enabled by Viewer. Codex exec receives role text before the question in one prompt, whereas the app uses developer instructions. Keep that constant across comparisons.
