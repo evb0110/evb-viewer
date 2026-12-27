@@ -519,10 +519,14 @@ impl Layer {
         self.pending.is_some()
     }
 
-    /// Whether the read in flight was sent with `generation`.
-    #[cfg(test)]
-    pub fn awaits(&self, generation: u64) -> bool {
-        self.pending.is_some_and(|(sent, _, _)| sent == generation)
+    pub fn awaits(&self, request_id: u64) -> bool {
+        self.pending.is_some_and(|(sent, _, _)| sent == request_id)
+    }
+
+    /// Withdrawal leaves the cursor untouched. A later request considers only
+    /// pages still in view or needed by the selection.
+    pub fn cancelled(&mut self, request_id: u64) {
+        self.pending.take_if(|(sent, _, _)| *sent == request_id);
     }
 
     fn next_read(&self, page: &Page) -> Option<(Read, u8)> {
@@ -571,7 +575,7 @@ impl Layer {
             })
     }
 
-    pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
+    pub fn request(&mut self, request_id: u64, preferred: usize) -> Option<Value> {
         if self.reading() {
             return None;
         }
@@ -595,7 +599,7 @@ impl Layer {
             }),
             Read::Resolve(link) => self.pages[&number].links[link].target.query()?,
         };
-        self.pending = Some((generation, number, read));
+        self.pending = Some((request_id, number, read));
         Some(query)
     }
 
@@ -661,11 +665,8 @@ impl Layer {
     /// scrolled during this read: a page that still waits for it keeps the
     /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
-    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
-        let (sent, number, read) = self.pending.take()?;
-        if sent != generation {
-            return None;
-        }
+    pub fn receive(&mut self, request_id: u64, data: Option<PageData>) -> Option<usize> {
+        let (_, number, read) = self.pending.take_if(|(sent, _, _)| *sent == request_id)?;
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
             match data {
                 Some(PageData::Text(text)) => {

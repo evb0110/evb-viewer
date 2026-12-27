@@ -929,8 +929,7 @@ pub struct Viewer {
     scale_factor: f32,
     /// Window origin of the page area, logical.
     origin: (f32, f32),
-    /// Monotonic tile request counter (high bit set so tile IDs never collide
-    /// with plan `generation` used by `document.text` and DjVu zone reads).
+    /// One ID per tile or text request, even within an unchanged plan.
     tile_request_id: u64,
     generation: u64,
     planned: Vec<TileKey>,
@@ -2207,7 +2206,14 @@ impl Viewer {
                 if let Some(generation) = generation {
                     match kind {
                         reader::RequestKind::Text => {
-                            document.text.receive(generation, None);
+                            if !document.text.awaits(generation) {
+                                return;
+                            }
+                            if error.code == "cancelled" {
+                                document.text.cancelled(generation);
+                            } else {
+                                document.text.receive(generation, None);
+                            }
                         }
                         reader::RequestKind::Tile => {
                             if let Some(key) = document.tiles.pending(generation) {
@@ -4897,16 +4903,18 @@ impl Viewer {
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
         let mut started_text = false;
+        let read_id = self.tile_request_id.wrapping_add(1);
         if failed.is_none()
             && asks.speculative
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
-            && let Some(query) = document.text.request(generation, self.page)
+            && let Some(query) = document.text.request(read_id, self.page)
         {
+            self.tile_request_id = read_id;
             let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
-                Source::Djvu(_) => document.session.read_djvu(generation, query),
+                Source::Pdf(_) => document.session.read_viewer_data(read_id, query),
+                Source::Djvu(_) => document.session.read_djvu(read_id, query),
             };
             if let Err(error) = sent {
                 failed = Some(error.to_string());
@@ -7344,6 +7352,58 @@ mod tests {
             control, pixels,
             "a second swap is the deliberately swapped control"
         );
+    }
+
+    #[gpui::test]
+    fn cancelled_text_can_be_read_again_only_while_wanted(cx: &mut gpui::TestAppContext) {
+        use crate::selection::layer::{Placement, TextStatus};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let id = doc.id;
+            doc.text = Layer::default();
+            doc.text.place(std::iter::once(Placement {
+                number: 1,
+                matrix: [1., 0., 0., -1., 0., 792.],
+                bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                view: [0., 0., 612., 792.],
+            }));
+            let query = doc.text.request(41, 1).unwrap();
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(41),
+                    error: Error::new("cancelled", "withdrawn"),
+                }),
+                None,
+                cx,
+            );
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert_eq!(text.status(1), TextStatus::Pending);
+            assert_eq!(text.request(42, 1), Some(query));
+            text.place(std::iter::empty());
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(42),
+                    error: Error::new("cancelled", "withdrawn"),
+                }),
+                None,
+                cx,
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .text
+                    .request(43, 1)
+                    .is_none()
+            );
+        });
     }
 
     /// A failed text read whose generation collides with a pending thumbnail
