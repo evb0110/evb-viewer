@@ -5,6 +5,21 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 
+/// File failures are job failures even when an optional page probe encounters
+/// them. Preserve the typed cause through wrappers, never inspect error text.
+pub fn is_io_failure(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if error.is::<io::Error>()
+            || error.downcast_ref::<crate::NativeError>()
+                .is_some_and(|e| e.code == crate::NativeErrorCode::Io)
+        {
+            return true;
+        }
+        let Some(cause) = error.source() else { return false };
+        error = cause;
+    }
+}
+
 pub trait Host {
     fn input_len(&self, index: usize) -> io::Result<u64>;
     fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
