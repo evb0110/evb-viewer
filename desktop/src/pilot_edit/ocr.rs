@@ -191,15 +191,25 @@ impl OcrBasis {
 pub struct ScanBase(ScanBytes);
 
 enum ScanBytes {
-    Working(ReadLease),
+    Working(Option<ReadLease>),
     Private(Pinned),
 }
 
 impl ScanBase {
     pub fn path(&self) -> &Path {
         match &self.0 {
-            ScanBytes::Working(lease) => &lease.path,
+            ScanBytes::Working(lease) => &lease.as_ref().expect("live scan lease").path,
             ScanBytes::Private(pin) => &pin.copy.path,
+        }
+    }
+}
+
+impl Drop for ScanBase {
+    fn drop(&mut self) {
+        if let ScanBytes::Working(lease) = &mut self.0
+            && let Some(lease) = lease.take()
+        {
+            jobs::files::release_scan_lease(lease);
         }
     }
 }
@@ -234,7 +244,7 @@ impl ScanRead {
             if self.expected.is_some_and(|id| id != self.revision) {
                 return Err(changed());
             }
-            ScanBytes::Working(lease.again())
+            ScanBytes::Working(Some(lease.again()))
         } else {
             let read = basis_for(&self.opened, &self.source)?;
             if read.revision() != self.revision
@@ -248,7 +258,7 @@ impl ScanRead {
                 if error.code == "revision" { changed() } else { error }
             })?;
             match read.lease {
-                Some(lease) => ScanBytes::Working(lease),
+                Some(lease) => ScanBytes::Working(Some(lease)),
                 None => ScanBytes::Private(read.pinned.into_inner().ok_or_else(changed)?),
             }
         };

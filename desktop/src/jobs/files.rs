@@ -521,6 +521,19 @@ pub(crate) fn run_detached(
     submit(&LANES, lane, Box::new(work));
 }
 
+/// The last cached scan base may be released on the window thread. A retiring
+/// working revision can remove its file on Drop, so release it on its own
+/// drive's file lane, including when a different drive has gone silent.
+pub(crate) fn release_scan_lease(lease: crate::store::lease::ReadLease) {
+    let lane = Lane::Folder(lease.path.clone());
+    #[cfg(test)]
+    if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
+        submit(lanes, lane, Box::new(move || drop(lease)));
+        return;
+    }
+    submit(&LANES, lane, Box::new(move || drop(lease)));
+}
+
 /// Whether the drive of `file` says anything about it within `limit`.
 pub(crate) async fn answers(file: &Path, limit: Duration, executor: &BackgroundExecutor) -> bool {
     let path = file.to_owned();
