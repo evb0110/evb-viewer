@@ -264,12 +264,17 @@ fn run<W: Write>(
         let mut pdf = pdf::Pdf::new(BufWriter::new(&mut *output), options.max_output_bytes)?;
         let subsample = options.subsample.max(1);
 
+        // Compact masks and their colours use the native grid.
+        let sub = match strategy {
+            PdfStrategy::CompactDjvuAware => 1,
+            _ => u64::from(subsample),
+        };
         run_ordered_batch(
             pages.iter().copied().enumerate(),
             workers,
             budget_bytes,
             |(index, number)| -> Result<_> {
-                let key = format!("djvu-text-{strategy:?}-{number}");
+                let key = format!("djvu-layers-{strategy:?}-{number}");
                 if let Some(data) = scratch
                     .map(|host| host.scratch(&key))
                     .transpose()?
@@ -280,14 +285,6 @@ fn run<W: Write>(
                 }
                 let page = Box::new(doc.page(number, &mut read)?.clone());
                 let (w, h, _) = crate::dimensions(&page);
-                // A compact foreground may need compositing at the native text grid.
-                let sub = if strategy == PdfStrategy::CompactDjvuAware
-                    && layers::has_masked_foreground(&page)
-                {
-                    1
-                } else {
-                    u64::from(subsample)
-                };
                 let weight = (w as u64)
                     .div_ceil(sub)
                     .saturating_mul((h as u64).div_ceil(sub))

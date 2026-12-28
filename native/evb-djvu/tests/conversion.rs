@@ -236,6 +236,26 @@ fn compact_uses_only_covered_ink_and_keeps_one_white_letter_at_source_resolution
     }
 }
 
+#[test]
+fn compact_keeps_close_gray_inks_distinct() {
+    let mut mask = djvu_rs::Bitmap::new(384, 384);
+    for y in 32..352 {
+        for x in 0..340 {
+            if x >= 40 || (x * 37 + y * 53 + x * y) % 101 < 47 {
+                mask.set_black(x, y);
+            }
+        }
+    }
+    let mut fg = [110; 3072];
+    for row in fg.chunks_exact_mut(32 * 3) {
+        row[16 * 3..].fill(118);
+    }
+    check_compact_lettering(letter_page(mask, 400, &[255; 3072], &fg), |rgb| {
+        let at = |x: usize| rgb[(192 * 384 + x) * 3];
+        assert!(at(120).abs_diff(110) <= 1 && at(264).abs_diff(118) <= 1);
+    });
+}
+
 fn letter_page(mask: djvu_rs::Bitmap, dpi: u16, bg: &[u8], fg: &[u8]) -> Vec<u8> {
     let sjbz = djvu_rs::jb2::encode::encode_jb2(&mask);
     assert!(sjbz.len() >= 128);
@@ -280,11 +300,46 @@ fn check_compact_lettering(input: Vec<u8>, check: impl Fn(&[u8])) {
         };
         let pdf = read(&convert(&input, &options, |_, _| true).unwrap().pdf);
         let streams = images(&pdf, 1);
-        assert_eq!(streams.len(), 1, "unexpected black stencil at {subsample}");
-        let mut decoder = zune_jpeg::JpegDecoder::new(
-            zune_jpeg::zune_core::bytestream::ZCursor::new(&streams[0].content),
-        );
-        check(&decoder.decode().unwrap());
+        let mut pixels = vec![255; 384 * 384 * 3];
+        let content = pdf.get_page_content(pdf.get_pages()[&1]);
+        let commands = std::str::from_utf8(&content).unwrap();
+        let draws = commands.lines().filter(|line| line.contains(" Do"));
+        assert_eq!(draws.clone().count(), streams.len());
+        for (image, draw) in streams.into_iter().zip(draws) {
+            if image.dict.has(b"Filter")
+                && image.dict.get(b"Filter").unwrap().as_name().unwrap() == b"DCTDecode"
+            {
+                let mut decoder = zune_jpeg::JpegDecoder::new(
+                    zune_jpeg::zune_core::bytestream::ZCursor::new(&image.content),
+                );
+                pixels = decoder.decode().unwrap();
+                continue;
+            }
+            let bits = jbig2_codec::decode_pdf_generic(&image.content, Default::default()).unwrap();
+            let (w, h) = (bits.width as usize, bits.height as usize);
+            let (mut left, mut top, mut ink) = (0, 0, [0; 3]);
+            if let Some((transform, paint)) = draw.split_once(" cm ") {
+                let values = |s: &str| {
+                    s.split_ascii_whitespace()
+                        .map(|n| n.parse::<f64>().unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let matrix = values(transform.strip_prefix("q ").unwrap());
+                let color = values(paint.split_once(" rg ").unwrap().0);
+                ink = std::array::from_fn(|i| (color[i] * 255.).round() as u8);
+                left = (matrix[4] * 384.).round() as usize;
+                top = 384 - h - (matrix[5] * 384.).round() as usize;
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    if bits.rows[y * w.div_ceil(8) + x / 8] & (128 >> (x % 8)) != 0 {
+                        let i = ((top + y) * 384 + left + x) * 3;
+                        pixels[i..i + 3].copy_from_slice(&ink);
+                    }
+                }
+            }
+        }
+        check(&pixels);
     }
 }
 
