@@ -707,13 +707,14 @@ impl SharedDocument {
             let withdrawn = edits.import_with_pages(entities, &revision, &pages)?;
             let strings = &cx.global::<Settings>().active.strings;
             edits.set_untitled(strings.text("bookmarks.untitled"));
-            if withdrawn.unmatched {
-                let notice = strings.text("errors.annotation.unmatchedNote");
-                session::add_lasting_notice(notice.to_owned(), cx);
-            }
-            if withdrawn.locked {
-                let notice = strings.text("errors.annotation.keptThread");
-                session::add_lasting_notice(notice.to_owned(), cx);
+            let unmatched = withdrawn
+                .unmatched
+                .then(|| strings.text("errors.annotation.unmatchedNote").to_owned());
+            let locked = withdrawn
+                .locked
+                .then(|| strings.text("errors.annotation.keptThread").to_owned());
+            for notice in [unmatched, locked].into_iter().flatten() {
+                session::add_lasting_notice(notice, cx);
             }
             edits.import_metadata(metadata);
             let report = inventory.to_json();
