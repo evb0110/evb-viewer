@@ -770,12 +770,7 @@ impl RestoreLinks {
                     .map(|t| (t.tab_id.as_str(), t))
             })
             .collect();
-        let mut links = Self(
-            sources
-                .keys()
-                .map(|id| (id.to_string(), Rc::default()))
-                .collect(),
-        );
+        let mut links = Self::default();
         for tab in sources.values() {
             if let Some(first) = tab
                 .linked_to_tab_id
@@ -784,7 +779,7 @@ impl RestoreLinks {
                 && first.linked_to_tab_id.is_none()
                 && first.source_ref == tab.source_ref
             {
-                let group = links.0[&first.tab_id].clone();
+                let group = links.0.entry(first.tab_id.clone()).or_default().clone();
                 links.0.insert(tab.tab_id.clone(), group);
             }
         }
@@ -5414,7 +5409,6 @@ impl WorkspaceWindow {
             opening.insert(tab, state);
         }
         let mut directories = BTreeMap::new();
-        let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
         for pane in &model.panes {
             for tab in &pane.tabs {
@@ -5437,12 +5431,10 @@ impl WorkspaceWindow {
                     if let Some(directory) = shared.directory() {
                         directories.insert(tab.clone(), directory);
                     }
-                    match first_view.get(&shared.key) {
-                        Some(first) => state.linked_to_tab_id = Some(first.clone()),
-                        None => {
-                            first_view.insert(shared.key, tab.clone());
-                        }
-                    }
+                    state.linked_to_tab_id = shared
+                        .first_tab()
+                        .filter(|first| *first != tab)
+                        .map(str::to_owned);
                 }
                 if let Some(incoming) = self.incoming.get(tab) {
                     state.transfer_from = Some(incoming.from.clone());

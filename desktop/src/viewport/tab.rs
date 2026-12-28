@@ -71,12 +71,12 @@ pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> 
     }
 }
 
-/// One checkpoint document, including singleton opens of the same source. Only the
+/// One explicitly linked checkpoint document. Only the
 /// first successful reader supplies its owner. No reader or document is kept alive here.
 #[derive(Default)]
 pub(crate) struct RestoreGroup {
     owner: RefCell<Option<gpui::WeakEntity<SharedDocument>>>,
-    sleeping: RefCell<Vec<gpui::WeakEntity<Viewer>>>,
+    pending: RefCell<Vec<gpui::WeakEntity<Viewer>>>,
 }
 
 /// How a tab starts.
@@ -776,6 +776,9 @@ impl Viewer {
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.tab.viewer_id = Some(cx.entity_id());
+        if let Some(group) = &restore_group {
+            group.pending.borrow_mut().push(cx.weak_entity());
+        }
         viewer.tab.restore_group = restore_group;
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
@@ -804,9 +807,6 @@ impl Viewer {
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
                 search_source: None,
             });
-            if let Some(group) = &viewer.tab.restore_group {
-                group.sleeping.borrow_mut().push(cx.weak_entity());
-            }
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
             viewer.tab.settled = true;
@@ -838,6 +838,9 @@ impl Viewer {
         if silent.is_some() {
             viewer.options.file = path;
             viewer.tab.silent = silent;
+            if let Some(owner) = viewer.tab.shared.take() {
+                viewer.bind_owner(owner, cx);
+            }
             viewer.tab.settled = true;
             viewer.await_arrival(cx);
             return viewer;
@@ -999,20 +1002,26 @@ impl Viewer {
 
     /// Treat a deferred restore like an already open view released to cold. From here the
     /// ordinary document observer follows page changes, transfers and working revisions.
-    fn join_sleeping_view(
+    fn join_pending_view(
         &mut self,
         owner: &Entity<SharedDocument>,
         revision: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(cold) = &mut self.tab.cold
-            && owner.read(cx).published_path() == Some(cold.path.as_path())
-        {
+        if self.owner().is_some() {
+            return;
+        }
+        if let Some(cold) = &mut self.tab.cold {
             cold.path = owner.read(cx).view_path();
             cold.revision = Some(revision.into());
-            self.tab.restore_group = None;
-            self.bind_owner(owner.clone(), cx);
+        } else if self.tab.silent.is_some() {
+            self.options.file = Some(owner.read(cx).view_path());
+        } else {
+            // An in-flight reader checks its grant against the group on attachment.
+            return;
         }
+        self.tab.restore_group = None;
+        self.bind_owner(owner.clone(), cx);
     }
 
     /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
@@ -1132,6 +1141,7 @@ impl Viewer {
         if self.tab.silent.take().is_none() {
             return;
         }
+        let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
             Some(shared) => {
                 let shared = shared.read(cx);
@@ -1651,9 +1661,10 @@ impl Viewer {
             }
             // A file chosen in a Start tab, or read again, is named by its open alone.
             let opening = self.options.file.as_ref().filter(|path| {
-                matches!(self.status, Status::Opening)
-                    && path.to_str().is_some()
-                    && (self.tab.settled || self.tab.restoring.is_none())
+                self.tab.silent.is_some() && self.shared().is_some()
+                    || matches!(self.status, Status::Opening)
+                        && path.to_str().is_some()
+                        && (self.tab.settled || self.tab.restoring.is_none())
             });
             let state = match opening {
                 Some(path) => {
@@ -1700,7 +1711,7 @@ impl Viewer {
     /// Joins the shared document with the pages this view has read. When the document moved on since,
     /// the view follows as every other view does.
     fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
-        shared.update(cx, |shared, _| shared.attach());
+        shared.update(cx, |shared, _| shared.attach_tab(&self.tab.id));
         let current = shared.read(cx).generation;
         self.tab.generation = self.tab.joins_at.take().unwrap_or(current);
         if self.tab.generation != current {
@@ -1776,15 +1787,11 @@ impl Viewer {
                     if replaced {
                         return None;
                     }
-                    if let Some(group) = &group {
-                        return group
-                            .owner
-                            .borrow()
-                            .as_ref()?
-                            .upgrade()
-                            .filter(|doc| doc.read(cx).shows(&grant));
-                    }
-                    document::find(&grant, from_disk, cx)
+                    group
+                        .as_ref()
+                        .and_then(|group| group.owner.borrow().as_ref()?.upgrade())
+                        .filter(|doc| doc.read(cx).shows(&grant))
+                        .or_else(|| document::find(&grant, from_disk, cx))
                 })
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
@@ -1812,10 +1819,10 @@ impl Viewer {
             });
             if let Some(group) = group {
                 *group.owner.borrow_mut() = Some(shared.downgrade());
-                for peer in group.sleeping.take() {
+                for peer in group.pending.take() {
                     if peer.entity_id() != cx.entity_id() {
                         let _ = peer.update(cx, |view, cx| {
-                            view.join_sleeping_view(&shared, &document.revision, cx)
+                            view.join_pending_view(&shared, &document.revision, cx)
                         });
                     }
                 }
@@ -2059,6 +2066,12 @@ impl Viewer {
                     cold.view.go_to(anchor);
                 }
                 self.invalidate_all_search_entry(cx);
+            } else if self.tab.silent.is_some() {
+                self.tab.generation = generation;
+                self.options.file = Some(path);
+                if let (Some(view), Ok(Some(map))) = (&mut self.tab.pending_view, &moved) {
+                    Self::follow(view, map);
+                }
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
@@ -2349,7 +2362,7 @@ impl Viewer {
             shared.update(cx, |shared, cx| {
                 shared.release_cards(view.entity_id());
                 shared.leave_scan(&view, cx);
-                shared.detach(discarded, cx);
+                shared.detach_tab(&self.tab.id, discarded, cx);
             });
         }
         self.tab.history = History::default();
@@ -3496,7 +3509,7 @@ pub(super) mod tests {
             (shared.edits.clone(), shared.lease_for(&grant.path))
         };
         shared.update(cx, |shared, _| {
-            shared.attach();
+            shared.attach_tab(&viewer.tab.id);
             shared.set_pages(pages.clone().into());
         });
         viewer.tab.shared = Some(shared);

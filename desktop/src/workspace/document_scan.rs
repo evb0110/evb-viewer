@@ -1205,7 +1205,7 @@ impl SharedDocument {
         let Some(own) = self.take_document_write() else {
             if self.scan.document_dirty && self.scan.on_disk.is_some() {
                 self.scan.settle_prefs_flushes(false);
-                if self.views == 0 {
+                if self.views.is_empty() {
                     let write_id = session::next_scan_write_id(cx);
                     notify_choices_not_stored(write_id, self.destination(), NotStored::Failed, cx);
                 }

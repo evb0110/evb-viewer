@@ -9,21 +9,108 @@ const PAGE: PageBox = PageBox {
     user_unit: 1.,
 };
 
-fn restore(options: Options, stored: Stored, cx: &mut TestAppContext) -> WorkspaceHandle {
+fn restore(
+    options: &Options,
+    windows: Vec<Stored>,
+    silent: bool,
+    cx: &mut TestAppContext,
+) -> WorkspaceHandle {
     cx.update(|cx| {
-        let mut seeds = seeds(
-            &stored,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            Path::new(""),
-            cx,
-        );
-        let links = RestoreLinks::new(std::slice::from_ref(&stored));
-        links.prepare(&mut seeds);
-        drop(open_restored(options, new_id("window"), stored, seeds, cx));
+        let links = RestoreLinks::new(&windows);
+        for stored in windows {
+            let mut seeds = seeds(
+                &stored,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Path::new(""),
+                cx,
+            );
+            links.prepare(&mut seeds);
+            if silent {
+                seeds[1].tab.silent = Some(Silent::default());
+            }
+            drop(open_restored(
+                options.clone(),
+                new_id("window"),
+                stored,
+                seeds,
+                cx,
+            ));
+        }
     });
     cx.run_until_parked();
     cx.read(|cx| session::workspaces(cx)[0])
+}
+
+fn capture_all(cx: &mut TestAppContext) -> Vec<Stored> {
+    cx.read(session::workspaces)
+        .into_iter()
+        .map(|window| {
+            let bytes = window
+                .update(cx, |w, _, cx| w.capture(cx).encode())
+                .unwrap();
+            Stored::decode(&bytes).unwrap().unwrap()
+        })
+        .collect()
+}
+
+fn check_windows(options: &Options, stored: Stored, cx: &mut TestAppContext) {
+    let mut other = stored.clone();
+    for (tab, id) in other.workspace.tabs.iter_mut().zip(["c", "d"]) {
+        tab.tab_id = id.into();
+        tab.linked_to_tab_id = Some("a".into());
+    }
+    other.workspace.active_tab_id = Some("c".into());
+    other.workspace.panes[0].active_tab_id = Some("c".into());
+    other.workspace.panes[0].tab_ids = vec!["c".into(), "d".into()];
+    restore(options, vec![stored, other], false, cx);
+    for round in 0..=2 {
+        let windows = capture_all(cx);
+        assert_eq!(windows.len(), 2);
+        let tabs: Vec<_> = windows.iter().flat_map(|w| &w.workspace.tabs).collect();
+        let roots: Vec<_> = tabs
+            .iter()
+            .filter(|t| t.linked_to_tab_id.is_none())
+            .collect();
+        assert_eq!(roots.len(), 1);
+        let root = &roots[0].tab_id;
+        assert!(
+            tabs.iter()
+                .all(|t| &t.tab_id == root || t.linked_to_tab_id.as_ref() == Some(root))
+        );
+        assert_eq!(tabs.len(), if round == 0 { 4 } else { 3 });
+        if round == 2 {
+            break;
+        }
+        let handles = cx.read(session::workspaces);
+        if round == 0 {
+            let home = cx.read(|cx| {
+                *handles
+                    .iter()
+                    .find(|h| h.read(cx).unwrap().tabs.contains_key(root))
+                    .unwrap()
+            });
+            home.update(cx, |w, window, cx| w.close_tab(root, window, cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        let next = capture_all(cx);
+        assert!(next.iter().all(|w| w.directories.is_empty()));
+        if round == 0 {
+            assert!(
+                next.iter()
+                    .flat_map(|w| &w.workspace.tabs)
+                    .all(|t| &t.tab_id != root && t.linked_to_tab_id.as_ref() != Some(root))
+            );
+        }
+        for handle in handles {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+        cx.run_until_parked();
+        restore(options, next, false, cx);
+    }
 }
 
 #[derive(PartialEq)]
@@ -34,7 +121,10 @@ enum Case {
     Close,
     CloseEdited,
     Independent,
-    IndependentClean,
+    Clean,
+    SecondOpen,
+    SilentDrive,
+    Windows,
     Reverse,
 }
 
@@ -60,9 +150,8 @@ fn check(case: Case, cx: &mut TestAppContext) {
         tab_id: id.into(),
         pane_id: Some("pane".into()),
         source_ref: Some(path.to_string_lossy().into_owned()),
-        linked_to_tab_id: (id == "b"
-            && !matches!(case, Case::Independent | Case::IndependentClean))
-        .then(|| "a".into()),
+        linked_to_tab_id: (id == "b" && !matches!(case, Case::Independent | Case::Clean))
+            .then(|| "a".into()),
         current_page: Some(if id == front { 1 } else { 3 }),
         zoom: Some(1.25),
         zoom_mode: Some("custom".into()),
@@ -88,7 +177,10 @@ fn check(case: Case, cx: &mut TestAppContext) {
             restoring: false,
         },
     };
-    let mut home = restore(options.clone(), stored, cx);
+    if case == Case::Windows {
+        return check_windows(&options, stored, cx);
+    }
+    let mut home = restore(&options, vec![stored], case == Case::SilentDrive, cx);
     if case == Case::Restart {
         let bytes = home
             .update(cx, |w, window, cx| {
@@ -98,10 +190,56 @@ fn check(case: Case, cx: &mut TestAppContext) {
             })
             .unwrap();
         cx.run_until_parked();
-        home = restore(options, Stored::decode(&bytes).unwrap().unwrap(), cx);
+        home = restore(
+            &options,
+            vec![Stored::decode(&bytes).unwrap().unwrap()],
+            false,
+            cx,
+        );
     }
-    cx.read(|cx| assert!(home.read(cx).unwrap().tabs[asleep].read(cx).is_cold()));
-    if case == Case::IndependentClean {
+    let renamed = path.with_file_name("renamed.pdf");
+    let _renamed_reader = (case == Case::SilentDrive).then(|| {
+        std::fs::write(&renamed, b"%PDF-1.4\n").unwrap();
+        cx.update(|cx| {
+            let w = home.read(cx).unwrap();
+            let peer = w.tabs[asleep].read(cx);
+            assert!(peer.silent().is_some());
+            let owner = w.tabs[front].read(cx).shared().unwrap().clone();
+            assert_eq!(peer.shared(), Some(&owner));
+            owner.update(cx, |doc, _| doc.set_test_destination(renamed.clone()));
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(renamed.clone(), vec![PAGE; 4])
+        })
+    });
+    if case != Case::SilentDrive {
+        cx.read(|cx| assert!(home.read(cx).unwrap().tabs[asleep].read(cx).is_cold()));
+    }
+    if case == Case::SecondOpen {
+        let third = home
+            .update(cx, |w, window, cx| {
+                w.add(
+                    Seed::of(TabSeed {
+                        path: Some(path.clone()),
+                        ..Default::default()
+                    }),
+                    false,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let w = home.read(cx).unwrap();
+            assert!(w.tabs[asleep].read(cx).is_cold());
+            assert_eq!(
+                w.tabs[&third].read(cx).shared(),
+                w.tabs[front].read(cx).shared()
+            );
+        });
+    }
+    if case == Case::Clean {
         home.update(cx, |w, window, cx| {
             assert!(w.activate_tab(asleep, window, cx))
         })
@@ -151,10 +289,18 @@ fn check(case: Case, cx: &mut TestAppContext) {
                     .any(|item| { item.page_index == 1 && item.fields["contents"] == "Keep this" }),
                 "sibling must still show the note after the reorder settles"
             );
-            if case == Case::IndependentClean {
+            if case == Case::Clean {
                 return;
             }
-            assert!(w.tabs[asleep].read(cx).is_cold());
+            if case == Case::SilentDrive {
+                assert_eq!(
+                    w.tabs[asleep].read(cx).silent_file(),
+                    Some(renamed.as_path())
+                );
+                w.tabs[asleep].update(cx, |v, cx| v.drive_answered(None, cx));
+            } else {
+                assert!(w.tabs[asleep].read(cx).is_cold());
+            }
             if case == Case::CloseEdited {
                 w.close_tab(front, window, cx);
             } else if case == Case::Move {
@@ -174,10 +320,7 @@ fn check(case: Case, cx: &mut TestAppContext) {
         assert_eq!(destination != home, case == Case::Move);
         let view = destination.read(cx).unwrap().tabs[asleep].read(cx);
         let owner = view.shared().unwrap().read(cx);
-        let linked = !matches!(
-            case,
-            Case::Independent | Case::IndependentClean | Case::Close
-        );
+        let linked = !matches!(case, Case::Independent | Case::Close);
         let page = view.checkpoint_tab(asleep, "pane", cx).current_page;
         let has_note =
             owner.edits.as_ref().unwrap().live().any(|item| {
@@ -233,6 +376,21 @@ fn wake_after_closing_the_edited_sibling(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn independent_clean_opens_stay_separate_after_a_later_edit(cx: &mut TestAppContext) {
-    check(Case::IndependentClean, cx);
+fn clean_restored_opens_share_subsequent_edits(cx: &mut TestAppContext) {
+    check(Case::Clean, cx);
+}
+
+#[gpui::test]
+fn second_open_before_wake_joins_the_clean_reader(cx: &mut TestAppContext) {
+    check(Case::SecondOpen, cx);
+}
+
+#[gpui::test]
+fn silent_peer_follows_the_new_destination_and_page_order(cx: &mut TestAppContext) {
+    check(Case::SilentDrive, cx);
+}
+
+#[gpui::test]
+fn surviving_tabs_share_one_root_across_windows_and_two_restarts(cx: &mut TestAppContext) {
+    check(Case::Windows, cx);
 }
