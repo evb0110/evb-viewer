@@ -7475,8 +7475,11 @@ fn reply_free_namesakes_survive_undo_and_external_renumbering() {
                 .unwrap();
             crate::store::fsio::NO_CLONE.set(true);
             store_drafts(&doc);
-            doc.edits
-                .keep_copy_with(|_, _| false, super::recovery::pages(&doc.source));
+            doc.edits.keep_copy_with(
+                &mut Default::default(),
+                |_, _| false,
+                super::recovery::pages(&doc.source),
+            );
             crate::store::fsio::NO_CLONE.set(false);
             let replacement = doc.source.with_extension("replacement.pdf");
             write(&replacement, "5 0 R");
