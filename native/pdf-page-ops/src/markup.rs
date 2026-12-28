@@ -565,26 +565,11 @@ struct MarkupRewrite<'a> {
     geometry: Option<(&'a MarkupSubtypeHint, PdfRect, i64)>,
 }
 
-fn apply_markup_rewrite_to_object_with_options(
-    document: &mut impl PdfObjectStore,
+fn requested_geometry(
     candidate: &MarkupAnnotationCandidate,
-    rewrite: MarkupRewrite<'_>,
-    listing: &OnceCell<AnnotationListing>,
-) -> Result<bool> {
-    let MarkupRewrite {
-        target_subtype,
-        color,
-        opacity,
-        contents,
-        author,
-        identity_name,
-        modified_at,
-        geometry,
-    } = rewrite;
-    let target_color = resolve_hint_target_color(target_subtype, color);
-    let mut modified = false;
-    let mut appearance_rect = candidate.rect;
-    let authoritative_geometry = geometry
+    geometry: Option<(&MarkupSubtypeHint, PdfRect, i64)>,
+) -> Result<Option<(Vec<f64>, PdfRect)>> {
+    Ok(geometry
         .filter(|(hint, _, _)| {
             hint.markup_geometry
                 .as_ref()
@@ -615,7 +600,68 @@ fn apply_markup_rewrite_to_object_with_options(
                             .all(|(left, right)| (left - right).abs() <= 0.000_001)
                         })
                 })
-        });
+        }))
+}
+
+fn consume_exact_ref_hints(
+    hints: &mut [MarkupHintState],
+    candidate: &MarkupAnnotationCandidate,
+    indexes: &[usize],
+    view: PdfRect,
+    rotation: i64,
+) -> Result<usize> {
+    let first = indexes[0];
+    if indexes.len() > 1 {
+        let geometry = |hint: &MarkupSubtypeHint| {
+            requested_geometry(candidate, Some((hint, view, rotation)))
+                .map(|value| value.map(|(quads, _)| quads))
+        };
+        let base = &hints[first];
+        let a = &base.hint;
+        let quads = geometry(a)?;
+        for &index in &indexes[1..] {
+            let b = &hints[index].hint;
+            if a.subtype != b.subtype
+                || base.color != hints[index].color
+                || a.opacity != b.opacity
+                || a.contents != b.contents
+                || a.author != b.author
+                || quads != geometry(b)?
+            {
+                return Err(format!(
+                    "Conflicting edits to shared text markup {}",
+                    candidate.ref_tag
+                )
+                .into());
+            }
+        }
+    }
+    for &index in indexes {
+        hints[index].consumed = true;
+    }
+    Ok(first)
+}
+
+fn apply_markup_rewrite_to_object_with_options(
+    document: &mut impl PdfObjectStore,
+    candidate: &MarkupAnnotationCandidate,
+    rewrite: MarkupRewrite<'_>,
+    listing: &OnceCell<AnnotationListing>,
+) -> Result<bool> {
+    let MarkupRewrite {
+        target_subtype,
+        color,
+        opacity,
+        contents,
+        author,
+        identity_name,
+        modified_at,
+        geometry,
+    } = rewrite;
+    let target_color = resolve_hint_target_color(target_subtype, color);
+    let mut modified = false;
+    let mut appearance_rect = candidate.rect;
+    let authoritative_geometry = requested_geometry(candidate, geometry)?;
     let (quad_points, quad_points_changed) =
         if let Some((values, rect)) = authoritative_geometry.as_ref() {
             appearance_rect = Some(*rect);
@@ -886,24 +932,19 @@ fn rewrite_page_markup_subtypes_with_listing(
     let mut rewritten = false;
     let mut unmatched_candidates = Vec::new();
     let mut matches = Vec::new();
-    let hints_by_ref = index_markup_hints_by_ref(page_hints);
+    let mut hints_by_ref = index_markup_hints_by_ref(page_hints);
     let mut hints_by_name = NamedMarkupHintIndex::new(page_hints);
 
     for candidate in candidates {
-        let preservation =
-            find_exact_ref_highlight_preservation_hint(page_hints, candidate, &hints_by_ref);
-        let matched = preservation
-            .or_else(|| {
-                find_best_exact_ref_hint_for_candidate(page_hints, candidate, &hints_by_ref)
-            })
-            .or_else(|| hints_by_name.find_for_candidate(document, candidate, page_hints));
-        if let Some(hint_index) = matched {
-            if preservation.is_some() {
-                consume_exact_ref_hints(page_hints, candidate, &hints_by_ref);
-            } else {
-                page_hints[hint_index].consumed = true;
-            }
-            matches.push((candidate, hint_index));
+        if let Some(indexes) = hints_by_ref.remove(&candidate.ref_tag) {
+            let index =
+                consume_exact_ref_hints(page_hints, candidate, &indexes, page_view, page_rotation)?;
+            matches.push((candidate, index));
+        } else if let Some(index) =
+            hints_by_name.find_for_candidate(document, candidate, page_hints)
+        {
+            page_hints[index].consumed = true;
+            matches.push((candidate, index));
         } else {
             unmatched_candidates.push(candidate.clone());
         }
