@@ -829,7 +829,8 @@ fn bytes_added_to_an_empty_reservation_are_not_ours_to_delete() {
     fs::write(&file.temp, b"another writer").unwrap();
     let result = recover([b.store.as_path()]);
     assert_eq!(fs::read(&file.temp).unwrap(), b"another writer");
-    assert_eq!(result.unfinished, [file.temp]);
+    let messages = result.notices(&crate::shell::catalog::Strings::default());
+    assert!(messages[0].contains(&file.temp.display().to_string()));
 }
 
 #[test]
@@ -1315,8 +1316,8 @@ impl Cut {
         let recovered = recover([store]);
         assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
         let mut files = self.files();
-        for path in &recovered.unfinished {
-            let name = path.file_name().unwrap().to_str().unwrap();
+        for path in recovered.batches.iter().flat_map(|(_, batch)| &batch[2]) {
+            let name = Path::new(path).file_name().unwrap().to_str().unwrap();
             assert!(matches!(
                 files.remove(name).as_deref(),
                 Some("first" | "second")
@@ -2806,6 +2807,36 @@ fn the_displaced_export_waits_for_its_durable_kept_name() {
 }
 
 #[test]
+fn a_second_crash_still_names_the_partial_batch_and_the_renumbered_stage() {
+    let (b, files, folder) = abandoned();
+    let stage = &files[1].temp;
+    let other = b.path("remounted");
+    fs::copy(stage, &other).unwrap();
+    fs::rename(other, stage).unwrap();
+    testing::on("export-plan-removed", || {
+        Err(io::Error::other(drill::Forced))
+    });
+    let start = || recover([b.store.as_path()]);
+    assert_eq!(start().problems.len(), 1);
+    testing::clear();
+    assert!(!folder.join(PLAN).exists());
+    let strings = crate::shell::catalog::Strings::default();
+    for _ in 0..2 {
+        let notices = start().notices(&strings);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let (done, missing) = notices[0].split_once("Missing or unverified: ").unwrap();
+        assert!(done.contains("one.png") && missing.contains("two.png"));
+        assert!(
+            missing.contains(&stage.display().to_string())
+                && missing.contains("one (original).png")
+        );
+    }
+    start().told();
+    assert!(start().notices(&strings).is_empty() && !folder.exists());
+    assert_eq!(fs::read(stage).unwrap(), b"second");
+}
+
+#[test]
 fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
     const STORE: &str = "EVB_TEST_RECEIPT_STORE";
     const CUT: &str = "EVB_TEST_RECEIPT_CUT";
@@ -2843,9 +2874,12 @@ fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
         for _ in 0..2 {
             let next = start();
             assert!(next.problems.is_empty(), "{:?}", next.problems);
+            let messages = next.notices(&crate::shell::catalog::Strings::default());
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].contains("one.png") && messages[0].contains("two.png"));
             if removed {
-                assert!(next.kept.is_empty() && !folder.exists());
-                break;
+                assert!(next.kept.is_empty() && !messages[0].contains("one (original).png"));
+                continue;
             }
             assert_eq!(next.kept.len(), 1);
             assert_eq!(next.kept[0].copy, copy);
@@ -2856,8 +2890,8 @@ fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
             assert!(folder.join(scratch::OWNER_FILE).is_file());
         }
         start().told();
-        assert!(!folder.exists());
         assert!(start().kept.is_empty());
+        assert!(!folder.exists());
         assert_eq!(fs::read(target).unwrap(), b"other program");
     }
 }
@@ -2882,6 +2916,9 @@ fn an_unverified_kept_export_survives_acknowledging_its_verified_sibling() {
             let Some((owner, record)) = key.split_once('\n') else {
                 return (key, path);
             };
+            if owner.is_empty() {
+                return (key, path);
+            }
             let (record, kept) = record.split_once('\n').unwrap();
             let value: serde_json::Value = serde_json::from_str(record).unwrap();
             let old = record.replace(&format!("\"seen\":{}", value["seen"]), "\"seen\":1");

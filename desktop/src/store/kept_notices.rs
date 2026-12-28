@@ -1399,6 +1399,39 @@ fn export_list(folder: &Path) -> bool {
     parent.ends_with("export-recovery")
 }
 
+// Export-only entries use the existing three-part key. They name paths for
+// display, never files to probe or remove. A real original has a nonempty path.
+const OUTCOMES: [&str; 3] = ["missing", "complete", "unfinished"];
+pub(crate) type ExportBatch = [Vec<String>; 3];
+
+pub(crate) fn batch(folder: &Path) -> io::Result<ExportBatch> {
+    let mut batch = ExportBatch::default();
+    for (key, file) in read_map(&path(folder))? {
+        if let ("", Some(name)) = parts(&key, &file)
+            && let Some(index) = OUTCOMES.iter().position(|&kind| kind == name)
+        {
+            batch[index].push(file);
+        }
+    }
+    Ok(batch)
+}
+
+// A retry can supersede an outcome if the plan had not been retired yet.
+pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<bool> {
+    let file = path(folder);
+    let mut list = read_map(&file)?;
+    list.retain(
+        |key, path| !matches!(parts(key, path), ("", Some(name)) if OUTCOMES.contains(&name)),
+    );
+    for (kind, paths) in OUTCOMES.into_iter().zip(batch) {
+        for path in paths {
+            list.insert(key_of("", kind, path), path.clone());
+        }
+    }
+    write_map(&file, &list)?;
+    Ok(list.is_empty())
+}
+
 /// The export owner lock protects this list. Acknowledge only the presented receipt.
 pub(crate) fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<bool> {
     let file = path(folder);
