@@ -4051,6 +4051,11 @@ mod tests {
     /// Tabs until the control named `label` has the keyboard.
     #[track_caller]
     fn tab_to(label: &str, cx: &mut gpui::VisualTestContext) {
+        tab_to_role(label, None, cx);
+    }
+
+    #[track_caller]
+    fn tab_to_role(label: &str, role: Option<&str>, cx: &mut gpui::VisualTestContext) {
         let mut reached = BTreeSet::new();
         for _ in 0..200 {
             let name = cx.update(|window, cx| {
@@ -4059,7 +4064,11 @@ mod tests {
                 let tree = window.debug_a11y_tree_json().unwrap();
                 let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
                 let focus = tree["gpui_focus"].as_str()?;
-                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+                let aria = &tree["nodes"][focus]["aria"];
+                if role.is_some_and(|r| aria["role"] != r) {
+                    return None;
+                }
+                Some(aria["label"].as_str()?.to_owned())
             });
             cx.run_until_parked();
             if name.as_deref() == Some(label) {
@@ -4095,7 +4104,7 @@ mod tests {
         });
         cx.run_until_parked();
         let title = cx.read(|cx| text(cx, "scanCleanup.pages.title"));
-        tab_to(&title, cx);
+        tab_to_role(&title, Some("List"), cx);
         cx.simulate_keystrokes("down space down down space down down down space");
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
@@ -4158,10 +4167,10 @@ mod tests {
         };
         tab_to(&editor, cx);
         cx.simulate_keystrokes("enter");
-        assert_eq!(
-            zones(cx).picture[0].polygon.bounds(),
-            Some((0.375, 0.375, 0.25, 0.25))
-        );
+        let (x, y, w, h) = zones(cx).picture[0].polygon.bounds().unwrap();
+        for (actual, expected) in [(x, 0.375), (y, 0.375), (w, 0.25), (h, 0.25)] {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
         cx.simulate_keystrokes("escape");
         assert!(zones(cx).picture.is_empty());
         cx.update(|_, cx| {
