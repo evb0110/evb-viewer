@@ -77,6 +77,14 @@ impl Successor {
     }
 }
 
+fn newer_installed(place: &dyn Place, tag: &ReleaseTag) -> Option<Blocked> {
+    place
+        .native()?
+        .version
+        .filter(|version| version > tag)
+        .map(|_| Blocked::new(Problem::Changed, "a newer EVB Viewer is installed already"))
+}
+
 /// Opens the verified release after the quit, for a person to install. Its end
 /// is seen only when the new version starts.
 pub(super) struct ByHand(pub(super) Arc<dyn Place>);
@@ -98,6 +106,10 @@ impl Installer for ByHand {
         Ok(None)
     }
 
+    fn obstacle(&self, tag: &ReleaseTag) -> Option<Blocked> {
+        newer_installed(&*self.0, tag)
+    }
+
     fn occupied(&self) -> Result<bool, String> {
         self.0.occupied()
     }
@@ -109,6 +121,9 @@ impl Installer for ByHand {
         policy: &PublisherPolicy,
         attempt: &Attempt,
     ) -> Result<Release, Blocked> {
+        if let Some(blocked) = self.obstacle(stage.tag()) {
+            return Err(blocked);
+        }
         self.0.install(
             stage,
             request.cohort,
@@ -132,7 +147,7 @@ impl Installer for Successor {
         if self.ready_made(tag).is_some() {
             return None;
         }
-        self.place.obstacle()
+        newer_installed(&*self.place, tag).or_else(|| self.place.obstacle())
     }
 
     fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
@@ -172,13 +187,8 @@ impl Installer for Successor {
         attempt: &Attempt,
     ) -> Result<Release, Blocked> {
         // It can have been updated since the check.
-        if let Some(native) = self.ready_made(stage.tag())
-            && native.version.as_ref() != Some(stage.tag())
-        {
-            return Err(Blocked::new(
-                Problem::Changed,
-                "a newer EVB Viewer is installed already",
-            ));
+        if let Some(blocked) = newer_installed(&*self.place, stage.tag()) {
+            return Err(blocked);
         }
         let open = self.place.install(
             stage,
@@ -191,12 +201,7 @@ impl Installer for Successor {
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
-        self.place.native().filter(|native| {
-            native
-                .version
-                .as_ref()
-                .is_some_and(|version| version >= tag)
-        })
+        self.place.native().filter(|native| native.stable_at_least(tag))
     }
 
     fn start(&self, app: &Path, tag: &ReleaseTag, attempt: &Attempt) -> Result<Release, Blocked> {
@@ -206,9 +211,10 @@ impl Installer for Successor {
         let (place, app) = (self.place.clone(), app.to_owned());
         let tag = tag.clone();
         self.hand_over(Box::new(move || {
-            if !place
-                .native()
-                .is_some_and(|n| n.app == app && n.version.as_ref() == Some(&tag))
+            if tag.channel() != Channel::Stable
+                || !place
+                    .native()
+                    .is_some_and(|n| n.app == app && n.version.as_ref() == Some(&tag))
             {
                 return Err(Blocked::new(
                     Problem::Changed,

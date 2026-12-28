@@ -274,12 +274,7 @@ fn version(scope: Scope) -> Option<ReleaseTag> {
 /// The app that a setup for `scope` has put in place.
 fn put_in_place(scope: Scope, tag: &ReleaseTag) -> Result<PathBuf, String> {
     native_of(scope)
-        .filter(|native| {
-            native
-                .version
-                .as_ref()
-                .is_some_and(|version| version >= tag)
-        })
+        .filter(|native| native.stable_at_least(tag))
         .map(|native| native.app)
         .ok_or_else(|| {
             format!(
@@ -353,6 +348,15 @@ impl Place for Successor {
         _: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         let scope = scope()?;
+        if native_of(scope)
+            .and_then(|native| native.version)
+            .is_some_and(|version| version > *stage.tag())
+        {
+            return Err(Blocked::new(
+                Problem::Changed,
+                "a newer EVB Viewer is installed already",
+            ));
+        }
         if !proceed() {
             return Err("the move was cancelled".into());
         }
@@ -595,6 +599,8 @@ mod tests {
         copy(HKEY_CURRENT_USER, &ours, "0.2.0", true);
         assert_eq!(put_in_place(Scope::ThisUser, &offered).unwrap(), own);
         assert_eq!(found().as_ref(), Some(&own));
+        copy(HKEY_CURRENT_USER, &ours, "0.3.0-nightly.20261228.1", true);
+        assert!(put_in_place(Scope::ThisUser, &offered).is_err());
 
         // Nobody can say what is installed, so nothing is found or replaced.
         let unclear = |what: &str| {

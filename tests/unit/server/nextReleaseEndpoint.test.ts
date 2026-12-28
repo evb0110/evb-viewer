@@ -242,12 +242,19 @@ describe('GET /api/releases/next', () => {
         expect(github).toHaveBeenCalledTimes(2);
     });
 
-    it('answers 502 when two full pages contain no Next prerelease because the catalog was not exhausted', async () => {
+    it('finds a complete Next prerelease beyond the first 200 catalog entries', async () => {
         const fullPage = Array.from({ length: 100 }, () => electronNightly);
         const { handler, github } = await nextHandler(fullPage);
-        github.mockResolvedValueOnce(fullPage).mockResolvedValueOnce(fullPage);
+        github.mockResolvedValueOnce(fullPage).mockResolvedValueOnce(fullPage).mockResolvedValueOnce([githubRelease(older)]);
+        expect((await handler(eventStub)).release.tag).toBe(older);
+        expect(github).toHaveBeenCalledTimes(3);
+    });
+
+    it('answers 502 at the page limit when the catalog was not exhausted', async () => {
+        const fullPage = Array.from({ length: 100 }, () => electronNightly);
+        const { handler, github } = await nextHandler(fullPage);
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
-        expect(github).toHaveBeenCalledTimes(2);
+        expect(github).toHaveBeenCalledTimes(8);
     });
 
     it('says that there is no Nightly for all systems once the list reaches releases from before the first one', async () => {

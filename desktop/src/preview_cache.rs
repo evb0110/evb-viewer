@@ -204,12 +204,13 @@ pub(crate) struct OpenedCache {
 /// of compressed JPEG previews so fast scrubbing decodes on Frame 1 without disk I/O.
 pub(crate) fn open_document(
     root: &Path,
-    path: &Path,
+    grant: &crate::application::grant::Grant,
     page_count: usize,
     now: u64,
 ) -> io::Result<OpenedCache> {
-    let hash = hash_file(path)?;
-    open_document_with_hash(root, &hash, page_count, now)
+    let mut hash = Sha256::new();
+    grant.read_verified(|bytes| hash.update(bytes))?;
+    open_document_with_hash(root, &crate::store::witness::hex(&hash.finalize()), page_count, now)
 }
 
 pub(crate) fn open_document_with_hash(
@@ -687,13 +688,30 @@ mod tests {
     }
 
     #[test]
+    fn preview_cache_refuses_a_new_file_at_the_granted_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("preview-cache");
+        let path = tmp.path().join("book.pdf");
+        fs::write(&path, b"%PDF-1.4 original document A").unwrap();
+        let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+        fs::rename(&path, tmp.path().join("old.pdf")).unwrap();
+        fs::write(&path, b"%PDF-1.4 replaced document B").unwrap();
+        assert!(open_document(&root, &grant, 4, 1_000_000).is_err());
+        assert!(!root.exists());
+        let fresh = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+        assert!(open_document(&root, &fresh, 4, 1_000_000).is_ok());
+        assert!(root.join(hash_file(&path).unwrap()).exists());
+    }
+
+    #[test]
     fn open_document_hashes_file_writes_atomic_and_prunes_by_age_count_and_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("preview-cache");
         let doc_a = tmp.path().join("book_a.pdf");
         fs::write(&doc_a, b"%PDF-1.4 synthetic book A").unwrap();
 
-        let opened = open_document(&root, &doc_a, 200, 1_000_000).unwrap();
+        let grant = crate::application::grant::Grant::acquire(doc_a.clone()).unwrap();
+        let opened = open_document(&root, &grant, 200, 1_000_000).unwrap();
         let cache_a = opened.cache;
         assert!(opened.pages.is_empty());
         assert!(opened.jpegs.is_empty());
@@ -715,7 +733,7 @@ mod tests {
         assert_eq!(bgra.len(), (128 * 166 * 4) as usize);
 
         // Re-opening the same content discovers and preloads page 42 immediately.
-        let reopened = open_document(&root, &doc_a, 200, 1_000_500).unwrap();
+        let reopened = open_document(&root, &grant, 200, 1_000_500).unwrap();
         assert!(reopened.pages.contains(&42));
         assert_eq!(
             reopened.jpegs.get(&42).map(|b| b.len()),

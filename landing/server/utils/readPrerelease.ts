@@ -8,6 +8,7 @@ interface IPrereleaseCatalog {
 }
 
 const CATALOG_PAGE_SIZE = 100;
+const MAX_CATALOG_PAGES = 8;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
 // The first EVB Viewer Nightly is from 26 December 2026. GitHub lists published releases
 // from new to old, give or take some hours, so a page that ends before this day is the last
@@ -80,18 +81,18 @@ export async function readPrerelease(event: Parameters<typeof getQuery>[0], targ
         };
         const isLast = (releases: unknown[]) => releases.length < CATALOG_PAGE_SIZE || (target !== 'next' && endsBeforeNightlies(releases));
         // A run of other products can fill the first page.
-        const first = await page(1);
-        if (isLast(first)) {
-            return { releases: first, exhausted: true };
+        const releases: unknown[] = [];
+        for (let number = 1; number <= MAX_CATALOG_PAGES; number++) {
+            const found = await page(number);
+            releases.push(...found);
+            if (isLast(found)) {
+                return { releases, exhausted: true };
+            }
+            if (selectPrerelease(releases, withdrawnTags, target)) {
+                return { releases, exhausted: false };
+            }
         }
-        if (selectPrerelease(first, withdrawnTags, target)) {
-            return { releases: first, exhausted: false };
-        }
-        const second = await page(2);
-        return {
-            releases: [...first, ...second],
-            exhausted: isLast(second),
-        };
+        return { releases, exhausted: false };
     }
 
     let catalogResult: { catalog: IPrereleaseCatalog; stale: boolean };

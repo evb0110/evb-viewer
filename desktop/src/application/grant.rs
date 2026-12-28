@@ -8,15 +8,16 @@ use crate::{
 };
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
 pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
+    read_lock: Arc<Mutex<()>>,
     source: witness::Stat,
     /// `path` as the store spells a destination.
     real: PathBuf,
@@ -67,6 +68,7 @@ impl Grant {
             path,
             real,
             handle: Arc::new(held::held(handle)),
+            read_lock: Arc::new(Mutex::new(())),
             source,
             version,
             lasting,
@@ -169,6 +171,26 @@ impl Grant {
             output.write_all(&buffer[..count])?;
         }
         self.check_picture()
+    }
+
+    /// Reads exactly the granted revision, not a later file at its name.
+    pub(crate) fn read_verified(&self, mut on_chunk: impl FnMut(&[u8])) -> io::Result<()> {
+        let changed = |error: Error| io::Error::new(io::ErrorKind::InvalidData, error.to_string());
+        // The clones of the file share a cursor (except when opened by identity).
+        let _lock = self.read_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.accept_reader().map_err(changed)?;
+        let pin = held::Held::new(self.handle.try_clone()?);
+        let mut file = pin.bytes()?;
+        file.rewind()?;
+        let mut buffer = [0; 64 * 1024];
+        let mut left = self.source.size;
+        while left != 0 {
+            let take = left.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..take])?;
+            on_chunk(&buffer[..take]);
+            left -= take as u64;
+        }
+        self.accept_reader().map_err(changed)
     }
 
     pub fn recheck(&self) -> Result<(), Error> {

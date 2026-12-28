@@ -257,11 +257,13 @@ pub fn witness_revision(witness: &str) -> Option<String> {
 }
 
 fn revision_of(metadata: &fs::Metadata) -> Result<String, Error> {
-    let modified = metadata
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| Error::new("revision", error))?
-        .as_nanos();
+    let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
+        Ok(after) => {
+            i128::try_from(after.as_nanos()).map_err(|error| Error::new("revision", error))?
+        }
+        Err(before) => -i128::try_from(before.duration().as_nanos())
+            .map_err(|error| Error::new("revision", error))?,
+    };
     Ok(format!("{}-{modified}", metadata.len()))
 }
 
@@ -1648,6 +1650,22 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revisions_keep_the_signed_date_of_a_file_before_1970() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.pdf");
+        let file = fs::File::create(&path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH - Duration::from_secs(86_400)))
+            .unwrap();
+        let expected = format!("0-{}", -86_400i128 * 1_000_000_000);
+        assert_eq!(file_revision(&path).unwrap(), expected);
+        assert_eq!(handle_revision(&file).unwrap(), expected);
+        assert_eq!(
+            witness_revision(&crate::store::witness::metadata_fact(&file).unwrap()).unwrap(),
+            expected
+        );
+    }
 
     #[test]
     fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {

@@ -47,7 +47,7 @@ pub(super) fn exists(path: &Path) -> bool {
 }
 
 /// `app`, if it is the native EVB Viewer.
-fn native_at(app: &Path) -> Option<Native> {
+pub(super) fn native_at(app: &Path) -> Option<Native> {
     let helper = app.join("Contents/MacOS").join(HELPER_EXECUTABLE);
     if !helper.is_file() {
         return None;
