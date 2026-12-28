@@ -3173,7 +3173,7 @@ impl Viewer {
             let (Source::Pdf(_), Some(geometry)) = (&document.source, &self.geometry) else {
                 return;
             };
-            let Some(range) = geometry.visibility(self.scroll, 0.).range else {
+            let Some(range) = geometry.visibility(geometry.settled(self.scroll), 0.).range else {
                 return;
             };
             range
@@ -13548,6 +13548,61 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    #[gpui::test]
+    fn xyz_with_null_left_keeps_the_narrow_landing_beside_a_wider_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::layer::{Destination, LinkTarget};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = |w, h| PageBox {
+                view_box: [0., 0., w, h],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages = vec![page(2600., 1200.), page(140., 100.), page(520., 1200.)];
+            doc.pages_generation += 1;
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(2.);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            viewer.scroll_by(1500., 0.);
+            viewer.prepare(area, 1., false, cx);
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let scroll = geometry.scroll_for_anchor(&Anchor::page_start(2), None);
+            let target = viewer
+                .visible_keys(&viewer.place_at(geometry, scroll, 1.), false)
+                .into_iter()
+                .find(|k| k.page == 2)
+                .unwrap();
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            tiles.plan_ahead(vec![], vec![target.clone()], &mut viewer.ledger);
+            assert_eq!(
+                tiles.next_ahead_request(1001, &viewer.ledger),
+                Some(target.clone())
+            );
+
+            let dest = Destination::bookmark(&json!({"kind":"XYZ","coordinates":[null,100.,null]}));
+            viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
+            let g = viewer.geometry.as_ref().unwrap();
+            assert_eq!(
+                g.visibility(g.settled(viewer.scroll), 0.).range,
+                Some((2, 3))
+            );
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            assert_eq!(
+                tiles.delivered(1001, true, &mut viewer.ledger),
+                Delivery::Ready(target)
+            );
+        });
     }
 
     #[gpui::test]
