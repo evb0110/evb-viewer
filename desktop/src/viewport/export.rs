@@ -1082,7 +1082,6 @@ impl Viewer {
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
     fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
-        let view = self.document.as_ref()?;
         let shared = self.shared()?.read(cx);
         if shared.saving
             || shared.paging
@@ -1093,15 +1092,24 @@ impl Viewer {
         {
             return None;
         }
-        let (grant, lease) = view.revision_authority();
+        let source = self.copy_source(cx)?;
         if shared
             .lease()
             .as_ref()
             .map(|working| working.path.as_path())
-            != lease.as_ref().map(|held| held.path.as_path())
+            != source.lease.as_ref().map(|held| held.path.as_path())
         {
             return None;
         }
+        Some(source)
+    }
+
+    /// A finished Optimize candidate needs the protected names and identities even while
+    /// the view is catching up. Only a fresh snapshot requires the displayed revision.
+    pub(super) fn copy_source(&self, cx: &gpui::App) -> Option<output::Source> {
+        let view = self.document.as_ref()?;
+        let shared = self.shared()?.read(cx);
+        let (grant, lease) = view.revision_authority();
         let components = match &view.source {
             super::Source::Pdf(_) => None,
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),

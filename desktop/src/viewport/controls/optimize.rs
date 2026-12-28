@@ -1724,7 +1724,7 @@ impl Viewer {
             return;
         }
         let strings = cx.global::<Settings>().active.strings.clone();
-        let output = self.output_source(cx);
+        let output = self.copy_source(cx);
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
         if let Some((_, dialog)) = self.optimize_dialog() {
