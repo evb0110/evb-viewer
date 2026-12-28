@@ -2392,9 +2392,10 @@ fn an_unverified_kept_export_survives_acknowledging_its_verified_sibling() {
                 return (key, path);
             };
             let (record, kept) = record.split_once('\n').unwrap();
-            let mut value: serde_json::Value = serde_json::from_str(record).unwrap();
-            value["seen"] = 1.into();
-            (format!("{owner}\n{value}\n{kept}"), path)
+            let value: serde_json::Value = serde_json::from_str(record).unwrap();
+            let old = record.replace(&format!("\"seen\":{}", value["seen"]), "\"seen\":1");
+            assert_ne!(old, record);
+            (format!("{owner}\n{old}\n{kept}"), path)
         })
         .collect();
     fs::write(&list, serde_json::to_vec(&aged).unwrap()).unwrap();

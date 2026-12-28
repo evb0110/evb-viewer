@@ -1273,7 +1273,9 @@ fn change(profile: &Path, edit: impl Fn(&mut Notices)) -> io::Result<()> {
     loop {
         drop(held);
         let mut notices = before.clone();
-        expire(&mut notices);
+        if !export_list(profile) {
+            expire(&mut notices);
+        }
         edit(&mut notices);
         let _ = drill::point("kept-list-edited");
         held = lock();
@@ -1392,6 +1394,26 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     try_find(profile, Some(original)).unwrap_or_default()
 }
 
+fn export_list(folder: &Path) -> bool {
+    folder
+        .parent()
+        .unwrap_or(folder)
+        .ends_with("export-recovery")
+}
+
+/// The export owner lock protects this list. Acknowledge only the presented receipt.
+pub(crate) fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<bool> {
+    let file = path(folder);
+    let mut list = read_map(&file)?;
+    for copy in copies(&list) {
+        if copy.receipt.is_some() && copy.receipt == notice.receipt {
+            remove(&mut list, &copy);
+        }
+    }
+    write_map(&file, &list)?;
+    Ok(list.is_empty())
+}
+
 /// With no plan left, read all visible copies in this export's own list.
 pub(crate) fn try_find(profile: &Path, original: Option<&Path>) -> io::Result<Vec<KeptOriginal>> {
     let found_at = next_generation();
@@ -1418,30 +1440,22 @@ pub(crate) fn try_find(profile: &Path, original: Option<&Path>) -> io::Result<Ve
         };
         let source = original.and(copy.from.as_ref());
         let hidden = source.filter(|(from, _)| from != &copy.kept);
+        let visible = PathBuf::from(&copy.kept);
         let (kept, proven, unreadable) =
             match hidden.map(|(from, fact)| (from, fact, FileState::of(Path::new(from)))) {
                 Some((from, fact, FileState::Fact(now))) if witness::is_version(&now, fact) => {
                     (PathBuf::from(from), true, false)
                 }
                 Some((from, _, FileState::Present)) => (PathBuf::from(from), false, true),
-                Some((_, _, FileState::Unknown)) => continue,
-                _ => match FileState::of(Path::new(&copy.kept)) {
-                    FileState::Fact(now) => (
-                        PathBuf::from(&copy.kept),
-                        copy.matches_fact(Some(&now)),
-                        false,
-                    ),
-                    FileState::Present | FileState::Unknown if original.is_none() => {
-                        return Err(io::ErrorKind::WouldBlock.into());
-                    }
-                    FileState::Present => (PathBuf::from(&copy.kept), false, true),
-                    FileState::Absent | FileState::Unknown => continue,
+                Some((_, _, FileState::Unknown)) if !export_list(profile) => continue,
+                _ => match FileState::of(&visible) {
+                    FileState::Fact(now) => (visible, copy.matches_fact(Some(&now)), false),
+                    FileState::Absent => continue,
+                    FileState::Unknown if !export_list(profile) => continue,
+                    FileState::Present | FileState::Unknown => (visible, false, true),
                 },
             };
         if unreadable || (!proven && copy.receipt.is_some()) {
-            if original.is_none() {
-                continue;
-            }
             cause = KeptCause::Unverified;
         }
         is_dated &= copy.receipt.is_none() || !is_older(copy.seen, SEEN);

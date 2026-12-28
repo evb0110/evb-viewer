@@ -63,6 +63,11 @@ impl Kept {
     }
 
     pub fn notice(&self, strings: &crate::shell::catalog::Strings) -> String {
+        if let Some((_, notice)) = &self.receipt
+            && notice.cause == KeptCause::Unverified
+        {
+            return kept_notices::format_notice(notice, strings);
+        }
         if self.exported {
             let name = self.copy.file_name().unwrap_or_default();
             return crate::ocr::session::fill(
@@ -853,11 +858,8 @@ impl Recovered {
     /// The reader saw the notices, so a problem comes back only with another reason.
     pub fn told(&self) {
         for (folder, notice) in self.kept.iter().filter_map(|k| k.receipt.as_ref()) {
-            let pending = |p: &Problem| p.record.as_ref() == Some(folder);
-            if self.problems.iter().any(pending) {
-                let _ = kept_notices::forget(folder, notice);
-            } else {
-                let _ = remove_record(folder);
+            if notice.cause != KeptCause::Unverified {
+                let _ = acknowledge(folder, notice);
             }
         }
         for problem in self.problems.iter().filter(|problem| !problem.is_told) {
@@ -952,6 +954,18 @@ fn recover_root(
     Ok(())
 }
 
+fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    let owner = File::open(folder.join(scratch::OWNER_FILE))?;
+    owner.try_lock().map_err(io::Error::other)?;
+    let done = !folder.join(PLAN).try_exists()? && !folder.join(COMMIT).try_exists()?;
+    let empty = kept_notices::acknowledge(folder, notice)?;
+    scratch::release(owner);
+    if empty && done {
+        remove_record(folder)?;
+    }
+    Ok(())
+}
+
 fn remove_record(folder: &Path) -> io::Result<()> {
     fsio::remove_on_drive(&kept_notices::path(folder))?;
     fs::remove_file(folder.join(scratch::OWNER_FILE))?;
@@ -971,6 +985,7 @@ fn recover_one(
         fsio::assert_no_symlink(path)?;
     }
     if !owner.is_file() {
+        let _ = fs::remove_dir(folder);
         return Ok(());
     }
     let Some(lock) = scratch::lock_owner(folder)? else {
@@ -1108,14 +1123,17 @@ fn settle_record(
         }
         for notice in kept_notices::try_find(folder, Some(&file.target))? {
             let copy = &notice.kept;
-            if notice.cause != KeptCause::FailedSave
+            if !matches!(notice.cause, KeptCause::FailedSave | KeptCause::Unverified)
                 || copy == &file.temp
                 || copy == &file.backup
                 || copy.parent() != file.target.parent()
             {
                 continue;
             }
-            if file.before.is_some() && witness::path_fact(copy)? == file.before {
+            if notice.cause == KeptCause::FailedSave
+                && file.before.is_some()
+                && witness::path_fact(copy)? == file.before
+            {
                 found = volume(files)?;
             }
             let exported = committed && file.is_export(&file.target)?;
