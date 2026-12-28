@@ -5095,6 +5095,33 @@ fn subset_answers_clear_only_an_omitted_radio_choice() {
             assert_eq!(group.get(key).and_then(Object::as_name).unwrap_or(b"Off"), expected.as_bytes());
         }
     }
+    for key in [b"V".as_slice(), b"DV"] {
+        doc.get_dictionary_mut(parent).unwrap().remove(key);
+        doc.get_dictionary_mut(outer).unwrap().set(key.to_vec(), "B");
+    }
+    for overridden in [false, true] {
+        if overridden {
+            doc.get_dictionary_mut(parent).unwrap().set("V", "A");
+            doc.get_dictionary_mut(live).unwrap().set("AS", "A");
+        }
+        let bytes = ws09_save(&mut doc);
+        for page in [1, 2] {
+            let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
+            let outer = subset_group(&out);
+            let group = out.resolved(&outer.get(b"Kids").unwrap().as_array().unwrap()[0]).unwrap().as_dict().unwrap();
+            assert!(!group.has(b"AS"));
+            let widget = out.resolved(&group.get(b"Kids").unwrap().as_array().unwrap()[0]).unwrap().as_dict().unwrap();
+            assert_eq!(outer.get(b"DV").and_then(Object::as_name).ok(), (page == 2).then_some(b"B".as_slice()));
+            if overridden { assert!(!outer.has(b"V")); }
+            if page == 1 && overridden {
+                assert_eq!(group.get(b"V").unwrap().as_name().unwrap(), b"A");
+                assert_eq!(widget.get(b"AS").unwrap().as_name().unwrap(), b"A");
+            } else if !overridden {
+                assert_eq!(outer.get(b"V").and_then(Object::as_name).ok(), (page == 2).then_some(b"B".as_slice()));
+                assert_eq!(widget.get(b"AS").unwrap().as_name().unwrap(), if page == 2 { b"B".as_slice() } else { b"Off" });
+            }
+        }
+    }
 }
 
 #[test]
@@ -5199,19 +5226,34 @@ fn subset_answers_disable_only_a_script_naming_the_removed_field() {
     doc.get_dictionary_mut(gone).unwrap().set("T", Object::string_literal("gone"));
     let widget = doc.get_dictionary_mut(live).unwrap();
     widget.set("T", Object::string_literal("live"));
-    widget.set("AA", dictionary! {
-        "C" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("event.value = this.getField('group.gone').value") },
-        "V" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("event.rc = this.getField('group.live').value != 'gone'") },
-    });
-    let bytes = ws09_save(&mut doc);
-    let sources = [SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap()];
-    let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
-    let report = serde_json::to_value(&subset.disabled_actions).unwrap();
-    assert_eq!(report, serde_json::json!([{"input": 0, "action": "calculation"}]));
-    let out = Document::load_mem(&subset.write(&sources, Vec::new()).unwrap()).unwrap();
-    let kid = &subset_group(&out).get(b"Kids").unwrap().as_array().unwrap()[0];
-    let widget = out.resolved(kid).unwrap().as_dict().unwrap();
-    let events = widget.get(b"AA").unwrap().as_dict().unwrap();
-    assert!(!events.has(b"C"));
-    assert!(events.has(b"V"));
+    widget.set("V", Object::string_literal("saved total"));
+    for (script, disabled) in [
+        ("event.value = this.getField('group.gone').value", true),
+        ("AFSimple_Calculate('SUM', new Array('group.live', 'group.gone'))", true),
+        ("AFSimple_Calculate('SUM', 'group.live, group.gone')", true),
+        ("AFSimple_Calculate('SUM', ['group.live'])", false),
+        (r"event.value = this.getField('group.\x67one').value", true),
+        ("event.value = this.getField('group.unknown').value", true),
+    ] {
+        doc.get_dictionary_mut(live).unwrap().set("AA", dictionary! {
+            "C" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(script) },
+            "V" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("event.rc = this.getField('group.live').value != 'gone'") },
+        });
+        let bytes = ws09_save(&mut doc);
+        let sources = [SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap()];
+        let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
+        let report = serde_json::to_value(&subset.disabled_actions).unwrap();
+        if disabled {
+            assert_eq!(report, serde_json::json!([{"input": 0, "action": "calculation"}]), "{script}");
+        } else {
+            assert_eq!(report, serde_json::json!([]), "{script}");
+        }
+        let out = Document::load_mem(&subset.write(&sources, Vec::new()).unwrap()).unwrap();
+        let kid = &subset_group(&out).get(b"Kids").unwrap().as_array().unwrap()[0];
+        let widget = out.resolved(kid).unwrap().as_dict().unwrap();
+        let events = widget.get(b"AA").unwrap().as_dict().unwrap();
+        assert_eq!(events.has(b"C"), !disabled, "{script}");
+        assert!(events.has(b"V"));
+        assert_eq!(pdf_string_to_text(widget.get(b"V").unwrap()).unwrap(), "saved total");
+    }
 }
