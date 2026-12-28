@@ -292,28 +292,86 @@ mod tests {
     }
 
     fn probe(root: &Path, script: &str) -> Option<String> {
+        observe(root, script, root, "2")
+    }
+
+    fn observe(root: &Path, script: &str, folder: &Path, seconds: &str) -> Option<String> {
         let image = root.join("update.dmg");
         fs::write(&image, "").unwrap();
         executable(&root.join("hdiutil"), script);
+        executable(&root.join("opener"), "echo open >> opens");
         let mut observer = Command::new("/bin/sh")
             .args([
                 "-c",
-                &format!("{IMAGE_OPENED}{OPEN}"),
+                &format!("{IMAGE_OPENED}{OPEN}\nexit 1"),
                 "sh",
                 "999999",
-                "/usr/bin/true",
+                "./opener",
             ])
             .arg(image)
-            .arg(root.join(NOT_OPENED))
-            .args(["2", ""])
+            .arg(folder.join(NOT_OPENED))
+            .args([seconds, ""])
             .current_dir(root)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .spawn()
             .unwrap();
-        within(6, || observer.try_wait().unwrap()).expect("probe exceeded its deadline");
-        let failure = take_failure(root);
-        assert!(take_failure(root).is_none());
+        let status =
+            within(10, || observer.try_wait().unwrap()).expect("probe exceeded its deadline");
+        let failure = take_failure(folder);
+        assert!(take_failure(folder).is_none());
+        assert_eq!(status.success(), failure.is_none());
         failure
+    }
+
+    fn image_list(prefix: &str, mounted: bool, others: usize) -> String {
+        let volume = if mounted {
+            "<key>mount-point</key><string>/Volumes/Test</string>"
+        } else {
+            ""
+        };
+        let other = "<dict><key>image-path</key><string>/other.dmg</string><key>system-entities</key><array><dict><key>mount-point</key><string>/Volumes/Other</string></dict></array></dict>".repeat(others);
+        format!(
+            r#"echo "<plist version='1.0'><dict><key>images</key><array>{other}<dict><key>image-path</key><string>$PWD/{prefix}update.dmg</string><key>system-entities</key><array><dict>{volume}</dict></array></dict></array></dict></plist>""#
+        )
+    }
+
+    #[test]
+    fn a_delayed_image_list_can_still_confirm_the_mount() {
+        let (_dir, root) = root();
+        let script = format!(
+            "if [ ! -e tried ]; then touch tried; exec sleep 20; fi\n{}",
+            image_list("", true, 0)
+        );
+        assert!(observe(&root, &script, &root, "6").is_none());
+        assert_eq!(fs::read_to_string(root.join("opens")).unwrap(), "open\n");
+    }
+
+    #[test]
+    fn an_unwritable_record_folder_does_not_prevent_mount_detection() {
+        let (_dir, root) = root();
+        let folder = root.join("locked");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = observe(&root, &image_list("", true, 0), &folder, "3");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn an_attached_device_without_a_volume_is_not_mounted() {
+        let (_dir, root) = root();
+        assert!(
+            probe(&root, &image_list("", false, 1))
+                .unwrap()
+                .contains("did not mount")
+        );
+    }
+
+    #[test]
+    fn an_incomplete_scan_of_many_images_is_not_a_negative_observation() {
+        let (_dir, root) = root();
+        let failure = probe(&root, &image_list("", true, 2000)).unwrap();
+        assert!(failure.contains("Could not confirm"), "{failure}");
     }
 
     #[test]
@@ -322,9 +380,7 @@ mod tests {
         fs::create_dir(root.join("other")).unwrap();
         fs::write(root.join("other/update.dmg"), "").unwrap();
         for prefix in ["other/", ""] {
-            let script = format!(
-                r#"echo "<plist version='1.0'><dict><key>images</key><array><dict><key>image-path</key><string>$PWD/{prefix}update.dmg</string></dict></array></dict></plist>""#
-            );
+            let script = image_list(prefix, true, 0);
             assert_eq!(probe(&root, &script).is_none(), prefix.is_empty());
         }
     }
@@ -333,7 +389,7 @@ mod tests {
     fn a_stalled_image_probe_is_reaped_and_reported_once() {
         let (_dir, root) = root();
         let failure = probe(&root, "echo $$ > pid; trap '' TERM; exec /bin/sleep 20").unwrap();
-        assert!(failure.contains("did not mount"));
+        assert!(failure.contains("Could not confirm"));
         let pid = fs::read_to_string(root.join("pid")).unwrap();
         assert!(
             !Command::new("/bin/kill")
