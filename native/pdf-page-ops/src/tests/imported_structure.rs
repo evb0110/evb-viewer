@@ -1192,19 +1192,31 @@ fn insert_outline_places_the_chapter_between_children_of_the_same_heading() {
     pdf.set_object(last, dictionary! {"Title"=>Object::string_literal("B"), "Parent"=>book,
         "Prev"=>first, "Dest"=>vec![b.into(), Object::Name(b"Fit".to_vec())]});
     pdf.get_dictionary_mut(catalog).unwrap().set("Outlines", root);
-    let out = insert_browser_pdf_pages(&saved(pdf), &saved(create_outline_fixture().0), 1).unwrap();
-    let pdf = Document::load_mem(&out.data).unwrap();
-    let root = pdf.catalog().unwrap().get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
-    assert_eq!(root.get(b"First").unwrap(), root.get(b"Last").unwrap());
-    let book = root.get_deref(b"First", &pdf).unwrap().as_dict().unwrap();
-    let mut next = book.get(b"First").ok();
-    for (title, page) in ["A", "Parent", "B"].into_iter().zip(pdf.get_pages().into_values()) {
-        let item = pdf.get_dictionary(next.unwrap().as_reference().unwrap()).unwrap();
-        assert_eq!(item.get(b"Parent").unwrap(), root.get(b"First").unwrap());
-        assert_eq!(lopdf::decode_text_string(item.get(b"Title").unwrap()).unwrap(), title);
-        assert_eq!(item.get(b"Dest").unwrap().as_array().unwrap()[0], Object::Reference(page));
-        if title == "Parent" { assert!(item.has(b"First")); }
-        next = item.get(b"Next").ok();
-    }
-    assert!(next.is_none());
+    let check = |pdf: &Document, titles: &[&str], skip: usize| {
+        let out = insert_browser_pdf_pages(&saved(pdf.clone()), &saved(create_outline_fixture().0), 1).unwrap();
+        let pdf = Document::load_mem(&out.data).unwrap();
+        let root = pdf.catalog().unwrap().get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
+        assert_eq!(root.get(b"First").unwrap(), root.get(b"Last").unwrap());
+        let book = root.get_deref(b"First", &pdf).unwrap().as_dict().unwrap();
+        let mut next = book.get(b"First").ok();
+        for (title, page) in titles.iter().copied().zip(pdf.get_pages().into_values().skip(skip)) {
+            let item = pdf.get_dictionary(next.unwrap().as_reference().unwrap()).unwrap();
+            assert_eq!(item.get(b"Parent").unwrap(), root.get(b"First").unwrap());
+            assert_eq!(lopdf::decode_text_string(item.get(b"Title").unwrap()).unwrap(), title);
+            assert_eq!(item.get(b"Dest").unwrap().as_array().unwrap()[0], Object::Reference(page));
+            if title == "Parent" { assert!(item.has(b"First")); }
+            next = item.get(b"Next").ok();
+        }
+        assert!(next.is_none());
+    };
+    check(&pdf, &["A", "Parent", "B"], 0);
+
+    // The heading itself opens page one. Insert before its only child.
+    let heading = pdf.get_dictionary_mut(book).unwrap();
+    heading.set("Dest", vec![Object::Reference(a), Object::Name(b"Fit".to_vec())]);
+    heading.set("First", last);
+    heading.set("Count", 1);
+    pdf.get_dictionary_mut(last).unwrap().remove(b"Prev");
+    pdf.get_dictionary_mut(root).unwrap().set("Count", 2);
+    check(&pdf, &["Parent", "B"], 1);
 }
