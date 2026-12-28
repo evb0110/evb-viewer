@@ -86,6 +86,17 @@ pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
     Ok(hasher.finish())
 }
 
+/// Opened revisions use a content witness, published revisions a plain SHA-256.
+pub(crate) fn reopen_digests(file: &mut File, length: u64) -> io::Result<(String, String)> {
+    let mut content = ContentHasher::default();
+    let mut hash = Sha256::new();
+    read_first(file, length, |bytes| {
+        content.update(bytes);
+        hash.update(bytes);
+    })?;
+    Ok((content.finish(), hex(&hash.finalize())))
+}
+
 /// Check every committed prefix of one private file, ignoring any uncommitted tail.
 pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io::Result<bool> {
     match prefixes {

@@ -141,6 +141,7 @@ pub struct SharedDocument {
     working: Option<std::sync::Arc<ReadLease>>,
     /// The version of the destination's file the edits were made on.
     version: Option<String>,
+    published: Option<crate::pilot_edit::Receipt>,
     pub saving: bool,
     saving_since: std::time::Instant,
     saving_intent: Option<SaveKind>,
@@ -347,6 +348,7 @@ impl SharedDocument {
             revision,
             working: projection.working.map(std::sync::Arc::new),
             version: projection.version,
+            published: None,
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
             form_told: false,
@@ -796,6 +798,12 @@ impl SharedDocument {
         }
         if let Some(content) = witness::content_fact(version) {
             return Some(content.to_owned());
+        }
+        // A Save replaces the opened bytes, even if the metadata happens to match.
+        if let Some(receipt) = &self.published {
+            return (receipt.witness == version)
+                .then(|| receipt.sha256.clone())
+                .flatten();
         }
         match self.edits.as_ref()?.opened_content(version)? {
             OpenedContent::Whole(content) => Some(content),
@@ -1859,6 +1867,7 @@ impl SharedDocument {
             self.advance_generation(None);
         }
         if matches!(&result, Ok(saved) if !matches!(saved, crate::pilot_edit::Saved::Unadopted)) {
+            self.published = receipt.clone();
             self.scan_file_saved(receipt.unwrap_or_default(), cx);
         }
         self.drafts.stored = None;

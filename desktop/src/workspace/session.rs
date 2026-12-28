@@ -1836,7 +1836,7 @@ pub(crate) fn present_in(
         let check = files::run(path.clone(), cx.background_executor(), move || {
             use crate::store::witness;
             let g = opened.grant();
-            let (content, stamp) = witness::read_once(&g.path, witness::content_of_file).ok()??;
+            let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
             if g.lasting && stamp.as_deref() == Some(g.version()) {
                 return Some((opened, content));
             }
@@ -1847,7 +1847,7 @@ pub(crate) fn present_in(
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
             let (after, approval) =
                 witness::read_approved(&g.path, witness::content_of_file).ok()??;
-            (content == after && approval == fresh.grant().version()).then_some((fresh, content))
+            (content.0 == after && approval == fresh.grant().version()).then_some((fresh, content))
         });
         cx.spawn(async move |cx| {
             let result = check.await;
@@ -1869,7 +1869,7 @@ fn present_checked(
     opened: Opened,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
-    identical: Option<String>,
+    digests: Option<(String, String)>,
     cx: &mut App,
 ) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
@@ -1896,7 +1896,10 @@ fn present_checked(
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
                     let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
                     let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
-                    if identical.is_some() && doc.reopen_content(opened.grant()) == identical {
+                    if let Some((opened_digest, saved_digest)) = &digests
+                        && let Some(known) = doc.reopen_content(opened.grant())
+                        && (&known == opened_digest || &known == saved_digest)
+                    {
                         equal.push(entry);
                     } else {
                         changed.push(entry);
@@ -1906,7 +1909,7 @@ fn present_checked(
         }
     }
     // Classify all linked views before updating their shared grant.
-    if let Some(content) = identical {
+    if let Some((content, _)) = digests {
         for (_, _, view, ..) in &equal {
             view.update(cx, |v, cx| {
                 v.shared()
