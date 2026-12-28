@@ -19,7 +19,7 @@ pub const MANUAL_SPLIT_MAX: f64 = 0.98;
 /// Open question about one source page (`TScanCleanupPageFinding`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
-    ParkedCrop,
+    ParkedCrop(Half),
     CohortConflict,
     LayoutFallback,
     LowConfidenceLayout,
@@ -217,13 +217,22 @@ pub fn for_page(
         && !page.excluded
         && let Some(record) = record
         && let Some(crop) = page.turned_crop()
-        && if uses_halves(options.layout_mode, page, record) {
-            page.waiting_for_fold()
-        } else {
-            Some(crop) != options.page_override_defaults.turned_crop()
-        }
     {
-        findings.insert(0, Finding::ParkedCrop);
+        if uses_halves(options.layout_mode, page, record) {
+            if page.waiting_for_fold() {
+                // A half turn exchanges left and right.
+                let half = if crop[1].is_some() {
+                    Half::Left
+                } else {
+                    Half::Right
+                };
+                findings.insert(0, Finding::ParkedCrop(half));
+            }
+        } else if Some(crop) != options.page_override_defaults.turned_crop()
+            && page.manual_content_boxes.full.is_none()
+        {
+            findings.insert(0, Finding::ParkedCrop(Half::Full));
+        }
     }
     findings
 }
@@ -254,7 +263,7 @@ pub fn summary_key(finding: Finding, size_review: Option<&MatchedSizeEntry>) -> 
         | Finding::LayoutFallback
         | Finding::LowConfidenceLayout
         | Finding::LayoutSize => "scanCleanup.pages.findingSummary.checkLayout",
-        Finding::ParkedCrop => "scanCleanup.pages.findingSummary.checkCrop",
+        Finding::ParkedCrop(_) => "scanCleanup.pages.findingSummary.checkCrop",
         Finding::MatchedSize => match size_review.map(|entry| entry.role) {
             Some(SizeReviewRole::FittedToCanvas) => "scanCleanup.pages.findingSummary.pageReduced",
             _ => "scanCleanup.pages.findingSummary.checkCrop",
@@ -321,7 +330,7 @@ pub fn hint_text(
     strings: &Strings,
 ) -> String {
     match finding {
-        Finding::ParkedCrop => String::new(),
+        Finding::ParkedCrop(_) => String::new(),
         Finding::SidewaysText => strings.text("scanCleanup.pages.textAxisHint").to_owned(),
         Finding::MatchedSize => size_review
             .map(|entry| strings.text(size_sentence_key(entry)).to_owned())
@@ -376,7 +385,7 @@ pub fn hint_text(
                         )
                     }
                 }
-                Finding::ParkedCrop | Finding::MatchedSize | Finding::SidewaysText => {
+                Finding::ParkedCrop(_) | Finding::MatchedSize | Finding::SidewaysText => {
                     unreachable!()
                 }
             };
@@ -414,7 +423,7 @@ pub fn answers(
                 list
             }
         }
-        Finding::ParkedCrop => Vec::new(),
+        Finding::ParkedCrop(half) => vec![FindingAnswer::CheckCrop(half)],
         Finding::MatchedSize => vec![
             FindingAnswer::CheckCrop(size_review.map_or(Half::Full, |entry| entry.half)),
             FindingAnswer::KeepThisSize,

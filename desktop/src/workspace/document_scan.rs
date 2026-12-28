@@ -4649,9 +4649,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::scan::{
-            findings::{SizeWarnings, flagged_pages},
+            findings::{self, FindingAnswer, SizeWarnings, flagged_pages},
             job::Records,
-            settings::{CopyScope, Rect},
+            settings::{CopyScope, Half, Rect},
         };
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("cover.pdf");
@@ -4715,6 +4715,12 @@ mod tests {
                     flagged_pages(2, Some(records), &run.options, &SizeWarnings::default()),
                     vec![2]
                 );
+                let record = records.page(2);
+                let mark = findings::for_page(&run.options, 2, record, None)[0];
+                assert_eq!(
+                    findings::answers(mark, record, None),
+                    vec![FindingAnswer::CheckCrop(Half::Full)]
+                );
                 let mut uncropped = run.options.clone();
                 uncropped.crop = false;
                 assert!(
@@ -4722,6 +4728,26 @@ mod tests {
                         .is_empty()
                 );
                 doc.stop_scan_run(cx);
+                doc.scan.edit(|o| {
+                    o.edit_page(2, |p| {
+                        p.manual_content_boxes.full = Some(Rect {
+                            rotation_degrees: 180,
+                            x_normalized: 0.1,
+                            y_normalized: 0.1,
+                            width_normalized: 0.8,
+                            height_normalized: 0.8,
+                        });
+                    })
+                });
+                assert!(
+                    flagged_pages(
+                        2,
+                        Some(doc.scan.current(doc.generation).unwrap()),
+                        &doc.scan.options,
+                        &SizeWarnings::default()
+                    )
+                    .is_empty()
+                );
                 let (basis, _) = doc.scan_basis().unwrap();
                 let serial = doc.scan.begin(basis.clone(), 2).serial;
                 let records = Records::for_test(
