@@ -2334,8 +2334,10 @@ mod tests {
         let blue = first_page(&new.reader);
         assert!(blue != red, "the new file shows the old pages");
         assert!(blue == first_page(&open(&Readers::default(), None).reader));
-        // Its next view shares its reader, and the old tab keeps its pages.
-        assert!(Arc::ptr_eq(&open(&readers, None).reader, &new.reader));
+        // Stamps that prove nothing never share a reader, and the old tab keeps its pages.
+        let next = open(&readers, None);
+        assert!(!Arc::ptr_eq(&next.reader, &new.reader));
+        assert!(blue == first_page(&next.reader));
         assert!(red == first_page(&old.reader));
         drill::testing::clear();
     }
