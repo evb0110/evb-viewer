@@ -3811,8 +3811,7 @@ pub async fn start(
         let exports = exports.clone();
         cx.spawn(async move |cx| {
             let answer = files::run(folder.join("export"), cx.background_executor(), move || {
-                let _owner = exports;
-                crate::output::settle(records)
+                crate::output::settle(records, exports)
             });
             tell_exports(answer.await, cx);
         })
@@ -3825,17 +3824,11 @@ fn tell_exports(recovery: crate::output::Recovered, cx: &mut AsyncApp) {
     // At every start, so that the reader finds the files also after the notice was shown.
     for problem in &recovery.problems {
         let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
-        stderr_line!(
-            "evb-viewer-next: export recovery waits, record {}: {}",
-            record.display(),
-            problem.error
-        );
+        let (record, error) = (record.display(), &problem.error);
+        stderr_line!("evb-viewer-next: export recovery waits, record {record}: {error}");
         for (file, hidden) in &problem.hidden {
-            stderr_line!(
-                "evb-viewer-next: the earlier version of {} is {}",
-                file.display(),
-                hidden.display()
-            );
+            let (file, hidden) = (file.display(), hidden.display());
+            stderr_line!("evb-viewer-next: the earlier version of {file} is {hidden}");
         }
     }
     let shown = cx.update(|cx| {

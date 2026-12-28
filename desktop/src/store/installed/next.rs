@@ -609,12 +609,11 @@ pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Exports) {
     (import, exports)
 }
 
-/// Only the final locations are scanned, after takeover. A failed preparation
-/// must keep its claim while the start still needs Next's live folder.
+/// Scan only the final locations. Keep the profile claim through failed takeover.
 #[derive(Default)]
 pub(crate) struct Exports {
     pub roots: Vec<PathBuf>,
-    _claim: Option<ProfileLock>,
+    claim: Option<ProfileLock>,
 }
 
 impl Exports {
@@ -732,20 +731,42 @@ pub(super) fn run_in(
         return Ok(Import::postponed(Notice::Shared(path)));
     }
     let id = fsio::random_hex(8);
-    let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
-        .inspect_err(|_| discard(next, profile, &staging, &id));
-    let receipt = match receipt {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            exports.add(next.to_owned());
-            exports._claim = Some(lock);
+    let moved = aside(next, &id);
+    exports.claim = Some(lock);
+    let result =
+        prepare(next, profile, &root, &staging.join(&id), id.clone(), free).and_then(|receipt| {
+            // Windows refuses a folder move with an open lock file inside.
+            if cfg!(windows) {
+                exports.claim = None;
+            }
+            drill::point("next-rename")?;
+            fsio::retry_windows(|| fs::rename(next, &moved))?;
+            fsio::sync_parent(next);
+            Ok(receipt)
+        });
+    if let Err(error) = result {
+        // A share can report failure after the move. Preserve its import receipt then.
+        let away = is_folder(&moved)? && token(&moved)?.as_ref() == Some(&id);
+        let here = if away { &moved } else { next };
+        if !away && !is_folder(next)? {
             return Err(error);
         }
-    };
-    commit(next, &id, lock).inspect_err(|_| discard(next, profile, &staging, &id))?;
-    exports.add(aside(next, &id));
+        if exports.claim.is_none() {
+            exports.claim = claim(here)?;
+            if exports.claim.is_none() || token(here)?.as_ref() != Some(&id) {
+                return Err(error);
+            }
+        }
+        if !away {
+            discard(next, profile, &staging, &id);
+        }
+        exports.add(here.to_owned());
+        return Err(error);
+    }
+    exports.claim = None;
+    exports.add(moved);
     drill::point("next-committed")?;
-    if !finish(receipt, profile, &staging, &root)? {
+    if !finish(result?, profile, &staging, &root)? {
         return Ok(Import::postponed(Notice::Unfinished(aside(next, &id))));
     }
     // What arrived is told once, what is missing at every start.
@@ -1027,22 +1048,6 @@ fn prepare(
     receipt.write(profile)?;
     drill::point("next-receipt")?;
     Ok(receipt)
-}
-
-fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
-    // Windows does not rename a folder with an open file in it, so Next's own open files
-    // guard this moment there. Elsewhere the lock is held across the rename.
-    let held = if cfg!(windows) {
-        drop(lock);
-        None
-    } else {
-        Some(lock)
-    };
-    drill::point("next-rename")?;
-    fsio::retry_windows(|| fs::rename(next, aside(next, id)))?;
-    fsio::sync_parent(next);
-    drop(held);
-    Ok(())
 }
 
 /// Removes the whiteboards an import has just made, unless something else changed them since.

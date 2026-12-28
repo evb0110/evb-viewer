@@ -1328,6 +1328,43 @@ fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
 }
 
 #[test]
+fn a_failed_next_move_hands_the_actual_locked_folder_to_export_recovery() {
+    for moved in [false, true] {
+        let pair = Pair::filled();
+        let out = pair.base.join("out");
+        Cut::new(
+            out.clone(),
+            &pair.next.join("document-store"),
+            "export-installed",
+        );
+        let next = pair.next.clone();
+        hooks::on("next-rename", move || {
+            if moved {
+                fs::rename(&next, aside(&next, &token(&next)?.unwrap()))?;
+            }
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        let mut exports = Exports::default();
+        let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+        assert!(run_in(&pair.next, &pair.profile, &mut chosen, plenty, &mut exports).is_err());
+        hooks::clear();
+        let folder = if moved {
+            pair.asides().remove(0)
+        } else {
+            pair.next.clone()
+        };
+        assert!(claim(&folder).unwrap().is_none());
+        let recovered = crate::output::recover(exports.roots.iter().map(PathBuf::as_path));
+        assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
+        assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"first");
+        drop(exports);
+        assert!(claim(&folder).unwrap().is_some());
+        pair.run().unwrap();
+        assert_eq!(pair.asides().len(), 1);
+    }
+}
+
+#[test]
 fn importing_next_does_not_wait_out_a_silent_export_drive() {
     use crate::store::reach::drills;
     let pair = Pair::filled();

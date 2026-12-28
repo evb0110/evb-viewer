@@ -1003,7 +1003,7 @@ pub(crate) struct Pending {
     store: PathBuf,
     folder: PathBuf,
     plan: (File, Vec<Entry>),
-    _reserved: std::sync::Arc<BTreeSet<String>>,
+    reserved: std::sync::Arc<BTreeSet<String>>,
 }
 
 /// Read only the journals before restoring tabs. Nothing here resolves a destination.
@@ -1033,33 +1033,25 @@ fn recover_root(
     };
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir()
-            || !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(scratch::PREFIX)
-        {
+        let name = entry.file_name();
+        if !entry.file_type()?.is_dir() || !name.to_string_lossy().starts_with(scratch::PREFIX) {
             continue;
         }
         let folder = entry.path();
         match read_plan(&folder) {
             Ok(Some((lock, files))) => {
-                let _reserved = lease::reserve_restores(
-                    files
-                        .iter()
-                        .filter(|f| f.before.is_some() && f.staged.is_some())
-                        .map(|f| f.target.as_path()),
-                );
                 let path = files.first().map_or(&folder, |f| &f.target);
-                groups
-                    .entry(path.parent().unwrap_or(path).to_owned())
-                    .or_default()
-                    .push(Pending {
-                        store: store.to_owned(),
-                        folder,
-                        plan: (lock, files),
-                        _reserved,
-                    });
+                let dir = path.parent().unwrap_or(path).to_owned();
+                let restores = files
+                    .iter()
+                    .filter(|f| f.before.is_some() && f.staged.is_some());
+                let reserved = lease::reserve_restores(restores.map(|f| f.target.as_path()));
+                groups.entry(dir).or_default().push(Pending {
+                    store: store.to_owned(),
+                    folder,
+                    plan: (lock, files),
+                    reserved,
+                });
             }
             Ok(None) => {}
             Err(error) => report(&mut recovered.problems, folder, error.into()),
@@ -1075,14 +1067,13 @@ fn report(problems: &mut Vec<Problem>, folder: PathBuf, mut problem: Problem) {
     problems.push(problem);
 }
 
-pub(crate) fn settle(records: Vec<Pending>) -> Recovered {
+pub(crate) fn settle(records: Vec<Pending>, owner: impl Clone + Send + 'static) -> Recovered {
     let mut recovered = Recovered::default();
     let mut silent = false;
     for record in records {
-        let folder = record.folder;
+        let folder = record.folder.clone();
         let told = folder.join(TOLD).is_file();
-        let plan = record.plan;
-        match recover_one(record.store, &folder, plan, &mut recovered, &mut silent) {
+        match recover_one(record, owner.clone(), &mut recovered, &mut silent) {
             Ok(()) => recovered.is_wait_over |= told && matches!(folder.try_exists(), Ok(false)),
             Err(problem) => report(&mut recovered.problems, folder, problem),
         }
@@ -1143,13 +1134,13 @@ fn read_plan(folder: &Path) -> io::Result<Option<(File, Vec<Entry>)>> {
 }
 
 fn recover_one(
-    store: PathBuf,
-    folder: &Path,
-    (lock, files): (File, Vec<Entry>),
+    pending: Pending,
+    owner: impl Send + 'static,
     recovered: &mut Recovered,
     silent: &mut bool,
 ) -> Result<(), Problem> {
-    let receipts = kept_notices::path(folder);
+    let folder = pending.folder.as_path();
+    let (lock, files) = pending.plan;
     if files.is_empty() {
         fsio::sync_dir(folder)?;
         fsio::remove_on_drive(&folder.join(COMMIT))?;
@@ -1169,19 +1160,19 @@ fn recover_one(
         }
         return Ok(());
     }
-    let drive = files[0]
-        .target
-        .parent()
-        .ok_or_else(|| fsio::invalid("Invalid export folder"))?
-        .to_owned();
     if *silent {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     }
-    let record = folder.to_owned();
+    let Some(drive) = files[0].target.parent().map(Path::to_owned) else {
+        return Err(fsio::invalid("Invalid export folder").into());
+    };
     // Send notices as each file settles. A later file may never answer.
     let (send, notices) = std::sync::mpsc::channel();
+    let record = folder.to_owned();
     let result = reach::while_progressing(&drive, move || {
-        let settled = settle_record(&store, &record, &files, send);
+        let settled = settle_record(&pending.store, &record, &files, send);
+        // A timed-out rename may still finish after the caller stops waiting.
+        drop((owner, pending.reserved));
         scratch::release(lock);
         settled
     });
@@ -1193,7 +1184,7 @@ fn recover_one(
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     };
     settled?;
-    if !receipts.try_exists()? {
+    if !kept_notices::path(folder).try_exists()? {
         remove_record(folder)?;
     }
     Ok(())

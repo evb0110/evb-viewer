@@ -69,7 +69,7 @@ impl Drop for Batch {
 pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
     let (mut found, groups) = pending(roots);
     for records in groups.into_values() {
-        found.extend(settle(records));
+        found.extend(settle(records, ()));
     }
     found
 }
@@ -2707,7 +2707,11 @@ fn a_late_export_rename_is_reported_once_after_restart() {
     fs::write(&other, b"another writer").unwrap();
     fs::rename(other, target).unwrap();
     let drive = reach::drills::Dead::in_rename(&copy);
-    let first = recover([batch.store.as_path()]);
+    let (_, groups) = pending([batch.store.as_path()]);
+    let owner = std::sync::Arc::new(());
+    let claim = std::sync::Arc::downgrade(&owner);
+    let first = settle(groups.into_values().next().unwrap(), owner);
+    assert!(lease::restoring(target) && claim.upgrade().is_some());
     assert_eq!(first.problems.len(), 1);
     assert!(first.kept.is_empty() && files[0].backup.exists() && !copy.exists());
     first.told();
@@ -2718,6 +2722,7 @@ fn a_late_export_rename_is_reported_once_after_restart() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
+    assert!(!lease::restoring(target) && claim.upgrade().is_none());
     assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
     assert!(!files[0].backup.exists());
     let strings = crate::shell::catalog::Strings::default();

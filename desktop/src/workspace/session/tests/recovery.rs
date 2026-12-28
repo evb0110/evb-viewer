@@ -553,7 +553,7 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
         Some(path.clone())
     );
     for records in groups.into_values() {
-        assert!(crate::output::settle(records).problems.is_empty());
+        assert!(crate::output::settle(records, ()).problems.is_empty());
     }
     assert_eq!(std::fs::read(path).unwrap(), b"old one.png");
     crate::store::lease::lock_destination(path).unwrap();
