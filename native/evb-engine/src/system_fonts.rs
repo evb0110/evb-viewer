@@ -767,13 +767,13 @@ mod tests {
     }
 
     #[test]
-    fn a_late_root_completes_the_list_once() {
+    fn a_late_root_completes_the_list_while_another_root_waits() {
         let (tx, rx) = mpsc::channel();
         tx.send((1, Paths::from([("msmincho.ttc".into(), vec![fixture()])])))
             .unwrap();
         let (wake, notices) = mpsc::channel();
         let lookup = watch(
-            move || Resolver::snapshot(2, rx),
+            move || Resolver::snapshot(3, rx),
             Arc::new(AtomicBool::new(true)),
             move || wake.send(()).unwrap(),
         );
@@ -791,10 +791,16 @@ mod tests {
         assert!(fallback.pending && fallback.uncertain);
         tx.send((0, Paths::from([("simhei.ttf".into(), vec![fixture()])])))
             .unwrap();
-        drop(tx);
         notices.recv_timeout(Duration::from_secs(3)).unwrap();
         let Poll::Ready(Some(final_form)) = lookup(&vertical) else {
             panic!("late font unavailable")
+        };
+        assert!(final_form.pending && !final_form.uncertain);
+        tx.send((2, Paths::new())).unwrap();
+        drop(tx);
+        notices.recv_timeout(Duration::from_secs(3)).unwrap();
+        let Poll::Ready(Some(final_form)) = lookup(&vertical) else {
+            panic!("completed font unavailable")
         };
         assert!(!final_form.pending && !final_form.uncertain);
         assert!(notices.try_recv().is_err());
@@ -816,7 +822,10 @@ mod tests {
             move || {
                 (
                     Resolver {
-                        roots: vec![Paths::from([("arial.ttf".into(), vec![path])])],
+                        roots: vec![Paths::from([
+                            ("arial.ttf".into(), vec![path]),
+                            ("verdana.ttf".into(), vec![fixture()]),
+                        ])],
                         ..Resolver::default()
                     },
                     None,
@@ -829,13 +838,21 @@ mod tests {
         let (done, result) = mpsc::channel();
         let caller = std::thread::spawn(move || {
             done.send(lookup(&query(b"Arial", 'Б', None))).unwrap();
+            assert!(matches!(
+                lookup(&query(b"Verdana", 'Б', None)),
+                Poll::Ready(Some(_))
+            ));
         });
         // The lookup must return before any writer releases the blocked open.
         let answer = result.recv_timeout(Duration::from_secs(3));
+        assert!(match answer.unwrap() {
+            Poll::Pending => true,
+            Poll::Ready(Some(glyph)) => glyph.pending,
+            Poll::Ready(None) => false,
+        });
+        caller.join().unwrap();
         let _release = File::options().read(true).write(true).open(&pipe).unwrap();
         std::fs::remove_file(pipe).unwrap();
-        caller.join().unwrap();
-        assert!(matches!(answer.unwrap(), Poll::Ready(None)));
     }
 
     #[test]
