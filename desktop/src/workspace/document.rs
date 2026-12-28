@@ -157,6 +157,7 @@ pub struct SharedDocument {
     working: Option<std::sync::Arc<ReadLease>>,
     /// The version of the destination's file the edits were made on.
     version: Option<String>,
+    published: Option<crate::pilot_edit::Receipt>,
     pub saving: bool,
     saving_since: std::time::Instant,
     saving_intent: Option<SaveKind>,
@@ -370,6 +371,7 @@ impl SharedDocument {
             revision,
             working: projection.working.map(std::sync::Arc::new),
             version: projection.version,
+            published: None,
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
             form_told: false,
@@ -807,6 +809,52 @@ impl SharedDocument {
             Some(own) => own.same_document(grant),
             None => self.joins(grant),
         }
+    }
+
+    // Save retires the old grant and installs the published version instead.
+    pub(crate) fn changed_on_disk(&self, grant: &Grant) -> bool {
+        self.grant
+            .as_ref()
+            .map_or(!grant.is_djvu(), |old| !old.may_reuse(grant))
+    }
+
+    pub(crate) fn matches_content(
+        &self,
+        grant: &Grant,
+        digests: Option<&session::Digests>,
+    ) -> bool {
+        digests.is_some_and(|(opened, saved)| {
+            self.reopen_content(grant)
+                .is_some_and(|known| &known == opened || &known == saved)
+        })
+    }
+
+    pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
+        use crate::{pilot_edit::OpenedContent, store::witness};
+        let version = self
+            .version()
+            .or_else(|| self.grant.as_ref().map(Grant::version))?;
+        if !witness::same_length(Some(version), Some(grant.version())) {
+            return None;
+        }
+        if let Some(content) = witness::content_fact(version) {
+            return Some(content.to_owned());
+        }
+        // A Save replaces the opened bytes, even if the metadata happens to match.
+        if let Some(receipt) = &self.published {
+            return (receipt.witness == version)
+                .then(|| receipt.sha256.clone())
+                .flatten();
+        }
+        match self.edits.as_ref()?.opened_content(version)? {
+            OpenedContent::Whole(content) => Some(content),
+            OpenedContent::Sample(_) => None,
+        }
+    }
+
+    pub(super) fn touched(&mut self, grant: &Grant, content: &str) {
+        self.version = Some(format!("{} {content}", grant.fact()));
+        self.grant = Some(grant.clone());
     }
 
     /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
@@ -2028,6 +2076,7 @@ impl SharedDocument {
             self.advance_generation(None);
         }
         if matches!(&result, Ok(saved) if !matches!(saved, crate::pilot_edit::Saved::Unadopted)) {
+            self.published = receipt.clone();
             self.scan_file_saved(receipt.unwrap_or_default(), cx);
         }
         self.drafts.stored = None;
@@ -2058,9 +2107,20 @@ impl SharedDocument {
 /// A disk view skips recovered edits but can still join another clean view
 /// of the same file, even when the edited copy registered first.
 pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
+    find_checked(grant, from_disk, None, cx)
+}
+
+pub(crate) fn find_checked(
+    grant: &Grant,
+    from_disk: bool,
+    digests: Option<&session::Digests>,
+    cx: &App,
+) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
-        (!from_disk || !document.dirty()) && document.shows(grant)
+        (!from_disk || !document.dirty())
+            && document.shows(grant)
+            && (!document.changed_on_disk(grant) || document.matches_content(grant, digests))
     })
 }
 

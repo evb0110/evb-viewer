@@ -984,6 +984,14 @@ impl Viewer {
 
     /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
     pub fn resume_if_cold(&mut self, cx: &mut Context<Self>) -> bool {
+        self.resume_with(None, cx)
+    }
+
+    pub(crate) fn resume_with(
+        &mut self,
+        opened: Option<(Opened, Option<&session::Digests>)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(cold) = self.tab.cold.take() else {
             return false;
         };
@@ -998,8 +1006,38 @@ impl Viewer {
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
-        self.start_open(cold.path, cx);
+        if let Some((opened, digests)) = opened {
+            self.next_document += 1;
+            // The explicit reopen already compared the admitted reader with all owners.
+            self.finish_opened(self.next_document, Ok(opened), digests, cx);
+        } else {
+            self.start_open(cold.path, cx);
+        }
         true
+    }
+
+    // Same bytes, new engine fence. Do not detach the editor or reset the view.
+    pub(crate) fn refresh_reader(&mut self, opened: &Opened, cx: &mut Context<Self>) {
+        if let Some(cold) = &mut self.tab.cold {
+            cold.revision = Some(opened.revision.as_str().into());
+        }
+        let Some(doc) = &self.document else { return };
+        if !doc.grant.same_document(opened.grant()) {
+            return;
+        }
+        let Ok((client, pump)) = self.pump(doc.id, &opened.reader, cx) else {
+            self.editor.feedback_key("errors.file.changedWhileOpening");
+            return;
+        };
+        let doc = self.document.as_mut().unwrap();
+        doc.grant = opened.grant().clone();
+        doc.revision = opened.revision.as_str().into();
+        doc.reader = opened.reader.clone();
+        doc.session = client;
+        doc._pump = pump;
+        doc.search = None;
+        self.restart("file timestamp changed");
+        cx.notify();
     }
 
     pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
@@ -1689,16 +1727,35 @@ impl Viewer {
         crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
+    pub(super) fn implicit_open(&self) -> bool {
+        self.tab.slept_at.is_some() || self.owner().is_none()
+    }
+
+    pub(super) fn joins_admitted_owner(
+        &self,
+        grant: &crate::application::grant::Grant,
+        cx: &gpui::App,
+    ) -> bool {
+        self.owner().is_none() && document::find(grant, self.tab.from_disk, cx).is_some()
+    }
+
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
     /// restored session or a moved tab), else the recent position, else the defaults.
-    pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn attach(&mut self, digests: Option<&session::Digests>, cx: &mut Context<Self>) {
         let slept_at = self.tab.slept_at.take();
         let Some(document) = &self.document else {
             return;
         };
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
-        let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let replaced = slept_at.is_some_and(|rev| {
+            let Some(owner) = self.shared() else {
+                return rev != document.revision;
+            };
+            let doc = owner.read(cx);
+            (rev != document.revision || doc.changed_on_disk(&document.grant))
+                && !(doc.shows(&document.grant) && doc.matches_content(&document.grant, digests))
+        });
         let mut replaced_all_key = None;
         if replaced {
             let old_key = self.doc_key(cx);
@@ -1734,11 +1791,9 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| {
-                    // A linked view can still show the old version.
-                    (!replaced)
-                        .then(|| document::find(&grant, from_disk, cx))
-                        .flatten()
+                .or_else(|| match digests {
+                    Some(_) => document::find_checked(&grant, from_disk, digests, cx),
+                    None => document::find(&grant, from_disk, cx),
                 })
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();

@@ -98,6 +98,17 @@ pub(crate) fn content_of_file_checked(
     Ok(hasher.finish())
 }
 
+/// Opened revisions use a content witness, published revisions a plain SHA-256.
+pub(crate) fn reopen_digests(file: &mut File, length: u64) -> io::Result<(String, String)> {
+    let mut content = ContentHasher::default();
+    let mut hash = Sha256::new();
+    read_first(file, length, |bytes| {
+        content.update(bytes);
+        hash.update(bytes);
+    })?;
+    Ok((content.finish(), hex(&hash.finalize())))
+}
+
 /// Check every committed prefix of one private file, ignoring any uncommitted tail.
 pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io::Result<bool> {
     match prefixes {
@@ -267,6 +278,14 @@ fn look<T>(
     let is_steady = approval_of_file(&file)? == *approval && now.as_ref() == Some(approval);
     let look = is_steady.then_some(Look { found, seen, at });
     Ok((look, keeps_length))
+}
+
+/// Keep even a weak approval with the bytes until the prepared reader is accepted.
+pub(crate) fn reader_proof(path: &Path, approval: &str) -> io::Result<Option<(String, String)>> {
+    Ok(look(path, &mut reopen_digests)?
+        .0
+        .filter(|read| read.seen.approval == approval)
+        .map(|read| read.found))
 }
 
 /// The first of the two reads of `holds_after`. Who checks many files looks at all of them first, so the wait
@@ -532,8 +551,13 @@ pub fn approval_of_file(file: &File) -> io::Result<String> {
 }
 
 /// The `approval` of an open file whose `stat` was just read.
+pub(crate) fn open_approval(file: &File, stat: &Stat) -> (String, bool) {
+    let seen = Seen::at(file, stat);
+    (seen.approval, seen.is_lasting)
+}
+
 pub fn approval_of(file: &File, stat: &Stat) -> String {
-    Seen::at(file, stat).approval
+    open_approval(file, stat).0
 }
 
 /// Longer than a step of any clock that times files: 2 s on the coarsest. No `clock_step`, as nobody waits here.

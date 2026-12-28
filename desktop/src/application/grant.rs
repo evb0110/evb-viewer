@@ -22,6 +22,7 @@ pub struct Grant {
     real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
+    pub(crate) lasting: bool,
     /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
     /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
     /// does not. A later open of the name has an ordinary grant and joins the last reader again.
@@ -55,7 +56,7 @@ impl Grant {
         crate::store::drill::point("grant-acquired")?;
         let handle = File::open(&path).map_err(|error| acquire_error(&path, error))?;
         let source = witness::stat(&handle)?;
-        let version = witness::approval_of(&handle, &source);
+        let (version, lasting) = witness::open_approval(&handle, &source);
         let real = fsio::resolve_destination(&path)?;
         let format = match super::ending(&path) {
             Some(ending) => Some(ending),
@@ -68,6 +69,7 @@ impl Grant {
             handle: Arc::new(held::held(handle)),
             source,
             version,
+            lasting,
             written: None,
         })
     }
@@ -96,6 +98,22 @@ impl Grant {
 
     pub(crate) fn version(&self) -> &str {
         &self.version
+    }
+
+    pub(crate) fn may_reuse(&self, next: &Grant) -> bool {
+        self.version == next.version
+            && (Arc::ptr_eq(&self.handle, &next.handle)
+                || self.is_djvu()
+                || self.lasting && next.lasting)
+    }
+
+    pub(crate) fn accept_reader(&self) -> Result<(), Error> {
+        if witness::approval(&self.path)?.as_deref() != Some(self.version())
+            || witness::approval_of_file(&self.handle)? != self.version
+        {
+            return Err(Error::new("revision", "The file changed while opening"));
+        }
+        Ok(())
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {

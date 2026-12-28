@@ -1846,10 +1846,76 @@ pub(super) fn ends_in_order(cx: &App) -> bool {
     cx.global::<Session>().orderly_end
 }
 
+pub(crate) fn needs_comparison(grant: &Grant, cx: &App) -> bool {
+    documents(cx).any(|owner| {
+        let doc = owner.read(cx);
+        doc.shows(grant) && doc.changed_on_disk(grant) && doc.reopen_content(grant).is_some()
+    })
+}
+
+pub(crate) type Digests = (String, String);
+
+pub(crate) fn compare_opening(
+    opened: Opened,
+    cx: &App,
+) -> files::Answer<Option<(Opened, Digests)>> {
+    let readers = cx.global::<Session>().readers.clone();
+    files::run(
+        opened.grant().path.clone(),
+        cx.background_executor(),
+        move || {
+            use crate::store::witness;
+            let g = opened.grant();
+            let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
+            if g.lasting && stamp.as_deref() == Some(g.version()) {
+                g.accept_reader().ok()?;
+                return Some((opened, content));
+            }
+            // A weak approval cannot tie an earlier reader to this comparison.
+            // Open a fresh engine between matching reads instead.
+            let grant = Grant::acquire(g.path.clone()).ok()?;
+            let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
+            let after = witness::reader_proof(&g.path, fresh.grant().version()).ok()??;
+            if content != after {
+                return None;
+            }
+            fresh.grant().accept_reader().ok()?;
+            Some((fresh, content))
+        },
+    )
+}
+
 pub(crate) fn present_in(
     opened: Opened,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let grant = opened.grant();
+    if needs_comparison(grant, cx) {
+        let path = grant.path.clone();
+        let check = compare_opening(opened, cx);
+        cx.spawn(async move |cx| {
+            let result = check.await;
+            cx.update(|cx| {
+                if let Some((opened, content)) = result {
+                    present_checked(opened, new_tab, target, Some(content), cx);
+                } else {
+                    show_error_in("errors.file.changedWhileOpening", Some(path), target, cx);
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+    present_checked(opened, new_tab, target, None, cx);
+}
+
+fn present_checked(
+    opened: Opened,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    digests: Option<(String, String)>,
     cx: &mut App,
 ) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
@@ -1861,6 +1927,82 @@ pub(crate) fn present_in(
             })
             .unwrap_or(false)
     });
+    // Check the whole linked document before a dirty split can request a
+    // separate disk view. A draft in any pane keeps all its views together.
+    let mut changed = Vec::new();
+    let mut equal = Vec::new();
+    for window in workspaces(cx) {
+        let Ok(workspace) = window.read(cx) else {
+            continue;
+        };
+        for (tab, pane, _, viewer) in workspace.agent_tabs().1 {
+            if let Some(owner) = viewer.read(cx).shared() {
+                let doc = owner.read(cx);
+                if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
+                    let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
+                    let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
+                    let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
+                    if doc.matches_content(opened.grant(), digests.as_ref()) {
+                        equal.push(entry);
+                    } else {
+                        changed.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    // Classify all linked views before updating their shared grant.
+    if let Some((content, _)) = &digests {
+        for (_, _, view, ..) in &equal {
+            view.update(cx, |v, cx| {
+                v.shared()
+                    .unwrap()
+                    .update(cx, |doc, _| doc.touched(opened.grant(), content));
+                v.refresh_reader(&opened, cx);
+            });
+        }
+    }
+    if !changed.is_empty() {
+        changed.sort_by_key(|entry| (!entry.4, !entry.3));
+        let (window, tab, viewer, _, dirty) = changed[0].clone();
+        if dirty {
+            viewer.update(cx, Viewer::disk_conflict);
+        } else if !changed
+            .iter()
+            .any(|entry| entry.2.read(cx).is_eviction_protected(cx))
+        {
+            let mut ready = opened;
+            for (_, _, view, ..) in &changed {
+                view.update(cx, |v, cx| {
+                    v.release_cold(cx);
+                    v.resume_with(Some((ready.for_view(), digests.as_ref())), cx);
+                });
+            }
+            // A targeted open is also a new view when the refreshed document
+            // was only open in another pane. Use that same admitted reader.
+            if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    if !workspace.reveal_in_pane(pane, ready.grant(), false, window, cx) {
+                        workspace.open_document(
+                            ready.for_view(),
+                            false,
+                            new_tab,
+                            Some(pane),
+                            window,
+                            cx,
+                        );
+                        activate_if_inactive(window);
+                    }
+                });
+                return;
+            }
+        }
+        let _ = window.update(cx, |w, window, cx| {
+            w.activate(&tab, window, cx);
+            window.activate_window();
+        });
+        return;
+    }
     if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
         let shown = handle
             .update(cx, |workspace, window, cx| {

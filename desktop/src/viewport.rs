@@ -493,6 +493,20 @@ impl Document {
 }
 
 impl Opened {
+    /// Linked views use one prepared reader and one editing handle.
+    pub(crate) fn for_view(&mut self) -> Self {
+        Self {
+            grant: self.grant.clone(),
+            lease: self.lease.clone(),
+            path: self.path.clone(),
+            revision: self.revision.clone(),
+            pages: self.pages.clone(),
+            reader: self.reader.clone(),
+            source: self.source.clone(),
+            file: self.file.take(),
+        }
+    }
+
     pub fn grant(&self) -> &Grant {
         &self.grant
     }
@@ -539,7 +553,10 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+        let found = readers.find(&grant, &revision);
+        #[cfg(test)]
+        let found = found.or_else(|| readers.open_fixture(&grant, &revision));
+        let (reader, lease) = if let Some(reader) = found {
             let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
             (reader, lease)
         } else {
@@ -592,7 +609,7 @@ impl Opened {
                 };
                 (None, pages, viewport_pages, catalog, session)
             };
-            grant.recheck()?;
+            grant.accept_reader()?;
             let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
@@ -605,12 +622,12 @@ impl Opened {
             )?;
             (reader, lease)
         };
-        grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         let file = matches!(source, Source::Pdf(_))
             .then(|| OpenedFile::open(&path))
             .flatten();
+        grant.accept_reader()?;
         Ok(Self {
             grant,
             lease,
@@ -1773,17 +1790,53 @@ impl Viewer {
     }
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
+        use crate::workspace::session;
+        let candidate = match opened {
+            Ok(candidate)
+                if id == self.next_document
+                    && self.implicit_open()
+                    && candidate.lease.is_none()
+                    && !candidate.grant.is_djvu()
+                    // A new linked view can already prove its owner by the admitted grant.
+                    && !self.joins_admitted_owner(candidate.grant(), cx)
+                    && session::needs_comparison(candidate.grant(), cx) =>
+            {
+                candidate
+            }
+            other => return self.finish_opened(id, other, None, cx),
+        };
+        let source = candidate.source.clone();
+        let check = session::compare_opening(candidate, cx);
+        cx.spawn(async move |this, cx| {
+            let result = check.await;
+            let _ = this.update(cx, |viewer, cx| match result {
+                Some((mut opened, proof)) => {
+                    opened.source = source;
+                    viewer.finish_opened(id, Ok(opened), Some(&proof), cx)
+                }
+                None => viewer.finish_opened(
+                    id,
+                    Err(Error::new("revision", "The file changed while opening")),
+                    None,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn finish_opened(
+        &mut self,
+        id: u64,
+        opened: Result<Opened, Error>,
+        digests: Option<&crate::workspace::session::Digests>,
+        cx: &mut Context<Self>,
+    ) {
         if id != self.next_document {
             return;
         }
         let opened = opened.and_then(|opened| {
-            let (session, replies) = opened.reader.subscribe();
-            // An inert reader has no engine thread or replies to pump.
-            #[cfg(test)]
-            if session.process_id() == reader::INERT_PID {
-                return Ok((opened, session, Task::ready(())));
-            }
-            let pump = self.pump(id, replies, cx)?;
+            let (session, pump) = self.pump(id, &opened.reader, cx)?;
             Ok((opened, session, pump))
         });
         let (
@@ -1976,7 +2029,7 @@ impl Viewer {
         self.clear_page_turn_hold();
         self.rested = false;
         self.last_input = Instant::now();
-        self.attach(cx);
+        self.attach(digests, cx);
         self.observe_attachment();
         crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
@@ -1989,9 +2042,15 @@ impl Viewer {
     fn pump(
         &self,
         id: u64,
-        replies: std::sync::mpsc::Receiver<reader::Message>,
+        reader: &Arc<reader::Reader>,
         cx: &mut Context<Self>,
-    ) -> Result<Task<()>, Error> {
+    ) -> Result<(reader::Client, Task<()>), Error> {
+        let (session, replies) = reader.subscribe();
+        // An inert reader has no engine thread or replies to pump.
+        #[cfg(test)]
+        if session.process_id() == reader::INERT_PID {
+            return Ok((session, Task::ready(())));
+        }
         let (sender, mut receiver) = channel::unbounded();
         thread::Builder::new()
             .name("evb-view-pump".into())
@@ -2031,7 +2090,7 @@ impl Viewer {
                 }
             })
             .map_err(|error| Error::new("spawn", error))?;
-        Ok(cx.spawn(async move |this, cx| {
+        let pump = cx.spawn(async move |this, cx| {
             while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
                     .update(cx, |viewer, cx| {
@@ -2042,7 +2101,8 @@ impl Viewer {
                     break;
                 }
             }
-        }))
+        });
+        Ok((session, pump))
     }
 
     fn reply(
@@ -13929,6 +13989,8 @@ mod tests {
     fn paged_turn_immediately_invalidates_old_plan_and_allows_new_visible_requests(
         cx: &mut gpui::TestAppContext,
     ) {
+        // Reuse the fixture that keeps the visible requests unanswered.
+        crate::store::drill::testing::let_time_pass();
         let dir = crate::store::testing::scratch("paged-turn");
         tab::tests::install(cx, Some(dir.clone()), None);
         let path = dir.join("paged-turn.pdf");
@@ -13986,6 +14048,7 @@ mod tests {
                 "expected visible page 2 tiles queued immediately, got {queued:?}"
             );
         });
+        crate::store::drill::testing::clear();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -13993,6 +14056,7 @@ mod tests {
     fn rapid_paged_reversal_re_requests_page_a_without_waiting_for_abandoned_slots(
         cx: &mut gpui::TestAppContext,
     ) {
+        crate::store::drill::testing::let_time_pass();
         for plan_b in [false, true] {
             let label = if plan_b {
                 "rapid-reversal-with-b-planned"
@@ -14189,6 +14253,7 @@ mod tests {
             });
             let _ = std::fs::remove_dir_all(dir);
         }
+        crate::store::drill::testing::clear();
     }
 
     #[gpui::test]

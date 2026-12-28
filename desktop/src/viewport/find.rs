@@ -426,6 +426,8 @@ pub(super) mod tests {
         use super::{Event, Hit, Offset, Query, Viewer, search};
         use crate::history::pages::PageMap;
 
+        // A settled file revision can reuse the same synthetic reader and search pool.
+        crate::store::drill::testing::let_time_pass();
         // Three matches in the next window. Picking the middle one detects
         // both a return to the first and a fallback to the last.
         let answer = |view: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
@@ -552,6 +554,7 @@ pub(super) mod tests {
                 }
             });
         });
+        crate::store::drill::testing::clear();
         let _ = std::fs::remove_dir_all(dir);
     }
 
