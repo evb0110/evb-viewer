@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub struct Print {
 
 /// Keep the backing lease until the helper or spooler consumes the file.
 enum Pdf {
-    Original(snapshot::Snapshot),
+    Original(Arc<snapshot::Snapshot>),
     Generated(Output),
     #[cfg(test)]
     Test(PathBuf),
@@ -188,17 +189,19 @@ impl Export {
     fn selected_pdf(
         &self,
         source: &Source,
-        snapshot: snapshot::Snapshot,
+        snapshot: impl Into<Arc<snapshot::Snapshot>>,
         extras: super::ExtractOptions,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Pdf, super::ConversionReport), Error> {
+        let snapshot = snapshot.into();
         if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
         if source.components.is_some() {
             let job = self.job(Format::Pdf, true, &snapshot.components);
-            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let (output, report) =
+                run_job(source.owner, snapshot.inputs.clone(), job, stop, progress)?;
             let notices = self.conversion_report(&report)?;
             return Ok((Pdf::Generated(output), notices));
         }
@@ -251,6 +254,9 @@ pub struct PdfLayout {
 }
 
 impl PdfLayout {
+    pub fn groups(self, count: usize) -> grouping::Groups {
+        grouping::Groups::new(count, self.print.layout, self.rtl)
+    }
     pub fn rewrites(self, count: usize, total: u32) -> bool {
         self.imposed() || self.marks || self.extras.requires_extraction(count, total)
     }
@@ -287,12 +293,13 @@ impl Export {
     pub fn preview_pdf(
         mut self,
         source: &Source,
+        snapshot: Arc<snapshot::Snapshot>,
         layout: PdfLayout,
         number: u32,
         stop: &Stop,
     ) -> Result<PreviewPage, Error> {
         let invalid = || Error::new("preview", "Invalid page plan");
-        let groups = grouping::Groups::new(self.pages.len(), layout.print.layout, layout.rtl);
+        let groups = layout.groups(self.pages.len());
         let total = groups.len as u32;
         let indices = groups
             .at(number.checked_sub(1).ok_or_else(invalid)? as usize)
@@ -312,13 +319,7 @@ impl Export {
                 self.pages = selected;
                 1
             };
-        let (pdf, _) = self.selected_pdf(
-            source,
-            source.snapshot(stop)?,
-            layout.extras,
-            stop,
-            &mut |_, _| {},
-        )?;
+        let (pdf, _) = self.selected_pdf(source, snapshot, layout.extras, stop, &mut |_, _| {})?;
         if !layout.imposed() && !layout.marks {
             let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
             let page = sizes.pages.get(ordinal as usize - 1).ok_or_else(invalid)?;
@@ -529,7 +530,13 @@ mod tests {
         let layout = PdfLayout::default();
         for (n, size) in [(1, [200., 200.]), (2, [100., 300.])] {
             let (count, pages, actual, _) = request(vec![1, 2])
-                .preview_pdf(&source, layout, n, &stop)
+                .preview_pdf(
+                    &source,
+                    source.snapshot(&Stop::default()).unwrap().into(),
+                    layout,
+                    n,
+                    &stop,
+                )
                 .unwrap();
             assert_eq!((count, pages, actual), (2, vec![n], size));
         }
@@ -544,7 +551,13 @@ mod tests {
         assert_eq!(fs::read(dest).unwrap(), bytes);
         assert!(
             request(vec![1])
-                .preview_pdf(&source, layout, 1, &stop)
+                .preview_pdf(
+                    &source,
+                    source.snapshot(&Stop::default()).unwrap().into(),
+                    layout,
+                    1,
+                    &stop
+                )
                 .is_err()
         );
         assert_eq!(fs::read(path).unwrap(), bytes);
@@ -731,7 +744,13 @@ mod tests {
         layout.print.layout = ViewMode::Facing;
         layout.rtl = true;
         let (count, pages, _, image) = request()
-            .preview_pdf(&source, layout, 1, &Stop::default())
+            .preview_pdf(
+                &source,
+                source.snapshot(&Stop::default()).unwrap().into(),
+                layout,
+                1,
+                &Stop::default(),
+            )
             .unwrap();
         assert_eq!((count, pages), (1, vec![2, 1]));
         let choose = || {
@@ -779,7 +798,7 @@ mod tests {
         let before = fs::read(&source.destination).unwrap();
         let stop = Stop::default();
         let compose = |payload| {
-            Pdf::Original(source.snapshot(&stop).unwrap())
+            Pdf::Original(source.snapshot(&stop).unwrap().into())
                 .compose(&source, &[1, 2], payload, &stop, &mut |_, _| {})
                 .unwrap()
         };

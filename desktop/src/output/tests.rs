@@ -672,3 +672,22 @@ fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
         assert!(notice.line.contains(part), "{}", notice.line);
     }
 }
+
+#[test]
+fn successive_previews_share_one_private_file_and_release_it_on_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let source = local_source(&root, path.clone());
+    let frozen = PreviewSource::default();
+    let stop = Stop::default();
+    let first = frozen.read(&source, &stop).unwrap().inputs[0].clone();
+    assert_ne!(first, path);
+    assert_eq!(frozen.read(&source, &stop).unwrap().inputs[0], first);
+    assert_eq!(fs::read(&first).unwrap(), fs::read(&path).unwrap());
+    fs::write(&path, b"replacement").unwrap();
+    assert!(frozen.read(&source, &stop).is_err());
+    drop(frozen);
+    assert!(!first.exists());
+}

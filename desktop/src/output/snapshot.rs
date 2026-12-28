@@ -27,11 +27,11 @@ pub struct Source {
 }
 
 const PDF_INPUT: &str = "input.pdf";
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     _copy: OwnedScratch,
     pub(super) edited: Option<engine::Scratch>,
-    pub inputs: Vec<PathBuf>,
-    pub components: Vec<String>,
+    pub(super) inputs: Vec<PathBuf>,
+    pub(super) components: Vec<String>,
 }
 
 pub(super) fn check(stop: &Stop) -> io::Result<()> {
@@ -39,6 +39,24 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
         Err(io::ErrorKind::Interrupted.into())
     } else {
         Ok(())
+    }
+}
+
+/// The dialog owns one frozen revision. Only background readers take this lock.
+#[derive(Clone, Default)]
+pub struct PreviewSource(Arc<std::sync::Mutex<Option<Arc<Snapshot>>>>);
+
+impl PreviewSource {
+    pub fn read(&self, source: &Source, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
+        let mut held = self.0.lock().unwrap();
+        check(stop)?;
+        if let Some(snapshot) = &*held {
+            source.grant.recheck()?;
+            return Ok(snapshot.clone());
+        }
+        let snapshot = Arc::new(source.snapshot(stop)?);
+        *held = Some(snapshot.clone());
+        Ok(snapshot)
     }
 }
 

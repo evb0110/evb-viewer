@@ -140,7 +140,7 @@ use crate::{
     shell::catalog::Strings,
 };
 use serde_json::{Value, json};
-pub use snapshot::Source;
+pub use snapshot::{PreviewSource, Source};
 use std::fs;
 
 /// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):

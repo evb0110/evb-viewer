@@ -1081,7 +1081,7 @@ impl Viewer {
 
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
-    fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
+    pub(super) fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
         let shared = self.shared()?.read(cx);
         if shared.saving
             || shared.paging
