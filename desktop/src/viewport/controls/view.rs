@@ -3130,6 +3130,14 @@ impl Viewer {
         }
         let toast = update::toast(cx)?;
         let seq = toast.seq;
+        let click = |command| {
+            let shown = update::offer_frame(cx);
+            move |_: &mut Window, cx: &mut App| {
+                if update::toast(cx).is_some_and(|t| t.seq == seq) {
+                    update::perform_shown(command, &shown, cx);
+                }
+            }
+        };
         let id = match &toast.kind {
             update::UpdateToastKind::UpToDate(update::UpToDateStatus::Current { .. }) => {
                 "app-update-current".to_owned()
@@ -3152,7 +3160,7 @@ impl Viewer {
                     ToastAction::new(
                         "download-update",
                         strings.text(command.label(cx)).to_owned(),
-                        move |_, cx| update::perform(command, cx),
+                        click(command),
                     )
                     .primary(),
                 )
@@ -3174,7 +3182,7 @@ impl Viewer {
                     ToastAction::new(
                         "install-update",
                         strings.text(update::Command::Install.label(cx)).to_owned(),
-                        |_, cx| update::perform(update::Command::Install, cx),
+                        click(update::Command::Install),
                     )
                     .primary(),
                 );
@@ -3182,7 +3190,7 @@ impl Viewer {
                     Some(other) => item.action(ToastAction::new(
                         "other-update",
                         strings.text(other.label(cx)).to_owned(),
-                        move |_, cx| update::perform(other, cx),
+                        click(other),
                     )),
                     None => item,
                 }
@@ -3239,7 +3247,7 @@ impl Viewer {
                     err = err.action(ToastAction::new(
                         "retry-update",
                         strings.text(label).to_owned(),
-                        move |_, cx| update::perform(command, cx),
+                        click(command),
                     ));
                 }
                 // The app may have been away for minutes, so the reader need not be there.
@@ -4202,6 +4210,7 @@ impl Viewer {
         };
         match &dialog.panel {
             Panel::Updates { selected } => {
+                self.controls.shown_update = update::offer_frame(cx);
                 let presentation = update::dialog_presentation(cx);
                 let selected_index = (*selected).and_then(|action| {
                     presentation
@@ -4269,9 +4278,13 @@ impl Viewer {
                     .child(body);
                 for item in presentation.actions {
                     let action = item.action;
+                    let shown = self.controls.shown_update.clone();
                     let on_press = {
                         let entity = entity.clone();
                         move |window: &mut Window, cx: &mut App| {
+                            if shown != update::offer_frame(cx) {
+                                return;
+                            }
                             entity.update(cx, |viewer, cx| {
                                 viewer.perform_updates_action(action, window, cx)
                             });
@@ -6295,6 +6308,38 @@ mod tests {
             }
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_second_windows_old_download_button_cannot_accept_a_new_offer(cx: &mut gpui::TestAppContext) {
+        use crate::application::update::{Command, StateSummary, UpdateToastKind, test_support};
+
+        struct Surface;
+        impl gpui::Render for Surface {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let offer = |v: &str, cx: &mut App| {
+            test_support::set_state(StateSummary::Available { version: v.into() }, cx);
+            test_support::emit_toast(UpdateToastKind::OfferAvailable { version: v.into() }, cx);
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+            offer("0.2.1", cx);
+        });
+        let (_first, first) = cx.add_window_view(|_, _| Surface);
+        let (_second, second) = cx.add_window_view(|_, _| Surface);
+        let old = second.update(|_, cx| Viewer::update_toast(false, cx).unwrap());
+        first.update(|_, cx| offer("0.2.2", cx));
+        second.update(|window, cx| {
+            (old.actions[0].on_click)(window, cx);
+            assert!(test_support::performed(cx).is_empty());
+            let current = Viewer::update_toast(false, cx).unwrap();
+            (current.actions[0].on_click)(window, cx);
+            assert_eq!(test_support::performed(cx), [Command::Download]);
+        });
     }
 
     #[gpui::test]

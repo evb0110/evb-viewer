@@ -199,12 +199,16 @@ impl Installer for Successor {
         })
     }
 
-    fn start(&self, app: &Path, attempt: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, app: &Path, tag: &ReleaseTag, attempt: &Attempt) -> Result<Release, Blocked> {
         if !attempt.proceed() {
             return Err("the move was cancelled".into());
         }
         let (place, app) = (self.place.clone(), app.to_owned());
+        let tag = tag.clone();
         self.hand_over(Box::new(move || {
+            if !place.native().is_some_and(|n| n.app == app && n.version.as_ref() == Some(&tag)) {
+                return Err(Blocked::new(Problem::Changed, "the installed version changed"));
+            }
             place
                 .launch(&app)
                 .map_err(|reason| Blocked::new(Problem::DidNotStart, reason))

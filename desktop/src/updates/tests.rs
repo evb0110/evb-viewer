@@ -335,7 +335,7 @@ impl Installer for Probe {
     fn did_not_start(&self, _: &Path) -> bool {
         self.copy_did_not_start.load(Ordering::SeqCst)
     }
-    fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, _: &Path, _: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
         let releases = self.releases.clone();
         Ok(Box::new(move || {
             releases.fetch_add(1, Ordering::SeqCst);
@@ -611,23 +611,17 @@ fn retry_keeps_the_offer_but_rechecks_it_before_install() {
 }
 
 #[test]
-fn a_newer_release_replaces_the_offer_within_the_same_download() {
+fn a_release_replaced_before_download_needs_another_click() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = offered(&probe, &server);
     publish(&server, NEWER);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let download = app.download(move |p| tx.send(p).unwrap()).unwrap();
-    let completion = download.run();
-    assert!(app.advance(rx.recv().unwrap()));
-    assert!(
-        matches!(app.state(), State::Downloading { tag, .. } if *tag == release(NEWER)),
-        "{:?}",
-        app.state()
-    );
-    assert_eq!(app.finish(completion), Event::Ready);
-    assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    assert!(!requested(&server, VERSION), "fetched a replaced installer");
-    // The new selection passed the whole trust path and can be installed.
+    let download = app.download(|_| panic!("no replacement transfer")).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(c, _) if c.tag == release(NEWER)));
+    assert!(app.begin_install().is_none());
+    assert!(!requested(&server, VERSION) && !requested(&server, NEWER));
+    let download = app.download(|_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
     let ticket = app.begin_install().unwrap();
     let job = preserved(&mut app, ticket);
     assert_eq!(app.finish(job.run()), Event::Exit);
@@ -635,7 +629,7 @@ fn a_newer_release_replaces_the_offer_within_the_same_download() {
 }
 
 #[test]
-fn a_release_replaced_during_its_transfer_is_followed_too() {
+fn a_release_replaced_during_its_transfer_is_discarded_not_followed() {
     let (probe, server) = (Probe::new(), Arc::new(feed()));
     let mut app = offered(&probe, &server);
     let publisher = server.clone();
@@ -647,15 +641,12 @@ fn a_release_replaced_during_its_transfer_is_followed_too() {
             }
         })
         .unwrap();
-    assert_eq!(app.finish(download.run()), Event::Ready);
-    assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    // Both releases have the same bytes here, and so the same name in the stage.
-    assert_eq!(fs::read(probe.dir.join(staged())).unwrap(), BYTES);
-    let receipt = fs::read_to_string(probe.dir.join("stage.json")).unwrap();
-    assert!(
-        receipt.contains(NEWER) && !receipt.contains(VERSION),
-        "{receipt}"
-    );
+    assert_eq!(app.finish(download.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(c, _) if c.tag == release(NEWER)));
+    assert!(!probe.dir.join("stage.json").exists());
+    assert!(!probe.dir.join(staged()).exists());
+    assert!(requested(&server, VERSION));
+    assert!(!requested(&server, NEWER));
 }
 
 #[test]
@@ -691,6 +682,9 @@ fn a_replacement_is_still_authenticated() {
         &format!("/assets/{}", installer(NEWER)),
         Response::ok(vec![0; BYTES.len()]),
     );
+    let download = app.download(|_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Available);
+    assert!(!requested(&server, NEWER));
     let download = app.download(|_| {}).unwrap();
     assert!(matches!(
         app.finish(download.run()),
@@ -2654,7 +2648,11 @@ fn an_installed_native_evb_viewer_is_only_started() {
     for version in [SUCCESSOR, "0.2.1"] {
         let mut moving = Moving::new(true);
         moving.computer.put(version, Start::Works);
-        moving.ready();
+        assert_eq!(moving.check(), Event::Available);
+        let job = moving.app.download(|_| {}).unwrap();
+        assert_eq!(moving.app.finish(job.run()), Event::Ready);
+        assert_eq!(moving.app.state(), &State::Ready(release(version)));
+        assert_eq!(moving.starts(), 0);
         assert_eq!(moving.install(), Event::Exit);
         assert!(moving.handover());
         assert_eq!(moving.starts(), 1);
@@ -2691,31 +2689,25 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     for start in [Start::Refused, Start::Silent, Start::Dies] {
         let mut moving = Moving::new(true);
         moving.computer.put("0.2.1", start);
-        for _ in 0..2 {
-            moving.ready();
-            let event = moving.install();
-            assert!(
-                matches!(event, Event::InstallBlocked(Problem::DidNotStart, _)),
-                "{start:?}"
-            );
-            moving.stays();
-            let installed = moving.computer.native().unwrap().version;
-            assert_eq!(installed, Some(release("0.2.1")));
-            assert!(!moving.downloaded());
-        }
-        moving.computer.put("0.2.1", Start::Works);
-        moving.ready();
-        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+        assert_eq!(moving.check(), Event::Available);
+        let job = moving.app.download(|_| {}).unwrap();
+        assert_eq!(moving.app.finish(job.run()), Event::Ready);
+        assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
+        // This exact installed copy failed. Only offer the feed, do not
+        // replace the newer installed copy with the older offered one.
+        assert_eq!(moving.install(), Event::Available);
+        moving.stays();
+        assert_eq!(moving.computer.native().unwrap().version, Some(release("0.2.1")));
+        assert!(!moving.downloaded());
     }
     // It arrives after Next has downloaded the older one.
     let mut moving = Moving::new(true);
     moving.ready();
     assert!(moving.downloaded());
     moving.computer.put("0.2.1", Start::Silent);
-    assert!(matches!(
-        moving.install(),
-        Event::InstallBlocked(Problem::DidNotStart, _)
-    ));
+    assert_eq!(moving.install(), Event::Ready);
+    assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
+    assert_eq!(moving.starts(), 0);
     let installed = moving.computer.native().unwrap().version;
     assert_eq!(installed, Some(release("0.2.1")));
 }

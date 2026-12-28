@@ -2346,8 +2346,9 @@ impl Viewer {
                 }
                 .child(label);
                 if enabled {
+                    let shown = update::offer_frame(cx);
                     btn = btn.on_click(move |_: &ClickEvent, _, cx| {
-                        update::perform(command, cx);
+                        update::perform_shown(command, &shown, cx);
                     });
                 }
                 btn.into_any_element()

@@ -76,7 +76,9 @@ while kill -0 "$1" 2>/dev/null; do
   sleep 0.1
 done
 failed=$missing
-if run_open "$3"; then
+if [ -n "${11}" ] && [ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$3/Contents/Info.plist")" != "${11}" ]; then
+  failed="the installed version changed"
+elif run_open "$3"; then
   deadline=$((SECONDS + patience))
   left=$patience
   while [ "$left" -gt 0 ]; do
@@ -166,6 +168,7 @@ pub(super) enum Item<'a> {
     /// `otherwise` is the app that opens if this one does not.
     App {
         app: &'a Path,
+        version: &'a str,
         /// Its main program.
         main: &'a Path,
         otherwise: &'a Path,
@@ -196,14 +199,15 @@ fn open_after(
     [patience, limit]: [u32; 2],
 ) -> io::Result<std::process::Child> {
     let none = Path::new("");
-    let (opened, path, otherwise, mark, main) = match item {
-        Item::Image(image) => (IMAGE_OPENED, image, none, none, none),
+    let (opened, path, otherwise, mark, main, version) = match item {
+        Item::Image(image) => (IMAGE_OPENED, image, none, none, none, ""),
         Item::App {
             app,
             main,
             otherwise,
             mark,
-        } => (APP_OPENED, app, otherwise, mark, main),
+            version,
+        } => (APP_OPENED, app, otherwise, mark, main, version),
     };
     Command::new("/bin/sh")
         .args(["-c", &format!("{opened}{OPEN}"), "sh"])
@@ -214,6 +218,7 @@ fn open_after(
         .arg(NATIVE_ARG)
         .args([mark, main])
         .arg(limit.to_string())
+        .arg(version)
         .env("PATH", "/usr/bin:/bin")
         // Otherwise `ps` spells out the letters of a path that are not ASCII.
         .env("LC_ALL", "en_US.UTF-8")
@@ -454,6 +459,7 @@ mod tests {
             let mark = mark(&root);
             let item = Item::App {
                 app: Path::new("/new/Viewer.app"),
+                version: "",
                 main: Path::new("/new/Viewer.app/Contents/MacOS/viewer"),
                 otherwise: Path::new("/old/Viewer.app"),
                 mark: &mark,
@@ -530,6 +536,7 @@ main=$1/Contents/MacOS/viewer
         fn item(&self) -> Item<'_> {
             Item::App {
                 app: &self.own,
+                version: "",
                 main: &self.main,
                 otherwise: &self.shared,
                 mark: &self.mark,

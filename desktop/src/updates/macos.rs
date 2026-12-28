@@ -121,10 +121,11 @@ impl Installer for Mac {
     }
 
     /// Both copies share the profile, so the other one starts after the quit.
-    fn start(&self, app: &Path, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, app: &Path, tag: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
         let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
+        let tag = tag.clone();
         Ok(Box::new(move || {
-            macos::open_copy(&app, &running)
+            macos::open_copy(&app, &running, &tag)
                 .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
         }))
     }

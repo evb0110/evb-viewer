@@ -2071,8 +2071,6 @@ enum EventResolution {
     /// A quiet automatic check succeeded with no newer version; clears an old
     /// failed check in Settings while keeping any unfinished installation error.
     QuietCheckSucceeded,
-    /// Restart found a newer release. The user asked for the update, so fetch it.
-    Download,
     DismissSkippedOffer,
     OpenModalOrToast(UpdateToastKind),
     ShowToast {
@@ -2159,9 +2157,6 @@ fn resolve_event(
             };
             if origin == Origin::Auto && skipped {
                 return EventResolution::DismissSkippedOffer;
-            }
-            if was_installing && !skipped {
-                return EventResolution::Download;
             }
             let toast = UpdateToastKind::OfferAvailable {
                 version: version.clone(),
@@ -2513,6 +2508,19 @@ impl Command {
                 Checking | Downloading { .. } | Preserving { .. } | Held { .. } | Rechecking { .. }
             ),
         }
+    }
+}
+
+/// The version and action phase actually painted in this window.
+pub(crate) fn offer_frame(cx: &App) -> Option<StateSummary> {
+    cx.try_global::<Owner>().map(Owner::summary).filter(|state| {
+        matches!(state, StateSummary::Available { .. } | StateSummary::Ready { .. })
+    })
+}
+
+pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: &mut App) {
+    if &offer_frame(cx) == shown {
+        perform(command, cx);
     }
 }
 
@@ -2933,7 +2941,6 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
         EventResolution::QuietCheckSucceeded => {
             cx.global_mut::<Owner>().clear_check_error();
         }
-        EventResolution::Download => perform(Command::Download, cx),
         EventResolution::DismissSkippedOffer => {
             let owner = cx.global_mut::<Owner>();
             if let Some(updates) = owner.source.live_mut() {
@@ -3772,7 +3779,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn restart_that_finds_a_newer_release_fetches_it_without_another_click(
+    fn restart_that_finds_a_newer_release_waits_for_a_click_on_that_version(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
@@ -3793,15 +3800,14 @@ mod tests {
                 false,
                 cx,
             );
+            assert!(test_support::performed(cx).is_empty());
+            assert_eq!(test_support::summary(cx), StateSummary::Available { version: "0.1.639".into() });
+            let stale = Some(StateSummary::Available { version: "0.1.638".into() });
+            perform_shown(Command::Download, &stale, cx);
+            assert!(test_support::performed(cx).is_empty(), "stale button in another window");
+            let current = offer_frame(cx);
+            perform_shown(Command::Download, &current, cx);
             assert_eq!(test_support::performed(cx), [Command::Download]);
-            assert_eq!(
-                test_support::summary(cx),
-                StateSummary::Downloading {
-                    version: "0.1.639".into(),
-                    percent: 0
-                }
-            );
-            assert_eq!(toast(cx), None);
 
             // Nothing newer and nothing for this system: calm, never an error.
             let gone = ReleaseTag::parse_version("0.1.639").unwrap();
