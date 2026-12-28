@@ -1769,7 +1769,7 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| document::find(&grant, from_disk, replaced, cx))
+                .or_else(|| document::find(&grant, from_disk, cx))
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
@@ -2138,7 +2138,6 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
-        let previous = self.document.as_ref().map(|doc| doc.reader.grant.clone());
         let readers = cx.global::<session::Session>().readers.clone();
         #[cfg(test)]
         let gate = readers.take_open_gate();
@@ -2155,15 +2154,7 @@ impl Viewer {
                 None => {
                     let open = {
                         let path = path.clone();
-                        move || {
-                            Opened::open_reader(
-                                super::Grant::acquire(path)?,
-                                None,
-                                readers,
-                                lease,
-                                previous.as_ref(),
-                            )
-                        }
+                        move || Opened::open(path, None, readers, lease)
                     };
                     files::run(path, cx.background_executor(), open).await
                 }

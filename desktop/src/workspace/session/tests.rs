@@ -5653,8 +5653,10 @@ fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestA
     present_path(&path, None, &mut view);
     assert_eq!(front_document(handle, &mut view).1, owner);
     let grant = crate::application::grant::Grant::acquire(path).unwrap();
-    grant.prepare_reader().unwrap();
-    assert!(!view.read(|cx| owner.read(cx).changed_on_disk(&grant)));
+    assert!(view.read(|cx| crate::store::witness::same_version(
+        owner.read(cx).version(),
+        Some(grant.version())
+    )));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -5725,11 +5727,13 @@ fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::T
         .unwrap();
     present_path(&path, None, cx);
     let grant = Grant::acquire(path).unwrap();
-    grant.prepare_reader().unwrap();
     cx.read(|cx| {
         assert!(dirty.read(cx).dirty());
         assert!(dirty.read(cx).changed_on_disk(&grant));
-        assert!(!clean.read(cx).changed_on_disk(&grant));
+        assert!(crate::store::witness::same_version(
+            clean.read(cx).version(),
+            Some(grant.version())
+        ));
     });
     std::fs::remove_dir_all(root).unwrap();
 }

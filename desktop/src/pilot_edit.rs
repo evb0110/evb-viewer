@@ -1944,15 +1944,6 @@ impl PilotEdit {
         }
     }
 
-    /// The open worker already compared this revision with a prepared reader.
-    pub(crate) fn remember_grant(&self, grant: &crate::application::grant::Grant) {
-        if let Some((content, _)) = grant.digests()
-            && self.document.approval.as_ref().map(witness::Seen::approval) == Some(grant.version())
-        {
-            let _ = self.document.content.set(content.clone());
-        }
-    }
-
     /// On the opening worker, read the held bytes. A recent local change time
     /// cannot prove the opening later, so even a large book needs a whole witness.
     pub fn remember_opening(&self, limit: u64) {

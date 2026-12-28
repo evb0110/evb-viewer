@@ -23,7 +23,6 @@ pub struct Grant {
     /// The `witness::approval` of the file as it was granted.
     version: String,
     pub(crate) lasting: bool,
-    proof: Arc<std::sync::OnceLock<(String, String)>>,
     /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
     /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
     /// does not. A later open of the name has an ordinary grant and joins the last reader again.
@@ -71,7 +70,6 @@ impl Grant {
             source,
             version,
             lasting,
-            proof: Default::default(),
             written: None,
         })
     }
@@ -102,42 +100,11 @@ impl Grant {
         &self.version
     }
 
-    /// On the open worker, before consulting the reader registry. The same
-    /// bounded read also supplies the editor's opened-content witness.
-    pub(crate) fn prepare_reader(&self) -> Result<(), Error> {
-        if !self.is_djvu()
-            && self.proof.get().is_none()
-            && self.source.size <= crate::workspace::document::CONTENT_AT_OPEN_BYTES
-        {
-            let digests = witness::reader_proof(&self.path, &self.version)?
-                .ok_or_else(|| Error::new("revision", "The file changed while opening"))?;
-            let _ = self.proof.set(digests);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn digests(&self) -> Option<&(String, String)> {
-        self.proof.get()
-    }
-
     pub(crate) fn may_reuse(&self, next: &Grant) -> bool {
         self.version == next.version
             && (Arc::ptr_eq(&self.handle, &next.handle)
                 || self.is_djvu()
-                || self.lasting && next.lasting
-                || self.digests().is_some() && self.digests() == next.digests())
-    }
-
-    /// A linked view can resume its own reader after a rename away and back.
-    /// Both the old handle and the current name must still hold the original bytes.
-    pub(crate) fn returned(&self, next: &Grant) -> bool {
-        self.path == next.path
-            && self.source.told_ino() != 0
-            && self.fact() == next.fact()
-            && self.digests().is_some()
-            && next.prepare_reader().is_ok()
-            && self.digests() == next.digests()
-            && witness::approval_of_file(&self.handle).is_ok_and(|now| now == next.version)
+                || self.lasting && next.lasting)
     }
 
     pub(crate) fn accept_reader(&self) -> Result<(), Error> {

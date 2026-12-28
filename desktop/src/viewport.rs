@@ -531,16 +531,6 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
-        Self::open_reader(grant, edits, readers, lease, None)
-    }
-
-    fn open_reader(
-        grant: Grant,
-        edits: Option<PathBuf>,
-        readers: Readers,
-        lease: Option<Arc<crate::store::lease::ReadLease>>,
-        previous: Option<&Grant>,
-    ) -> Result<Self, Error> {
         if let Some(lease) = &lease
             && lease.path != grant.path
         {
@@ -563,12 +553,10 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        readers.prepare(&grant)?;
-        let current = readers.find(&grant, &revision).or_else(|| {
-            let old = previous.filter(|old| old.returned(&grant))?;
-            readers.find(old, &revision)
-        });
-        let (reader, lease) = if let Some(reader) = current {
+        let found = readers.find(&grant, &revision);
+        #[cfg(test)]
+        let found = found.or_else(|| readers.open_fixture(&grant, &revision));
+        let (reader, lease) = if let Some(reader) = found {
             let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
             (reader, lease)
         } else {
@@ -1877,15 +1865,13 @@ impl Viewer {
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            let edits = PilotEdit::on(
+            PilotEdit::on(
                 path,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),
                 file,
-            );
-            edits.remember_grant(&grant);
-            edits
+            )
         });
         // The view joins its shared document only further down.
         let preview_cache = self

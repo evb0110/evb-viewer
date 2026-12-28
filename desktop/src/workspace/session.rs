@@ -1862,29 +1862,20 @@ pub(crate) fn present_in(
         let check = files::run(path.clone(), cx.background_executor(), move || {
             use crate::store::witness;
             let g = opened.grant();
-            let verify = |grant: &Grant| {
-                let proof = witness::reader_proof(&grant.path, grant.version()).ok()??;
-                if grant.digests().is_some_and(|before| before != &proof) {
-                    return None;
-                }
-                grant.accept_reader().ok()?;
-                Some(proof)
-            };
-            let checked = verify(g);
-            if (g.lasting || g.digests().is_some())
-                && let Some(content) = checked
-            {
+            let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
+            if g.lasting && stamp.as_deref() == Some(g.version()) {
+                g.accept_reader().ok()?;
                 return Some((opened, content));
             }
+            // A weak approval cannot tie an earlier reader to this comparison.
+            // Open a fresh engine between matching reads instead.
             let grant = Grant::acquire(g.path.clone()).ok()?;
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
-            let content = verify(fresh.grant())?;
-            if !fresh.grant().lasting
-                && fresh.grant().digests().is_none()
-                && checked.as_ref() != Some(&content)
-            {
+            let after = witness::reader_proof(&g.path, fresh.grant().version()).ok()??;
+            if content != after {
                 return None;
             }
+            fresh.grant().accept_reader().ok()?;
             Some((fresh, content))
         });
         cx.spawn(async move |cx| {
@@ -1957,15 +1948,10 @@ fn present_checked(
             });
         }
     }
-    if !changed.is_empty() || !equal.is_empty() {
-        let candidates = if changed.is_empty() {
-            &mut equal
-        } else {
-            &mut changed
-        };
-        candidates.sort_by_key(|entry| (!entry.4, !entry.3));
-        let (window, tab, viewer, _, dirty) = candidates[0].clone();
-        if dirty && !changed.is_empty() {
+    if !changed.is_empty() {
+        changed.sort_by_key(|entry| (!entry.4, !entry.3));
+        let (window, tab, viewer, _, dirty) = changed[0].clone();
+        if dirty {
             viewer.update(cx, Viewer::disk_conflict);
         } else if !changed
             .iter()

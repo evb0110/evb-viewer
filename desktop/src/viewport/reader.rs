@@ -69,7 +69,7 @@ pub(crate) struct Readers {
 }
 
 pub(super) struct Reader {
-    pub(super) grant: Grant,
+    grant: Grant,
     lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
@@ -85,6 +85,8 @@ pub(super) struct Reader {
     asked: AtomicBool,
     #[cfg(test)]
     release_count: AtomicUsize,
+    #[cfg(test)]
+    fixture_hash: Option<String>,
 }
 
 /// Nobody can ask for a page again. The worker ends a request under way with
@@ -201,9 +203,25 @@ impl Readers {
     ) -> super::Opened {
         let grant = Grant::acquire(path).unwrap();
         let revision = crate::engine::file_revision(&grant.path).unwrap();
-        let mut reader = Reader::inert(grant.clone(), pages);
+        let hash = crate::preview_cache::hash_file(&grant.path).ok();
+        let _reader = self.register_fixture(grant.clone(), revision, pages, catalog, wake, hash);
+        super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
+    }
+
+    #[cfg(test)]
+    fn register_fixture(
+        &self,
+        grant: Grant,
+        revision: String,
+        pages: Vec<PageBox>,
+        catalog: Option<crate::engine::PdfCatalog>,
+        wake: Option<mpsc::SyncSender<()>>,
+        hash: Option<String>,
+    ) -> Arc<Reader> {
+        let mut reader = Reader::inert(grant, pages);
         let inner = Arc::get_mut(&mut reader).unwrap();
         inner.revision = revision;
+        inner.fixture_hash = hash;
         inner.catalog = catalog;
         inner.queue.lock().unwrap().closed = false;
         if let Some(wake) = wake {
@@ -212,24 +230,35 @@ impl Readers {
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
         self.entries.lock().unwrap().push(Arc::downgrade(&reader));
-        super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
+        reader
     }
 
-    /// A preparation made in the current clock tick can still be held when
-    /// the next Open sees the same stamp as lasting. Never read under the lock.
-    pub(super) fn prepare(&self, grant: &Grant) -> Result<(), Error> {
-        if !grant.lasting
-            || self
-                .entries
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(Weak::upgrade)
-                .any(|r| !r.grant.lasting && r.grant.version() == grant.version())
-        {
-            grant.prepare_reader()?;
+    /// A new engine for a synthetic PDF. Supply the fixture geometry only
+    /// for the original bytes. Never give a weak opening the old reader.
+    #[cfg(test)]
+    pub(super) fn open_fixture(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
+        let fixture = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter_map(Weak::upgrade)
+            .find(|r| {
+                r.fixture_hash.is_some() && r.revision == revision && r.grant.same_document(grant)
+            })?;
+        let hash = crate::preview_cache::hash_file(&grant.path).ok()?;
+        if fixture.fixture_hash.as_ref() != Some(&hash) {
+            return None;
         }
-        Ok(())
+        Some(self.register_fixture(
+            grant.clone(),
+            revision.to_owned(),
+            fixture.pages(),
+            fixture.catalog.clone(),
+            None,
+            Some(hash),
+        ))
     }
 
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
@@ -292,6 +321,8 @@ impl Readers {
             asked: AtomicBool::new(false),
             #[cfg(test)]
             release_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            fixture_hash: None,
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
@@ -462,6 +493,8 @@ impl Reader {
             restart_requested: Arc::new(AtomicBool::new(false)),
             asked: AtomicBool::new(false),
             release_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            fixture_hash: None,
         })
     }
 }
@@ -2080,13 +2113,14 @@ mod tests {
             testing::take_read();
             let grant = Grant::acquire(path.clone()).unwrap();
             let lasting = grant.lasting;
-            let opened = crate::application::open_queued(Ok(grant), readers, None)
-                .map_err(|e| e.error)
-                .unwrap();
+            let found = readers.find(&grant, &held.revision);
             let read = testing::take_read();
             testing::clear();
-            assert!(Arc::ptr_eq(&held.reader, &opened.reader));
-            assert_eq!(read, if lasting { 0 } else { bytes.len() as u64 });
+            assert_eq!(
+                found.is_some_and(|reader| Arc::ptr_eq(&held.reader, &reader)),
+                lasting
+            );
+            assert_eq!(read, 0);
         }
     }
 
@@ -2100,7 +2134,6 @@ mod tests {
         let readers = Readers::default();
         let held = readers.inert_pdf_pages(path.clone(), Vec::new());
         let grant = Grant::acquire(path.clone()).unwrap();
-        grant.prepare_reader().unwrap();
         std::fs::write(&path, colored("0 0 1")).unwrap();
         std::fs::File::options()
             .write(true)
@@ -2249,7 +2282,9 @@ mod tests {
                 .unwrap();
         let pixels = first_page(&red.reader);
         let next = Grant::acquire(path.clone()).unwrap();
-        next.prepare_reader().unwrap();
+        let _before = crate::store::witness::reader_proof(&path, next.version())
+            .unwrap()
+            .unwrap();
         put("0 0 1");
         let blue = crate::application::open_queued(Ok(next), readers, None)
             .map_err(|e| e.error)

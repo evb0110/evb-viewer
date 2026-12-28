@@ -45,7 +45,7 @@ mod scan;
 
 /// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
 /// local files also get a whole read when their change time is too recent to trust.
-pub(crate) const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
+const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
 /// A failure remembers the command, never a destination or a replacement approval.
 /// Save As can fail before the picker even returns a path.
@@ -834,9 +834,6 @@ impl SharedDocument {
             return (receipt.witness == version)
                 .then(|| receipt.sha256.clone())
                 .flatten();
-        }
-        if let Some((content, _)) = self.grant.as_ref().and_then(Grant::digests) {
-            return Some(content.clone());
         }
         match self.edits.as_ref()?.opened_content(version)? {
             OpenedContent::Whole(content) => Some(content),
@@ -2087,17 +2084,12 @@ impl SharedDocument {
 
 /// A disk view skips recovered edits but can still join another clean view
 /// of the same file, even when the edited copy registered first.
-pub fn find(
-    grant: &Grant,
-    from_disk: bool,
-    replaced: bool,
-    cx: &App,
-) -> Option<Entity<SharedDocument>> {
+pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
         (!from_disk || !document.dirty())
             && document.shows(grant)
-            && (!replaced || !document.changed_on_disk(grant))
+            && !document.changed_on_disk(grant)
     })
 }
 
