@@ -892,7 +892,9 @@ impl Viewer {
                 else {
                     unreachable!()
                 };
-                window.focus(&previous, cx);
+                if self.pane_visible {
+                    window.focus(&previous, cx);
+                }
                 let current = match &notice.pending {
                     PendingWrite::Save(saving, _) => saving.current(self, cx),
                     PendingWrite::Copy(id, _) => {

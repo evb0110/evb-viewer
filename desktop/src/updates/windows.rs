@@ -266,12 +266,15 @@ impl Installer for Windows {
         let source = self.install.join(LAUNCHER_EXECUTABLE);
         let launcher = self.dir.join(LAUNCHER_EXECUTABLE);
         let handoff = self.dir.join(HANDOFF_FILE).with_extension("partial");
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "schema": HANDOFF_SCHEMA, "app_pid": std::process::id(), "install_dir": self.install,
             "version": stage.tag().version(),
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
             "cohort": request.cohort,
         });
+        if let Some(on) = request.handoff_nightly() {
+            manifest["native_nightly"] = on.into();
+        }
         let copy = || -> io::Result<File> {
             if !fs::symlink_metadata(&source)?.is_file() {
                 return Err(io::Error::other("launcher is not a regular file"));

@@ -145,15 +145,19 @@ pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Option
 /// Opens the user's own copy `copy` once this process has ended, because both
 /// copies share one profile and only one of them can have it. The running app
 /// `bundle` opens again if that fails.
-pub fn open_copy(copy: &Path, bundle: &Path) -> io::Result<()> {
+pub fn open_copy(copy: &Path, bundle: &Path, tag: &ReleaseTag) -> io::Result<()> {
     let staging = staging_dir(copy)?;
     fs::create_dir_all(&staging)?;
-    expect_start(copy, &staging)?;
     let main = bundle::info(copy).map_err(|error| io::Error::other(error.to_string()))?;
+    if main.version != tag.version() {
+        return Err(io::Error::other("the installed version changed"));
+    }
+    expect_start(copy, &staging)?;
     let main = copy.join("Contents/MacOS").join(main.executable);
     let mark = staging.join(NOT_STARTED);
     let item = Item::App {
         app: copy,
+        version: tag.version(),
         main: &main,
         otherwise: bundle,
         mark: &mark,

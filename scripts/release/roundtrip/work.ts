@@ -463,15 +463,17 @@ export function checkWork(
         }
     }
     assert.deepEqual(left, [], 'Annotations nobody made');
-    // The released app has no editor for a comment on a markup and takes the typed text over as its comment. The native
-    // app has one editor in each tab, and one tab here; it takes the text of further ones over.
+    // Only the released app takes over the typed comment of a markup without an editor.
     const editors = expected.filter(({ shown, editor }) => editor && !(readers.includes('legacy') && shown.kind === 'text-markup')).length;
-    const open = cancelled ? 0 : readers.includes('native') ? Math.min(editors, 1) : editors;
+    const open = cancelled ? 0 : editors;
     assert.equal(observed.editors.length, open, 'Text that is only typed counts as accepted, or the other way round');
     for (const { annotationId, accepted } of observed.editors) {
         const item = edited.get(annotationId);
         assert.ok(item, 'An open editor of an annotation nobody was editing');
         edited.delete(annotationId);
+        if (name === 'draft-comments-crash' && readers.at(-1) === 'native') {
+            assert.equal(accepted, null, 'A new comment entered history before it was accepted');
+        }
         const before = withText(item.shown, item.editor.accepted ?? '');
         assert.ok(
             accepted === null ? item.editor.accepted === null && item.shown.kind !== 'text-markup' : says(before, accepted),

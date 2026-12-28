@@ -148,6 +148,7 @@ export default {
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
             resizeHandle: 'Bereich skalieren ({direction})',
+            added: 'Bereich hinzugefügt. Mit den Pfeiltasten verschieben.',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',
@@ -540,6 +541,7 @@ export default {
             failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
+        waitingCopyKept: 'Die wartende Kopie bleibt erhalten, bis sie geprüft werden kann.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
             '„Speichern unter“ ist über diese Benachrichtigung nicht mehr verfügbar. Verwenden Sie „Speichern unter“ im Tab des bereinigten PDFs oder öffnen Sie das PDF erneut.',
@@ -927,6 +929,7 @@ export default {
         copyMessageCopied: 'Kopiert',
         working: 'Arbeitet',
         toolPhaseFailed: 'Fehlgeschlagen',
+        toolPhaseUnconfirmed: 'Unbestätigt',
         turnRetry: 'Erneut versuchen',
         changeModel: 'Modell wechseln',
         work: {
@@ -998,6 +1001,7 @@ export default {
         openPdf: 'Datei öffnen',
         save: 'Speichern',
         saveAs: 'Speichern unter…',
+        saveAsPdf: 'Als PDF speichern…',
         saveOptions: 'Speicheroptionen',
         print: 'Drucken',
         printCurrentPage: 'Aktuelle Seite drucken',
@@ -1109,6 +1113,7 @@ export default {
         singlePage: 'Einzelseite',
         facingPages: 'Doppelseiten',
         facingWithFirstSingle: 'Doppelseiten (erste Seite einzeln)',
+        rightToLeftPages: 'Seiten von rechts nach links',
         continuousScroll: 'Fortlaufend scrollen',
         handTool: 'Hand-Werkzeug',
         textSelect: 'Textauswahl',
@@ -1578,6 +1583,9 @@ export default {
             compact: 'Kompakt',
             quarterResolution: 'Viertel-Auflösung',
             sourceDetailCompact: 'Kompakt mit Quelldetails',
+            adaptiveSmall: 'Passt die Bildqualität für eine kleinere PDF an jede Seite an.',
+            adaptiveText: 'Erhält durchsuchbaren Text nach Möglichkeit und passt Bilder an jede Seite an.',
+            jpegHint: 'Feste Pixelmaße mit JPEG-Komprimierung.',
             sourceDetailCompactDescription:
                 'Bewahrt Bilddetails in einem kleinen PDF. Der Quelltext wird nicht übernommen; führen Sie nach dem Export OCR aus, um das PDF durchsuchbar zu machen.',
             sourceDetailCompactSizeNote: 'Die endgültige Größe hängt vom Dokument ab.',
@@ -1612,6 +1620,23 @@ export default {
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
+        previewFailed: 'Vorschau konnte nicht geladen werden.',
+        djvuNote: 'Bei der Konvertierung können Text oder Lesezeichen verloren gehen.',
+        exportPdf: 'PDF exportieren…',
+        printLayout: 'Dieses Layout drucken…',
+        ownSize: 'Originalgröße',
+        size: 'Seitengröße',
+        editable: 'Bearbeitbar lassen',
+        planFailed: 'PDF kann nicht erstellt werden. Die ausgewählten Seiten konnten nicht vorbereitet werden.',
+        missing:
+            'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
+        marks: 'Markierungen und Felder',
+        printable: 'Druckbare Darstellungen',
+        composedNote:
+            'Nicht druckbare Markierungen, Kommentare und Antworten, Links, Lesezeichen, Anhänge, interaktive Formularfelder und Signaturen entfallen. Ausgeblendete Ebenen können erhalten bleiben.',
+        sourcePages: 'Seiten {left} und {right}',
+        sheet: 'Blatt {page} von {total}',
+        tryPreview: 'Erneut versuchen',
         title: 'Drucken',
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',
@@ -1643,6 +1668,7 @@ export default {
         preparing: 'Druck wird vorbereitet...',
         waitingForSystem: 'Warten auf den Druckdienst…',
         submitted: 'Druckauftrag übermittelt.',
+        reducedResolution: 'Blätter mit geringerer Auflösung: {count}. Niedrigste Auflösung: {dpi} dpi.',
         unconfirmed:
             'Der Druckdienst hat die Annahme des Auftrags nicht bestätigt. Prüfen Sie vor einem erneuten Versuch die Warteschlange.',
         cancelled: 'Drucken abgebrochen.',
@@ -2407,6 +2433,7 @@ export default {
             other: '{count} ausgewählte Lesezeichen löschen',
         }),
         defaultPageTitle: 'Seite {page}',
+        moved: 'Lesezeichen verschoben',
         removed: 'Lesezeichen entfernt',
         removedMany: plural({
             one: '{count} Lesezeichen entfernt',
@@ -2706,6 +2733,7 @@ export default {
         channel: 'Update-Kanal',
         stable: 'Stabil',
         nightly: 'Nightly',
+        getNightly: 'Nightly-Versionen erhalten',
         channelHelp: 'Nightly-Versionen enthalten die neuesten Änderungen, können aber weniger zuverlässig sein.',
         androidChannelHelp:
             'Beim Kanalwechsel bleiben Dateien und Einstellungen erhalten. Nightly enthält Änderungen, die noch getestet werden.',
@@ -2880,11 +2908,11 @@ export default {
             failed: 'Der Screenshot konnte nicht kopiert werden. Versuchen Sie es erneut.',
         },
         copy: {
-            partial: 'Der übrige Text wurde kopiert. Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count}.',
-            unreadable: 'Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count}.',
+            partial: 'Es kann Text fehlen. Betroffene Seiten ({count}): {pages}.',
+            unreadable: 'Es konnte kein Text kopiert werden. Betroffene Seiten ({count}): {pages}.',
             notLoaded: 'Einige ausgewählte Seiten sind nicht geladen und konnten nicht kopiert werden.',
             truncated: 'Die Auswahl überschreitet die Größenbeschränkung der Zwischenablage. Nur der erste Teil wurde kopiert.',
-            partialTotal: 'Der übrige Text wurde kopiert. Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count} von {total}.',
+            partialTotal: 'Es kann Text fehlen. Betroffene Seiten ({count} von {total}): {pages}.',
             failed: 'Der Text konnte nicht kopiert werden. Versuchen Sie es erneut.',
         },
         recent: {
