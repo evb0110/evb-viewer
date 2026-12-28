@@ -5641,6 +5641,73 @@ fn explicit_reopen_rechecks_a_second_write_during_comparison(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("reopen-two-owners");
+    let path = root.join("book.pdf");
+    let (dirty, clean) = cx.update(|cx| {
+        let options = test_session(cx);
+        let (dirty, first) = seed_dirty_for_restart(&root, "book.pdf", false, cx);
+        register(&dirty, cx);
+        window::open(options.clone(), vec![first], None, cx);
+        std::fs::write(&path, b"%PDF-1.4\n% newer edition\n").unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.from_disk = true;
+        window::open(options, vec![seed], None, cx);
+        let clean = documents(cx).find(|owner| *owner != dirty).unwrap();
+        (dirty, clean)
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        clean
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .remember_content(1024)
+    });
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    present_path(&path, None, cx);
+    let grant = Grant::acquire(path).unwrap();
+    cx.read(|cx| {
+        assert!(dirty.read(cx).dirty());
+        assert!(dirty.read(cx).changed_on_disk(&grant));
+        assert!(!clean.read(cx).changed_on_disk(&grant));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reopen-saved", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    view.update(|_, cx| owner.update(cx, |doc, _| doc.saved_for_test()));
+    std::fs::write(&path, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let mut grant = Grant::acquire(path).unwrap();
+    grant.explicit = true;
+    assert!(view.read(|cx| owner.read(cx).changed_on_disk(&grant)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
     let owner = front_document(handle, &mut view).1;

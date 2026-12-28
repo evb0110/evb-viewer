@@ -2059,6 +2059,67 @@ mod tests {
         assert!(first_page(&reader) == expected);
     }
 
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn reopen_proof_cannot_give_a_transient_reader_the_original_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::session;
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("coarse.pdf");
+        let readers = cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.global::<session::Session>().readers.clone()
+        });
+        let put = |color| {
+            std::fs::write(&path, colored(color)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+        };
+        let open = || {
+            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
+                .map_err(|e| e.error)
+                .unwrap()
+        };
+        let show = |opened, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| session::present(opened, false, cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let w = session::workspaces(cx)[0].read(cx).unwrap();
+                let v = w.active_viewer().unwrap().read(cx);
+                (
+                    v.shared().unwrap().clone(),
+                    v.document.as_ref().unwrap().reader.clone(),
+                )
+            })
+        };
+        crate::store::drill::testing::no_file_ids();
+        put("1 0 0");
+        let (owner, old) = show(open(), cx);
+        cx.read(|cx| {
+            owner
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .remember_content(4096)
+        });
+        let expected = first_page(&old);
+        put("0 0 1");
+        let other = open();
+        assert!(first_page(&other.reader) != expected);
+        put("1 0 0");
+        let (current, reader) = show(other, cx);
+        crate::store::drill::testing::clear();
+        assert_eq!(owner, current);
+        assert!(first_page(&reader) == expected);
+    }
+
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn explicit_reopen_draws_new_bytes_at_the_same_size_and_time() {
