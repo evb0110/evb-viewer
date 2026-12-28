@@ -5565,6 +5565,23 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
     };
     assert_eq!(show(1, &mut view), (1, Some(1)));
 
+    std::fs::write(&path, b"%PDF-1.4\n% rewritten in place\n").unwrap();
+    assert_eq!(show(3, &mut view), (1, Some(3)), "reload in the same tab");
+    assert_eq!(show(3, &mut view), (1, Some(3)));
+
+    let viewer = handle
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+        .unwrap();
+    view.update(|_, cx| {
+        viewer.update(cx, |v, _| {
+            v.set_view_for_test(2, crate::viewport::Zoom::Manual(1.5))
+        })
+    });
+    std::fs::write(&path, b"%PDF-1.4\n% rewritten again, four pages\n").unwrap();
+    assert_eq!(show(4, &mut view), (1, Some(4)));
+    let state = view.read(|cx| viewer.read(cx).checkpoint_tab("active", "pane", cx));
+    assert_eq!((state.current_page, state.zoom), (Some(2), Some(1.5)));
+
     let replacement = root.join("replacement.pdf");
     std::fs::write(&replacement, b"%PDF-1.5\n").unwrap();
     std::fs::rename(&path, root.join("displaced.pdf")).unwrap();
@@ -5574,6 +5591,49 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
         (2, Some(2)),
         "open the replacement's pages"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("open-rewritten-dirty");
+    let (handle, mut view) = unsaved_tabs(&root, cx);
+    let path = root.join("a.pdf");
+    let owner = handle
+        .update(&mut view, |w, _, cx| {
+            w.agent_tabs().1[1].3.read(cx).shared().unwrap().clone()
+        })
+        .unwrap();
+    std::fs::write(&path, b"%PDF-1.4\n% another revision\n").unwrap();
+    gpui::TestAppContext::update(&mut view, |cx| {
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path, vec![page; 2]);
+        present(opened, false, cx);
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            let v = viewer.read(cx);
+            assert_eq!(w.agent_tabs().1.len(), 4);
+            assert_eq!(v.shared(), Some(&owner));
+            assert!(v.unsaved(cx));
+            assert_eq!(v.page_count(), 1);
+            assert!(
+                v.collect_toasts("active", viewer, cx)
+                    .iter()
+                    .flat_map(|t| &t.actions)
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        })
+        .unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
