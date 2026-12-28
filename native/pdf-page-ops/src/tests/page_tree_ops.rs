@@ -5356,4 +5356,13 @@ fn subset_answers_do_not_select_an_unselected_namesake() {
         let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
         assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).ok(), (page == 2).then_some(b"A".as_slice()));
     }
+
+    doc.get_dictionary_mut(live).unwrap().remove(b"AS");
+    let other = doc.add_object(Stream::new(Dictionary::new(), b"0 0 m".to_vec()));
+    let removed = doc.get_dictionary_mut(gone).unwrap();
+    removed.set("AS", "Off");
+    removed.set("AP", dictionary! { "N" => dictionary! { "B" => other } });
+    let bytes = ws09_save(&mut doc);
+    let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[1]).unwrap().data).unwrap();
+    assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).unwrap(), b"A");
 }
