@@ -784,3 +784,47 @@ fn a_symlinked_opt_still_counts_as_our_installed_package() {
     assert!(!from_package(identity, &copy, root));
     assert!(!packaged(identity, &copy, root));
 }
+
+#[gpui::test]
+fn a_second_window_accepts_input_during_linux_confirmation(cx: &mut gpui::TestAppContext) {
+    use gpui::{Context, InteractiveElement, IntoElement, Render, Styled, Window, div, point, px};
+    struct Button(bool);
+    impl Render for Button {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|button, _, _, _| button.0 = true),
+            )
+        }
+    }
+    let _first = cx.add_window(|_, _| Button(false));
+    let (button, window) = cx.add_window_view(|_, _| Button(false));
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    let (probe, server) = (Probe::new(), feed());
+    let script = format!(
+        r#"{TAKE}
+echo '{{"state":"ready"}}'
+head -c 7 > "$1/commit"
+while [ ! -e "$1/confirm" ]; do sleep 0.01; done
+echo '{{"state":"committed"}}'
+echo '{{"state":"installed"}}'
+"#
+    );
+    let mut app = start(&probe, &server, &script);
+    let ticket = app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
+    app.authorize(decision);
+    let root = probe.root.path();
+    eventually("no commit", || {
+        fs::read(root.join("commit")).is_ok_and(|s| s == b"commit\n")
+    });
+    assert!(!app.cancel_install() && !app.accepts_mutations());
+    assert!(matches!(app.state(), State::Rechecking(_)));
+    window.simulate_click(point(px(10.), px(10.)), gpui::Modifiers::none());
+    assert!(window.read(|cx| button.read(cx).0));
+    assert!(!worker.is_finished());
+    fs::write(root.join("confirm"), "").unwrap();
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Exit);
+    assert!(matches!(app.state(), State::Exiting(_)));
+    eventually("no installer answer", || root.join("answers").exists());
+}

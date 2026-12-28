@@ -209,6 +209,7 @@ struct Probe {
     root: TempDir,
     dir: PathBuf,
     releases: Arc<AtomicUsize>,
+    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     confirmed: AtomicUsize,
     reported: AtomicUsize,
     disk_full: AtomicBool,
@@ -240,6 +241,7 @@ impl Probe {
             root,
             dir,
             releases: Arc::default(),
+            cleanup: Mutex::default(),
             confirmed: AtomicUsize::new(0),
             reported: AtomicUsize::new(0),
             disk_full: AtomicBool::new(false),
@@ -385,7 +387,17 @@ impl Installer for Probe {
         let releases = self.releases.clone();
         let store = self.store();
         let refuse = self.refuse.load(Ordering::SeqCst);
+        struct Cleanup(Option<Box<dyn FnOnce() + Send>>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Some(cleanup) = self.0.take() {
+                    cleanup();
+                }
+            }
+        }
+        let cleanup = Cleanup(self.cleanup.lock().unwrap().take());
         Ok(Box::new(move || {
+            let _cleanup = cleanup;
             let marker = store.legacy_marker().unwrap();
             assert_eq!(marker.pending_version, stage.tag().version());
             assert_eq!(marker.startup_attempts, 0.0);
@@ -3625,4 +3637,71 @@ fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
             matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
         );
     }
+}
+
+/// Stop the worker after real preparation, just before the owner decides.
+fn waiting(job: Job) -> (Decision, std::thread::JoinHandle<Completion>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        job.run_with(move |decision| {
+            let _ = tx.send(decision);
+        })
+    });
+    (
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("no prepared handoff"),
+        worker,
+    )
+}
+
+#[test]
+fn late_cancel_and_marker_failure_keep_cleanup_on_the_worker() {
+    for cancel in [true, false] {
+        let (probe, server) = (Probe::new(), feed());
+        let mut app = probe.start(&server, "0.1.630");
+        ready(&mut app);
+        let (entered, cleanup) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        *probe.cleanup.lock().unwrap() = Some(Box::new(move || {
+            entered.send(std::thread::current().id()).unwrap();
+            paused.recv_timeout(Duration::from_secs(10)).unwrap();
+        }));
+        let ticket = app.begin_install().unwrap();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
+        if cancel {
+            assert!(app.cancel_install());
+        } else {
+            fs::create_dir(probe.store().legacy_marker_path()).unwrap();
+        }
+        app.authorize(decision);
+        assert_eq!(
+            cleanup.recv_timeout(Duration::from_secs(10)).unwrap(),
+            worker.thread().id()
+        );
+        assert!(!app.cancel_install() && app.check().is_none());
+        assert!(!worker.is_finished());
+        resume.send(()).unwrap();
+        let event = app.finish(worker.join().unwrap());
+        if cancel {
+            assert_eq!(event, Event::Stale);
+        } else {
+            assert!(matches!(event, Event::InstallFailed(_)));
+            fs::remove_dir(probe.store().legacy_marker_path()).unwrap();
+        }
+        assert!(app.accepts_mutations() && !app.stopping());
+        probe.uncharged();
+    }
+}
+
+#[test]
+fn losing_the_decision_channel_aborts_without_charging_the_install() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
+    drop(app);
+    drop(decision);
+    assert!(matches!(worker.join().unwrap().result, Ok(Done::Cancelled)));
+    probe.uncharged();
 }
