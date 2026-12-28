@@ -2758,7 +2758,7 @@ fn an_unreadable_next_profile_blocks_completion() {
 }
 
 #[test]
-fn directory_only_checkpoint_survives_next_migration_and_native_claim() {
+fn directory_only_checkpoint_survives_until_native_handoff() {
     let pair = Pair::filled();
     let source = pair.next.join("document-store");
     working_copy(&source, "spare", &pair.base.join("spare.pdf"));
@@ -2790,7 +2790,7 @@ fn directory_only_checkpoint_survives_next_migration_and_native_claim() {
     };
     let checkpoints = Checkpoints::new(store);
     let claim = checkpoints.plan_claim().unwrap();
-    assert!(!claim.taken.iter().any(|owner| owner == "directory-only"));
+    assert!(claim.taken.iter().any(|owner| owner == "directory-only"));
     assert!(
         claim
             .windows
@@ -2803,7 +2803,22 @@ fn directory_only_checkpoint_survives_next_migration_and_native_claim() {
             .iter()
             .all(|w| !w.directories.contains_key("unshown"))
     );
-    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let heirs = &claim.heirs["directory-only"];
+    assert_eq!(heirs.len(), 1);
+    let mut heir = claim.windows[heirs[0]].clone();
+    heir.workspace.restoring = true;
+    for tab in &mut heir.workspace.tabs {
+        tab.holders += 1;
+    }
+    checkpoints.write("heir", &heir).unwrap();
+    // A crash after writing the replacement, before retiring the old owner.
+    let after_crash = checkpoints.plan_claim().unwrap();
+    assert_eq!(after_crash.windows.iter().flat_map(|w| w.directories.values())
+        .filter(|id| *id == "spare").count(), 1);
+    assert_eq!(after_crash.heirs["directory-only"].len(), 1);
+    checkpoints.hand_over("directory-only", &["heir".into()]).unwrap();
+    assert!(!path.exists());
 }
 
 #[test]
