@@ -62,6 +62,7 @@ pub use pages::{
     extract_name,
 };
 mod protected;
+pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
@@ -4093,7 +4094,7 @@ fn publish(
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
             // file it cannot read does. A signed or unknown original is not rewritten in place.
             Err(error) if error.code == "corrupt-xref" => {
-                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
+                if save_as.is_none() && protected::signed_or_inconclusive(&input, &|| false) {
                     if let Some(destination) = &state.destination
                         && let Err(error) = document.protect_signed_original(Path::new(destination))
                     {
