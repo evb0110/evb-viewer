@@ -8,6 +8,7 @@ import * as v from 'valibot';
 import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { SCAN_DETECTION_RECORD_SCHEMA } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import { DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { decodeScanCleanupPageOverrides } from '@contracts/scan-cleanup/ipcRequestCodecs';
 import { runEngine } from './lib/runEngine';
 
 const DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH = '.devkit/tmp/detection-cache';
@@ -30,6 +31,7 @@ function printUsage() {
             '  --no-crop-content',
             '  --no-match-page-size',
             '  --output-mode auto|bw|gray|color|mixed',
+            '  --page-overrides <JSON object keyed by one-based source page>',
             '  --pages <list-or-ranges>',
             '  --preserve-original-quality',
             '  --layout-mode auto|force-single|force-two-page',
@@ -159,6 +161,10 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
                 index += 1;
                 break;
             }
+            case '--page-overrides':
+                options.pageOverrides = decodeScanCleanupPageOverrides(JSON.parse(valueFor(index, argument)));
+                index += 1;
+                break;
             case '--pages':
                 pages = parsePageList(valueFor(index, argument));
                 index += 1;
