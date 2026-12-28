@@ -972,14 +972,14 @@ impl SharedDocument {
             drop(lease);
             let (own, found) = found.unzip();
             let found = found.flatten();
+            let mut replacement = None;
             if verifying && found.is_none() {
-                // A readable replacement releases this review, but never becomes the
-                // identity of the bytes the current view still has open.
+                // A replacement can prove the checkpoint, never the open view’s identity.
                 let now = FileId::of(&file);
                 if now.is_none() || on_disk.as_ref().map(|disk| &disk.file) == now.as_ref() {
                     return Err(std::io::Error::other("could not verify scan review source"));
                 }
-                crate::preview_cache::hash_file(&file)?;
+                replacement = Some(crate::preview_cache::hash_file(&file)?);
                 if FileId::of(&file) != now {
                     return Err(std::io::Error::other(
                         "scan source changed during verification",
@@ -988,7 +988,7 @@ impl SharedDocument {
             }
             let hashed = on_disk.map(|known| (known.file.revision, found));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed))
+            Ok::<_, std::io::Error>((general, own.flatten(), hashed, replacement))
         };
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
@@ -1018,12 +1018,10 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, mut own, hashed)| {
+                let read = read.map(|(general, mut own, hashed, replacement)| {
                     if let Some((hash, text)) = document.pending_scan.take() {
                         let found = hashed.as_ref().and_then(|(_, f)| f.as_ref());
-                        if let Some((_, actual)) = found
-                            && *actual == hash
-                        {
+                        if found.map(|(_, digest)| digest).or(replacement.as_ref()) == Some(&hash) {
                             let base = own.or_else(|| general.clone()).unwrap_or_default();
                             own = Self::decode_scan(&text, base);
                         } else {
