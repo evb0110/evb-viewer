@@ -24,11 +24,7 @@ use crate::{
     store::drill,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    thread,
-};
+use std::{collections::BTreeSet, path::Path, thread};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -198,7 +194,7 @@ pub enum Event {
 
 pub struct Request {
     /// The bytes to read: the working revision, or the file as opened.
-    pub input: PathBuf,
+    pub basis: std::sync::Arc<crate::pilot_edit::OcrBasis>,
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
@@ -368,19 +364,24 @@ fn recognize(
     events: &dyn Fn(Event),
 ) -> Finish {
     let Request {
-        input,
+        basis,
         pages,
         settings,
         owner,
     } = request;
     events(Event::Phase(Phase::Preparing));
+    let input = match basis.pin(|| !handle.cancelled()) {
+        Ok(input) => input,
+        Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(error) => return failed("start", engine_outline(Some(error))),
+    };
     let preflight = engine_run(
         supervisor,
         handle,
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &[], true),
-            inputs: vec![input.clone()],
+            inputs: vec![input.to_owned()],
             resumable: false,
         },
         &mut |_, _| {},
@@ -460,7 +461,7 @@ fn recognize(
         return Finish::Cancelled;
     }
     let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
-    let mut inputs = vec![input.clone()];
+    let mut inputs = vec![input.to_owned()];
     inputs.extend(all.iter().map(|code| models.path(code)));
     events(Event::Phase(Phase::Processing {
         done: 0,
@@ -628,7 +629,7 @@ mod tests {
         };
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
-            let dir = PathBuf::from(dir);
+            let dir = std::path::PathBuf::from(dir);
             let handle = Handle {
                 cancel: Cancel::default(),
                 job: jobs::Stop::default(),

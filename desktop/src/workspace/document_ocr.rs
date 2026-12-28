@@ -10,7 +10,7 @@ use crate::{
         run::{self, Event, Finish, Request},
         session::{self as ocr_session, Outcome, Run, Status},
     },
-    pilot_edit::{Committed, PilotEdit},
+    pilot_edit::{Committed, DuringSave, PilotEdit},
 };
 use futures::StreamExt;
 use gpui::{AppContext as _, Context};
@@ -197,8 +197,9 @@ impl SharedDocument {
         if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
             settings.languages.clone_from(previous);
         }
+        let basis = Arc::new(basis);
         let request = Request {
-            input: basis.input.clone(),
+            basis: basis.clone(),
             pages: pages.clone(),
             settings,
             owner: self.key,
@@ -229,7 +230,6 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
-        let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -292,21 +292,28 @@ impl SharedDocument {
                         return;
                     }
                 };
-                // Adoption: the store commits the copy if the bytes it read are still current.
-                let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
-                    let mut edits = document.edits.clone()?;
-                    edits.review = document.review.snapshot();
+                // A Save started during recognition may still own the side writer.
+                while let Ok(Some((_watch, mut changes))) = this.update(cx, |doc, cx| {
+                    (doc.saving || doc.paging).then(|| {
+                        let (tx, rx) = futures::channel::mpsc::unbounded();
+                        let watch = cx.observe(&cx.entity(), move |_, _, _| {
+                            let _ = tx.unbounded_send(());
+                        });
+                        (watch, rx)
+                    })
+                }) {
+                    changes.next().await;
+                }
+                let Ok(Some((edits, revision, during, place))) = this.update(cx, |document, cx| {
+                    let edits = document.edits.clone()?;
+                    let during = DuringSave::new(edits.clone());
+                    document.handover(during.clone(), cx);
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
                     let place = document
                         .work_lane(basis.file_revision.is_none() && document.directory.is_some());
-                    Some((
-                        edits,
-                        document.revision.clone(),
-                        document.notes.clone(),
-                        place,
-                    ))
+                    Some((edits, document.revision.clone(), during, place))
                 }) else {
                     return;
                 };
@@ -314,33 +321,40 @@ impl SharedDocument {
                 let stopped = handle.clone();
                 let basis = basis.clone();
                 let committed = files::run(place, cx.background_executor(), move || {
-                    let result =
-                        edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                            stopped.cancelled()
-                        });
+                    let result = edits.apply_ocr(
+                        &basis,
+                        &revision,
+                        candidate.path(),
+                        &during,
+                        None,
+                        &|| stopped.cancelled(),
+                    );
                     drop(candidate);
                     result
                 })
                 .await;
-                let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
-                    Err(error) if error.code == "cancelled" => {
-                        document.finish_ocr(&run, Outcome::Cancelled, cx)
+                let _ = this.update(cx, |document, cx| {
+                    document.end_handover(cx, committed.is_err());
+                    match committed {
+                        Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
+                        Err(error) if error.code == "cancelled" => {
+                            document.finish_ocr(&run, Outcome::Cancelled, cx)
+                        }
+                        Err(error) if error.code == "revision" => {
+                            document.finish_ocr(&run, Outcome::Changed, cx)
+                        }
+                        Err(error) if error.code == "file-changed" => {
+                            document.finish_ocr(&run, Outcome::FileChanged, cx)
+                        }
+                        Err(error) => document.finish_ocr(
+                            &run,
+                            Outcome::Failed {
+                                code: format!("adopt:{}", error.code),
+                                outline: Default::default(),
+                            },
+                            cx,
+                        ),
                     }
-                    Err(error) if error.code == "revision" => {
-                        document.finish_ocr(&run, Outcome::Changed, cx)
-                    }
-                    Err(error) if error.code == "file-changed" => {
-                        document.finish_ocr(&run, Outcome::FileChanged, cx)
-                    }
-                    Err(error) => document.finish_ocr(
-                        &run,
-                        Outcome::Failed {
-                            code: format!("adopt:{}", error.code),
-                            outline: Default::default(),
-                        },
-                        cx,
-                    ),
                 });
                 return;
             }
@@ -373,10 +387,12 @@ impl SharedDocument {
         let attempt = self.correction_seq;
         self.correcting = true;
         cx.notify();
-        let (revision, notes) = (self.revision.clone(), self.notes.clone());
+        let revision = self.revision.clone();
         let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
         let (cancel, committed) = files::run(place, cx.background_executor(), move || {
-            edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
+            edits
+                .correct_ocr(&basis, &page, &correction)
+                .map(|output| (edits, basis, output))
         })
         .cancellable();
         self.correction = Some((attempt, cancel));
@@ -384,7 +400,33 @@ impl SharedDocument {
             let Some(committed) = committed.await else {
                 return Err("cancelled".into());
             };
+            let committed = match committed {
+                Err(error) => Err(error),
+                Ok((edits, basis, (scratch, output))) => {
+                    let during = DuringSave::new(edits.clone());
+                    let place = this
+                        .update(cx, |doc, cx| {
+                            doc.handover(during.clone(), cx);
+                            doc.work_lane(basis.file_revision.is_none() && doc.directory.is_some())
+                        })
+                        .map_err(|_| "closed".to_owned())?;
+                    files::run(place, cx.background_executor(), move || {
+                        let result = edits.apply_ocr(
+                            &basis,
+                            &revision,
+                            &output,
+                            &during,
+                            Some(edits.review.snapshot()),
+                            &|| false,
+                        );
+                        drop(scratch);
+                        result.map(|adopted| (adopted, edits.review))
+                    })
+                    .await
+                }
+            };
             this.update(cx, |document, cx| {
+                document.end_handover(cx, committed.is_err());
                 document.correction = None;
                 document.correcting = false;
                 session::log(

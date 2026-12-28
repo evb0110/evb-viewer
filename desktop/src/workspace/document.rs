@@ -1434,7 +1434,7 @@ impl SharedDocument {
         if !self.persist || self.paging {
             return;
         }
-        if self.saving {
+        if self.during_save.is_some() {
             if !edits.recovering_drafts() {
                 self.write_during_save(cx);
             }
@@ -1497,7 +1497,8 @@ impl SharedDocument {
             return;
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
-        let (number, needs_writer) = during.update(edits, wanted.notes.clone());
+        let (number, needs_writer) =
+            during.capture(edits, wanted.notes.clone(), self.saving || complete);
         let dropped_stored = self.drafts.stored.take().is_some();
         self.drafts.queued = Some(Queued {
             number,
@@ -1731,41 +1732,56 @@ impl SharedDocument {
             self.chooser_turns += 1;
             self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
-            let stored = self.drafts.stored.take();
-            let partial = self.drafts.partial;
-            self.drafts.reset();
             self.know_scan_source(cx);
-            if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
-                let wanted = self.drafting(edits);
-                let during = ticket.during();
-                // The Save's worker writes it as soon as it has the directory.
-                let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
-                let (number, _) = during.update(edits, wanted.notes.clone());
-                if !partial && complete && stored.as_ref() == Some(&wanted) {
-                    during.mark_stored();
-                    self.drafts.stored = stored;
-                } else {
-                    self.drafts.queued = Some(Queued {
-                        number,
-                        content: wanted,
-                        partial: !complete,
-                    });
-                }
-                let mut receipts = during.receipts();
-                self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
-                    while let Some(receipt) = receipts.next().await {
-                        let settled = this
-                            .update(cx, |document, cx| document.settle_side_receipt(receipt, cx));
-                        if settled.is_err() {
-                            break;
-                        }
-                    }
-                }));
-                self.during_save = Some(during);
+            if let Ok(ticket) = &ticket {
+                self.handover(ticket.during(), cx);
             }
         }
         cx.notify();
         Some(ticket)
+    }
+
+    pub(super) fn handover(&mut self, during: DuringSave, cx: &mut Context<Self>) {
+        let stored = self.drafts.stored.take();
+        let partial = self.drafts.partial;
+        self.drafts.reset();
+        if let Some(edits) = &self.edits {
+            let wanted = self.drafting(edits);
+            // The Save's worker writes it as soon as it has the directory.
+            let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
+            let (number, _) = during.capture(edits, wanted.notes.clone(), self.saving || complete);
+            if !partial && complete && stored.as_ref() == Some(&wanted) {
+                during.mark_stored();
+                self.drafts.stored = stored;
+            } else {
+                self.drafts.queued = Some(Queued {
+                    number,
+                    content: wanted,
+                    partial: !complete,
+                });
+            }
+            let mut receipts = during.receipts();
+            self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
+                while let Some(receipt) = receipts.next().await {
+                    let settled =
+                        this.update(cx, |document, cx| document.settle_side_receipt(receipt, cx));
+                    if settled.is_err() {
+                        break;
+                    }
+                }
+            }));
+            self.during_save = Some(during);
+        }
+    }
+
+    pub(super) fn end_handover(&mut self, cx: &mut Context<Self>, failed: bool) {
+        if let Some(during) = self.during_save.take() {
+            during.end();
+            self.drafts.reset();
+            if failed {
+                self.persist_drafts(cx);
+            }
+        }
     }
 
     /// S5: settles the Save on the history as it is now. Views reopen at the bytes that hold the edits.

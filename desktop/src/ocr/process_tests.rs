@@ -76,7 +76,7 @@ fn recognize_with(
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
-            input: basis.input.clone(),
+            basis: basis.into(),
             pages: Pages::All { count: pages },
             settings,
             owner: 7,
@@ -447,11 +447,10 @@ fn review_corrections_apply_to_the_layer_and_undo() {
     let words = correction(&page, &draft.paragraphs).expect("a word-for-word edit");
     edits.review.put(&page, draft);
     let basis = edits.ocr_basis().unwrap();
-    let (applied, review) = edits
-        .clone()
-        .correct_ocr(&basis, &revision, &page, &words, &Default::default())
+    let (_scratch, output) = edits.correct_ocr(&basis, &page, &words).unwrap();
+    let applied = edits
+        .adopt_ocr(&basis, &revision, &output, &Default::default(), &|| false)
         .unwrap();
-    edits.review = review;
     edits.ocr_adopted(applied);
     let after = edits.working().unwrap().path.clone();
     let read = text_of(&after);

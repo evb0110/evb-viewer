@@ -34,6 +34,7 @@ struct Latest {
     written: u64,
     /// A `write` is on its way that will take the latest state.
     writer_waits: bool,
+    partial: bool,
     place: Option<Place>,
     settling: Option<Arc<Settling>>,
 }
@@ -48,12 +49,16 @@ struct Place {
 /// The revision the Save is about to commit, and what it writes there.
 struct Settling {
     revision: u64,
-    save: PendingSave,
-    bindings: Vec<Binding>,
+    change: Change,
+}
+
+pub(super) enum Change {
+    Save(Box<PendingSave>, Vec<Binding>),
+    Ocr(Option<crate::ocr::review::Drafts>),
 }
 
 impl DuringSave {
-    pub(super) fn new(edits: PilotEdit) -> Self {
+    pub(crate) fn new(edits: PilotEdit) -> Self {
         Self(Arc::new(Shared {
             latest: Mutex::new(Latest {
                 edits,
@@ -61,6 +66,7 @@ impl DuringSave {
                 state: 1,
                 written: 0,
                 writer_waits: false,
+                partial: false,
                 place: None,
                 settling: None,
             }),
@@ -86,9 +92,16 @@ impl DuringSave {
     /// The reader went on. Gives the number of the state, and whether the caller has to start a `write` for
     /// it: one that waits already brings it to the disk too, and on a slow disk each would hold a worker
     /// thread.
+    #[cfg(test)]
     #[must_use]
     pub fn update(&self, edits: PilotEdit, notes: NoteDrafts) -> (u64, bool) {
+        self.capture(edits, notes, true)
+    }
+
+    #[must_use]
+    pub fn capture(&self, edits: PilotEdit, notes: NoteDrafts, complete: bool) -> (u64, bool) {
         let mut latest = self.0.latest.lock().unwrap();
+        latest.partial = !complete;
         latest.edits = edits;
         latest.notes = notes;
         latest.state += 1;
@@ -117,6 +130,13 @@ impl DuringSave {
         loop {
             let (edits, notes, state, place, settling) = {
                 let latest = self.0.latest.lock().unwrap();
+                if latest.partial {
+                    self.report(
+                        latest.state,
+                        Err(Error::new("drafts", "Cannot protect the placed picture")),
+                    );
+                    return false;
+                }
                 if latest.written == latest.state {
                     return true;
                 }
@@ -187,15 +207,10 @@ impl DuringSave {
     /// ids of the notes too long for them.
     pub(super) fn settle(
         &self,
-        save: PendingSave,
-        bindings: Vec<Binding>,
+        change: Change,
         revision: u64,
     ) -> Result<(Value, Vec<String>), Error> {
-        let settling = Arc::new(Settling {
-            revision,
-            save,
-            bindings,
-        });
+        let settling = Arc::new(Settling { revision, change });
         let (edits, mut notes, document) = {
             let mut latest = self.0.latest.lock().unwrap();
             latest.settling = Some(settling.clone());
@@ -209,7 +224,8 @@ impl DuringSave {
         // Such a note must not stop the Save.
         let mut outgrown = Vec::new();
         notes.retain(|_, note| {
-            let is_too_long = recovery::is_too_long(note);
+            let is_too_long =
+                matches!(settling.change, Change::Save(..)) && recovery::is_too_long(note);
             if is_too_long {
                 outgrown.push(note.id().to_owned());
             }
@@ -234,12 +250,16 @@ fn record(
     document: &str,
     revision: u64,
 ) -> Result<Value, Error> {
-    if let Some(settling) = settling {
-        let history = Arc::make_mut(&mut edits.history);
-        history
-            .settle(settling.save.clone(), Settled::Working(&settling.bindings))
-            .map_err(|error| Error::new("history", error))?;
-        history.set_revision(revision);
+    match settling.map(|s| &s.change) {
+        Some(Change::Ocr(Some(review))) => edits.review = review.snapshot(),
+        Some(Change::Save(save, bindings)) => {
+            let history = Arc::make_mut(&mut edits.history);
+            history
+                .settle((**save).clone(), Settled::Working(bindings))
+                .map_err(|error| Error::new("history", error))?;
+            history.set_revision(revision);
+        }
+        _ => {}
     }
     Ok(recovery::encode(&edits, notes, document, revision)?.unwrap_or_default())
 }

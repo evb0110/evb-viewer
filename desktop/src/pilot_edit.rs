@@ -4167,7 +4167,10 @@ fn publish(
     let drafts = match &output {
         Some(_) => {
             let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
+            match during.settle(
+                during_save::Change::Save(Box::new(pending.clone()), bindings.clone()),
+                next,
+            ) {
                 Ok((drafts, outgrown)) => {
                     keep_outgrown(slot, document, &outgrown);
                     DraftsAfter::Replace(drafts)

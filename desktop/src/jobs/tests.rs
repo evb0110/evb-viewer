@@ -973,7 +973,10 @@ fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
     let active = supervisor.clone();
     let _handle = run::start(
         run::Request {
-            input,
+            basis: crate::pilot_edit::PilotEdit::new(input.clone(), None)
+                .ocr_basis()
+                .unwrap()
+                .into(),
             pages: Pages::All { count: 2 },
             settings: Default::default(),
             owner: 1,
@@ -1023,7 +1026,10 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         let jobs = supervisor.clone();
         let _handle = run::start(
             run::Request {
-                input: input.clone(),
+                basis: crate::pilot_edit::PilotEdit::new(input.clone(), None)
+                    .ocr_basis()
+                    .unwrap()
+                    .into(),
                 pages: Pages::All { count },
                 settings: Default::default(),
                 owner: 1,

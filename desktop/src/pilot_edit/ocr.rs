@@ -7,7 +7,7 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
+use super::{DuringSave, Error, PilotEdit, during_save, ensure_directory, store_error};
 use crate::{
     engine,
     store::{
@@ -29,16 +29,41 @@ pub struct Adopted {
 /// What an OCR run reads, and what must still hold when its result is adopted.
 pub struct OcrBasis {
     pub input: PathBuf,
+    pinned: std::sync::OnceLock<(engine::Scratch, PathBuf)>,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
     pub file_revision: Option<String>,
     /// Keeps the working revision's file while the run reads it.
-    #[allow(dead_code, reason = "held, never read")]
     pub lease: Option<ReadLease>,
 }
 
 impl OcrBasis {
+    /// Workers reopen the same private bytes for every engine phase.
+    pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<&Path, Error> {
+        if self.lease.is_some() {
+            return Ok(&self.input);
+        }
+        if let Some((_, path)) = self.pinned.get() {
+            return Ok(path);
+        }
+        let scratch = engine::Scratch::create()?;
+        let path = scratch.path().join("input.pdf");
+        let fact = crate::store::witness::path_fact(&self.input)?.unwrap_or_default();
+        if !super::copy_version(&self.input, &fact, &path, crate::store::leaves_room, wanted)? {
+            return Err(Error::new("input", "Cannot keep a private copy for OCR"));
+        }
+        Ok(&self.pinned.get_or_init(|| (scratch, path)).1)
+    }
+
+    fn unchanged(&self, path: &Path) -> bool {
+        self.pinned.get().is_none_or(|(_, copy)| {
+            std::fs::metadata(copy)
+                .and_then(|m| crate::store::witness::same_bytes(copy, path, m.len()))
+                .unwrap_or(false)
+        })
+    }
+
     /// The store revision read. The file as opened becomes revision 1.
     pub fn revision(&self) -> u64 {
         self.expected.unwrap_or(1)
@@ -55,6 +80,7 @@ impl PilotEdit {
             && let Some(lease) = document.lease_current()
         {
             return Ok(OcrBasis {
+                pinned: Default::default(),
                 input: lease.path.clone(),
                 expected: Some(current.id),
                 file_revision: None,
@@ -67,6 +93,7 @@ impl PilotEdit {
         // The drive is asked without the directory.
         drop(slot);
         Ok(OcrBasis {
+            pinned: Default::default(),
             file_revision: Some(engine::file_revision(&input)?),
             input,
             expected: None,
@@ -75,7 +102,7 @@ impl PilotEdit {
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.
-    /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
+    /// `apply_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
     pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
         let slot = self.document.directory.lock().unwrap();
         let current = slot
@@ -85,17 +112,33 @@ impl PilotEdit {
         current == basis.expected.unwrap_or(1)
             && basis.file_revision.as_ref().is_none_or(|read| {
                 engine::file_revision(&basis.input).is_ok_and(|now| now == *read)
+                    && basis.unchanged(&basis.input)
             })
     }
 
-    /// Commits `candidate` as the working revision. `revision` is the file revision the document's
-    /// first view read, which a new directory checks. Runs on a worker; `stopped` is asked last.
+    #[cfg(test)]
     pub fn adopt_ocr(
         &self,
         basis: &OcrBasis,
         revision: &str,
         candidate: &Path,
-        notes: &NoteDrafts,
+        notes: &super::NoteDrafts,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Adopted, Error> {
+        let during = DuringSave::new(self.clone());
+        let _ = during.update(self.clone(), notes.clone());
+        self.apply_ocr(basis, revision, candidate, &during, None, stopped)
+    }
+
+    /// Commits `candidate` as the working revision. `revision` is the file revision the document's
+    /// first view read, which a new directory checks. Runs on a worker; `stopped` is asked last.
+    pub fn apply_ocr(
+        &self,
+        basis: &OcrBasis,
+        revision: &str,
+        candidate: &Path,
+        during: &DuringSave,
+        review: Option<crate::ocr::review::Drafts>,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
@@ -122,37 +165,50 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // OCR can reopen this mutable path between preflight, recognition and writing.
-            // Equal destination bytes at adoption do not establish what the engine read.
             if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
-                || self.document.destination(document)?.is_none()
+                || !basis.unchanged(&destination)
+                || self.document.destination_by_content(document)?.is_none()
             {
                 return Err(file_changed());
             }
             self.document.describe_opened(document)?;
         }
         crate::store::drill::delay_at("ocr-adoption");
-        if stopped() {
-            return Err(Error::new(
+        let cancelled = || {
+            Error::new(
                 "cancelled",
                 "OCR was stopped before its result was applied.",
-            ));
+            )
+        };
+        if stopped() {
+            return Err(cancelled());
         }
         let next = document.snapshot().next;
-        let drafts = recovery::encode(self, notes, document.id(), next)?
-            .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
-        let mutation = Mutation {
-            change: Change::Rewrite {
-                source: Source::Path(candidate),
-                imported: false,
-                open_only: false,
-                destination: None,
-            },
-            drafts,
-            // Recognized text is new text: search and selection read it afresh.
-            inherit_text_identity: false,
-        };
-        match document.mutate(expected, mutation).map_err(store_error)? {
+        let (files, _) = document.begin_meanwhile();
+        during.begin(files.clone(), document.id(), basis.revision());
+        let result = (|| {
+            let (drafts, _) = during.settle(during_save::Change::Ocr(review), next)?;
+            if !during.write_anew() {
+                return Err(Error::new("drafts", "Cannot protect edits during OCR"));
+            }
+            let mutation = Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Replace(drafts),
+                // Recognized text is new text: search and selection read it afresh.
+                inherit_text_identity: false,
+            };
+            if stopped() {
+                return Err(cancelled());
+            }
+            document.mutate(expected, mutation).map_err(store_error)
+        })();
+        document.leave_meanwhile(files);
+        match result? {
             MutationResult::Committed(revision) => {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
@@ -164,21 +220,19 @@ impl PilotEdit {
         }
     }
 
-    /// A25: writes the review's word corrections into the OCR layer of the bytes `basis` read, then
-    /// commits the result as `adopt_ocr` does. Runs the engine and the store: call it on a worker.
+    /// A25: writes the review's word corrections into the OCR layer of the bytes `basis` read, ready
+    /// for the shared draft handover. Runs the engine and the store: call it on a worker.
     pub fn correct_ocr(
-        mut self,
+        &mut self,
         basis: &OcrBasis,
-        revision: &str,
         page: &crate::ocr::review::Page,
         correction: &serde_json::Value,
-        notes: &NoteDrafts,
-    ) -> Result<(Adopted, crate::ocr::review::Drafts), Error> {
+    ) -> Result<(engine::Scratch, PathBuf), Error> {
         let job = serde_json::json!({"kind": "pdf-operation", "options": {
             "operation": "saveMutations", "payload": {"ocrCorrection": correction}
         }});
         let scratch = engine::Scratch::create()?;
-        let result = engine::run(&[&basis.input], &scratch, job)?;
+        let result = engine::run(&[basis.pin(|| true)?], &scratch, job)?;
         let output = result
             .output
             .ok_or_else(|| Error::new("correction", "No corrected PDF was produced"))?;
@@ -189,8 +243,7 @@ impl PilotEdit {
         self.review.applied(page, || {
             crate::ocr::catalog::read_page(&output, page.number)
         })?;
-        let adopted = self.adopt_ocr(basis, revision, &output, notes, &|| false)?;
-        Ok((adopted, self.review))
+        Ok((scratch, output))
     }
 
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working
