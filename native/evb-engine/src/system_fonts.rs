@@ -438,7 +438,9 @@ impl Resolver {
                 if self.used() + bytes > LIVE_LIMIT {
                     return false;
                 }
-                let read = reading(root, bytes, notify, move || Load::Done(read_font(file, meta)));
+                let read = reading(root, bytes, notify, move || {
+                    Load::Done(read_font(file, meta))
+                });
                 if state.load(Ordering::Acquire) & 1 != 0 {
                     signal(&read.1, 1, notify);
                 }
@@ -1095,13 +1097,11 @@ mod tests {
                     };
                     std::fs::create_dir_all(&parent).unwrap();
                     let path = parent.join(name);
-                    assert!(
-                        std::process::Command::new("mkfifo")
-                            .arg(&path)
-                            .status()
-                            .unwrap()
-                            .success()
-                    );
+                    assert!(std::process::Command::new("mkfifo")
+                        .arg(&path)
+                        .status()
+                        .unwrap()
+                        .success());
                     path
                 })
                 .collect();
@@ -1131,9 +1131,14 @@ mod tests {
             let healthy = healthy.join("arial.ttf");
             std::fs::copy(fixture(), &healthy).unwrap();
             if same_root {
-                resolver.roots[0].get_mut("arial.ttf").unwrap().push(healthy);
+                resolver.roots[0]
+                    .get_mut("arial.ttf")
+                    .unwrap()
+                    .push(healthy);
             } else {
-                resolver.roots.push(Paths::from([("arial.ttf".into(), vec![healthy])]));
+                resolver
+                    .roots
+                    .push(Paths::from([("arial.ttf".into(), vec![healthy])]));
             }
             resolver.orders.clear();
             let result = resolver.lookup(
@@ -1141,12 +1146,16 @@ mod tests {
                 Instant::now() + Duration::from_secs(3),
                 &silent(),
             );
-            let _release: Vec<_> = pipes.iter()
+            let _release: Vec<_> = pipes
+                .iter()
                 .map(|p| File::options().read(true).write(true).open(p).unwrap())
                 .collect();
             std::fs::remove_dir_all(folder).unwrap();
             assert_eq!(opens, if grouped { 1 } else { 3 });
-            assert_eq!(before, 0, "stalled opens must not charge the backing budget");
+            assert_eq!(
+                before, 0,
+                "stalled opens must not charge the backing budget"
+            );
             assert!(matches!(result.0, Poll::Ready(Some(_))));
         }
     }
