@@ -16674,6 +16674,18 @@ fn late_password(split: bool, cx: &mut gpui::TestAppContext) {
         .unwrap();
     ask(&mut view);
     view.update(|window, cx| assert!(reading.read(cx).focus_handle(cx).is_focused(window)));
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&right, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert!(!locked.read(cx).has_password_dialog());
+        assert!(locked.read(cx).focus_handle(cx).is_focused(window));
+    });
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -16685,6 +16697,33 @@ fn late_keyboard_password_in_the_other_pane(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn late_keyboard_password_in_a_hidden_tab(cx: &mut gpui::TestAppContext) {
     late_password(false, cx);
+}
+
+#[gpui::test]
+fn late_keyboard_password_waits_for_window_activation(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("late-password-window", &[], cx);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.deactivate_window();
+    view.run_until_parked();
+    let locked = handle
+        .update(&mut view, |w, window, cx| {
+            assert!(!window.is_window_active());
+            let locked = w.active_viewer().unwrap().clone();
+            locked.update(cx, |v, cx| {
+                v.show_password_for_test(root.join("locked.pdf"), false, window, cx);
+            });
+            locked
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert!(!locked.read(cx).focus_handle(cx).is_focused(window));
+        window.activate_window();
+    });
+    view.run_until_parked();
+    view.update(|window, cx| assert!(locked.read(cx).focus_handle(cx).is_focused(window)));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Two tabs with a password question each for the `locked.pdf` of `root`.
