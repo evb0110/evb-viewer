@@ -2794,6 +2794,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn hiding_with_the_picker_open_keeps_the_clicked_input_until_cancel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("picker-preview", cx);
+        let path = view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            ready_export(v, w, cx);
+            let source = v.output_source(cx).unwrap();
+            let path = v
+                .output_dialog_mut()
+                .unwrap()
+                .frozen
+                .1
+                .read(&source, &Stop::default())
+                .unwrap()
+                .preview_path_for_test();
+            v.choose_row(Row::Apply, 1, w, cx);
+            v.reconcile_visibility(false, cx);
+            path
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        crate::jobs::cleanup_done();
+        assert!(path.exists(), "hiding lost the clicked input");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        crate::jobs::cleanup_done();
+        assert!(!path.exists());
+    }
+
+    #[gpui::test]
     fn save_opens_immediately_and_hiding_cancels_the_pending_preview(
         cx: &mut gpui::TestAppContext,
     ) {

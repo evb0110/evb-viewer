@@ -1308,3 +1308,22 @@ fn adoption_has_room_from_pruned_checkpoint_before_releasing_output() {
     drop(output);
     cleanup_done();
 }
+
+#[test]
+fn dropping_the_last_preview_reference_does_not_walk_its_folder_on_the_caller() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = crate::output::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+    let preview = crate::output::PreviewSource::default();
+    let snapshot = preview.read(&source, &Stop::default()).unwrap();
+    let path = snapshot.preview_path_for_test();
+    drop(preview);
+    let (tx, rx) = mpsc::sync_channel(0);
+    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+    drop(snapshot);
+    let still_present = path.exists();
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    cleanup_done();
+    assert!(still_present);
+    assert!(!path.exists());
+}

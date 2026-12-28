@@ -64,6 +64,11 @@ impl PreviewSource {
 }
 
 impl Snapshot {
+    #[cfg(test)]
+    pub(crate) fn preview_path_for_test(&self) -> PathBuf {
+        self.inputs[0].clone()
+    }
+
     /// Probe the same frozen PDF, before any unsaved edits rewrite its signature fields.
     pub(super) fn signature_warning(&self, stop: &Stop) -> Result<bool, Error> {
         let signed =

@@ -752,3 +752,75 @@ fn cancelling_a_snapshot_stops_at_the_next_copy_block() {
     assert!(result.is_err());
     assert_eq!(pieces.get(), 1);
 }
+
+#[test]
+fn an_indirect_preview_rechecks_its_components_for_save_and_print() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let index = root.join("index.djvu");
+    let path = root.join("sheet.djvu");
+    fs::write(&index, b"index").unwrap();
+    fs::write(&path, b"original").unwrap();
+    let mut source = local_source(&root, index);
+    let grant = ComponentGrant {
+        name: "sheet.djvu".into(),
+        path: path.clone(),
+    };
+    source.components = Some(Arc::from([(
+        grant,
+        witness::path_fact(&path).unwrap().unwrap(),
+    )]));
+    let mut preview = PreviewSource::default();
+    let stop = Stop::default();
+    preview.read(&source, &stop).unwrap();
+    fs::write(path, b"replacement").unwrap();
+    assert!(preview.read(&source, &stop).is_err());
+    preview.hand_over(&mut source);
+    assert!(source.layout_input(&stop).is_err());
+}
+
+#[test]
+fn two_preview_readers_on_a_slow_source_make_one_copy() {
+    use crate::store::drill::testing;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let one = local_source(&root, path.clone());
+    let two = local_source(&root, path);
+    let preview = PreviewSource::default();
+    let other = preview.clone();
+    let copies = Arc::new(AtomicUsize::new(0));
+    let a = copies.clone();
+    let b = copies.clone();
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(move || {
+            testing::on("copy-new-checked", move || {
+                a.fetch_add(1, Ordering::SeqCst);
+                entered.send(()).unwrap();
+                let _ = held.recv_timeout(std::time::Duration::from_millis(500));
+                Ok(())
+            });
+            preview.read(&one, &Stop::default()).unwrap()
+        });
+        started
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let second = scope.spawn(move || {
+            testing::on("copy-new-checked", move || {
+                b.fetch_add(1, Ordering::SeqCst);
+                let _ = release.send(());
+                Ok(())
+            });
+            other.read(&two, &Stop::default()).unwrap()
+        });
+        assert_eq!(first.join().unwrap().inputs, second.join().unwrap().inputs);
+    });
+    assert_eq!(copies.load(Ordering::SeqCst), 1);
+}
