@@ -273,9 +273,12 @@ impl Viewer {
         let refused = frame
             .refused
             .iter()
-            .map(|&(page, paper)| (page, paper, None));
-        let flawed = (frame.flawed.iter()).map(|&(page, paper, flaw)| (page, paper, Some(flaw)));
-        for (page, paper, flaw) in refused.chain(flawed) {
+            .map(|(key, paper)| (key.page, *paper, Some(key), None));
+        let flawed = frame
+            .flawed
+            .iter()
+            .map(|&(page, paper, flaw)| (page, paper, None, Some(flaw)));
+        for (page, paper, key, flaw) in refused.chain(flawed) {
             let Some(visible) = visible_shell_rect(paper, bounds) else {
                 continue;
             };
@@ -284,7 +287,7 @@ impl Viewer {
             let error = self
                 .document
                 .as_ref()
-                .and_then(|document| document.tiles.refusal(page));
+                .and_then(|document| document.tiles.refusal(key?));
             let (message, retry) = notice_text(&settings.strings, flaw, error);
             let mut notice = div()
                 .id(("retry-page", page as usize))
