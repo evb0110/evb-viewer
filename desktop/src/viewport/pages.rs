@@ -373,7 +373,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         // Callers finish an open note first. One opened since then still names its page by number.
@@ -938,7 +938,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
@@ -976,7 +976,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
@@ -1010,7 +1010,9 @@ impl Viewer {
             };
             let _ = this.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
-                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                if viewer.document.as_ref().map(|doc| doc.id) != id
+                    || agent.as_ref().is_some_and(|r| r.stale(viewer, cx))
+                {
                     return;
                 }
                 let copy = match choice {

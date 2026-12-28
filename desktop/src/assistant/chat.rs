@@ -176,6 +176,8 @@ pub struct Message {
     pub notice: Option<Notice>,
     /// The names of a user message's images.
     pub images: Vec<String>,
+    /// Exact provider text of a preset, distinct from its displayed label.
+    pub preset_text: Option<String>,
     /// Provider item identifier (C9 §7 Second review): prevents a second
     /// assistant message in the same turn from overwriting the first.
     pub item_id: Option<String>,
@@ -204,6 +206,7 @@ impl PartialEq for Message {
             && self.text == other.text
             && self.notice == other.notice
             && self.images == other.images
+            && self.preset_text == other.preset_text
             && self.item_id == other.item_id
             && self.finalized == other.finalized
             && self.turn == other.turn
@@ -229,6 +232,7 @@ impl Message {
             text,
             notice: None,
             images: Vec::new(),
+            preset_text: None,
             item_id: None,
             finalized: true,
             turn: None,
@@ -269,6 +273,7 @@ impl Message {
             text: String::new(),
             notice: None,
             images: Vec::new(),
+            preset_text: None,
             item_id,
             finalized: false,
             turn,
@@ -416,6 +421,8 @@ fn find_message<'a>(
 /// One message from the composer or a preset.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outgoing {
+    /// Preset work must remain unsaved for the reader to review.
+    pub leave_unsaved: bool,
     /// What the transcript shows: the typed text or the preset's label.
     pub shown: String,
     /// What the provider reads: the text and a preset's workflow.
@@ -424,12 +431,24 @@ pub struct Outgoing {
     pub settings: Settings,
 }
 
+type TranscriptLine = (String, Vec<String>, Option<String>);
+
+impl Outgoing {
+    fn transcript_line(&self) -> TranscriptLine {
+        (
+            self.shown.clone(),
+            self.images.iter().map(|i| i.name.clone()).collect(),
+            self.leave_unsaved.then(|| self.text.clone()),
+        )
+    }
+}
+
 /// A message that goes once the running turn has settled: a steer, or one to repeat.
 pub(super) struct Queued {
     id: u64,
     outgoing: Outgoing,
     /// Each submission's own transcript line, in order.
-    shown: Vec<(String, Vec<String>)>,
+    shown: Vec<TranscriptLine>,
     instance: Instance,
     pub(super) window: u64,
     pub(super) guard: Guard,
@@ -567,7 +586,7 @@ impl Conversation {
     pub fn queued(&self) -> Vec<&str> {
         self.queued
             .iter()
-            .flat_map(|q| q.shown.iter().map(|(text, _)| text.as_str()))
+            .flat_map(|q| q.shown.iter().map(|(text, _, _)| text.as_str()))
             .collect()
     }
 
@@ -763,10 +782,7 @@ impl Chats {
                 return Err(Refused::Limit);
             }
         }
-        let line = (
-            outgoing.shown.clone(),
-            outgoing.images.iter().map(|i| i.name.clone()).collect(),
-        );
+        let line = outgoing.transcript_line();
         let id = conversation.next_queued_id;
         conversation.next_queued_id += 1;
         conversation.queued.push_back(Queued {
@@ -799,24 +815,20 @@ impl Chats {
         window: u64,
         guard: Guard,
         outgoing: Outgoing,
-        lines: Option<Vec<(String, Vec<String>)>>,
+        lines: Option<Vec<TranscriptLine>>,
     ) {
         let scopes = self.scopes.clone();
         let environment = self.environment.clone();
         let events = self.events.clone();
         let conversation = self.open(key, instance.driver);
-        let lines = lines.unwrap_or_else(|| {
-            vec![(
-                outgoing.shown.clone(),
-                outgoing.images.iter().map(|i| i.name.clone()).collect(),
-            )]
-        });
+        let lines = lines.unwrap_or_else(|| vec![outgoing.transcript_line()]);
         let turn = scopes.next_turn();
         conversation.turn = Some(turn);
         conversation.turn_started_at = Some(std::time::Instant::now());
-        for (text, images) in lines {
+        for (text, images, preset_text) in lines {
             conversation.messages.push(Message {
                 images,
+                preset_text,
                 turn: Some(turn),
                 ..Message::says(Role::User, text)
             });
@@ -840,6 +852,7 @@ impl Chats {
             conversation.dispatch_count += 1;
         }
         scopes.bind(Binding {
+            leave_unsaved: outgoing.leave_unsaved || outgoing.text.trim().is_empty(),
             session: conversation.session_key.clone(),
             turn,
             window,
@@ -996,9 +1009,10 @@ impl Chats {
     }
 
     fn push_unsent_queued(conversation: &mut Conversation, queued: Queued, notice: Notice) {
-        for (text, images) in queued.shown {
+        for (text, images, preset_text) in queued.shown {
             conversation.messages.push(Message {
                 images,
+                preset_text,
                 ..Message::says(Role::User, text)
             });
         }
@@ -1150,31 +1164,9 @@ impl Chats {
 
     pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
         let conversation = self.conversations.get_mut(key)?;
-        let mut first = (!conversation.busy())
+        (!conversation.busy())
             .then(|| conversation.queued.pop_front())
-            .flatten()?;
-        if first.shown.is_empty() {
-            return Some(first);
-        }
-        // Only adjacent steers for the same document revision go together.
-        while conversation
-            .queued
-            .front()
-            .is_some_and(|next| next.guard == first.guard && !next.shown.is_empty())
-        {
-            let next = conversation.queued.pop_front().unwrap();
-            first.outgoing.text = [first.outgoing.text.as_str(), next.outgoing.text.as_str()]
-                .into_iter()
-                .filter(|t| !t.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            first.outgoing.images.extend(next.outgoing.images);
-            first.outgoing.settings = next.outgoing.settings;
-            first.shown.extend(next.shown);
-            first.instance = next.instance;
-            first.window = next.window;
-        }
-        Some(first)
+            .flatten()
     }
 
     pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, queued: Queued) {
@@ -1237,6 +1229,7 @@ impl Chats {
         };
         match tagged.event {
             Err(notice) => {
+                self.scopes.revoke_session(&conversation.session_key);
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.retire(&self.scopes);
                 conversation.status = Status::Blocked(notice.clone());

@@ -19789,7 +19789,7 @@ fn save_failure_reaches_window_and_assistant_after_detach(cx: &mut gpui::TestApp
     let mut wait = handle
         .update(cx, |_, window, cx| {
             viewer.update(cx, |viewer, cx| {
-                let wait = viewer.agent_save(window, cx);
+                let wait = viewer.agent_save(&Default::default(), window, cx);
                 assert!(shared.read(cx).saving);
                 viewer.release(cx);
                 wait

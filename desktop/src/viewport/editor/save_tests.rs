@@ -1086,7 +1086,11 @@ fn close_after_a_save_that_left_bookmarks(
     };
     // Before any Save the reader is asked.
     assert_eq!(ask(cx), Decision::Prompted);
-    let mut wait = cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
+    let mut wait = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_save(&Default::default(), window, cx)
+        })
+    });
     cx.run_until_parked();
     let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     cx.read(|cx| {
@@ -5458,7 +5462,7 @@ fn sibling_cards_refuse_publish_from_other_view(cx: &mut gpui::TestAppContext) {
         let (a, b) = (views.a.clone(), views.b.clone());
         a.update(cx, |v, cx| v.edit_draft(sticky("unfinished"), window, cx));
         b.update(cx, |v, cx| {
-            let _wait = v.agent_save(window, cx);
+            let _wait = v.agent_save(&Default::default(), window, cx);
             assert_eq!(
                 v.editor.feedback_state().map(|n| n.key()),
                 Some("errors.annotation.finishNote")
