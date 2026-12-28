@@ -10,6 +10,10 @@ use serde_json::{json, Value as V};
 use std::io::Write;
 
 fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
+    if let Some(error) = &s.inspection_error {
+        return json!({"pageNumber":number,"revision":1,"classification":"single-uncut-page",
+            "confidence":0,"inspectionError":error.to_string()});
+    }
     let rotation = &m["rotationDegrees"];
     let swap = rotation == 90 || rotation == 270;
     let mut page = s.view(m["alternateView"] == true).clone();
@@ -188,6 +192,10 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     if !m["sourceCleanupGeometry"].is_null() {
         plan["sourceCleanupGeometry"] = m["sourceCleanupGeometry"].clone();
     }
+    if let Some(proposal) = m.get("alternateViewProposal") {
+        record["alternateViewProposal"] = project(proposal, s, number, boxes);
+        record["alternateView"] = json!(false);
+    }
     record["pagePlanEvidence"] = plan;
     record
 }
@@ -303,6 +311,9 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
+            if !record["inspectionError"].is_null() {
+                continue;
+            }
             if spreads.last().is_none_or(|(n, _)| *n < i + 1)
                 && record["classification"] == "two-page-spread"
                 && record["sourcePageMetadata"]["rotation"] == 0
@@ -408,6 +419,7 @@ mod tests {
             view: json!({"widthPoints":600,"heightPoints":800}),
             media: None,
             inspected: true,
+            inspection_error: None,
             annotated: true,
             annotations: vec![[400., 300., 430., 320.]],
             complete: true,

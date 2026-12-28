@@ -927,14 +927,24 @@ fn load_record(
     } else {
         V::Null
     };
-    if options.preview == Some(n) && !review["documentPrior"].is_null() {
-        record["documentPrior"] = review["documentPrior"].clone();
+    // Earlier detection records could carry an automatically widened view
+    // as the sole plan. Recompute the cropped page unless explicitly accepted.
+    if record["alternateView"] == true
+        && review["sourcePageMetadataByPage"][&key]["renderBox"] != "mediabox"
+    {
+        record = V::Null;
     }
     if let Some(view) = review["sourcePageMetadataByPage"].get(&key) {
+        if view["renderBox"] == "mediabox" && record["alternateViewProposal"].is_object() {
+            record = record["alternateViewProposal"].take();
+        }
         record["alternateView"] = json!(view["renderBox"] == "mediabox");
         if record["sourcePageMetadata"].is_null() && view.is_object() {
             record["sourcePageMetadata"] = view.clone();
         }
+    }
+    if options.preview == Some(n) && !review["documentPrior"].is_null() {
+        record["documentPrior"] = review["documentPrior"].clone();
     }
     for (src, dst) in [
         ("layoutByPage", "classification"),
@@ -1009,7 +1019,9 @@ fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> 
         _ => crate::anchors::calibrate(&options.settings, |visit| {
             for n in 1..=count {
                 let record = load_record(host, options, review, count, n)?;
-                visit(n, &record, None)?;
+                if record["inspectionError"].is_null() {
+                    visit(n, &record, None)?;
+                }
             }
             Ok(())
         })?,
@@ -1113,6 +1125,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 for n in 1..=count {
                     let index = n as usize - 1;
                     let record = load_record(host, options, review, count, n)?;
+                    if sheets[index].inspection_error.is_some()
+                        || !record["inspectionError"].is_null()
+                    {
+                        continue;
+                    }
                     let fallback = sheets[index].view(record["alternateView"] == true);
                     visit(n, &record, Some(fallback))?;
                 }
@@ -1145,6 +1162,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let index = n as usize - 1;
         let s = &mut sheets[index];
         let mut record = load_record(host, options, review, count, n)?;
+        if s.inspection_error.is_some() || !record["inspectionError"].is_null() {
+            if !keep {
+                continue;
+            }
+            if override_for(&options.settings, n as usize)["excluded"] != true {
+                if let Some(error) = s.inspection_error.take() {
+                    return Err(error.into());
+                }
+                return Err(record["inspectionError"]
+                    .as_str()
+                    .unwrap_or("Page inspection failed")
+                    .to_owned()
+                    .into());
+            }
+        }
         if keep {
             if let Some(summary) = &anchor_summary {
                 let fallback = s.view(record["alternateView"] == true);
@@ -1317,7 +1349,8 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let mut cached_mask_bytes = 0usize;
         for p in window {
             let on_page = |error| page_error(p.index + 1, error);
-            let (sample, cached_mask) = if !lossless
+            let (sample, cached_mask) = if !p.options.excluded
+                && !lossless
                 && !raw_only
                 && matches!(
                     p.options.output_mode,

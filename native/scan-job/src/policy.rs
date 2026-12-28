@@ -294,6 +294,7 @@ fn typescript_policy() {
                     view: args[4].clone(),
                     media: None,
                     inspected: true,
+                    inspection_error: None,
                     annotated: false,
                     annotations: Vec::new(),
                     complete: true,

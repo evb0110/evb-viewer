@@ -827,6 +827,8 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
         ..Default::default()
     };
     assert_eq!(convert(&host, &options)?.summary.unwrap().output_pages, 2);
+    host.remove("page-1")?;
+    host.remove("page-3")?;
     detect(&host, &DetectOptions { settings })?;
     host.rename("output", "records")?;
     let record = |i| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -845,6 +847,17 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     options.detection = Some(true);
     options.settings["matchPageSize"] = true.into();
     assert_eq!(convert(&host, &options)?.summary.unwrap().output_pages, 2);
+    host.remove("page-1")?;
+    host.remove("page-3")?;
+    options.preview = Some(3);
+    assert_eq!(convert(&host, &options)?.preview.unwrap()["pageNumber"], 3);
+    options.preview = Some(2);
+    let error = convert(&host, &options).err().unwrap().to_string();
+    assert!(
+        error.contains("Page 2") && error.contains("/Annots"),
+        "{error}"
+    );
+    options.preview = None;
     options.pages = None;
     let error = convert(&host, &options).err().unwrap().to_string();
     assert!(
@@ -948,6 +961,8 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
         ..Default::default()
     };
     assert_eq!(convert(&host, &automatic)?.summary.unwrap().output_pages, 1);
+    // Start a new job without the resumable export receipt.
+    host.remove("page-1")?;
     automatic.preview = Some(1);
     let preview = convert(&host, &automatic)?.preview.unwrap();
     assert_eq!(preview["rawWidthPx"], crop_raw_w);

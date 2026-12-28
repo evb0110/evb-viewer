@@ -4856,14 +4856,12 @@ fn analysis_asks_for_a_wider_alternate_view_and_keeps_the_primary_when_declined(
                 .unwrap_or_default()
         );
         let page: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
-        if offered {
-            assert_eq!(
-                page["alternateView"] == true,
-                page["layoutClassification"] == "two-page-spread"
-            );
-        } else {
-            assert_eq!(page["layoutClassification"], "single-uncut-page");
-            assert!(page.get("alternateView").is_none());
+        assert_eq!(page["layoutClassification"], "single-uncut-page");
+        assert!(page.get("alternateView").is_none());
+        if let Some(proposal) = page.get("alternateViewProposal") {
+            assert!(offered);
+            assert_eq!(proposal["alternateView"], true);
+            assert_eq!(proposal["layoutClassification"], "two-page-spread");
         }
     }
 }

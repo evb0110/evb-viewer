@@ -76,6 +76,8 @@ pub(crate) struct PageResultMetadata {
     /// its primary view hid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) alternate_view: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) alternate_view_proposal: Option<Box<PageResultMetadata>>,
     /// What the layout rests on. Absent from results written before it was
     /// recorded, which reads as unknown, never as proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -631,6 +633,7 @@ fn finalize_rendered_page(
         output_mode_diagnostics: result
             .output_mode_recommendation
             .map(|recommendation| recommendation.diagnostics),
+        alternate_view_proposal: None,
         alternate_view: false,
         layout_decision_basis: None,
         first_pass_confidence: None,
@@ -1219,6 +1222,7 @@ pub(crate) fn classify_page(
         output_mode_diagnostics: result
             .output_mode_recommendation
             .map(|recommendation| recommendation.diagnostics),
+        alternate_view_proposal: None,
         alternate_view: false,
         layout_decision_basis: Some(result.decision_basis),
         first_pass_confidence: None,

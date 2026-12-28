@@ -81,6 +81,13 @@ pub fn analyze<R: Send>(
             view.validate().map_err(invalid)?;
         }
     }
+    // Excluded sheets neither render nor participate in reconciliation.
+    // Keep result slots aligned with the source even in a lossless export.
+    let original = pages;
+    let pages = original
+        .iter()
+        .filter(|p| !p.options.excluded)
+        .collect::<Vec<_>>();
     let doc = AnalysisDocument {
         pages: pages
             .iter()
@@ -94,17 +101,26 @@ pub fn analyze<R: Send>(
         preview: false,
     };
     let mut analyses = Vec::new();
-    let mut completed = 0;
+    let mut completed = original.len() - pages.len();
     let cancel = host.cancel_flag();
     let cancel_ref = cancel.as_deref().unwrap_or(&RUNNING);
     let budget = decoded_batch_budget(host.memory_mb());
     loop {
         match next_analysis_step(&doc, &analyses)? {
             AnalysisStep::Finished(results) => {
-                return results
+                let mut results = results.into_iter();
+                return original
                     .iter()
-                    .map(|m| Ok(serde_json::to_value(m)?))
-                    .collect()
+                    .map(|p| {
+                        if p.options.excluded {
+                            Ok(serde_json::json!({"excluded":true,"outputs":[]}))
+                        } else {
+                            Ok(serde_json::to_value(
+                                results.next().expect("one result per included sheet"),
+                            )?)
+                        }
+                    })
+                    .collect();
             }
             AnalysisStep::Analyze(jobs) => {
                 struct ClassifyWork<R> {
@@ -132,7 +148,7 @@ pub fn analyze<R: Send>(
                         if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
                             return Err(crate::engine::cancellation_error().into());
                         }
-                        let page = &pages[job.index];
+                        let page = pages[job.index];
                         let alternate = job.view == AnalysisView::Alternate;
                         let options = if alternate {
                             &page
@@ -198,7 +214,7 @@ pub fn analyze<R: Send>(
                         if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
                             return Err(crate::engine::cancellation_error());
                         }
-                        let page = &pages[work.page_index];
+                        let page = pages[work.page_index];
                         let input = match pixels(work.input) {
                             Ok(input) => input,
                             Err(_) if work.alternate => {

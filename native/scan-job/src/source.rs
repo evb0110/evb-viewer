@@ -16,6 +16,7 @@ pub struct Sheet {
     /// Whether the page's content was read. The fields below, except `facing`,
     /// hold their defaults until it is.
     pub inspected: bool,
+    pub inspection_error: Option<NativeError>,
     pub annotated: bool,
     /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
     pub annotations: Vec<[f64; 4]>,
@@ -233,8 +234,29 @@ fn images_carry_page(page: &V) -> bool {
 pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
     let count = source.page_count();
     let mut sheets = Vec::with_capacity(count as usize);
+    let mut outline = None;
     for first in (1..=count).step_by(128) {
-        sheets.extend(inspect_range(source, first, count.min(first + 127))?);
+        let last = count.min(first + 127);
+        if let Ok(batch) = inspect_range(source, first, last) {
+            sheets.extend(batch);
+            continue;
+        }
+        // A batch error says nothing about which sheets failed. Isolate
+        // each failure using the same inspector and keep the source indices.
+        for n in first..=last {
+            match inspect_range(source, n, n) {
+                Ok(page) => sheets.extend(page),
+                Err(error) => {
+                    let boxes = match &outline {
+                        Some(boxes) => boxes,
+                        None => outline.insert(source.outline()?),
+                    };
+                    let mut page = Sheet::new(&boxes[n as usize - 1], true)?;
+                    page.inspection_error = Some(named_page_error(n, error));
+                    sheets.push(page);
+                }
+            }
+        }
     }
     mark_facing(&mut sheets);
     Ok(sheets)
@@ -248,7 +270,9 @@ pub fn inspect_one(source: &mut ScanSource<'_>, number: u32) -> Result<Vec<Sheet
         .map(|page| Sheet::new(page, false))
         .collect::<Result<Vec<_>>>()?;
     mark_facing(&mut sheets);
-    sheets[number as usize - 1].inspect(source, number)?;
+    sheets[number as usize - 1]
+        .inspect(source, number)
+        .map_err(|e| named_page_error(number, e))?;
     Ok(sheets)
 }
 fn inspect_range(source: &mut ScanSource<'_>, first: u32, last: u32) -> Result<Vec<Sheet>> {
@@ -262,7 +286,7 @@ fn inspect_range(source: &mut ScanSource<'_>, first: u32, last: u32) -> Result<V
 }
 fn mark_facing(sheets: &mut [Sheet]) {
     let mut sizes = std::collections::BTreeSet::new();
-    for sheet in &*sheets {
+    for sheet in sheets.iter().filter(|s| s.inspection_error.is_none()) {
         let (x, y) = physical(&sheet.view);
         if sizes.len() < 4096 && x > 0. && y > 0. {
             sizes.insert((x.round() as i64, y.round() as i64));
@@ -321,6 +345,7 @@ impl Sheet {
             view,
             media,
             inspected,
+            inspection_error: None,
             annotated: p["hasAnnotations"] == true,
             annotations: match &p["annotationRects"] {
                 V::Null => Vec::new(),
@@ -475,7 +500,7 @@ impl Sheet {
             // manual crop or re-including an excluded page never replays manual
             // or excluded evidence; both overrides apply afterwards in
             // calibration, preview, and conversion.
-            p["excluded"] = json!(false);
+            p["excluded"] = json!(self.inspection_error.is_some());
             p["manualContentBoxes"] = json!({});
         }
         let evidence = &record["pagePlanEvidence"];

@@ -34,6 +34,7 @@ pub(crate) fn metadata(
         soft_alpha_foreground_recommendation: None,
         output_mode_diagnostics: None,
         alternate_view: false,
+        alternate_view_proposal: None,
         layout_decision_basis: Some(crate::split::LayoutDecisionBasis::LocalEvidence),
         first_pass_confidence: None,
         cohort_conflict: None,
@@ -212,7 +213,7 @@ fn a_rerun_under_another_prior_is_refused() {
 }
 
 #[test]
-fn a_portrait_crop_of_a_landscape_sheet_is_analyzed_wide_and_kept_only_when_it_proves_a_spread() {
+fn a_portrait_crop_is_kept_and_only_a_proven_spread_is_proposed() {
     let view = portrait_crop_of_landscape_sheet();
     let document = document(vec![AnalysisPage {
         document_prior: None,
@@ -244,23 +245,28 @@ fn a_portrait_crop_of_a_landscape_sheet_is_analyzed_wide_and_kept_only_when_it_p
         kept[0].layout_classification,
         LayoutClassification::SingleUncutPage
     );
-    assert!(!kept[0].alternate_view);
+    assert!(kept[0].alternate_view_proposal.is_none());
 
     let mut off_center = proven_spread(0);
     off_center.cutter_x_px = Some(20.0);
     let mut with_off_center = analyses.clone();
     with_off_center.push(analyzed(alternate[0], off_center));
     let kept = finished(next_analysis_step(&document, &with_off_center).unwrap());
-    assert!(!kept[0].alternate_view);
+    assert!(kept[0].alternate_view_proposal.is_none());
 
     let mut with_proof = analyses.clone();
     with_proof.push(analyzed(alternate[0], proven_spread(0)));
     let accepted = finished(next_analysis_step(&document, &with_proof).unwrap());
     assert_eq!(
         accepted[0].layout_classification,
+        LayoutClassification::SingleUncutPage
+    );
+    let proposed = accepted[0].alternate_view_proposal.as_ref().unwrap();
+    assert!(proposed.alternate_view);
+    assert_eq!(
+        proposed.layout_classification,
         LayoutClassification::TwoPageSpread
     );
-    assert!(accepted[0].alternate_view);
 
     let mut declined = analyses.clone();
     declined.push(PageAnalysis {
@@ -272,7 +278,7 @@ fn a_portrait_crop_of_a_landscape_sheet_is_analyzed_wide_and_kept_only_when_it_p
         kept[0].layout_classification,
         LayoutClassification::SingleUncutPage
     );
-    assert!(!kept[0].alternate_view);
+    assert!(kept[0].alternate_view_proposal.is_none());
 }
 
 #[test]
@@ -300,14 +306,16 @@ fn an_alternate_spread_decided_on_a_smaller_working_raster_is_still_proven() {
         spread.split_diagnostics.decision_x = candidate_cutter_ratio * 1_000.0;
         spread
     };
-    let alternate_view_accepted = |candidate_cutter_ratio| {
+    let alternate_view_proposed = |candidate_cutter_ratio| {
         let mut recorded = analyses.clone();
         recorded.push(analyzed(alternate, downscaled(candidate_cutter_ratio)));
-        finished(next_analysis_step(&document, &recorded).unwrap())[0].alternate_view
+        finished(next_analysis_step(&document, &recorded).unwrap())[0]
+            .alternate_view_proposal
+            .is_some()
     };
 
-    assert!(alternate_view_accepted(0.5));
-    assert!(!alternate_view_accepted(0.10));
+    assert!(alternate_view_proposed(0.5));
+    assert!(!alternate_view_proposed(0.10));
 }
 
 #[test]
@@ -383,8 +391,11 @@ fn a_batch_analyzes_a_bounded_number_of_alternate_views() {
 
     let result = finished(next_analysis_step(&document, &analyses).unwrap());
     assert_eq!(result.len(), total);
-    assert!(result.iter().all(|page| page.alternate_view
-        && page.layout_classification == LayoutClassification::TwoPageSpread));
+    assert!(result.iter().all(|page| page
+        .alternate_view_proposal
+        .as_ref()
+        .is_some_and(|alt| alt.alternate_view
+            && alt.layout_classification == LayoutClassification::TwoPageSpread)));
 }
 
 #[test]
