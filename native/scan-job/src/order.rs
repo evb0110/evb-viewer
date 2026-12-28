@@ -1,5 +1,6 @@
 //! One vote per spread. A PDF page label names the whole sheet, never its two
 //! halves. Only positioned folios can establish which leaf comes first.
+use evb_native_support::job::is_io_failure;
 use evb_ocr_policy::{Direction, Script};
 use evb_pdf_page_ops::ScanSource;
 use serde_json::Value;
@@ -91,17 +92,24 @@ impl Evidence {
 pub(super) fn detect(
     source: &mut ScanSource<'_>,
     spreads: &[(u32, [f64; 4])],
-) -> Option<&'static str> {
+) -> crate::Result<Option<&'static str>> {
     if spreads.len() < 2 {
-        return None;
+        return Ok(None);
     }
     let mut evidence = Evidence::default();
     let n = spreads.len().min(6);
     for i in 0..n {
         let (page, bounds) = spreads[i * (spreads.len() - 1) / (n - 1)];
-        evidence.observe(page, bounds, &source.text_items(page).ok()?)?;
+        let content = match source.text_items(page) {
+            Ok(content) => content,
+            Err(error) if is_io_failure(error.as_ref()) => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        if evidence.observe(page, bounds, &content).is_none() {
+            return Ok(None);
+        }
     }
-    evidence.decision()
+    Ok(evidence.decision())
 }
 
 #[cfg(test)]

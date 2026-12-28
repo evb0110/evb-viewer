@@ -3127,6 +3127,8 @@ export default {
                 'Die Dateien konnten nicht geschrieben werden. Prüfen Sie den Ordner und den freien Speicherplatz und exportieren Sie erneut.',
             partialBatch: 'Exportiert: {complete}. Fehlend oder ungeprüft: {missing}.',
             originalKept: '{file} wurde beibehalten. Die frühere Version liegt daneben als {kept}.',
+            completionUnconfirmed:
+                'Die Dateien wurden geschrieben, aber der Abschluss des Schreibvorgangs konnte auf diesem Laufwerk nicht bestätigt werden.',
             restoredOnNextStart:
                 'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
             unfinishedFile:

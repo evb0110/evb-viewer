@@ -1138,6 +1138,23 @@ fn forget_contents(path: &Path) {
     fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
 }
 
+/// A crash record at the fallback replacement's displaced-original point, with
+/// the staged file still present. The caller owns the original and its draft.
+pub(crate) fn displaced_original(store: &Path, target: &Path) -> (PathBuf, PathBuf) {
+    let journal = OwnedScratch::create(&store.join("export-recovery")).unwrap();
+    let mut entry = Entry::reserve(Destination::select(target, &[], store).unwrap()).unwrap();
+    entry
+        .write(&|| Ok(()), |file| file.write_all(b"not installed"))
+        .unwrap();
+    record(journal.path(), std::slice::from_ref(&entry)).unwrap();
+    fs::rename(&entry.target, &entry.backup).unwrap();
+    let abandoned = journal.path().with_file_name("evb-job-displaced-draft");
+    fs::create_dir(&abandoned).unwrap();
+    File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+    fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+    (entry.backup, entry.temp)
+}
+
 /// A startup fixture with a displaced original and an installed export.
 pub(crate) struct Interrupted {
     pub root: PathBuf,
@@ -2409,7 +2426,7 @@ fn an_uncertain_export_with_an_invalid_marker_waits_for_recovery() {
     let result = finish(
         &files,
         journal.path(),
-        Err(io::Error::other("lost acknowledgement")),
+        Err(io::Error::other("lost acknowledgement").into()),
     );
     assert!(matches!(result, Err(Failure::Recovery(..))));
     assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
@@ -2749,6 +2766,99 @@ fn publication_flush_of_the_removed_plan_protects_the_commit_on_restart() {
         settled(&batch.store);
         assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
         assert_eq!(fs::read(&files[1].target).unwrap(), b"second");
+    }
+}
+
+#[test]
+fn an_export_marker_that_did_not_sync_waits_before_retiring_any_original() {
+    for replace in [false, true] {
+        for case in ["normal", "failed retirement", "lost marker"] {
+            let b = Batch::new();
+            let target = b.path("out.png");
+            if replace {
+                fs::write(&target, b"old").unwrap();
+            }
+            let root = b.store.join("export-recovery");
+            let watch = root.clone();
+            testing::on("atomic-directory-sync", move || {
+                if fs::read_dir(&watch)?
+                    .any(|entry| entry.is_ok_and(|entry| entry.path().join(COMMIT).is_file()))
+                {
+                    return Err(io::Error::other(drill::Forced));
+                }
+                Ok(())
+            });
+            let result = b
+                .select("out.png")
+                .write(&b.store, &|| Ok(()), |file| file.write_all(b"new"));
+            testing::clear();
+            let failure = result.unwrap_err();
+            assert!(
+                matches!(&failure, Failure::Unconfirmed(_, paths) if paths.len() == 1 && paths[0] == target)
+            );
+            let strings = crate::shell::catalog::Strings::default();
+            assert!(
+                failure
+                    .notice(&strings)
+                    .contains(strings.text("errors.export.completionUnconfirmed"))
+            );
+
+            let folder = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+            let plan = fs::read(folder.join(PLAN)).unwrap();
+            let files: Vec<Entry> = serde_json::from_slice(&plan).unwrap();
+            let file = &files[0];
+            let mark = folder.join(COMMIT);
+            assert_eq!(fs::read(&mark).unwrap(), b"1");
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(file.backup.exists(), replace);
+            if replace {
+                assert_eq!(fs::read(&file.backup).unwrap(), b"old");
+            }
+
+            // The process that exported ends, and with it its lock on the record.
+            let owner = folder.join(scratch::OWNER_FILE);
+            fs::remove_file(&owner).unwrap();
+            fs::write(&owner, b"").unwrap();
+            // Even a later start must not settle a visible marker until its directory syncs.
+            testing::on("export-commit-sync", || {
+                Err(io::Error::other(drill::Forced))
+            });
+            let waiting = recover([b.store.as_path()]);
+            testing::clear();
+            assert_eq!(waiting.problems.len(), 1);
+            assert!(waiting.notices(&strings).iter().any(|notice| {
+                notice.contains(strings.text("errors.export.completionUnconfirmed"))
+            }));
+            assert!(mark.is_file() && folder.join(PLAN).is_file());
+            assert_eq!(file.backup.exists(), replace);
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+
+            if case == "lost marker" {
+                // Power loss can undo the unsynced rename. The previous bytes are still available.
+                fs::remove_file(&mark).unwrap();
+            } else if case == "failed retirement" {
+                testing::on("export-plan-removed", || {
+                    Err(io::Error::other(drill::Forced))
+                });
+                let waiting = recover([b.store.as_path()]);
+                testing::clear();
+                assert_eq!(waiting.problems.len(), 1);
+                assert!(mark.is_file());
+                assert_eq!(fs::read(&target).unwrap(), b"new");
+                // A plan deletion that has not been synced can come back, but its confirmed marker stays.
+                fs::write(folder.join(PLAN), &plan).unwrap();
+            }
+            // A visible export stays after a restart; without its marker the replaced file comes back beside it.
+            let kept = settled(&b.store);
+            assert!(!folder.exists());
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            let restored = usize::from(replace && case == "lost marker");
+            assert_eq!(kept.len(), restored);
+            for kept in &kept {
+                assert_eq!(fs::read(&kept.copy).unwrap(), b"old");
+            }
+            assert!(!file.backup.exists());
+        }
     }
 }
 

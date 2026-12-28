@@ -3,7 +3,7 @@ use crate::{
     source::{inspect, raster, CanvasAccumulator, PageRaster, Sheet},
     DetectOptions, Report, Result, WINDOW,
 };
-use evb_native_support::job::Host;
+use evb_native_support::job::{is_io_failure, storage_error, Host, StorageFault};
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::job;
 use serde_json::{json, Value as V};
@@ -12,13 +12,19 @@ use std::io::Write;
 fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     let rotation = &m["rotationDegrees"];
     let swap = rotation == 90 || rotation == 270;
-    let mut page = s.view(m["alternateView"] == true).clone();
+    let failed = s
+        .inspection_error
+        .as_ref()
+        .map(ToString::to_string)
+        .or_else(|| m["inspectionError"].as_str().map(str::to_owned));
+    let wide = failed.is_none() && m["alternateView"] == true;
+    let mut page = s.view(wide).clone();
     page["sourceDpi"] = json!(s.dpi);
-    page["renderBox"] = json!(if m["alternateView"] == true {
-        "mediabox"
-    } else {
-        "cropbox"
-    });
+    page["renderBox"] = json!(if wide { "mediabox" } else { "cropbox" });
+    if let Some(error) = failed {
+        return json!({"pageNumber":number,"revision":1,"classification":"single-uncut-page",
+            "confidence":0,"inspectionError":error,"sourcePageMetadata":page});
+    }
     let mut record = json!({"pageNumber":number,"revision":1,"classification":m["layoutClassification"],"confidence":m["layoutConfidence"],"cutterXPx":m["cutterXPx"],"documentPrior":m["documentPrior"],"sourcePageMetadata":page});
     for key in [
         "tier1Verdict",
@@ -188,18 +194,29 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     if !m["sourceCleanupGeometry"].is_null() {
         plan["sourceCleanupGeometry"] = m["sourceCleanupGeometry"].clone();
     }
+    if let Some(proposal) = m.get("alternateViewProposal") {
+        record["alternateViewProposal"] = project(proposal, s, number, boxes);
+        record["alternateView"] = json!(false);
+    }
     record["pagePlanEvidence"] = plan;
     record
 }
 
 fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
-    let Some(bytes) = host.scratch(&format!("record-{index}"))? else {
+    let Some(bytes) = host
+        .scratch(&format!("record-{index}"))
+        .map_err(storage_error)?
+    else {
         return Ok(None);
     };
     let Ok(record) = serde_json::from_slice::<V>(&bytes) else {
         return Ok(None);
     };
-    if record["pageNumber"] == index + 1 {
+    if record["pageNumber"] == index + 1
+        && record["inspectionError"].is_null()
+        && record["pagePlanEvidence"].is_object()
+        && record["alternateView"] != true
+    {
         Ok(Some(bytes.len() as u64))
     } else {
         Ok(None)
@@ -209,10 +226,11 @@ fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
 /// A little-endian u64 offset table followed by UTF-8 records. The first
 /// offset equals (page_count + 1) * 8. Two adjacent offsets locate a page.
 pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
-    let mut source = ScanSource::snapshot(host)?;
+    let fault = StorageFault::default();
+    let mut source = ScanSource::snapshot_tracked(host, &fault)?;
     let count = source.page_count();
     host.progress(0, count)?;
-    let sheets = inspect(&mut source)?;
+    let sheets = fault.finish(inspect(&mut source))?;
     let mut offsets = vec![(count as u64 + 1) * 8];
     for (window, chunk) in sheets.chunks(WINDOW).enumerate() {
         let base = window * WINDOW;
@@ -243,6 +261,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             host,
             &pages,
             None,
+            true,
             |p, alt| {
                 let dpi = if alt {
                     p.alternate
@@ -253,14 +272,14 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 } else {
                     p.options.dpi
                 };
-                raster(
+                fault.finish(raster(
                     &mut source,
                     &sheets[p.index],
                     p.index as u32 + 1,
                     dpi as u32,
                     alt,
                     crate::policy::ANALYSIS,
-                )
+                ))
             },
             move |page_raster: PageRaster| page_raster.pixels_cancellable(cancel.as_deref()),
             |done| Ok(host.progress((base + done) as u32, count)?),
@@ -278,15 +297,18 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 );
                 let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
                 if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
-                    let check = chunk[i].plain_perimeter(
+                    let clear = match fault.finish(chunk[i].plain_perimeter(
                         host,
                         &mut source,
                         index,
                         &options.settings,
                         &record,
                         a,
-                    );
-                    if !check.unwrap_or(false) {
+                    )) {
+                        Err(error) if is_io_failure(error.as_ref()) => return Err(error),
+                        result => result.unwrap_or(false),
+                    };
+                    if !clear {
                         record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
                     }
                     host.progress((base + chunk.len()) as u32, count)?;
@@ -305,9 +327,13 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     let summary = crate::anchors::calibrate(&options.settings, |visit| {
         for i in 0..count {
             let bytes = host
-                .scratch(&format!("record-{i}"))?
+                .scratch(&format!("record-{i}"))
+                .map_err(storage_error)?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
+            if !record["inspectionError"].is_null() {
+                continue;
+            }
             if spreads.last().is_none_or(|(n, _)| *n < i + 1)
                 && record["classification"] == "two-page-spread"
                 && record["sourcePageMetadata"]["rotation"] == 0
@@ -335,10 +361,13 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         Ok(())
     })?;
     // Record zero is the book header. Keep the resumable per-sheet checkpoints unchanged.
-    let order = crate::order::detect(&mut source, &spreads);
+    let order = fault.finish(crate::order::detect(&mut source, &spreads))?;
     let mut first = None;
     if let Some(order) = order {
-        let bytes = host.scratch("record-0")?.ok_or("Missing first record")?;
+        let bytes = host
+            .scratch("record-0")
+            .map_err(storage_error)?
+            .ok_or("Missing first record")?;
         let mut record: V = serde_json::from_slice(&bytes)?;
         record["bookReadingOrder"] = json!(order);
         let data = serde_json::to_vec(&record)?;
@@ -347,20 +376,22 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         }
         first = Some(data);
     }
-    let mut file = host.create("output")?;
+    let mut file = host.create("output").map_err(storage_error)?;
     for offset in offsets {
-        file.write_all(&offset.to_le_bytes())?;
+        file.write_all(&offset.to_le_bytes())
+            .map_err(storage_error)?;
     }
     for i in 0..count {
         let data = match first.take() {
             Some(data) => data,
             None => host
-                .scratch(&format!("record-{i}"))?
+                .scratch(&format!("record-{i}"))
+                .map_err(storage_error)?
                 .ok_or("Missing record")?,
         };
-        file.write_all(&data)?;
+        file.write_all(&data).map_err(storage_error)?;
     }
-    file.flush()?;
+    file.flush().map_err(storage_error)?;
     let (_, matched_size_review) = canvas_acc.finish_with_review(true);
     Ok(Report {
         page_count: count,
@@ -413,6 +444,7 @@ mod tests {
             view: json!({"widthPoints":600,"heightPoints":800}),
             media: None,
             inspected: true,
+            inspection_error: None,
             annotated: true,
             has_associated_files: false,
             hidden_answers: Vec::new(),

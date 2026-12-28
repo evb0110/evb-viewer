@@ -5,6 +5,64 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 
+/// A host byte-access error, retained even if a reader wraps or suppresses it.
+#[derive(Clone, Debug)]
+pub struct StorageFailure(Arc<io::Error>);
+impl std::fmt::Display for StorageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.0.as_ref(), f)
+    }
+}
+impl std::error::Error for StorageFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+pub fn storage_error(error: io::Error) -> io::Error {
+    let kind = error.kind();
+    io::Error::new(kind, StorageFailure(Arc::new(error)))
+}
+
+pub fn is_io_failure(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if error.is::<StorageFailure>()
+            || error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+                .is_some_and(|e| e.is::<StorageFailure>())
+        {
+            return true;
+        }
+        let Some(cause) = error.source() else {
+            return false;
+        };
+        error = cause;
+    }
+}
+
+/// Track the first host failure within one source operation, even if a parser
+/// converts it to an envelope or recovers from it.
+#[derive(Default)]
+pub struct StorageFault(std::cell::RefCell<Option<StorageFailure>>);
+impl StorageFault {
+    pub fn read_error(&self, error: io::Error) -> io::Error {
+        let kind = error.kind();
+        let failure = StorageFailure(Arc::new(error));
+        self.0.borrow_mut().get_or_insert_with(|| failure.clone());
+        io::Error::new(kind, failure)
+    }
+    pub fn finish<T>(
+        &self,
+        result: Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        if let Some(failure) = self.0.borrow_mut().take() {
+            return Err(io::Error::new(failure.0.kind(), failure).into());
+        }
+        result
+    }
+}
+
 pub trait Host {
     fn input_len(&self, index: usize) -> io::Result<u64>;
     fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
@@ -74,11 +132,11 @@ pub trait Host {
     fn checkpoint(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let staging = format!("{name}.part");
         {
-            let mut file = self.create(&staging)?;
-            file.write_all(bytes)?;
-            file.flush()?;
+            let mut file = self.create(&staging).map_err(storage_error)?;
+            file.write_all(bytes).map_err(storage_error)?;
+            file.flush().map_err(storage_error)?;
         }
-        self.rename(&staging, name)
+        self.rename(&staging, name).map_err(storage_error)
     }
 }
 
@@ -135,4 +193,23 @@ impl<H: Host> io::Seek for Input<'_, H> {
         .ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.offset)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn damaged_page_data_is_no_file_failure() {
+    for kind in [
+        io::ErrorKind::StorageFull,
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::UnexpectedEof,
+        io::ErrorKind::InvalidData,
+    ] {
+        assert!(!is_io_failure(&io::Error::from(kind)));
+        assert!(is_io_failure(&storage_error(io::Error::from(kind))));
+    }
+    let fault = StorageFault::default();
+    let _ = fault.read_error(io::ErrorKind::UnexpectedEof.into());
+    let error = fault.finish(Ok(())).unwrap_err();
+    assert!(is_io_failure(error.as_ref()));
+    fault.finish(Ok(())).unwrap();
 }

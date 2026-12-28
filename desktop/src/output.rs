@@ -13,7 +13,7 @@ mod publication;
 pub use printing::Warning;
 pub use printing::{Orientation, Paper, PdfLayout, Prepared, Print};
 #[cfg(test)]
-pub(crate) use publication::tests::{Cut, Interrupted, recover};
+pub(crate) use publication::tests::{Cut, Interrupted, displaced_original, recover};
 pub(crate) use publication::{ExportReceipt, Recovered, pending, settle};
 
 use publication::{Destination, Part};
@@ -686,6 +686,21 @@ impl publication::Failure {
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
+            Unconfirmed(error, pending) => {
+                return OutputNotice::diagnostic(
+                    format!(
+                        "{} {} {}",
+                        strings.text("errors.export.completionUnconfirmed"),
+                        strings.text("errors.export.restoredOnNextStart"),
+                        pending
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    error,
+                );
+            }
             Recovery(error, pending) => (
                 error,
                 format!(

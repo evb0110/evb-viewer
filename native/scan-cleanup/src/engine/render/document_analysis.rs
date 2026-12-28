@@ -1187,9 +1187,15 @@ fn prepare_content_text_evidence(
         effective_dpi,
         calibration,
     } = input;
+    // MatchedCanvas can retain the whole sheet for placement. The automatic
+    // crop still needs its text evidence during illumination normalization.
+    let automatic_sheet =
+        options.original_paper.is_some() && options.automatic_content_boxes.full.is_some();
     let should_analyze_content = render_policy.analyze_layout
         && (render_policy.recommend_output_mode
-            || (prepare_quality_raster && options.crop_content && options.normalize_illumination)
+            || (prepare_quality_raster
+                && (options.crop_content || automatic_sheet)
+                && options.normalize_illumination)
             || matches!(
                 options.output_mode,
                 OutputMode::Grayscale | OutputMode::Mixed
@@ -2049,7 +2055,9 @@ fn printed_edges(image: &GrayImage, domains: &[Rect], dpi: f64) -> Option<Arc<Bi
                 .find(|&d| median(d).abs_diff(base) >= 20)
                 .unwrap_or(depth);
             // Stay clear of the uneven transition to paper. Require aligned
-            // strokes so independent scratches cannot vote together.
+            // strokes so independent scratches cannot vote together. Even one
+            // row of backing after a stroke distinguishes it from a ramp
+            // that continues into the paper.
             let span = mm(0.6);
             let inset = mm(1.5);
             let printed = (inset..end.saturating_sub(inset + span)).any(|d| {
@@ -2058,7 +2066,7 @@ fn printed_edges(image: &GrayImage, domains: &[Rect], dpi: f64) -> Option<Arc<Bi
                     let aligned = (0..span).all(|i| {
                         let w = row(d + i)[x];
                         w.abs_diff(base) > 45 && (w > base) == (v > base)
-                    });
+                    }) && (d + span..end).any(|i| row(i)[x].abs_diff(base) <= 45);
                     width = if aligned { width + 1 } else { 0 };
                     runs += usize::from(width == mm(0.25));
                 }

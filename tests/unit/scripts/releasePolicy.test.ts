@@ -1457,6 +1457,69 @@ ${publicationCheck?.run}`,
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('git/refs'))).toBe(false);
     });
 
+    it('requires the complete read-only installed-update matrix beside paired attestation', () => {
+        interface IJob {
+            needs?: string[];
+            if?: string;
+            environment?: string;
+            permissions?: Record<string, string>;
+            'timeout-minutes'?: number;
+            strategy?: { 'fail-fast': boolean; matrix: { include: Array<{ system: string; os: string; suffix: string }> } };
+            steps: Array<IWorkflowStep & { uses?: string; id?: string; with?: Record<string, unknown> }>;
+        }
+        const jobs = cast<{ jobs: Record<string, IJob> }>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8'))).jobs;
+        const installed = jobs.installed_update;
+        expect(installed?.needs).toEqual(jobs.attest_pair?.needs);
+        expect(installed?.if).toEqual(jobs.low_package_native?.if);
+        expect(installed?.if).toContain('inputs.paired_stable');
+        expect(installed?.permissions).toEqual({ actions: 'read', contents: 'read' });
+        expect(installed?.environment).toBeUndefined();
+        expect(installed?.['timeout-minutes']).toBe(75);
+        expect(installed?.strategy).toEqual({
+            'fail-fast': false,
+            matrix: {
+                include: [
+                    { system: 'mac-arm64', os: 'macos-15', suffix: 'arm64.dmg' },
+                    { system: 'win-x64', os: 'windows-2022', suffix: 'x64-setup.exe' },
+                    { system: 'win-arm64', os: 'windows-11-arm', suffix: 'arm64-setup.exe' },
+                    { system: 'linux-x64', os: 'ubuntu-22.04', suffix: 'amd64.deb' },
+                    { system: 'linux-arm64', os: 'ubuntu-22.04-arm', suffix: 'arm64.deb' },
+                ],
+            },
+        });
+        expect(JSON.stringify(installed)).not.toContain('secrets.');
+        expect(installed?.steps[0]?.with).toEqual({
+            ref: '${{ needs.gate.outputs.target_sha }}',
+            'persist-credentials': false,
+        });
+        const inputs = installed?.steps.find((step) => step.id === 'inputs');
+        expect(inputs?.env).toEqual({
+            GH_TOKEN: '${{ github.token }}',
+            OUTGOING_ID: '${{ needs.low_native_release.outputs.artifact_id }}',
+            OUTGOING_DIGEST: '${{ needs.low_native_release.outputs.archive_digest }}',
+            INCOMING_ID: '${{ needs.native_release.outputs.artifact_id }}',
+            INCOMING_DIGEST: '${{ needs.native_release.outputs.archive_digest }}',
+        });
+        expect(inputs?.run).toContain('scripts/release/rehearsal/installedInputs.py');
+        const check = installed?.steps.find((step) => step.name === 'Check installed updates on a fresh account');
+        expect(check?.env?.GH_TOKEN).toBeUndefined();
+        expect(check?.env?.GITHUB_TOKEN).toBeUndefined();
+        expect(check?.env).toMatchObject({
+            OUTGOING_VERSION: '${{ steps.inputs.outputs.outgoing }}',
+            PUBLIC_VERSION: '${{ steps.inputs.outputs.public }}',
+        });
+        expect(check?.run).toContain('scripts/release/rehearsal/installedUpdate.mjs');
+        expect(check?.run).not.toMatch(/\b\d+\.\d+\.\d+\b/u);
+        expect(installed?.steps.at(-1)?.with).toEqual({
+            name: 'installed-update-${{ matrix.system }}-${{ github.run_attempt }}',
+            path: 'evidence/${{ matrix.system }}.json',
+            'if-no-files-found': 'error',
+            'retention-days': 7,
+        });
+        expect(installed?.steps.at(-1)?.if).toBeUndefined();
+        expect(jobs.promote_native?.steps.some((step) => step.run === 'bash scripts/release/paired-stable.sh promote')).toBe(true);
+    });
+
     it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
         interface IJob {
             needs?: string | string[];

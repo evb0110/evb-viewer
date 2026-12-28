@@ -2001,6 +2001,76 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/paired-stable.json
 
+  installed_update:
+    name: Check installed Stable updates (${{ matrix.system }})
+    needs: [gate, native_release, low_native_release]
+    if: *paired_drill
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions: { actions: read, contents: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: mac-arm64, os: macos-15, suffix: arm64.dmg }
+          - { system: win-x64, os: windows-2022, suffix: x64-setup.exe }
+          - { system: win-arm64, os: windows-11-arm, suffix: arm64-setup.exe }
+          - { system: linux-x64, os: ubuntu-22.04, suffix: amd64.deb }
+          - { system: linux-arm64, os: ubuntu-22.04-arm, suffix: arm64.deb }
+    defaults: { run: { shell: bash } }
+    env:
+      SYSTEM: ${{ matrix.system }}
+      SUFFIX: ${{ matrix.suffix }}
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.target_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+      - name: Verify the same-run paired packages and current public Stable
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTGOING_ID: ${{ needs.low_native_release.outputs.artifact_id }}
+          OUTGOING_DIGEST: ${{ needs.low_native_release.outputs.archive_digest }}
+          INCOMING_ID: ${{ needs.native_release.outputs.artifact_id }}
+          INCOMING_DIGEST: ${{ needs.native_release.outputs.archive_digest }}
+        run: |
+          py=python3
+          if [[ $RUNNER_OS == Windows ]]; then py=python; fi
+          "$py" -I scripts/release/rehearsal/installedInputs.py
+      - name: Check installed updates on a fresh account
+        env:
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+          OUTGOING_VERSION: ${{ steps.inputs.outputs.outgoing }}
+          PUBLIC_VERSION: ${{ steps.inputs.outputs.public }}
+        run: |
+          set -euo pipefail
+          package() { printf 'installed-packages/%s/EVB-Viewer-%s-%s' "$1" "$2" "$SUFFIX"; }
+          node scripts/release/rehearsal/installedUpdate.mjs --system "$SYSTEM" --commit "$EVB_RELEASE_TARGET_SHA" \
+            --outgoing "$(package outgoing "$OUTGOING_VERSION")" --public "$(package public "$PUBLIC_VERSION")" \
+            --public-version "$PUBLIC_VERSION" --incoming "$(package incoming "$EVB_RELEASE_VERSION")" \
+            --version "$EVB_RELEASE_VERSION" --receipt "evidence/$SYSTEM.json"
+          node -e '
+            const fs = require("node:fs");
+            const path = "evidence/" + process.env.SYSTEM + ".json";
+            const receipt = JSON.parse(fs.readFileSync(path, "utf8"));
+            if (receipt.result !== "passed") throw new Error("Incomplete installed update check");
+            receipt.paired = JSON.parse(fs.readFileSync("installed-packages/binding.json", "utf8"));
+            fs.writeFileSync(path, JSON.stringify(receipt) + "\n");
+          '
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: installed-update-${{ matrix.system }}-${{ github.run_attempt }}
+          path: evidence/${{ matrix.system }}.json
+          if-no-files-found: error
+          retention-days: 7
+
   promote_native:
     name: Verify and reuse the rehearsed native desktop
     needs: [gate]

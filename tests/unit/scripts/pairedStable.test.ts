@@ -23,7 +23,18 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
         conclusion: 'success',
     };
     writeFileSync(join(root, 'file'), 'signed package');
-    execFileSync('zip', ['-q', 'archive.zip', 'file'], { cwd: root });
+    const systems = [
+        ['mac-arm64', 'arm64.dmg'],
+        ['win-x64', 'x64-setup.exe'],
+        ['win-arm64', 'arm64-setup.exe'],
+        ['linux-x64', 'amd64.deb'],
+        ['linux-arm64', 'arm64.deb'],
+    ] as const;
+    const names = [...systems.map(([, suffix]) => suffix), 'arm64.zip'].map((suffix) => 'EVB-Viewer-0.2.3-' + suffix);
+    for (const name of names) {
+        writeFileSync(join(root, name), 'signed package');
+    }
+    execFileSync('zip', ['-q', 'archive.zip', 'file', ...names], { cwd: root });
     const digest =
         'sha256:' +
         createHash('sha256')
@@ -34,12 +45,71 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
         id: 10 + i,
         expired: false,
         digest,
+        size_in_bytes: readFileSync(join(root, 'archive.zip')).length,
     }));
     for (const [index, prefix] of ['low_', ''].entries()) {
         for (const [i, leg] of ['mac-arm64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'].entries()) {
-            packages.push({ name: 'stable-' + leg + '-' + prefix + '1', id: 20 + 10 * index + i, expired: false, digest });
+            packages.push({
+                name: 'stable-' + leg + '-' + prefix + '1',
+                id: 20 + 10 * index + i,
+                expired: false,
+                digest,
+                size_in_bytes: 1,
+            });
         }
     }
+    const packageHash = createHash('sha256').update('signed package').digest('hex');
+    const publicAssets = names.map((name) => ({
+        name: name.replace('0.2.3', '0.2.2'),
+        state: 'uploaded',
+        size: 14,
+        digest: 'sha256:' + packageHash,
+    }));
+    writeFileSync(join(root, 'public.json'), JSON.stringify({ tag_name: 'v0.2.2', draft: false, prerelease: false, assets: publicAssets }));
+    function receiptArtifact(index: number, patch: Record<string, unknown> = {}) {
+        const target = systems[index];
+        if (!target) {
+            throw new Error('Missing test system');
+        }
+        const [system, suffix] = target;
+        const proof = (version: string) => ({
+            name: 'EVB-Viewer-' + version + '-' + suffix,
+            sha256: packageHash,
+            ...(system === 'mac-arm64' ? { zip: { name: 'EVB-Viewer-' + version + '-arm64.zip', sha256: packageHash } } : {}),
+        });
+        const body = {
+            schemaVersion: 1,
+            commit: sha,
+            system,
+            result: 'passed',
+            routes: ['outgoing-to-public', 'public-to-incoming-replacement'],
+            outgoing: proof('0.1.999'),
+            incoming: proof('0.2.3'),
+            public: proof('0.2.2'),
+            paired: {
+                run: '123',
+                attempt: '1',
+                outgoing: { id: '10', digest, version: '0.1.999' },
+                incoming: { id: '11', digest, version: '0.2.3' },
+                publicVersion: '0.2.2',
+            },
+            ...(system.startsWith('win-') ? { installScope: 'current user', notCovered: ['all users, with elevation'] } : {}),
+            ...patch,
+        };
+        const id = 40 + index;
+        writeFileSync(join(root, system + '.json'), JSON.stringify(body));
+        rmSync(join(root, 'receipt-' + id + '.zip'), { force: true });
+        execFileSync('zip', ['-q', 'receipt-' + id + '.zip', system + '.json'], { cwd: root });
+        const bytes = readFileSync(join(root, 'receipt-' + id + '.zip'));
+        return {
+            name: 'installed-update-' + system + '-1',
+            id,
+            expired: false,
+            digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+            size_in_bytes: bytes.length,
+        };
+    }
+    const receipts = systems.map((_, i) => receiptArtifact(i));
     writeFileSync(
         join(root, 'gh'),
         `#!/bin/bash
@@ -48,6 +118,12 @@ case "$*" in
   'api repos/evb0110/evb-viewer/actions/runs/123') cat run.json ;;
   'api repos/evb0110/evb-viewer/actions/runs/123/artifacts?per_page=100') cat artifacts.json ;;
   'api repos/evb0110/evb-viewer/actions/artifacts/11/zip') cat archive.zip ;;
+  'api repos/evb0110/evb-viewer/releases/latest') cat public.json ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/40/zip') cat receipt-40.zip ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/41/zip') cat receipt-41.zip ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/42/zip') cat receipt-42.zip ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/43/zip') cat receipt-43.zip ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/44/zip') cat receipt-44.zip ;;
   'attestation verify paired-stable.json --repo evb0110/evb-viewer --signer-workflow evb0110/evb-viewer/.github/workflows/release.yml --source-ref refs/heads/main --source-digest ${sha} --deny-self-hosted-runners --format json')
     cmp paired-stable.json sealed.json
     cat verification.json ;;
@@ -58,10 +134,17 @@ esac
     );
     function check(
         mode: string,
-        options: { source?: Partial<typeof run>; packages?: typeof packages; attempt?: number; env?: Record<string, string> } = {},
+        options: {
+            source?: Partial<typeof run>;
+            packages?: typeof packages;
+            receipts?: typeof receipts;
+            attempt?: number;
+            env?: Record<string, string>;
+        } = {},
     ) {
         writeFileSync(join(root, 'run.json'), JSON.stringify({ ...run, ...options.source }));
-        const artifacts = options.packages ?? packages;
+        const artifacts = [...(options.packages ?? packages), ...(mode === 'promote' ? (options.receipts ?? receipts) : [])];
+        rmSync(join(root, 'promoted'), { recursive: true, force: true });
         writeFileSync(join(root, 'artifacts.json'), JSON.stringify({ total_count: artifacts.length, artifacts }));
         const runInvocationURI = 'https://github.com/' + repo + '/actions/runs/123/attempts/' + (options.attempt ?? 1);
         writeFileSync(
@@ -134,6 +217,25 @@ esac
     expect(check('promote', { env: { EVB_WINDOWS_UPDATER_PUBLISHER: '' } }).status).not.toBe(0);
     expect(check('promote', { attempt: 2 }).status).not.toBe(0);
     expect(check('promote', { packages: packages.slice(1) }).status).not.toBe(0);
+    // A successful run alone cannot admit an old, missing, stale or failed installed leg.
+    expect(check('promote', { receipts: [] }).status).not.toBe(0);
+    expect(check('promote', { receipts: receipts.slice(0, 4) }).status).not.toBe(0);
+    expect(check('promote', { receipts: [...receipts, ...receipts.slice(0, 1)] }).status).not.toBe(0);
+    expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? { ...entry, expired: true } : entry)) }).status).not.toBe(0);
+    expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? { ...entry, size_in_bytes: 1 } : entry)) }).status).not.toBe(
+        0,
+    );
+    for (const patch of [
+        { result: 'failed' },
+        { commit: 'b'.repeat(40) },
+        { routes: ['outgoing-to-public'] },
+        { paired: { run: 'other' } },
+        { incoming: { name: 'EVB-Viewer-0.2.3-arm64-setup.exe', sha256: 'b'.repeat(64) } },
+    ]) {
+        const bad = receiptArtifact(2, patch);
+        expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? bad : entry)) }).status).not.toBe(0);
+    }
+    receipts[2] = receiptArtifact(2);
     const result = check('promote');
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(join(root, 'promoted/file'), 'utf8')).toBe('signed package');
