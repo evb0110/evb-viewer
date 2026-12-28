@@ -88,12 +88,13 @@ pub(crate) fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
 }
 
-fn window_record(name: &str) -> String {
-    format!("{name}.{}.json", fsio::random_hex(8))
-}
-
 pub(crate) fn keep_window(root: &Path, owner: &str, bytes: &[u8]) -> io::Result<()> {
-    publish_copy(root, &window_record(owner), bytes)
+    use sha2::{Digest, Sha256};
+    let name = format!("{owner}.{:x}.json", Sha256::digest(bytes));
+    if durable_copy(root, &name, Some(bytes))? {
+        return Ok(());
+    }
+    publish_copy(root, &name, bytes)
 }
 
 fn document_place(root: &Path, id: &str) -> PathBuf {
@@ -716,7 +717,7 @@ pub(super) fn keep(
     }
     for window in &checked.unread_windows {
         let name = window.file_stem().unwrap_or_default().to_string_lossy();
-        let target = dir(root).join(window_record(&name));
+        let target = dir(root).join(format!("{name}.{}.json", fsio::random_hex(4)));
         // A record that cannot be moved stays in place. The claim reports it and removes nothing.
         if let Err(error) =
             fsio::ensure_dir(&dir(root)).and_then(|()| std::fs::rename(window, target))

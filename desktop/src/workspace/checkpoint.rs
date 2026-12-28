@@ -215,14 +215,20 @@ impl Workspace {
 }
 
 impl TabState {
-    fn recover(mut value: Value, partial: &mut bool) -> Option<Self> {
+    fn recover(
+        mut value: Value,
+        directories: &BTreeMap<String, String>,
+        partial: &mut bool,
+    ) -> Option<Self> {
         let tab = Self::deserialize(&value).ok().or_else(|| {
             *partial = true;
             // Only tabId is required. Let the tab schema judge each other field independently.
             value.as_object_mut()?.retain(|key, field| {
                 key == "tabId" || Self::deserialize(json!({"tabId":"_", (key): &*field})).is_ok()
             });
-            Self::deserialize(&value).ok().filter(Self::has_document)
+            Self::deserialize(&value)
+                .ok()
+                .filter(|tab| directories.contains_key(&tab.tab_id) || tab.has_document())
         })?;
         *partial |= (!value["scanReview"].is_null() && tab.scan_review.is_none())
             || (!value["anchor"].is_null() && tab.anchor.is_none());
@@ -318,7 +324,7 @@ impl Stored {
         let mut partial = !invalid.is_empty();
         let tabs: Vec<_> = std::mem::take(raw)
             .into_iter()
-            .filter_map(|v| TabState::recover(v, &mut partial))
+            .filter_map(|v| TabState::recover(v, &directories, &mut partial))
             .filter(|tab| !invalid.contains(&tab.tab_id) && ids.insert(tab.tab_id.clone()))
             .collect();
         partial |= tabs.len() != count || directories.keys().any(|id| !ids.contains(id));
@@ -515,9 +521,6 @@ impl Checkpoints {
         for (_, stored) in &mut found {
             let Ok(Some(stored)) = stored else { continue };
             for tab in &mut stored.workspace.tabs {
-                if !tab.has_document() {
-                    continue;
-                }
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
@@ -1370,7 +1373,7 @@ mod tests {
         let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
         let stored = window(1, &[("good", None, None), ("bad", Some("draft"), None)]);
         let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
-        value["layout"]["checkpoint"]["tabs"][1]["sourceRef"] = json!(42);
+        value["layout"]["checkpoint"]["tabs"][1]["tabId"] = json!(42);
         let path = checkpoints.path("owner").unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let bytes = serde_json::to_vec(&value).unwrap();
