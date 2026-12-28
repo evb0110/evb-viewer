@@ -559,6 +559,119 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_scoped_history_question_expires_with_its_turn_or_document(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-scoped-history", cx);
+        change_bytes(&dir, &view, cx);
+        view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+        read_text(&view, cx);
+        for stop in [true, false] {
+            let (scopes, turn) = admitted(&view, cx);
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.step_history(false, Some(turn), None, cx);
+                viewer.show_stop_ocr(window, cx);
+            });
+            assert!(asking(&view, cx));
+            if stop {
+                scopes.clear();
+            } else {
+                highlight(&view, cx);
+            }
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            assert!(!asking(&view, cx));
+            assert!(untouched(&view, cx));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scoped_save_accepts_its_note_preparation(cx: &mut gpui::TestAppContext) {
+        scoped_save_preparation(false, cx);
+    }
+
+    #[gpui::test]
+    fn scoped_save_accepts_its_bookmark_preparation(cx: &mut gpui::TestAppContext) {
+        scoped_save_preparation(true, cx);
+    }
+
+    fn scoped_save_preparation(bookmark: bool, cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::PAGE;
+        let (dir, view, cx) = editable_tab("scoped-save-preparation", cx);
+        view.update_in(cx, |viewer, _, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            if bookmark {
+                edits.import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![serde_json::json!({
+                        "title": "Before", "pageIndex": 0, "items": []
+                    })]),
+                    ..Default::default()
+                });
+            }
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            if bookmark {
+                viewer.type_bookmark_title("Pending title", window, cx);
+            } else {
+                let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400")
+                    .unwrap();
+                note.text = "Pending note".into();
+                viewer.type_note_for_test(note, cx);
+            }
+        });
+        cx.run_until_parked();
+        let (_scopes, turn) = admitted(&view, cx);
+        let mut wait = view.update_in(cx, |viewer, window, cx| {
+            viewer.agent_save(&turn, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).unwrap().is_ok());
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.shared().unwrap().read(cx).edits.as_ref().unwrap();
+            if bookmark {
+                assert_eq!(edits.metadata().bookmarks.as_ref().unwrap()[0]["title"], "Pending title");
+            } else {
+                assert!(edits.live().any(|note| note.fields["contents"] == "Pending note"));
+            }
+            assert!(viewer.editor.last_publish_target.is_some());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scoped_save_as_refuses_an_edit_after_its_preparation(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::PAGE;
+        let (dir, view, cx) = editable_tab("scoped-save-as-preparation", cx);
+        view.update_in(cx, |viewer, _, cx| {
+            let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400")
+                .unwrap();
+            note.text = "Prepared note".into();
+            viewer.type_note_for_test(note, cx);
+        });
+        cx.run_until_parked();
+        let (_scopes, turn) = admitted(&view, cx);
+        let mut wait = view.update_in(cx, |viewer, window, cx| {
+            let crate::viewport::agent::Run::Wait(wait) = viewer.agent_action_for_turn(
+                "file.save_as", &Default::default(), false, &turn, window, cx,
+            ).unwrap() else {
+                panic!("Save As must wait");
+            };
+            wait
+        });
+        assert!(cx.did_prompt_for_new_path(), "its own note commit is admitted");
+        highlight(&view, cx);
+        cx.simulate_new_path_selection(|_| Some(dir.join("copy.pdf")));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).unwrap().is_err());
+        assert!(!dir.join("copy.pdf").exists());
+        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn an_undo_that_waited_does_not_take_a_newer_change(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-undo-late", cx);
         change_bytes(&dir, &view, cx);
