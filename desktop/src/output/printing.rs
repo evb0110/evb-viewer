@@ -646,17 +646,17 @@ mod tests {
             super::super::Outcome::Saved { .. }
         ));
         assert_eq!(fs::read(dest).unwrap(), bytes);
-        assert!(
-            request(vec![1])
-                .preview_pdf(
-                    &source,
-                    source.snapshot(&Stop::default()).unwrap().into(),
-                    layout,
-                    1,
-                    &stop
-                )
-                .is_err()
-        );
+        // One page of it can be taken out too: the attachment was already lost.
+        let (count, pages, actual, _) = request(vec![1])
+            .preview_pdf(
+                &source,
+                source.snapshot(&Stop::default()).unwrap().into(),
+                layout,
+                1,
+                &stop,
+            )
+            .unwrap();
+        assert_eq!((count, pages, actual), (1, vec![1], [200., 200.]));
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 

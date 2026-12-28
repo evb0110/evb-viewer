@@ -5088,7 +5088,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "requires matching evb-engine beside the test executable"]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn whiteboard_append_reopens_at_new_page_keeps_pen_and_undo_preserves_ink(
         cx: &mut TestAppContext,
     ) {
@@ -7815,13 +7815,13 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    #[ignore = "requires evb-engine beside the test executable and pdftoppm"]
     fn recovered_edited_saved_label_repaints_one_view_and_saves(cx: &mut TestAppContext) {
         recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::Text, false, cx);
     }
 
     #[gpui::test]
-    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    #[ignore = "requires evb-engine beside the test executable and pdftoppm"]
     fn recovered_undone_saved_label_deletion_repaints_both_links_and_saves(
         cx: &mut TestAppContext,
     ) {
@@ -7829,26 +7829,26 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    #[ignore = "requires evb-engine beside the test executable and pdftoppm"]
     fn recovered_moved_saved_label_repaints_one_view_and_saves(cx: &mut TestAppContext) {
         recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::Move, false, cx);
     }
 
     #[gpui::test]
-    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    #[ignore = "requires evb-engine beside the test executable and pdftoppm"]
     fn recovered_restyled_saved_label_repaints_both_links_and_saves(cx: &mut TestAppContext) {
         recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::Style, true, cx);
     }
 
     #[gpui::test]
-    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    #[ignore = "requires evb-engine beside the test executable and pdftoppm"]
     fn recovered_redone_saved_label_deletion_keeps_both_links_deleted_and_saves(
         cx: &mut TestAppContext,
     ) {
         recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::RedoDelete, true, cx);
     }
     #[gpui::test]
-    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    #[ignore = "requires evb-engine beside the test executable and pdftoppm"]
     fn pending_label_reshapes_after_a_save_settles_and_the_view_reopens(cx: &mut TestAppContext) {
         use crate::{engine, store::Store, workspace::document::FailedSave};
         use base64::Engine as _;

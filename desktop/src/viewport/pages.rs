@@ -2118,7 +2118,7 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "requires matching evb-engine beside the test executable"]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn page_edits_offer_undo_for_the_committed_change(cx: &mut gpui::TestAppContext) {
         use crate::viewport::tab::tests::{install, test_options};
         use std::time::{Duration, Instant};

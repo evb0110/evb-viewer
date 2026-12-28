@@ -773,7 +773,7 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
 /// plain non-OCR, and mixed pages, and confirms provisional-then-final ordering.
 /// Run with `EVB_ENGINE_PATH=/path/to/evb-engine cargo test -- --ignored real_engine_search_preserves_ocr_plain_mixed_and_provisional_order`.
 #[test]
-#[ignore = "needs evb-engine via EVB_ENGINE_PATH or next to the test binary"]
+#[ignore = "requires evb-engine beside the test executable"]
 fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     use super::{Event, Index, Offset, Pool, Query, Request, Source, Work, Worker};
     use futures::StreamExt;
@@ -948,7 +948,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
 /// The worker against the real engine next to the test binary:
 /// `M16_PDF=book.pdf M16_QUERY=valve cargo test -- --ignored worker_answers`.
 #[test]
-#[ignore = "needs evb-engine next to the test binary"]
+#[ignore = "requires evb-engine beside the test executable and M16_PDF"]
 fn worker_answers_windows_from_the_real_engine() {
     use super::{Event, Offset, Query, Request, Search, Source};
     use futures::StreamExt;
@@ -1019,7 +1019,7 @@ fn worker_answers_windows_from_the_real_engine() {
 
 /// Prints view-session replies: `M16_PDF=f.pdf cargo test -- --ignored probe_view`.
 #[test]
-#[ignore = "needs evb-engine next to the test binary"]
+#[ignore = "requires evb-engine beside the test executable and M16_PDF"]
 fn probe_view_session_replies() {
     use crate::{engine::Reply, session::Session};
     let path = std::path::PathBuf::from(std::env::var("M16_PDF").unwrap());

@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs evb-engine via EVB_ENGINE_PATH or next to the test binary"]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn shifted_pointed_hits_keep_the_range_matched_by_the_engine() {
         use crate::search::{Index, Scratch, Source, Worker};
 

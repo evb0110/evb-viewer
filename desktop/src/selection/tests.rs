@@ -1393,7 +1393,7 @@ fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppConte
 
 /// The page is a tagged scan that names only its picture; the engine's own OCR writer fills it.
 #[gpui::test]
-#[ignore = "needs evb-engine beside the test binary"]
+#[ignore = "requires evb-engine beside the test executable"]
 fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
     use crate::{engine::Reply, session::Session};
     use std::time::Duration;
@@ -2247,7 +2247,7 @@ fn copy_full_buffer_never_pulls_another_page() {
 }
 
 #[test]
-#[ignore = "needs evb-engine beside the test binary"]
+#[ignore = "requires evb-engine beside the test executable"]
 fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
     use crate::{engine::Reply, session::Session};
     use std::{fs, time::Duration};

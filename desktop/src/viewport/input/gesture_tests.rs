@@ -2148,7 +2148,7 @@ fn escape_never_drops_the_text_of_an_inline_label(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "requires the matching evb-engine beside the test executable"]
+#[ignore = "requires evb-engine beside the test executable"]
 fn one_undo_removes_a_label_finished_with_escape(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("inline-label-escape-undo", cx);

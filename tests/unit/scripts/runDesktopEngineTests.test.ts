@@ -3,12 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-    assertEveryModuleHasTests,
-    ENGINE_TEST_MODULES,
-    ranOneTest,
-    readTestNames,
-} from '../../../scripts/ci/run-desktop-engine-tests.mjs';
+import { ranOneTest, readIgnoreNotes, readTestNames, selectEngineTests } from '../../../scripts/ci/run-desktop-engine-tests.mjs';
 
 const SCRIPT = path.resolve(process.cwd(), 'scripts/ci/run-desktop-engine-tests.mjs');
 const roots: string[] = [];
@@ -19,11 +14,32 @@ afterEach(() => {
     }
 });
 
+const SOURCE = `
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn combines() {}
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+#[cfg(unix)]
+fn saves(cx: &mut TestAppContext) {}
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
+fn scans_a_book() {}
+#[test]
+#[ignore = "started by another test"]
+fn child() {}
+#[test]
+#[ignore]
+fn silent() {}
+`;
+
 /** Runs the script with a shell script in place of the test program. */
 function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-windows-job-launcher']) {
     const root = mkdtempSync(path.join(tmpdir(), 'engine-tests-'));
     roots.push(root);
     mkdirSync(path.join(root, 'tools'));
+    mkdirSync(path.join(root, 'sources', 'deep'), { recursive: true });
+    writeFileSync(path.join(root, 'sources', 'deep', 'tests.rs'), SOURCE);
     for (const tool of tools) {
         writeFileSync(path.join(root, 'tools', tool), '');
     }
@@ -32,19 +48,30 @@ function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-win
     chmodSync(file, 0o755);
     return spawnSync(
         process.execPath,
-        [SCRIPT, '--program', file, '--tools', path.join(root, 'tools'), '--work', path.join(root, 'work')],
+        [
+            SCRIPT,
+            ...['--program', file, '--tools', path.join(root, 'tools')],
+            ...['--work', path.join(root, 'work'), '--sources', path.join(root, 'sources')],
+        ],
         { encoding: 'utf8' },
     );
 }
 
-const list = ENGINE_TEST_MODULES.map((module) => `${module}::works: test`).join('\\n');
+const list = ['a::combines', 'b::saves', 'b::scans_a_book', 'c::child'].map((name) => `${name}: test`).join('\\n');
 const passes = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out';
 
 describe('desktop engine tests', () => {
-    it('reads the names and refuses a module without tests', () => {
-        const names = readTestNames('a::b: test\r\nc: benchmark\n\n1 test, 1 benchmark\n');
-        expect(names).toEqual(['a::b']);
-        expect(() => assertEveryModuleHasTests(names)).toThrow('pilot_edit::page_process_tests');
+    it('runs every test whose note asks only for what the lane gives', () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'engine-notes-'));
+        roots.push(root);
+        writeFileSync(path.join(root, 'tests.rs'), SOURCE);
+        const notes = readIgnoreNotes(root);
+        const names = readTestNames(
+            'a::combines: test\r\nb::saves: test\nb::scans_a_book: test\nc::child: test\nd: benchmark\n\n4 tests\n',
+        );
+        expect(selectEngineTests(names, notes)).toEqual(['a::combines', 'b::saves']);
+        expect(() => selectEngineTests([...names, 'd::silent'], notes)).toThrow('d::silent');
+        expect(() => selectEngineTests(['c::child'], notes)).toThrow('no engine tests');
     });
 
     it('counts a program that ran no test as red', () => {
@@ -60,16 +87,11 @@ describe('desktop engine tests', () => {
             const result = run(program(`[ -d "$EVB_PAGES_CHECK_DIR" ] && [ -d "$EVB_NEXT_STORE_DIR" ] && echo '${passes}'`));
             expect(result.stderr).toBe('');
             expect(result.status).toBe(0);
-            expect(result.stdout).toContain(`${ENGINE_TEST_MODULES.length} of ${ENGINE_TEST_MODULES.length} engine tests passed`);
+            expect(result.stdout).toContain('2 of 2 engine tests passed');
         });
 
         it.each([
-            [
-                'a red test',
-                program(`case "$1" in *combine*) exit 101 ;; *) echo '${passes}' ;; esac`),
-                undefined,
-                'combine_process_tests::works',
-            ],
+            ['a red test', program(`case "$1" in *combines*) exit 101 ;; *) echo '${passes}' ;; esac`), undefined, 'a::combines'],
             ['tests that did not run', program('echo "test result: ok. 0 passed; 0 failed;"'), undefined, 'Engine tests failed'],
             ['an empty list', 'exit 0', undefined, 'has no engine tests'],
             ['a missing engine', program(`echo '${passes}'`), ['evb-windows-job-launcher'], 'evb-engine is missing'],

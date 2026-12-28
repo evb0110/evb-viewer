@@ -1247,9 +1247,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
     }
     let mut canvas = matched.map(|m| m.canvas);
-    if canvas.is_none() && detection_open {
-        // Open detection has classified no sheet yet. Pages keep their own
-        // size until one can say what the matched page size is.
+    if canvas.is_none() {
+        // No sheet says what the matched page size is: detection has not
+        // classified one yet, or every sheet is blank. Pages keep their own.
         for page in &mut pages {
             page.options.match_page_size = false;
         }

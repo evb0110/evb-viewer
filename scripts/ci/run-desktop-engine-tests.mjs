@@ -10,26 +10,15 @@
  * that ran no test is a failure: such a run proves nothing.
  */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
-/** The test modules of desktop/ that this lane runs. */
-export const ENGINE_TEST_MODULES = Object.freeze([
-    'pilot_edit::page_process_tests',
-    'pilot_edit::combine_process_tests',
-    'pilot_edit::protected_process_tests',
-    'pilot_edit::tests',
-    'scan::job::tests',
-    'scan::process_tests::turned_export',
-    'viewport::agent::jobs::tests',
-    'viewport::reader::tests',
-    'viewport::scan::shared_copy_tests',
-    ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
-]);
+/** What this lane gives a test. Another name in its ignore note means that it runs elsewhere. */
+const GIVEN = new Set(['EVB_PAGES_CHECK_DIR', 'EVB_NEXT_STORE_DIR', 'PILOT_EDIT_DIR']);
 
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const SHOWN_LINES = 40;
@@ -44,12 +33,46 @@ export function readTestNames(listing) {
     return listing.split(/\r?\n/u).flatMap((line) => (line.endsWith(': test') ? [line.slice(0, -': test'.length)] : []));
 }
 
-/** Every module must still have tests, or a renamed one would drop out unseen. @param {string[]} names */
-export function assertEveryModuleHasTests(names) {
-    const empty = ENGINE_TEST_MODULES.filter((module) => !names.some((name) => name.startsWith(`${module}::`)));
-    if (empty.length > 0) {
-        throw new Error(`The test program has no engine tests in: ${empty.join(', ')}`);
+/**
+ * The ignore note of every test, by function name. The program lists no notes, so they are read from the sources.
+ * @param {string} folder @returns {Map<string, Set<string>>}
+ */
+export function readIgnoreNotes(folder) {
+    /** @type {Map<string, Set<string>>} */
+    const notes = new Map();
+    for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.rs')) {
+            continue;
+        }
+        const source = readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+        for (const [, note, name] of source.matchAll(/#\[ignore = "([^"]+)"\][^;{}]*?\bfn (\w+)/gu)) {
+            notes.set(name, (notes.get(name) ?? new Set()).add(note));
+        }
     }
+    return notes;
+}
+
+/** @param {string} note */
+export function runsHere(note) {
+    return note.startsWith('requires evb-engine') && (note.match(/\b[A-Z]\w*_\w+\b/gu) ?? []).every((need) => GIVEN.has(need));
+}
+
+/**
+ * The tests of this lane. A test whose note is missing would otherwise run nowhere, unseen.
+ * @param {string[]} names @param {Map<string, Set<string>>} notes @returns {string[]}
+ */
+export function selectEngineTests(names, notes) {
+    /** @param {string} name */
+    const notesOf = (name) => [...(notes.get(name.split('::').at(-1) ?? '') ?? [])];
+    const silent = names.filter((name) => new Set(notesOf(name).map(runsHere)).size !== 1);
+    if (silent.length > 0) {
+        throw new Error(`Write what these ignored tests need into #[ignore = "..."], under a name of their own: ${silent.join(', ')}`);
+    }
+    const chosen = names.filter((name) => notesOf(name).every(runsHere));
+    if (chosen.length === 0) {
+        throw new Error('The test program has no engine tests');
+    }
+    return chosen;
 }
 
 /** @param {{status: number | null, stdout: string}} result */
@@ -63,8 +86,9 @@ function findFile(folder, name) {
     return found && path.join(found.parentPath, found.name);
 }
 
-/** @param {{program: string, tools: string[], work: string}} options */
-export function runEngineTests({ program, tools, work }) {
+/** @param {{program: string, tools: string[], work: string, sources: string}} options */
+export function runEngineTests({ program, tools, work, sources }) {
+    const notes = readIgnoreNotes(sources);
     const suffix = process.platform === 'win32' ? '.exe' : '';
     const bin = path.resolve(work, 'bin');
     mkdirSync(bin, { recursive: true });
@@ -81,12 +105,11 @@ export function runEngineTests({ program, tools, work }) {
         chmodSync(target, 0o755);
     }
 
-    const listing = spawnSync(executable, ['--ignored', '--list', ...ENGINE_TEST_MODULES], { encoding: 'utf8' });
+    const listing = spawnSync(executable, ['--ignored', '--list'], { encoding: 'utf8' });
     if (listing.error || listing.status !== 0) {
         throw new Error(`Cannot list the engine tests: ${listing.error?.message ?? listing.stderr}`);
     }
-    const names = readTestNames(listing.stdout);
-    assertEveryModuleHasTests(names);
+    const names = selectEngineTests(readTestNames(listing.stdout), notes);
 
     const failed = [];
     for (const [index, name] of names.entries()) {
@@ -99,7 +122,13 @@ export function runEngineTests({ program, tools, work }) {
         const result = spawnSync(executable, [name, '--exact', '--ignored', '--nocapture'], {
             cwd: DESKTOP,
             encoding: 'utf8',
-            env: { ...process.env, EVB_PAGES_CHECK_DIR: documents, EVB_NEXT_STORE_DIR: store, EVB_ALL_CUT_SAVES: '1' },
+            env: {
+                ...process.env,
+                EVB_PAGES_CHECK_DIR: documents,
+                EVB_NEXT_STORE_DIR: store,
+                PILOT_EDIT_DIR: documents,
+                EVB_ALL_CUT_SAVES: '1',
+            },
             maxBuffer: 256 * 1024 * 1024,
             timeout: TEST_TIMEOUT_MS,
         });
@@ -124,12 +153,17 @@ export function runEngineTests({ program, tools, work }) {
 
 function main() {
     const { values } = parseArgs({
-        options: { program: { type: 'string' }, tools: { type: 'string', multiple: true }, work: { type: 'string' } },
+        options: {
+            program: { type: 'string' },
+            tools: { type: 'string', multiple: true },
+            work: { type: 'string' },
+            sources: { type: 'string' },
+        },
     });
     if (!values.program || !values.tools || !values.work) {
         throw new Error('Usage: run-desktop-engine-tests.mjs --program <test program> --tools <folder>... --work <empty folder>');
     }
-    runEngineTests({ program: values.program, tools: values.tools, work: values.work });
+    runEngineTests({ program: values.program, tools: values.tools, work: values.work, sources: values.sources ?? DESKTOP });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
