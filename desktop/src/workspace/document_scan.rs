@@ -970,6 +970,9 @@ impl SharedDocument {
                         )?;
                         (Some(file), sha256)
                     }
+                    // A working checkpoint already has its immutable lease path.
+                    // Only a stored document entry can use the hash here.
+                    None if !saved.has_documents() => return None,
                     None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                 };
                 let own = saved.review_options(&sha256, &review);
@@ -1781,14 +1784,18 @@ impl SharedDocument {
         }
     }
 
+    pub fn scan_verifying(&self) -> bool {
+        self.pending_scan.is_some()
+    }
+
     pub fn scan_verification_failed(&self) -> bool {
-        self.pending_scan.is_some() && self.scan.load_state == LoadState::Failed
+        self.scan_verifying() && self.scan.load_state == LoadState::Failed
     }
 
     /// Whether turns, cuts, crop boxes and zones wait for the saved choices: a saved turn may still
     /// arrive, and coordinates would not fit it.
     pub fn scan_geometry_held(&self, cx: &gpui::App) -> bool {
-        self.pending_scan.is_some() || (self.scan.loading() && session::profile(cx).is_some())
+        self.scan_verifying() || (self.scan.loading() && session::profile(cx).is_some())
     }
 
     /// One review edit, then detection for the new choices if they need it. Geometry does not change
@@ -1799,7 +1806,7 @@ impl SharedDocument {
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.pending_scan.is_some() || crate::application::update::sealed(cx) {
+        if self.scan_verifying() || crate::application::update::sealed(cx) {
             return false;
         }
         let held = self.scan_geometry_held(cx);
@@ -1940,6 +1947,49 @@ mod tests {
         let document = opened(path, cx);
         document.update(cx, |doc, _| doc.scan_review = "continuing".into());
         document
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn general_choices_do_not_read_an_unsaved_book(cx: &mut gpui::TestAppContext) {
+        use std::io::Read;
+        use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("combined.pdf");
+        fs::write(&pdf, b"%PDF-1.4").unwrap();
+        let working = working_copy(dir.path(), &pdf);
+        let mut saved = preferences::Saved::default();
+        saved.preferences.skip_blank_pages = true;
+        preferences::save(dir.path(), &saved).unwrap();
+
+        // Observe actual file access, independent of mount-time atime policy.
+        let path = std::ffi::CString::new(working.path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: take ownership only of a newly created, valid descriptor.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: fd is open and path is a live, terminated string.
+        assert!(unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_ACCESS) } >= 0);
+        // SAFETY: this is the descriptor's sole owner.
+        let mut watch = unsafe { fs::File::from_raw_fd(fd) };
+        let doc = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let doc = opened(&pdf, cx);
+            doc.update(cx, |doc, cx| {
+                doc.working = Some(working.clone());
+                doc.scan.on_disk = None;
+                doc.open_scan(3, cx);
+            });
+            doc
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert!(doc.read(cx).scan.options.skip_blank_pages));
+        let mut events = [0; 256];
+        assert_eq!(
+            watch.read(&mut events).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        fs::read(&working.path).unwrap();
+        assert!(watch.read(&mut events).unwrap() > 0);
     }
 
     #[gpui::test]
