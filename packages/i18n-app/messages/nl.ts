@@ -2801,8 +2801,10 @@ export default {
         restartingStatus: 'Herstarten om bij te werken...',
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
-        restartHeldDescription:
-            'Niet al uw werk kon worden opgeslagen. Sla voor het herstarten uw documenten op, rond het samenvoegen van bestanden af en controleer conceptberichten in EVB Assistant.',
+        restartHeldDescription: 'Rond openstaand werk af en probeer het opnieuw.',
+        draftPending: 'Controleer uw conceptbericht in EVB Assistant.',
+        draftOff: 'Schakel EVB Assistant in om uw conceptbericht weer te zien.',
+        combinePending: 'Voeg de bestanden samen of maak de lijst leeg.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },

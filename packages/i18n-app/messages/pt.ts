@@ -2798,8 +2798,10 @@ export default {
         restartingStatus: 'A reiniciar para atualizar...',
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
-        restartHeldDescription:
-            'Não foi possível guardar todo o trabalho. Antes de reiniciar, guarde os documentos, termine de combinar os ficheiros e verifique os rascunhos no EVB Assistant.',
+        restartHeldDescription: 'Conclua as tarefas pendentes e tente novamente.',
+        draftPending: 'Verifique o rascunho por enviar no EVB Assistant.',
+        draftOff: 'Ative o EVB Assistant para voltar a ver o rascunho por enviar.',
+        combinePending: 'Termine de combinar os ficheiros ou limpe a lista.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

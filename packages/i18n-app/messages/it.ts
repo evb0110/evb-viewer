@@ -2798,8 +2798,10 @@ export default {
         restartingStatus: 'Riavvio per l’aggiornamento...',
         retryStatus: 'Riprova aggiornamento',
         restartHeldTitle: 'Riavvio rimandato',
-        restartHeldDescription:
-            'Non è stato possibile salvare tutto. Prima di riavviare, salva i documenti, completa l’unione dei file e controlla le bozze in EVB Assistant.',
+        restartHeldDescription: 'Completa le attività in sospeso e riprova.',
+        draftPending: 'Controlla la bozza non inviata in EVB Assistant.',
+        draftOff: 'Attiva EVB Assistant per rivedere la bozza non inviata.',
+        combinePending: 'Completa l’unione dei file o svuota l’elenco.',
         appliedTitle: 'Aggiornato a {version}',
         appliedDescription: 'L’aggiornamento è stato installato.',
     },

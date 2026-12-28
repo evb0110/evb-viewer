@@ -2759,8 +2759,10 @@ export default {
         restartingStatus: 'Restarting to update...',
         retryStatus: 'Retry update',
         restartHeldTitle: 'Restart postponed',
-        restartHeldDescription:
-            'Some work could not be saved. Before restarting, save your documents, finish combining files and check drafts in EVB Assistant.',
+        restartHeldDescription: 'Finish pending work, then try again.',
+        draftPending: 'Check your unsent draft in EVB Assistant.',
+        draftOff: 'Turn on EVB Assistant to see your unsent draft again.',
+        combinePending: 'Finish combining the files or clear the list.',
         appliedTitle: 'Updated to {version}',
         appliedDescription: 'The update was installed.',
     },

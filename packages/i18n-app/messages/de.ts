@@ -2819,8 +2819,10 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription:
-            'Nicht alles konnte gespeichert werden. Speichern Sie vor dem Neustart Ihre Dokumente, schließen Sie das Zusammenführen von Dateien ab und prüfen Sie Entwürfe in EVB Assistant.',
+        restartHeldDescription: 'Schließen Sie laufende Arbeiten ab und versuchen Sie es erneut.',
+        draftPending: 'Prüfen Sie Ihren Entwurf in EVB Assistant.',
+        draftOff: 'Aktivieren Sie EVB Assistant, um Ihren Entwurf wieder zu sehen.',
+        combinePending: 'Führen Sie die Dateien zusammen oder leeren Sie die Liste.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },

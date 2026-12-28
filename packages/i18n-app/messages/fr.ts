@@ -2815,8 +2815,10 @@ export default {
         restartingStatus: 'Redémarrage pour la mise à jour...',
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
-        restartHeldDescription:
-            'Une partie du travail n’a pas pu être enregistrée. Avant de redémarrer, enregistrez vos documents, terminez la combinaison des fichiers et vérifiez les brouillons dans EVB Assistant.',
+        restartHeldDescription: 'Terminez les tâches en cours, puis réessayez.',
+        draftPending: 'Vérifiez votre brouillon dans EVB Assistant.',
+        draftOff: 'Activez EVB Assistant pour retrouver votre brouillon.',
+        combinePending: 'Terminez la combinaison des fichiers ou videz la liste.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },

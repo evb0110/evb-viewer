@@ -2874,8 +2874,10 @@ export default {
         restartingStatus: 'Перезапуск для обновления...',
         retryStatus: 'Повторить обновление',
         restartHeldTitle: 'Перезапуск отложен',
-        restartHeldDescription:
-            'Часть работы не удалось сохранить. Перед перезапуском сохраните документы, завершите объединение файлов и проверьте черновики в EVB Assistant.',
+        restartHeldDescription: 'Завершите текущую работу и повторите попытку.',
+        draftPending: 'Проверьте неотправленный черновик в EVB Assistant.',
+        draftOff: 'Включите EVB Assistant, чтобы снова увидеть черновик.',
+        combinePending: 'Завершите объединение файлов или очистите список.',
         appliedTitle: 'Обновлено до {version}',
         appliedDescription: 'Обновление установлено.',
     },

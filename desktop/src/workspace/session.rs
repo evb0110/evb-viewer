@@ -1253,8 +1253,19 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
                 .map_or(crate::viewport::RestartState::Busy, |workspace| {
                     workspace.restart_state(cx)
                 });
-            state.combine(next)
+            state.max(next)
         })
+}
+
+pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
+    use crate::viewport::RestartState;
+    match restart_state(cx) {
+        RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
+        RestartState::Assistant => "updates.draftPending",
+        RestartState::Combine => "updates.combinePending",
+        _ if unsaved(cx) => "tabs.unsavedChanges",
+        _ => "updates.restartHeldDescription",
+    }
 }
 
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab.
@@ -2920,7 +2931,9 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
         return;
     }
     match restart_state(cx) {
-        crate::viewport::RestartState::Busy => {
+        crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Assistant
+        | crate::viewport::RestartState::Combine => {
             if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
                 fail_restarting(restarting, cx);
             }
@@ -2959,7 +2972,9 @@ fn continue_update_restart(cx: &mut App) {
         return;
     }
     match restart_state(cx) {
-        crate::viewport::RestartState::Busy => {
+        crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Assistant
+        | crate::viewport::RestartState::Combine => {
             fail_restarting(restarting, cx);
             return;
         }

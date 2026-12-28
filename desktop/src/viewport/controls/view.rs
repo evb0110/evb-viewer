@@ -3164,12 +3164,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { key, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text(update::held_description(refusal)).to_owned())
+            .description(strings.text(key).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -6402,19 +6402,28 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             let held_toast = Viewer::update_toast(false, cx).expect("held toast");
             assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(
+                held_toast.description.as_deref(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("updates.draftOff")
+                )
+            );
             assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
             assert!(held_toast.actions.is_empty());
             (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);

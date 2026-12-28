@@ -4460,7 +4460,7 @@ impl WorkspaceWindow {
         self.tabs
             .values()
             .fold(crate::viewport::RestartState::Ready, |state, viewer| {
-                state.combine(viewer.read(cx).restart_state(cx))
+                state.max(viewer.read(cx).restart_state(cx))
             })
     }
 

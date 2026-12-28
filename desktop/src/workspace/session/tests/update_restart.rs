@@ -204,6 +204,7 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
     let (_root, mut view, owner, field) = assistant_with_attachment(cx);
     cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 }));
     let image = cx.read(can_restart);
+    assert_eq!(cx.read(restart_hold_key), "updates.draftPending");
     view.simulate_input("Keep this");
     cx.update(|cx| {
         let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
@@ -212,6 +213,13 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
         panel.open = false;
     });
     let hidden_text = cx.read(can_restart);
+    cx.update(|cx| {
+        use crate::shell::settings::PreferenceEdit;
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(false), cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(can_restart));
+    assert_eq!(cx.read(restart_hold_key), "updates.draftOff");
     cx.update(|cx| {
         assert_eq!(field.read(cx).text(), "Keep this");
         field.update(cx, |field, cx| field.clear_text(cx));
@@ -314,6 +322,7 @@ fn only_the_document_whose_draft_was_not_written_asks(cx: &mut gpui::TestAppCont
         }
     }
     assert_eq!((refused.get(), dialogs(cx)), (Some(false), 0));
+    assert_eq!(cx.read(restart_hold_key), "tabs.unsavedChanges");
 
     let window = cx.read(|cx| workspaces(cx)[1]);
     let cancelled = ask_restart(cx);
@@ -902,7 +911,7 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
         },
         StateSummary::Held {
             version: "0.2.1".into(),
-            refusal: false,
+            key: "updates.restartHeldDescription",
         },
     ] {
         cx.update(|cx| test_support::set_state(unsealed.clone(), cx));

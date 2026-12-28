@@ -2793,8 +2793,10 @@ export default {
         restartingStatus: 'Reiniciando para actualizar...',
         retryStatus: 'Reintentar actualización',
         restartHeldTitle: 'Reinicio pospuesto',
-        restartHeldDescription:
-            'No se pudo guardar todo el trabajo. Antes de reiniciar, guarda tus documentos, termina de combinar los archivos y revisa los borradores de EVB Assistant.',
+        restartHeldDescription: 'Termina las tareas pendientes y vuelve a intentarlo.',
+        draftPending: 'Revisa el borrador sin enviar en EVB Assistant.',
+        draftOff: 'Activa EVB Assistant para volver a ver el borrador sin enviar.',
+        combinePending: 'Termina de combinar los archivos o vacía la lista.',
         appliedTitle: 'Actualizado a {version}',
         appliedDescription: 'La actualización se instaló.',
     },

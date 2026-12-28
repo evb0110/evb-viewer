@@ -389,7 +389,7 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
         test_support::set_state(
             StateSummary::Held {
                 version: "0.2.1".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             cx,
         );
@@ -7772,7 +7772,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         test_support::set_state(
             StateSummary::Held {
                 version: "0.0.1-nightly.20261222.3".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             cx,
         );
@@ -16551,6 +16551,7 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
         !cx.read(can_restart),
         "the idle list in another window would be lost"
     );
+    assert_eq!(cx.read(restart_hold_key), "updates.combinePending");
     cx.read(|cx| {
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 2);
