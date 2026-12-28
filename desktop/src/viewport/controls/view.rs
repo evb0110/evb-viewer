@@ -745,14 +745,28 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let save = Action::Reader(Command::Save);
+        let picture = self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).clean_picture().is_some());
         let save_as = Action::Reader(Command::SaveAs);
+        let save = if picture {
+            save_as
+        } else {
+            Action::Reader(Command::Save)
+        };
         let save_state = save.state(focus);
         let save_as_state = save_as.state(focus);
         let primary_enabled = save_state.enabled && !focus.saving;
         let trigger_enabled = primary_enabled || save_as_state.enabled;
 
-        let save_label = text(cx, "toolbar.save");
+        let save_label = text(
+            cx,
+            if picture {
+                "toolbar.saveAsPdf"
+            } else {
+                "toolbar.save"
+            },
+        );
         let save_shortcut = save.hint();
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -1813,7 +1827,25 @@ impl Viewer {
                         Action::ViewModeFacingFirstSingle,
                         cx,
                     )),
-            );
+            )
+            .when(!single, |panel| {
+                panel.child(
+                    div()
+                        .mt(px(4.0 * scale))
+                        .flex_none()
+                        .flex()
+                        .child(toggle_button(
+                            "zoom-right-to-left",
+                            "ph:book-open",
+                            None,
+                            text(cx, "zoom.rightToLeftPages"),
+                            text(cx, "zoom.rightToLeftPages"),
+                            self.right_to_left(),
+                            Action::RightToLeftPages,
+                            cx,
+                        )),
+                )
+            });
 
         let content = div()
             .id("zoom-popover")
@@ -2390,8 +2422,9 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // The Start page shows the mark in its own line (`start_hint`).
-        if !self.opening_delay.is_shown() || self.keeping_start_while_opening(cx) {
+        // Combine can cover the Start hint while another picture is still opening.
+        let in_start = !self.is_combine_page() && self.keeping_start_while_opening(cx);
+        if !self.opening_delay.is_shown() || in_start {
             return None;
         }
         let label = self.opening_label(cx)?;
@@ -2679,7 +2712,16 @@ impl Viewer {
                 {
                     let mut item = ToastItem::error(
                         format!("viewer-copy-{tab_id}"),
-                        text(cx, "assistant.copyFailed"),
+                        text(
+                            cx,
+                            match reason.key() {
+                                "errors.copy.partial"
+                                | "errors.copy.partialTotal"
+                                | "errors.copy.truncated"
+                                | "annotations.partlyReadMarks" => "errors.runtime.copied",
+                                _ => "assistant.copyFailed",
+                            },
+                        ),
                         Some(reason.render(&cx.global::<Settings>().active.strings)),
                         detail,
                     );
@@ -2739,10 +2781,18 @@ impl Viewer {
                 ToastItem::error(id, title, Option::<String>::None, details)
             };
             if let Some(path) = retry {
+                let picture = self.tab.picture_open.as_ref().map(|_| self.next_document);
                 let retry_viewer = weak.clone();
                 item = item.action(
                     ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| {
+                            if let Some(id) = picture {
+                                if viewer.next_document == id && viewer.tab.picture_open.is_some() {
+                                    viewer.controls.error = None;
+                                    viewer.start_open(path.clone(), cx);
+                                }
+                                return;
+                            }
                             viewer.controls.error = None;
                             if viewer.document.is_none() {
                                 viewer.status = Status::Empty;
@@ -4649,6 +4699,7 @@ fn opening_status(
             el.child(
                 div()
                     .id("dismiss-open")
+                    .debug_selector(|| "dismiss-open".into())
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(cancel.clone())
@@ -4701,6 +4752,38 @@ mod chrome_layout_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn stalled_picture_can_be_cancelled_over_combine_after_start(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready.png");
+        std::fs::write(&ready, b"\x89PNG\r\n\x1a\n").unwrap();
+        let options = cx.update(session::tests::test_session);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Viewer::new(options, "start".into(), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("start-page").is_some());
+        cx.update(|window, cx| {
+            application::submit(vec![dir.path().join("slow.png")], cx);
+            view.update(cx, |viewer, cx| {
+                viewer.open_combine_page(window, cx);
+                viewer.queue_combine_for_test(vec![ready], cx);
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                assert!(viewer.opening_label(cx).unwrap().contains("slow.png"));
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("combine-row-0").is_some());
+        let cancel = cx
+            .debug_bounds("dismiss-open")
+            .expect("Cancel over Combine");
+        cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(application::pending), 0);
+        assert!(cx.debug_bounds("combine-row-0").is_some());
+    }
 
     #[gpui::test]
     fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {

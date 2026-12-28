@@ -33,8 +33,8 @@ pub struct Content {
     pub items: Vec<Entry>,
     #[serde(default)]
     pub styles: HashMap<String, Style>,
-    #[serde(default)]
-    pub has_unmapped_text: bool,
+    #[serde(flatten)]
+    flags: crate::selection::TextFlags,
 }
 
 #[derive(Deserialize, Debug)]
@@ -806,7 +806,8 @@ pub fn page_text(content: Option<&Content>, view: ViewBox) -> PageText {
         Ok(mapped) => mapped,
         Err(over) => return over,
     };
-    if content.has_unmapped_text && mapped.text.chars().all(space) {
+    let incomplete = content.flags.incomplete();
+    if incomplete && mapped.text.chars().all(space) {
         return PageText::Unavailable;
     }
     if mapped.text.len() > MAX_PAGE_TEXT_BYTES {
@@ -814,7 +815,7 @@ pub fn page_text(content: Option<&Content>, view: ViewBox) -> PageText {
     }
     PageText::Text {
         text: mapped.text,
-        incomplete: content.has_unmapped_text,
+        incomplete,
     }
 }
 

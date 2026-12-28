@@ -121,6 +121,13 @@ impl FailedSave {
     }
 }
 
+struct CardOwner {
+    tab: String,
+    view: gpui::EntityId,
+    pending: Option<usize>,
+    composing: bool,
+}
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
@@ -131,6 +138,7 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
+    picture: Option<Original>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -169,6 +177,7 @@ pub struct SharedDocument {
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
+    owners: std::collections::HashMap<String, CardOwner>,
     notes: NoteDrafts,
     pictures: Vec<Picture>,
     drafts: Drafts,
@@ -320,6 +329,7 @@ impl SharedDocument {
             || DocumentProjection {
                 destination: path,
                 published_destination: true,
+                picture: None,
                 directory: None,
                 requires_save_as: false,
                 pages_missing: false,
@@ -344,6 +354,7 @@ impl SharedDocument {
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
+            picture: projection.picture,
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
@@ -372,6 +383,7 @@ impl SharedDocument {
             chooser_turns: 0,
             views: 0,
             scan_views: Vec::new(),
+            owners: Default::default(),
             notes: NoteDrafts::new(),
             pictures: Vec::new(),
             drafts: Drafts::default(),
@@ -830,6 +842,7 @@ impl SharedDocument {
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
         }
+        self.picture = projection.picture;
         self.destination = projection.destination;
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
@@ -875,8 +888,16 @@ impl SharedDocument {
         self.view_source().0
     }
 
+    pub(crate) fn clean_picture(&self) -> Option<&Path> {
+        self.picture
+            .as_ref()
+            .map(|image| image.path.as_path())
+            .filter(|_| !self.published_destination && !self.unsaved())
+    }
+
     pub fn name(&self) -> String {
-        self.destination()
+        self.clean_picture()
+            .unwrap_or(&self.destination)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
@@ -957,7 +978,8 @@ impl SharedDocument {
         self.scan.stop_all();
         self.drafts.reset();
         self.settle_flushes();
-        self.notes.clear();
+        self.notes = NoteDrafts::new();
+        self.owners.clear();
         if let Some(edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
@@ -984,7 +1006,15 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+    pub fn set_edits(&mut self, _tab: &str, edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        self.apply_edits(edits, &[], cx)
+    }
+    pub fn apply_edits(
+        &mut self,
+        mut edits: PilotEdit,
+        committed: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if crate::application::update::sealed(cx) {
             session::log(
                 serde_json::json!({"event": "edit-held", "reason": "update-restart"}),
@@ -1003,7 +1033,8 @@ impl SharedDocument {
             return false;
         }
         // Commit an admitted composition and its edit in one draft write.
-        self.notes.remove(tab);
+        self.notes
+            .retain(|_, n| !committed.iter().any(|id| id == n.id()));
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         let changed_bytes = self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes());
         let changed_store = self
@@ -1090,19 +1121,55 @@ impl SharedDocument {
 
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
+    #[cfg(test)]
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
-        let note = note.filter(NoteDraft::worth_recovering);
-        if note.is_some() && crate::application::update::sealed(cx) {
+        self.replace_notes(tab, note.into_iter().collect(), cx);
+    }
+
+    pub fn release_cards(&mut self, view: gpui::EntityId) {
+        self.owners.retain(|_, owner| owner.view != view);
+    }
+
+    pub fn sync_cards(
+        &mut self,
+        tab: &str,
+        view: gpui::EntityId,
+        mut notes: Vec<(NoteDraft, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owners.values().any(|o| o.tab == tab && o.view != view) {
             return;
         }
-        if self.notes.get(tab) == note.as_ref() {
+        notes.retain(|(n, _)| self.note_owner(n.id()).is_none_or(|owner| owner == tab));
+        self.release_cards(view);
+        for (n, composing) in &notes {
+            let pending = (*composing || n.has_local_changes()).then_some(n.page());
+            self.owners.insert(
+                n.id().to_owned(),
+                CardOwner {
+                    tab: tab.to_owned(),
+                    view,
+                    pending,
+                    composing: *composing,
+                },
+            );
+        }
+        self.replace_notes(tab, notes.into_iter().map(|(n, _)| n).collect(), cx);
+    }
+
+    fn replace_notes(&mut self, tab: &str, mut notes: Vec<NoteDraft>, cx: &mut Context<Self>) {
+        notes.retain(NoteDraft::worth_recovering);
+        if (!notes.is_empty() && crate::application::update::sealed(cx))
+            || self.notes.for_tab(tab).eq(&notes)
+        {
             return;
         }
-        let added = !self.notes.contains_key(tab) && note.is_some();
-        if let Some(note) = note {
+        let added = notes
+            .iter()
+            .any(|n| !self.notes.for_tab(tab).any(|old| old.id() == n.id()));
+        self.notes.retain(|t, _| t != tab);
+        for note in notes {
             self.notes.insert(tab.to_owned(), note);
-        } else {
-            self.notes.remove(tab);
         }
         self.persist_drafts(cx);
         if added {
@@ -1238,26 +1305,65 @@ impl SharedDocument {
         Ok(self.edits.as_ref().expect("the edit was admitted").clone())
     }
 
-    pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
-        self.notes.get(tab)
+    #[cfg(test)]
+    pub fn note<'a>(&'a self, tab: &'a str) -> Option<&'a NoteDraft> {
+        self.notes.for_tab(tab).next()
+    }
+    pub fn notes_for(&self, tab: &str) -> Vec<NoteDraft> {
+        self.notes.for_tab(tab).cloned().collect()
+    }
+
+    pub fn unfinished_note(&self) -> Option<(&str, usize)> {
+        self.owners
+            .iter()
+            .find_map(|(id, owner)| owner.pending.map(|p| (id.as_str(), p)))
+    }
+
+    pub fn note_pending(&self, id: &str) -> bool {
+        self.owners.get(id).is_some_and(|o| o.pending.is_some())
+            || self
+                .notes
+                .values()
+                .any(|n| n.id() == id && n.has_local_changes())
     }
 
     pub fn note_owner(&self, id: &str) -> Option<&str> {
-        self.notes
-            .iter()
-            .find_map(|(tab, draft)| (draft.id() == id).then_some(tab.as_str()))
+        self.owners
+            .get(id)
+            .map(|owner| owner.tab.as_str())
+            .or_else(|| {
+                self.notes
+                    .iter()
+                    .find_map(|(t, n)| (n.id() == id).then_some(t.as_str()))
+            })
     }
 
-    /// Keep the live composition when another view opens the same annotation.
-    /// The move and the next recovery snapshot must include the same text.
-    pub fn edit_note(&mut self, tab: &str, note: NoteDraft, cx: &mut Context<Self>) -> NoteDraft {
-        let owner = self.note_owner(note.id()).map(str::to_owned);
-        let note = owner
-            .and_then(|owner| self.notes.remove(&owner))
-            .unwrap_or(note);
-        self.set_note(tab, Some(note.clone()), cx);
+    pub fn edit_note(
+        &mut self,
+        tab: &str,
+        view: gpui::EntityId,
+        note: NoteDraft,
+        cx: &mut Context<Self>,
+    ) -> Result<NoteDraft, (String, String)> {
+        if let Some(owner) = self.owners.get(note.id()).filter(|o| o.composing) {
+            return Err((owner.tab.clone(), note.id().to_owned()));
+        }
+        self.owners.insert(
+            note.id().to_owned(),
+            CardOwner {
+                tab: tab.to_owned(),
+                view,
+                pending: None,
+                composing: false,
+            },
+        );
+        let live = self.notes.values().find(|n| n.id() == note.id()).cloned();
+        if let Some(n) = &live {
+            self.notes.insert(tab.to_owned(), n.clone());
+            self.persist_drafts(cx);
+        }
         cx.notify();
-        note
+        Ok(live.unwrap_or(note))
     }
 
     /// Why the newest edits are not protected. A write that lost to the new bytes of a running
@@ -1311,7 +1417,11 @@ impl SharedDocument {
     pub(super) fn discard_confirmed(&self, answers: &super::close::Confirmations) -> bool {
         let review = self.review.pending();
         let dirty = self.edits.as_ref().filter(|edits| edits.dirty());
-        (dirty.is_some() || review.is_some())
+        (dirty.is_some() || review.is_some() || self.has_open_note())
+            && self
+                .notes
+                .iter()
+                .all(|(tab, n)| !n.has_local_changes() || answers.covers_note(tab, n))
             && dirty.is_none_or(|edits| answers.covers_document(self.key, edits.generation()))
             && review.is_none_or(|generation| answers.covers_review(self.key, generation))
     }

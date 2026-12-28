@@ -758,7 +758,9 @@ impl Viewer {
                     return crate::ui::kept::Stage::Read(Ok(result));
                 }
                 match source {
-                    Some(src) => crate::ui::kept::Stage::Read(Err((src, stop))),
+                    Some(src) => {
+                        crate::ui::kept::Stage::File(src.grant.path.clone(), Err((src, stop)))
+                    }
                     None => crate::ui::kept::Stage::Read(Ok(Err(crate::engine::Error::new(
                         "djvu", fallback,
                     )))),
@@ -869,7 +871,9 @@ impl Viewer {
                     return crate::ui::kept::Stage::Read(Ok(result));
                 }
                 match source {
-                    Some(src) => crate::ui::kept::Stage::Read(Err((src, info, stop))),
+                    Some(src) => {
+                        crate::ui::kept::Stage::File(src.grant.path.clone(), Err((src, info, stop)))
+                    }
                     None => crate::ui::kept::Stage::Ready(Vec::new()),
                 }
             },
@@ -2409,6 +2413,58 @@ mod tests {
             src_1001,
             Conversion::CompactArchival
         ));
+    }
+
+    #[gpui::test]
+    fn export_stalled_djvu_reads_can_be_dismissed_before_the_drive_recovers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _lock = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("stalled-djvu", cx);
+        let mut guard =
+            crate::jobs::files::testing::Guard::new(2, std::time::Duration::from_secs(3600));
+        guard.hold(cx.read(|cx| view.read(cx).document.as_ref().unwrap().grant.path.clone()));
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir).unwrap());
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::ConvertDjvu, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let dialog = viewer.output_dialog_mut().unwrap();
+                assert!(dialog.djvu_info.is_waiting());
+                let key = dialog.djvu_info_gen;
+                dialog.djvu_info.set_ready(
+                    key,
+                    Ok(DjvuConvertInfo {
+                        page_count: 2,
+                        source_dpi: 300,
+                        has_bookmarks: false,
+                        page_sizes: None,
+                    }),
+                );
+                viewer.set_advanced_open(true, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer
+                        .output_dialog_mut()
+                        .unwrap()
+                        .djvu_estimates
+                        .is_waiting()
+                );
+                viewer.dismiss(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(guard.waiting_count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

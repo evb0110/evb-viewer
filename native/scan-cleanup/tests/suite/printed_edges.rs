@@ -30,7 +30,7 @@ fn glyph(x: usize, y: usize, lone: bool) -> bool {
 #[test]
 fn printed_heads_and_feet_survive_automatic_crop() {
     let photo = JpegDecoder::new(std::io::Cursor::new(include_bytes!(
-        "fixtures/phone-form/photo-soft.jpg"
+        "../fixtures/phone-form/photo-soft.jpg"
     )))
     .decode()
     .unwrap();

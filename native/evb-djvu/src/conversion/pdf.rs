@@ -67,10 +67,25 @@ pub(super) struct Pdf<W> {
     /// The fonts already written, by key.
     fonts: BTreeMap<Vec<u8>, ObjectId>,
     outline_nodes: usize,
+    unresolved: u32,
     title_chars: usize,
 }
 
 const PAGES: ObjectId = (1, 0);
+
+fn external_uri(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() || rest.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    scheme.eq_ignore_ascii_case("mailto")
+        || ((scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && rest
+                .strip_prefix("//")
+                .is_some_and(|host| !host.starts_with(['/', '?', '#']) && !host.is_empty()))
+}
 
 impl<W: Write> Pdf<W> {
     pub fn new(sink: W, limit: u64) -> Result<Self> {
@@ -87,6 +102,7 @@ impl<W: Write> Pdf<W> {
             targets: BTreeMap::new(),
             fonts: BTreeMap::new(),
             outline_nodes: 0,
+            unresolved: 0,
             title_chars: 0,
         })
     }
@@ -233,6 +249,10 @@ impl<W: Write> Pdf<W> {
             });
             if let Some(&target) = number.and_then(|n| self.targets.get(&n)) {
                 item.set("Dest", vec![Object::Reference(target), "Fit".into()]);
+            } else if external_uri(&node.url) {
+                item.set("A", dictionary! { "S" => "URI", "URI" => Object::string_literal(node.url.as_bytes()) });
+            } else if !node.url.is_empty() {
+                self.unresolved += 1;
             }
             count += self.outline(ids[i], &mut item, &node.children, components, depth + 1)?;
             self.put(ids[i], item)?;
@@ -248,7 +268,7 @@ impl<W: Write> Pdf<W> {
         doc: &Document,
         metadata: &BTreeMap<String, String>,
         bookmarks: bool,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         let pages = std::mem::take(&mut self.pages);
         self.put(
             PAGES,
@@ -318,7 +338,7 @@ impl<W: Write> Pdf<W> {
         )?;
         writeln!(self.dst, "\nstartxref\n{xref}\n%%EOF")?;
         self.dst.flush()?;
-        Ok(())
+        Ok(self.unresolved)
     }
 }
 
