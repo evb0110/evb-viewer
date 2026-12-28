@@ -573,3 +573,50 @@ fn a_second_save_as_still_refuses_the_renamed_signed_original() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn permissions_on_prepared_and_ordinary_saves() {
+    for (name, catalog, restricted, protected) in [
+        (
+            "rights",
+            "/Perms << /UR3 4 0 R >> /AcroForm << /Fields [] >>",
+            false,
+            false,
+        ),
+        ("prepared-rights", "/Perms << /UR3 4 0 R >>", true, true),
+        ("null-form", "/AcroForm null", true, false),
+        ("no-fields", "/AcroForm << >>", true, false),
+    ] {
+        let (docs, store) = root(name);
+        let clear = docs.join("clear.pdf");
+        super::page_process_tests::write_pdf(
+            &clear,
+            vec![
+                format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+                "<< /Type /Sig /ByteRange [0 10 20 30] /Contents <00112233> >>".into(),
+            ],
+        );
+        let source = docs.join("source.pdf");
+        let mut edits = if restricted {
+            encrypt(&clear, &source, "");
+            opened(PilotEdit::unlock(&source, &store, None).unwrap())
+        } else {
+            fs::rename(clear, &source).unwrap();
+            PilotEdit::new(source.clone(), Some(store))
+        };
+        assert_eq!(edits.needs_save_as(), protected, "{name}");
+        let original = fs::read(&source).unwrap();
+        let (revision, pages) = marked(&source, &mut edits, false);
+        let result = edits.save(None, &revision, &pages);
+        if protected {
+            assert_eq!(result.unwrap_err().code, "save-as");
+            assert_eq!(fs::read(&source).unwrap(), original);
+        } else {
+            result.unwrap();
+            assert_marked(&source);
+        }
+    }
+}

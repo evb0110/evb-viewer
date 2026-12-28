@@ -1585,3 +1585,30 @@ fn signature_only_distinguishes_a_reservation_from_a_filled_field() {
         );
     }
 }
+
+#[test]
+fn signature_only_permissions_and_missing_fields() {
+    for form in [
+        None,
+        Some(Object::Null),
+        Some(Object::Dictionary(dictionary! {})),
+    ] {
+        let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+        if let Some(form) = form {
+            doc.catalog_mut().unwrap().set("AcroForm", form);
+        }
+        let sig = doc.add_object(dictionary! {"Type" => "Sig"});
+        for key in ["UR3", "DocMDP"] {
+            let perms = doc.add_object(dictionary! {key => sig});
+            doc.catalog_mut().unwrap().set("Perms", perms);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let answer = crate::signature_only(&bytes.as_slice(), bytes.len() as u64);
+            if key == "UR3" {
+                assert!(!answer.unwrap());
+            } else {
+                assert!(answer.is_err());
+            }
+        }
+    }
+}
