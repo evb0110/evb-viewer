@@ -1296,12 +1296,13 @@ fn finalize_cleanup_copy(target: &mut Document, source: &Document, instructions:
 #[cfg(unix)]
 #[test]
 fn final_overlay_never_reads_a_source_attachment_assembly_drops() {
-    use std::io::{Seek, SeekFrom, Write};
     check_attachment_budget(MAX_ENCODED_PDF_BYTES as u64 + 1);
     check_attachment_budget(MAX_ENCODED_PDF_BYTES as u64 - 1);
 }
 
+#[cfg(unix)]
 fn check_attachment_budget(attachment_bytes: u64) {
+    use std::io::{Seek, SeekFrom, Write};
     let source_path = temp_pdf_path("cleanup-final-attachment-source");
     let output_path = temp_pdf_path("cleanup-final-attachment-output");
     let mut source = create_overlay_source_document();

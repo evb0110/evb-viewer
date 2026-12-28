@@ -3,6 +3,7 @@ use crate::internal_destinations::walk_name_tree;
 
 /// A name tree entry: the name and its file specification.
 type Entry<'a> = (&'a Object, &'a Object);
+type AssociatedFile<'a> = (Option<ObjectId>, &'a Object);
 
 /// Adds the files attached to the other inputs to the output's /EmbeddedFiles, which holds those
 /// of the first. A later file whose name is taken becomes `name (2)`. Returns the inputs whose
@@ -95,7 +96,7 @@ fn attached_files<'a>(
     pages: &[(ObjectId, ObjectId)],
     mut lost: impl FnMut(String),
     mut admit: impl FnMut(HashSet<ObjectId>) -> bool,
-) -> Result<(Vec<Entry<'a>>, Vec<(Option<ObjectId>, &'a Object)>, bool)> {
+) -> Result<(Vec<Entry<'a>>, Vec<AssociatedFile<'a>>, bool)> {
     let mut entries = Vec::new();
     let mut associated = Vec::new();
     let mut whole = true;
