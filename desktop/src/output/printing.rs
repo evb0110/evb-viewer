@@ -137,6 +137,21 @@ impl Prepared {
     }
 }
 
+impl Source {
+    /// Only the snapshot needs the original drive. Return ownership for local composition.
+    pub(crate) fn read_for_print<T: Send + 'static>(
+        self,
+        read: impl FnOnce(&Self) -> Result<T, Error> + Send + 'static,
+    ) -> Result<(Self, T), Error> {
+        use crate::store::reach;
+        let path = self.grant.path.clone();
+        reach::while_it_delivers(&path, reach::patience_for(&path), move || {
+            read(&self).map(|value| (self, value))
+        })
+        .ok_or_else(|| Error::new("timeout", "Print source stopped responding"))?
+    }
+}
+
 impl Print {
     fn payload(self) -> String {
         let layout = match self.layout {
@@ -154,7 +169,7 @@ impl Print {
 
     pub fn prepare(
         self,
-        source: &Source,
+        source: Source,
         pages: Vec<u32>,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
@@ -165,9 +180,15 @@ impl Print {
             conversion: Conversion::Original,
             bookmarks: false,
         };
-        let (pdf, _) = export.selected_pdf(source, Default::default(), stop, progress)?;
-        pdf.compose(source, &export.pages, self.payload().into(), stop, progress)
-            .map(|(prepared, _)| prepared)
+        let (source, pdf, _) = export.selected_pdf(source, Default::default(), stop, progress)?;
+        pdf.compose(
+            &source,
+            &export.pages,
+            self.payload().into(),
+            stop,
+            progress,
+        )
+        .map(|(prepared, _)| prepared)
     }
 }
 
@@ -175,27 +196,29 @@ impl Export {
     /// Resolve the original ordinals once. Subsequent layout always sees local pages.
     fn selected_pdf(
         &self,
-        source: &Source,
+        source: Source,
         extras: super::ExtractOptions,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<(Pdf, super::ConversionReport), Error> {
+    ) -> Result<(Source, Pdf, super::ConversionReport), Error> {
         if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
-        let snapshot = source.snapshot(stop)?;
+        let copying = stop.clone();
+        let (source, snapshot) = source.read_for_print(move |s| s.snapshot(&copying))?;
+        snapshot::check(stop)?;
         if source.components.is_some() {
             let job = self.job(Format::Pdf, true, &snapshot.components);
             let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
             let notices = self.conversion_report(&report)?;
-            return Ok((Pdf::Generated(output), notices));
+            return Ok((source, Pdf::Generated(output), notices));
         }
         let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
             Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?.0)
         } else {
             Pdf::Original(snapshot)
         };
-        Ok((pdf, Default::default()))
+        Ok((source, pdf, Default::default()))
     }
 }
 
@@ -299,6 +322,38 @@ mod tests {
 
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
+    fn a_print_finishes_from_the_snapshot_after_the_original_drive_disappears() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = super::super::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+        let stop = Stop::default();
+        let pages: Vec<_> = (1..=source.total).collect();
+        let export = Export {
+            format: Format::Pdf,
+            pages,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let (source, pdf, _) = export
+            .selected_pdf(source, Default::default(), &stop, &mut |_, _| {})
+            .unwrap();
+        fs::remove_file(&source.grant.path).unwrap();
+        let _silent = crate::store::reach::drills::Dead::in_reads(&source.grant.path);
+        let (prepared, _) = pdf
+            .compose(
+                &source,
+                &export.pages,
+                Print::default().payload().into(),
+                &stop,
+                &mut |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(prepared.sheets, source.total);
+        assert!(prepared.pdf.path().is_file());
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn preview_pixels_match_the_written_spread() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -344,13 +399,13 @@ mod tests {
             "release/packaged-core-smoke.pdf",
             "djvu/sources/mixed-dpi.djvu",
         ] {
-            let source = super::super::tests::fixture_source(&root, fixture);
             let prepare = |layout, orientation, pages| {
+                let source = super::super::tests::fixture_source(&root, fixture);
                 Print {
                     layout,
                     orientation,
                 }
-                .prepare(&source, pages, &Stop::default(), &mut |_, _| {})
+                .prepare(source, pages, &Stop::default(), &mut |_, _| {})
                 .unwrap()
             };
             let natural = prepare(ViewMode::Single, Orientation::Auto, vec![1, 2]);

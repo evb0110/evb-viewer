@@ -767,7 +767,8 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(
         result,
         Outcome::Saved {
-            unavailable: vec![]
+            unavailable: vec![],
+            path: crate::store::fsio::resolve_destination(&path).unwrap(),
         }
     );
     assert_eq!(fs::read(&check.source).unwrap(), other);
