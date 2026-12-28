@@ -31,11 +31,26 @@ impl Meanwhile {
         }
     }
 
+    pub fn next_drafts(&self) -> io::Result<Option<(String, Value)>> {
+        let bytes = fs::read(self.dir.join(MANIFEST_NAME))?;
+        next_drafts(
+            &self.dir,
+            &manifest::decode_bytes(&bytes).map_err(fsio::invalid)?,
+        )
+    }
+
     /// The whole unsaved state over each of these revisions; `null` where nothing is unsaved.
     pub fn write(&self, states: &[(u64, Value)]) -> io::Result<()> {
         super::drill::point("meanwhile")?;
         let name = format!("{PREFIX}{}{SUFFIX}", self.number);
         fsio::write_atomic(&self.dir.join(name), &encode(states)?)
+    }
+
+    /// A manifest replacement may have landed despite a directory sync error.
+    /// Keep the side record until the regular drafts and manifest are durable.
+    pub fn remove_after_commit(&self) -> io::Result<()> {
+        fsio::sync_dir(&self.dir)?;
+        self.remove()
     }
 
     /// Removes the files up to this number that are not over yet.
@@ -104,6 +119,19 @@ pub struct Adopted {
     pub manifest: Manifest,
     /// Those drafts, where the file holds them among others: the open writes them to a file of their own.
     pub drafts: Option<Value>,
+}
+
+pub(super) fn next_drafts(dir: &Path, manifest: &Manifest) -> io::Result<Option<(String, Value)>> {
+    let found = adopted(dir, &fsio::list(dir)?, manifest)?;
+    let (name, drafts) = found.map_or((manifest.drafts.clone(), None), |found| {
+        (found.manifest.drafts, found.drafts)
+    });
+    let Some(name) = name else { return Ok(None) };
+    let drafts = match drafts {
+        Some(drafts) => drafts,
+        None => crate::bounded_json::from_slice(&fs::read(dir.join(&name))?)?,
+    };
+    Ok(Some((name, drafts)))
 }
 
 /// The manifest of a document that nobody has open, as the next open takes it. Whether such a document holds

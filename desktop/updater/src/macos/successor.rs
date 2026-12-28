@@ -120,6 +120,7 @@ impl Successor {
             target: self.target.clone(),
             version: stage.tag().version().to_owned(),
             channel: HandoffChannel::Stable,
+            native_nightly: None,
             cohort: cohort.map(str::to_owned),
             app: None,
         };

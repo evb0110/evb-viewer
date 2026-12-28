@@ -88,15 +88,13 @@ struct Row {
     deletable: bool,
 }
 
-/// One preparation per document, edit generation, filter and language.
+/// One preparation per document, file revision, edit generation, filter and language.
 /// Selection is painted by the row renderer and leaves scroll and layout intact.
 pub(super) struct NoteList {
-    document: gpui::EntityId,
-    generation: u64,
+    base: super::marked_words::Base,
     query: String,
     language: usize,
-    /// Uncommitted sticky-note draft key `(id, text, color)` when not yet in `edits`.
-    draft_key: Option<(String, String, Option<[u8; 3]>)>,
+    pub(super) drafts_changed: bool,
     /// The marked words the rows were prepared with.
     words: Option<super::marked_words::Key>,
     /// Total live annotations (including any uncommitted sticky draft) before filtering.
@@ -399,12 +397,18 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
             .trim()
             .to_owned()
     };
-    // Replies live in the file under the saved object: an annotation without one (new, or brought back
-    // after a saved deletion took its replies) has none.
+    // Undo can restore the thread before Save assigns the parent a new PDF object.
     let replies = entity
         .fields
         .get("replies")
-        .filter(|_| entity.identity.pdf_ref.is_some())
+        .filter(|_| {
+            entity.identity.pdf_ref.is_some()
+                || matches!(entity.kind, Kind::Note | Kind::TextMarkup)
+                    && entity
+                        .fields
+                        .get("recoveryData")
+                        .is_some_and(Value::is_string)
+        })
         .and_then(Value::as_array)
         .map(|replies| {
             replies
@@ -625,57 +629,45 @@ impl Viewer {
         query: &str,
         cx: &gpui::App,
     ) -> Option<(Rc<Vec<Row>>, RowFocusMap, ListState)> {
-        let document = self.shared()?.entity_id();
+        let base = self.marked_words_base()?;
         let edits = self.document.as_ref()?.edits.as_ref()?;
-        let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
         let language = strings.language;
-        let live_draft = self.editor.sticky_draft().and_then(|_| {
-            let draft = self.editor.note_draft(cx)?;
-            if edits.get(draft.id()).is_some() {
-                return None;
-            }
-            let mut entity = draft.annotation().clone();
-            entity.fields.insert("contents".into(), draft.text.into());
-            let key = (
-                entity.identity.id.clone(),
-                entity
-                    .fields
-                    .get("contents")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                kinds::rgb(entity.fields.get("color")),
-            );
-            Some((key, entity))
-        });
-        let draft_key = live_draft.as_ref().map(|(key, _)| key.clone());
         let sidebar = self.tab.sidebar.as_mut()?;
         let same_document = sidebar
             .notes
             .as_ref()
-            .filter(|list| list.document == document);
+            .filter(|list| list.base.document == base.document);
         let previous = same_document.filter(|list| list.query == query);
         if let Some(list) = previous
-            && list.generation == generation
+            && list.base == base
             && list.language == language
-            && list.draft_key == draft_key
+            && !list.drafts_changed
             && list.words.as_ref() == sidebar.marked_words.shown_key()
         {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
+        let drafts: Vec<_> = self
+            .editor
+            .snapshots(cx)
+            .filter(|d| d.sticky_note() && edits.get(d.id()).is_none())
+            .collect();
         let words = sidebar.marked_words.shown();
         let mut total = 0usize;
         let mut rows: Vec<Row> = edits
             .live()
             .map(|entity| {
                 let mut row = row(entity, strings);
-                if let Some(words) = words.and_then(|words| words.get(&row.id)) {
+                if let Some(words) = words.and_then(|words| words.get_for(entity, base)) {
                     words.clone_into(&mut row.words);
                 }
                 row
             })
-            .chain(live_draft.as_ref().map(|(_, entity)| row(entity, strings)))
+            .chain(drafts.iter().map(|d| {
+                let mut item = row(d.annotation(), strings);
+                item.text = d.text.trim().to_owned();
+                item
+            }))
             .inspect(|_| total += 1)
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
@@ -691,23 +683,22 @@ impl Viewer {
         // Reuse existing focus handles keyed by annotation id so edits to other
         // annotations, query changes, or language switches never drop focus, and
         // allocate handles lazily only when a row is first drawn.
-        let draft_id = draft_key.as_ref().map(|(id, _, _)| id.as_str());
+
         let focuses = match same_document {
             Some(list) => {
                 list.focuses
                     .borrow_mut()
-                    .retain(|id, _| edits.get(id).is_some() || Some(id.as_str()) == draft_id);
+                    .retain(|id, _| edits.get(id).is_some() || drafts.iter().any(|d| d.id() == id));
                 list.focuses.clone()
             }
             None => Rc::new(RefCell::new(HashMap::new())),
         };
         let rows = Rc::new(rows);
         sidebar.notes = Some(NoteList {
-            document,
-            generation,
+            base,
             query: query.to_owned(),
             language,
-            draft_key,
+            drafts_changed: false,
             words: sidebar.marked_words.shown_key().copied(),
             total,
             rows: rows.clone(),
@@ -716,6 +707,14 @@ impl Viewer {
         });
         self.clear_note_bounds();
         Some((rows, focuses, state))
+    }
+
+    /// Whether the Annotations panel currently has a non-empty text filter.
+    pub(super) fn annotations_filter_active(&mut self, cx: &mut Context<Self>) -> bool {
+        self.tab.sidebar.as_mut().is_some_and(|sidebar| {
+            let filter = sidebar.notes_filter(cx);
+            !filter.read(cx).text(cx).trim().is_empty()
+        })
     }
 
     /// The annotations the list shows that say something outside the document.
@@ -754,16 +753,16 @@ impl Viewer {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Vec<ui::MenuEntry<Choice>> {
+        self.read_marked_words(cx);
         let taken_count = self.annotations_to_take_out(cx).len();
-        let filtered = self.tab.sidebar.as_mut().is_some_and(|sidebar| {
-            let filter = sidebar.notes_filter(cx);
-            !filter.read(cx).text(cx).trim().is_empty()
-        });
+        let filtered = self.annotations_filter_active(cx);
+        let filter_reading = self.filter_gaps(filtered).is_none();
         let nothing_to_take = self.exporting()
             || self.reopening()
             || self
                 .shared()
                 .is_none_or(|shared| shared.read(cx).importing_annotations())
+            || filter_reading
             || taken_count == 0;
         let keeps_every_tool = self.keep_every_tool(cx);
         let is_whiteboard = self.is_whiteboard(cx);
@@ -774,7 +773,9 @@ impl Viewer {
         let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
         let keep_active_disabled = !self.can_toggle_keep_tool_active(cx);
         let pen_tablet_checked = active.pen_tablet_mode;
-        let copy = if filtered
+        let copy = if filter_reading {
+            strings.text("common.loading").to_owned()
+        } else if filtered
             || self
                 .shared()
                 .is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete))
@@ -872,12 +873,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if self.editor.editing() {
-            let same = self
-                .editor
-                .sticky_draft()
-                .or_else(|| self.editor.label_draft())
-                .is_some_and(|draft| draft.id() == id);
+            let same =
+                self.editor.raise_card(&id) || self.editor.editing_label() == Some(id.as_str());
             if same {
+                self.focus_note(&id, window, cx);
+                self.editor.select(Some(id));
                 if let Some(focus) = self.editor.draft_focus(cx) {
                     window.focus(&focus, cx);
                 }
@@ -957,11 +957,7 @@ impl Viewer {
             .is_some_and(|(row_focus, delete_focus)| {
                 row_focus.contains_focused(window, cx) || delete_focus.is_focused(window)
             });
-        if self
-            .editor
-            .sticky_draft()
-            .is_some_and(|draft| draft.id() == id)
-        {
+        if self.editor.raise_card(id) && self.editor.sticky_draft().is_some() {
             self.delete_open_note(window, cx);
         } else {
             self.editor.select(Some(id.to_owned()));
@@ -1038,7 +1034,11 @@ impl Viewer {
             .and_then(|sidebar| sidebar.notes.as_ref())
             .map_or(count, |list| list.total);
         let filtered = !normalized_query.is_empty();
-        let count_text = if filtered {
+        let filter_gaps = self.filter_gaps(filtered);
+        let filter_reading = filter_gaps.is_none();
+        let count_text = if filter_reading {
+            strings.text("common.loading").to_owned()
+        } else if filtered {
             strings
                 .text("annotations.filteredCount")
                 .replace("{shown}", &strings.format_uint(count as u64))
@@ -1046,7 +1046,11 @@ impl Viewer {
         } else {
             format!("({})", strings.format_uint(count as u64))
         };
-        let count_voice = notes_count_voice(filtered, count);
+        let count_voice = if filter_reading {
+            Voice::Status
+        } else {
+            notes_count_voice(filtered, count)
+        };
         let count_id = if count_voice == Voice::Status {
             "notes-count-filtered"
         } else {
@@ -1219,13 +1223,25 @@ impl Viewer {
                     }),
             );
         }
+        let detail = filter_gaps.unwrap_or_default().notes(&strings).join(" ");
+        if !detail.is_empty() {
+            panel = panel.child(
+                div()
+                    .id("notes-filter-incomplete")
+                    .message(Voice::Status, detail.clone())
+                    .p_2()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(detail),
+            );
+        }
         let Some((rows, focuses, state)) = rows else {
             self.clear_note_bounds();
             return panel.into_any_element();
         };
         if rows.is_empty() {
             self.clear_note_bounds();
-            if loading || inventory.is_some() {
+            if loading || inventory.is_some() || filter_reading {
                 return panel.into_any_element();
             }
             let title = if filtered {
@@ -2230,7 +2246,8 @@ mod tests {
 
         assert_eq!(press(&kept, cx), Some(kept.clone()));
         delete_in_other_view(&second, cx);
-        assert_eq!(press(&second, cx), None);
+        assert_eq!(press(&second, cx), Some(kept));
+        cx.read(|cx| assert_eq!(view.read(cx).open_note_texts(cx), ["Kept"]));
         let dir = cx.read(|cx| views.read(cx).dir.clone());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2378,6 +2395,11 @@ mod tests {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
                 viewer.read_marked_words(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
                 let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
                     let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
                     let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());
@@ -2817,6 +2839,11 @@ mod tests {
             row(&restored, &strings).replies.is_empty(),
             "no object, no replies"
         );
+        let mut recovered = restored;
+        recovered
+            .fields
+            .insert("recoveryData".into(), json!("deadbeef"));
+        assert_eq!(row(&recovered, &strings).replies, found.replies);
         let ink = entity(
             "b",
             2,

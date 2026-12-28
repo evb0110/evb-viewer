@@ -653,7 +653,7 @@ pub fn detect(
             owner,
             job: json!({"kind": "scan-detect", "options": {"settings": settings}}),
             inputs: vec![basis.input.clone()],
-            resumable: true,
+            storage: crate::jobs::Storage::Resume,
         },
         stop,
         progress,
@@ -963,7 +963,7 @@ pub fn preview_raw(
             owner,
             job: preview_job(request.options, records, request.page, "raw"),
             inputs,
-            resumable: false,
+            storage: crate::jobs::Storage::Scratch,
         },
         stop,
     )?;
@@ -1008,7 +1008,7 @@ pub fn preview_cleaned(
                 request.detail,
             ),
             inputs,
-            resumable: false,
+            storage: crate::jobs::Storage::Scratch,
         },
         stop,
     )?;
@@ -1087,7 +1087,7 @@ pub fn preview(
 }
 
 /// `SCAN_CLEANUP_SUMMARY_SCHEMA`: what a run reports about its output.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub input_pages: u32,
@@ -1127,7 +1127,7 @@ impl Summary {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Omission {
     pub count: u32,
     #[serde(default)]
@@ -1156,6 +1156,7 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
 /// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
 /// (every page when none).
 pub struct Cleanup<'a> {
+    pub profile: Option<(PathBuf, Value)>,
     pub basis: &'a Basis,
     pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
     pub options: &'a Options,
@@ -1173,6 +1174,7 @@ pub fn convert(
     progress: &mut dyn FnMut(engine::Progress),
 ) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
+        profile,
         basis,
         output_edits,
         options,
@@ -1209,7 +1211,9 @@ pub fn convert(
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
-            resumable: true,
+            storage: profile.map_or(jobs::Storage::Resume, |(root, action)| {
+                jobs::Storage::Result(root, action)
+            }),
         },
         stop,
         progress,
@@ -1220,9 +1224,6 @@ pub fn convert(
     let read = engine::read_page_sizes(&output.path).map_err(Some)?;
     if read.page_count != summary.output_pages || summary.output_pages == 0 {
         return Err(protocol("page count"));
-    }
-    if stop.stopped() {
-        return Err(None);
     }
     Ok(Cleaned { output, summary })
 }
@@ -1336,6 +1337,7 @@ mod tests {
             &jobs::app().unwrap(),
             1,
             Cleanup {
+                profile: None,
                 basis: &basis,
                 output_edits: None,
                 options: &options,

@@ -1705,3 +1705,55 @@ fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_
         stretched_replies[1].header
     );
 }
+
+#[test]
+fn visible_page_find_and_copy_agree_without_changing_catalog_and_probe() {
+    let scratch = Scratch::new("visible-page");
+    let path = scratch.0.join("page.pdf");
+    let content = "/OC /Draft BDC BT /F 10 Tf 20 250 Td (Draft) Tj ET EMC q 0 0 100 100 re W n BT /F 10 Tf 20 180 Td (Overflow) Tj ET Q BT /F 10 Tf 3 Tr 20 50 Td (Printed) Tj ET";
+    fs::write(&path, test_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F 4 0 R >> /Properties << /Draft 6 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        &format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /OCG /Name (Draft) >>",
+    ])).unwrap();
+    let words = |data: &Value| -> Vec<String> {
+        data["content"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["str"].as_str())
+            .flat_map(str::split_whitespace)
+            .map(str::to_owned)
+            .collect()
+    };
+    let search = |purpose: &str| {
+        let dir = Scratch::new(purpose);
+        let request = json!({"inputs":[&path],"scratch": &dir.0,
+            "job":{"kind":"search","options":{"op":"text","purpose":purpose,"pages":[1]}}});
+        let event = serde_json::to_value(run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        let bytes = fs::read(dir.0.join(event["result"]["output"].as_str().unwrap())).unwrap();
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        words(&page[1])
+    };
+    for purpose in ["catalog", "ocr-probe"] {
+        assert_eq!(search(purpose), ["Draft", "Overflow", "Printed"]);
+    }
+    let query = json!({"read":{"generation":1,"operation":"readViewerData","payload":{
+    "kind":"text","pageNumber":1,"includeGlyphlessFonts":true,"options":{
+      "textBox":"visible","includeMarkedContent":true,"disableNormalization":true,
+      "omitUnmappedText":true,"includeCharMetrics":true
+    }}}});
+    let replies = view(&[open(&path, "v1"), query.to_string()]);
+    let copy = words(&replies[1].header["data"]);
+    assert_eq!(search("visible-search"), copy);
+    assert_eq!(copy, ["Printed"]);
+}

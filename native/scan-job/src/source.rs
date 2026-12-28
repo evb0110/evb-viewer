@@ -6,6 +6,7 @@ use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
     job::Page,
     protocol::manifest_v3::DocumentCanvas,
+    scan_placement_scale as placement_scale,
 };
 use serde_json::{json, Value as V};
 
@@ -658,18 +659,6 @@ impl PaperTally {
 fn oversized(long: f64) -> bool {
     long * 25.4 / 72. > 500.
 }
-fn placement_scale(long: f64, dpi: f64) -> f64 {
-    if (dpi - 72.).abs() > 0.5 || !oversized(long) {
-        return 1.;
-    }
-    let target = if long * dpi * 25.4 / 72. / 300. <= 500. {
-        300.
-    } else {
-        600.
-    };
-    target / dpi
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CanvasHalf {
     Full,

@@ -1,4 +1,4 @@
-//! The reader owns one active draft and one pending user action; its document's edits belong to the
+//! The reader owns the open cards, one active editor and one pending user action; its document's edits belong to the
 //! shared document every linked view shows (M14). Only the real engine decides if a FreeText appearance
 //! can be saved.
 mod label;
@@ -316,7 +316,8 @@ pub(super) struct Editor {
     pub(super) image: Option<crate::history::annotations::Entity>,
     pub(super) picture_lease: Option<std::sync::Arc<()>>,
     pub(super) picture_left: bool,
-    draft: Option<Draft>,
+    active: Option<gpui::EntityId>,
+    cards: Vec<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
@@ -367,13 +368,11 @@ impl Editor {
     }
 
     pub(super) fn composing(&self) -> bool {
-        self.draft.is_some()
+        !self.cards.is_empty()
     }
 
     pub(super) fn composing_sticky_note(&self) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|draft| draft.note.sticky_note())
+        self.active().is_some_and(|draft| draft.note.sticky_note())
     }
 
     pub(super) fn release_moved_note(
@@ -381,17 +380,13 @@ impl Editor {
         tab: &str,
         shared: &crate::workspace::document::SharedDocument,
     ) {
-        if let Some(draft) = &self.draft
-            && let Some(owner) = shared.note_owner(draft.note.id())
-            && owner != tab
-        {
-            self.draft = None;
-            self.feedback_key("");
-        }
+        self.cards
+            .retain(|d| shared.note_owner(d.note.id()).is_none_or(|t| t == tab));
+        self.active = self.active().map(Draft::id);
     }
 
     pub(super) fn reset_tools(&mut self) {
-        if !self.busy() && self.draft.is_none() && self.picture_lease.is_none() {
+        if !self.busy() && !self.composing() && self.picture_lease.is_none() {
             *self = Self::default();
         }
     }
@@ -502,7 +497,7 @@ impl Editor {
 
     /// An open note, label or picture that a command or leaving finishes first (`finish_note`).
     pub(super) fn editing(&self) -> bool {
-        self.draft.is_some() || self.image.is_some()
+        self.composing() || self.image.is_some()
     }
 
     /// A job (Save, FreeText worker, file picker) is running.
@@ -537,34 +532,92 @@ impl Editor {
         self.busy = busy.then_some(BusyKind::Other);
     }
 
-    /// The note being written, for a crash checkpoint or a tab move.
+    pub(super) fn snapshots<'a>(
+        &'a self,
+        cx: &'a gpui::App,
+    ) -> impl Iterator<Item = NoteDraft> + 'a {
+        self.cards.iter().map(|d| d.snapshot(cx))
+    }
+
+    /// A transferred tab restores the last field as the keyboard target.
+    pub(super) fn transfer_notes(&self, cx: &gpui::App) -> Vec<NoteDraft> {
+        self.cards
+            .iter()
+            .filter(|d| Some(d.id()) != self.active)
+            .chain(self.active())
+            .map(|d| d.snapshot(cx))
+            .collect()
+    }
+
+    fn foreground(&mut self, draft: Draft) {
+        self.active = Some(draft.id());
+        self.cards.push(draft);
+    }
+
+    fn active(&self) -> Option<&Draft> {
+        self.cards.iter().find(|d| Some(d.id()) == self.active)
+    }
+
+    fn active_mut(&mut self) -> Option<&mut Draft> {
+        self.cards.iter_mut().find(|d| Some(d.id()) == self.active)
+    }
+
+    fn take_active(&mut self) -> Option<Draft> {
+        let id = self.active.take()?;
+        let index = self.cards.iter().position(|d| d.id() == id)?;
+        Some(self.cards.remove(index))
+    }
+
+    pub(super) fn raise_card(&mut self, id: &str) -> bool {
+        let Some(d) = self.cards.iter().find(|d| d.note.id() == id) else {
+            return false;
+        };
+        self.active = Some(d.id());
+        true
+    }
+
     pub(super) fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
-        let draft = self.draft.as_ref()?;
-        let mut note = draft.note.clone();
-        note.text = draft.field.read(cx).text().to_owned();
-        Some(note)
+        self.active().map(|d| d.snapshot(cx))
     }
 
     pub(super) fn draft_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
-        self.draft
-            .as_ref()
-            .map(|draft| draft.field.focus_handle(cx))
+        self.active().map(|draft| draft.field.focus_handle(cx))
     }
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        self.draft = Some(Draft::new(note, cx));
+        let Some(card) = self.cards.iter().find(|d| d.note.id() == note.id()) else {
+            return self.foreground(Draft::new(note, cx));
+        };
+        self.active = Some(card.id());
+        if note.worth_recovering() {
+            card.field
+                .update(cx, |f, cx| f.restore_draft_text(&note.text, cx));
+        }
     }
 }
 
 impl Draft {
-    fn new(note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
+    fn id(&self) -> gpui::EntityId {
+        self.field.entity_id()
+    }
+    fn snapshot(&self, cx: &gpui::App) -> NoteDraft {
+        let mut note = self.note.clone();
+        note.text = self.field.read(cx).text().to_owned();
+        note
+    }
+    fn new(mut note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
         let key = if note.sticky_note() {
             "annotations.stickyNoteLabel"
         } else {
             "annotations.text"
         };
         let label = cx.global::<Settings>().active.strings.text(key).to_owned();
-        let field = cx.new(|cx| Field::note(&note.text, label, cx));
+        let field = cx.new(|cx| {
+            let mut field = Field::note(&note.text, label, cx);
+            field.local_history = note.sticky_note();
+            field
+        });
+        note.text = String::new();
         let changes = cx.observe(&field, |viewer, _, cx| {
             viewer.sync_note(cx);
             cx.notify();
@@ -642,7 +695,9 @@ impl Viewer {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
-        if let Some(draft) = &self.editor.draft {
+        if let Some(draft) = self.editor.active()
+            && self.editor.selected() == Some(draft.note.id())
+        {
             return draft.note.annotation().fields.get("color")?.as_str();
         }
         let tool = self.tool_in_hand(cx);
@@ -669,7 +724,11 @@ impl Viewer {
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
     /// Returns whether the colour change was accepted.
     pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) -> bool {
-        if self.editor.composing_sticky_note() {
+        if self
+            .editor
+            .sticky_draft()
+            .is_some_and(|n| self.editor.selected() == Some(n.id()))
+        {
             return self.recolor_sticky_draft(color, cx);
         }
         if self.editor.label_draft().is_some() {
@@ -743,10 +802,17 @@ impl Viewer {
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
     pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        self.commit_with_notes(edits, &[], cx)
+    }
+
+    fn commit_with_notes(
+        &mut self,
+        edits: PilotEdit,
+        ids: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(shared) = self.shared().cloned() {
-            if !shared.update(cx, |shared, cx| {
-                shared.set_edits(&self.tab.id, edits.clone(), cx)
-            }) {
+            if !shared.update(cx, |shared, cx| shared.apply_edits(edits.clone(), ids, cx)) {
                 cx.notify();
                 return false;
             }
@@ -1145,8 +1211,41 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editor.raise_card(note.id()) {
+            self.editor.select(Some(note.id().to_owned()));
+            window.focus(&self.editor.draft_focus(cx).unwrap(), cx);
+            cx.notify();
+            return;
+        }
+        if !note.sticky_note() && self.editor.label_draft().is_some() {
+            self.after_note(window, cx, move |v, w, cx| v.edit_draft(note, w, cx));
+            return;
+        }
+        let view = cx.entity_id();
         let note = match self.shared() {
-            Some(shared) => shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, note, cx)),
+            Some(shared) => {
+                match shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, view, note, cx)) {
+                    Ok(note) => note,
+                    Err((tab, id)) => {
+                        cx.defer(move |cx| {
+                            use crate::workspace::session;
+                            if let Some((handle, viewer)) = session::find_tab(&tab, cx) {
+                                let _ = handle.update(cx, |workspace, window, cx| {
+                                    session::activate_if_inactive(window);
+                                    workspace.activate_tab(&tab, window, cx);
+                                    viewer.update(cx, |v, cx| {
+                                        if v.editor.raise_card(&id) {
+                                            window.focus(&v.editor.draft_focus(cx).unwrap(), cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
             None => note,
         };
         let note_id = note.id().to_owned();
@@ -1163,7 +1262,8 @@ impl Viewer {
             draft.window.size = size;
         }
         window.focus(&draft.field.focus_handle(cx), cx);
-        self.editor.draft = Some(draft);
+        self.editor.foreground(draft);
+        self.sync_note(cx);
         self.sync_note_lock(cx);
         self.editor.select(Some(note_id.clone()));
         self.suppress_note_tooltip(&note_id, cx);
@@ -1277,7 +1377,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some((draft_id, sticky, focus)) = self.editor.draft.as_ref().map(|draft| {
+        if let Some((draft_id, sticky, focus)) = self.editor.active().map(|draft| {
             (
                 draft.note.id().to_owned(),
                 draft.note.sticky_note(),
@@ -1307,13 +1407,11 @@ impl Viewer {
                 });
                 return true;
             }
-            if sticky {
-                window.focus(&focus, cx);
-            } else {
+            if !sticky {
                 window.focus(&self.focus, cx);
                 self.leave_label(window, cx);
+                return true;
             }
-            return true;
         }
         let tool = match self.editor.tool {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy() => tool,
@@ -1384,42 +1482,36 @@ impl Viewer {
                 return true;
             }
         };
-        let number = note.page();
-        let note_id = note.id().to_owned();
-        let mut draft = Draft::new(note, cx);
-        if draft.note.sticky_note()
-            && let Some(&(anchor, size)) = self.editor.note_placements.get(&note_id)
-        {
-            draft.window.anchor = Some(anchor);
-            draft.window.size = size;
-        }
-        window.focus(&draft.field.focus_handle(cx), cx);
-        self.editor.draft = Some(draft);
-        self.sync_note_lock(cx);
-        self.editor.select(Some(note_id.clone()));
-        self.suppress_note_tooltip(&note_id, cx);
-        self.sync_note(cx);
-        self.editor.feedback_key("");
-        self.record(json!({"event":"note-draft","page":number}));
-        cx.notify();
+        self.edit_draft(note, window, cx);
         true
     }
 
-    /// The open note or label draft when it has uncommitted local edits
-    /// relative to its own base (text, style, or place).
-    pub fn unsaved_note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
-        let note = self.editor.note_draft(cx)?;
-        note.has_local_changes().then_some(note)
+    pub(crate) fn unsaved_notes(&self, cx: &gpui::App) -> Vec<NoteDraft> {
+        self.editor
+            .snapshots(cx)
+            .filter(NoteDraft::has_local_changes)
+            .collect()
     }
 
     pub fn has_unsaved_note(&self, cx: &gpui::App) -> bool {
-        self.unsaved_note_draft(cx).is_some()
+        self.editor.snapshots(cx).any(|n| n.has_local_changes())
     }
 
-    pub(super) fn sync_note(&self, cx: &mut Context<Self>) {
+    pub(super) fn sync_note(&mut self, cx: &mut Context<Self>) {
+        if let Some(list) = self.tab.sidebar.as_mut().and_then(|s| s.notes.as_mut()) {
+            list.drafts_changed = true;
+        }
         if let Some(shared) = self.shared() {
-            let note = self.editor.note_draft(cx);
-            shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
+            let view = cx.entity_id();
+            let notes = self
+                .editor
+                .cards
+                .iter()
+                .map(|d| (d.snapshot(cx), d.field.read(cx).is_composing()))
+                .collect();
+            shared.update(cx, |shared, cx| {
+                shared.sync_cards(&self.tab.id, view, notes, cx)
+            });
         }
     }
 
@@ -1436,7 +1528,7 @@ impl Viewer {
 
     pub(super) fn sync_note_lock(&mut self, cx: &mut Context<Self>) {
         let waits = self.note_waits_for_pages(cx);
-        if let Some(draft) = &self.editor.draft {
+        for draft in &self.editor.cards {
             let locked = waits || crate::pilot_edit::locked(draft.note.annotation());
             draft
                 .field
@@ -1447,7 +1539,7 @@ impl Viewer {
     /// Ends the commit of a draft that is gone, with the close or Optimize that waited on it. Its
     /// worker still runs, but ends nothing itself: by then another command may be under way.
     pub(super) fn end_dropped_commit(&mut self, cx: &mut Context<Self>) {
-        if self.editor.draft.is_none() && self.editor.busy == Some(BusyKind::Other) {
+        if self.editor.label_draft().is_none() && self.editor.busy == Some(BusyKind::Other) {
             self.editor.busy = None;
             self.sync_loading_delays(cx);
             self.settle_close(false, cx);
@@ -1456,27 +1548,9 @@ impl Viewer {
 
     /// A new editor, for another document or after a confirmed discard.
     pub(super) fn reset_editor(&mut self, cx: &mut Context<Self>) {
-        self.editor.draft = None;
+        self.editor.cards.clear();
         self.end_dropped_commit(cx);
         self.editor = Editor::default();
-    }
-
-    fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.editor.draft.take() {
-            self.end_dropped_commit(cx);
-            let closed_id = draft.note.id().to_owned();
-            if self.editor.selected() == Some(closed_id.as_str()) {
-                self.editor.select(None);
-            }
-            self.editor.carry = None;
-            if !draft.note.sticky_note()
-                && let Some(doc) = &mut self.document
-            {
-                doc.refresh_slices(None);
-            }
-            self.sync_note(cx);
-            self.editor.feedback_key("");
-        }
     }
 
     /// Single owner for synchronizing an open note or FreeText label draft
@@ -1497,124 +1571,98 @@ impl Viewer {
         >,
         cx: &mut Context<Self>,
     ) {
+        if !self.editor.composing() {
+            return;
+        }
         self.sync_note_lock(cx);
-        let Some(edits) = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .cloned()
-        else {
+        let Some(doc) = self.document.as_ref() else {
             return;
         };
-        if edits.ready()
-            && let Some(draft) = self.editor.draft.as_mut()
-            && draft.note.is_recovered()
-            && let Some(&page) = self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.pages.get(draft.note.annotation().page_index as usize))
-        {
-            edits.reconcile_recovered_note(&mut draft.note, page);
-        }
-        let Some(draft) = self.editor.draft.as_ref() else {
+        let Some(edits) = doc.edits.as_ref() else {
             return;
         };
-        let id = draft.note.id().to_owned();
-        let current_text = draft.field.read(cx).text().to_owned();
-        let mut snapshot = draft.note.clone();
-        snapshot.text = current_text.clone();
-        // An emptied label has nothing to save, but the writer is still at work in it.
-        let has_local_changes =
-            snapshot.has_local_changes() || (snapshot.touched() && edits.get(&id).is_some());
-        let in_history = draft.in_history;
-        let sticky = draft.note.sticky_note();
-
-        if let Some(draft) = &mut self.editor.draft
-            && draft.session_undo_key.is_some()
-            && edits.last_command_key() != draft.session_undo_key
-        {
-            draft.session_undo_key = None;
-        }
-
-        if has_local_changes {
-            if let Some(Ok(Some(map))) = moved
-                && let Some(new_page) = map.map(snapshot.annotation().page_index)
-                && let Some(draft) = &mut self.editor.draft
+        let mut follow = |draft: &mut Draft| {
+            if edits.ready()
+                && draft.note.is_recovered()
+                && let Some(&page) = doc.pages.get(draft.note.annotation().page_index as usize)
             {
-                draft.note.set_page_index(new_page);
+                edits.reconcile_recovered_note(&mut draft.note, page);
             }
-            self.sync_note(cx);
-            return;
-        }
-
-        if let Some(entity) = edits.get(&id) {
-            let next_text = NoteDraft::editing(entity)
-                .map(|draft| draft.text)
-                .unwrap_or_default();
-            let text_changed = next_text != current_text;
-            let bounds = crate::pilot_edit::kinds::bounds;
-            let place_changed = entity.page_index != snapshot.annotation().page_index
-                || bounds(entity) != bounds(snapshot.annotation());
-            if let Some(draft) = &mut self.editor.draft {
-                draft.in_history = true;
-                draft.note.follow_entity(entity);
-                if place_changed {
+            if edits.last_command_key() != draft.session_undo_key {
+                draft.session_undo_key = None;
+            }
+            let snapshot = draft.snapshot(cx);
+            let entity = edits.get(snapshot.id());
+            if snapshot.has_local_changes() || (snapshot.touched() && entity.is_some()) {
+                if let Some(Ok(Some(map))) = moved
+                    && let Some(page) = map.map(snapshot.annotation().page_index)
+                {
+                    draft.note.set_page_index(page);
+                }
+                return true;
+            }
+            if let Some(entity) = entity {
+                let bounds = crate::pilot_edit::kinds::bounds;
+                if entity.page_index != snapshot.annotation().page_index
+                    || bounds(entity) != bounds(snapshot.annotation())
+                {
                     draft.note.grow_from(None);
                 }
-                if text_changed {
-                    draft.field.update(cx, |field, cx| {
-                        field.sync_text(&next_text, false, None, cx);
-                    });
+                draft.in_history = true;
+                draft.note.follow_entity(entity);
+                let next = NoteDraft::editing(entity)
+                    .map(|d| d.text)
+                    .unwrap_or_default();
+                if next != snapshot.text {
+                    draft
+                        .field
+                        .update(cx, |f, cx| f.sync_text(&next, false, None, cx));
                 }
+                return true;
             }
-            if !sticky {
-                self.hide_edited_label();
+            if draft.in_history {
+                return !edits.ready();
             }
-            self.sync_note(cx);
-            return;
-        }
-
-        if in_history {
-            if !edits.ready() {
-                return;
-            }
-            self.close_draft_silently(cx);
-            return;
-        }
-
-        match moved {
-            Some(Ok(Some(map))) => {
-                let old_page = snapshot.annotation().page_index;
-                match map.map(old_page) {
-                    Some(new_page) => {
-                        if let Some(draft) = &mut self.editor.draft {
-                            draft.note.set_page_index(new_page);
-                        }
-                        self.sync_note(cx);
+            match moved {
+                Some(Ok(Some(map))) => {
+                    if let Some(page) = map.map(snapshot.annotation().page_index) {
+                        draft.note.set_page_index(page);
+                        true
+                    } else {
+                        false
                     }
-                    None => self.close_draft_silently(cx),
                 }
+                Some(Err(_)) => false,
+                _ => true,
             }
-            Some(Err(_)) => self.close_draft_silently(cx),
-            Some(Ok(None)) | None => {}
+        };
+        let label = self.editor.label_draft().is_some();
+        self.editor.cards.retain_mut(&mut follow);
+        if self.editor.active.is_some() && self.editor.active().is_none() {
+            self.editor.active = None;
+            self.editor.select(None);
+            self.editor.carry = None;
+            self.editor.feedback_key("");
         }
-    }
-
-    fn draft_is_empty_or_unchanged(&self, cx: &gpui::App) -> bool {
-        !self.has_unsaved_note(cx)
+        if label && self.editor.label_draft().is_none() {
+            self.end_dropped_commit(cx);
+            self.document.as_mut().unwrap().refresh_slices(None);
+        }
+        self.hide_edited_label();
+        self.sync_note(cx);
     }
 
     /// Escape closes the text box or the note window and keeps what was written there. A text box
     /// left without text closes as it was before.
     pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let emptied = self
+        if self
             .editor
-            .note_draft(cx)
-            .is_some_and(|note| !note.sticky_note() && note.text.trim().is_empty());
-        if emptied {
+            .active()
+            .is_some_and(|d| !d.note.sticky_note() && d.field.read(cx).text().trim().is_empty())
+        {
             self.cancel_note(window, cx);
         } else {
-            self.finish_note(FinishNote::Leave, window, cx);
+            self.finish_note(FinishNote::Leave, window, cx)
         }
     }
 
@@ -1642,7 +1690,7 @@ impl Viewer {
         if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
             self.disarm_save_retry(cx);
         }
-        self.after_note(window, cx, move |viewer, window, cx| {
+        self.keep_note_open_then(window, cx, move |viewer, window, cx| {
             if viewer
                 .shared()
                 .is_some_and(|shared| shared.read(cx).dirty())
@@ -1694,7 +1742,7 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        if let Some(draft) = self.editor.draft.take() {
+        if let Some(draft) = self.editor.take_active() {
             let closed_id = draft.note.id().to_owned();
             let keep_selected = (!draft.note.sticky_note() || draft.note.markup_comment())
                 && self
@@ -1720,13 +1768,105 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn composing_card(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        let cards = &self.editor.cards;
+        let draft = cards.iter().find(|d| d.field.read(cx).is_composing())?;
+        Some(draft.field.focus_handle(cx))
+    }
+
+    pub(crate) fn target_focused_note(&mut self, window: &Window, cx: &gpui::App) -> bool {
+        let focused = |d: &&Draft| d.field.focus_handle(cx).is_focused(window);
+        let Some(d) = self.editor.cards.iter().find(focused) else {
+            return false;
+        };
+        self.editor.active = Some(d.id());
+        true
+    }
     pub(super) fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_note(FinishNote::Commit, window, cx);
     }
 
+    /// Submit the cards together. No field advances its baseline until the whole
+    /// history change is admitted. An inline label still needs its appearance worker.
+    pub(super) fn flush_cards(
+        &mut self,
+        sharing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut batch = None;
+        let mut ids = Vec::new();
+        let mut keys = Vec::new();
+        for draft in &self.editor.cards {
+            draft.field.update(cx, |f, _| f.end_undo_step());
+            let page = draft.note.page();
+            let composing = draft.field.read(cx).is_composing();
+            if composing || page > self.pages().len() {
+                let focus = draft.field.focus_handle(cx);
+                self.editor.active = Some(draft.id());
+                if page <= self.pages().len() {
+                    self.jump(page)
+                }
+                window.focus(&focus, cx);
+                self.editor.feedback_key(if composing {
+                    "errors.annotation.finishNote"
+                } else {
+                    "errors.annotation.notePageUnavailable"
+                });
+                cx.notify();
+                return false;
+            }
+            if !draft.note.sticky_note() {
+                continue;
+            }
+            let mut note = draft.snapshot(cx);
+            if !note.has_local_changes()
+                || (sharing && crate::workspace::session::discards_note(&self.tab.id, &note, cx))
+            {
+                continue;
+            }
+            if batch.is_none() {
+                batch = self.edit_snapshot().map(|(_, edits)| edits)
+            }
+            let Some(edits) = batch.as_mut() else {
+                return false;
+            };
+            let page = self.pages()[page - 1];
+            if edits.ready() {
+                edits.reconcile_recovered_note(&mut note, page);
+            }
+            ids.push(note.id().to_owned());
+            match edits.accept_sticky_session(note, draft.session_undo_key) {
+                Ok(key) => keys.push(key),
+                Err(error) => {
+                    self.editor.notice = Some(NoticeText::from_error(
+                        &error,
+                        "errors.annotation.draftKept",
+                    ));
+                    return false;
+                }
+            }
+        }
+        let Some(edits) = batch else { return true };
+        if !self.commit_with_notes(edits.clone(), &ids, cx) {
+            return false;
+        }
+        for draft in &mut self.editor.cards {
+            if let Some(i) = ids.iter().position(|id| id == draft.note.id())
+                && let Some(entity) = edits.get(&ids[i])
+            {
+                draft.session_undo_key = keys[i];
+                draft.note.follow_entity(entity);
+                draft.in_history = true;
+            }
+        }
+        self.sync_note(cx);
+        true
+    }
+
     fn finish_note(&mut self, intent: FinishNote, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.busy() {
-            if matches!(intent, FinishNote::Then(_)) {
+            if matches!(intent, FinishNote::Then(_) | FinishNote::KeepOpenThen(_)) {
                 self.settle_close(false, cx);
             }
             return;
@@ -1735,56 +1875,52 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         }
-        // Discarded in a close that is still asking about other tabs: it waits here for the end of
-        // that close. Only a command the reader gives may still write it.
+        let sharing = matches!(intent, FinishNote::Share);
+        if matches!(
+            intent,
+            FinishNote::Then(_) | FinishNote::KeepOpenThen(_) | FinishNote::Share
+        ) {
+            if !self.flush_cards(sharing, window, cx) {
+                self.settle_close(false, cx);
+                cx.notify();
+                return;
+            }
+            if let Some(label) = self.editor.label() {
+                self.editor.active = Some(label.id());
+            } else {
+                if let FinishNote::Then(run) | FinishNote::KeepOpenThen(run) = intent {
+                    run(self, window, cx);
+                }
+                return;
+            }
+        }
         if matches!(intent, FinishNote::Leave | FinishNote::Share)
-            && self.unsaved_note_draft(cx).is_some_and(|note| {
-                crate::workspace::session::discards_note(&self.tab.id, &note, cx)
+            && self.editor.active().is_some_and(|d| {
+                crate::workspace::session::discards_note(&self.tab.id, &d.snapshot(cx), cx)
             })
         {
             return;
         }
         let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
-        let sharing = matches!(intent, FinishNote::Share);
-        if keep_open && let Some(draft) = &self.editor.draft {
-            draft.field.update(cx, |field, _| field.end_undo_step());
-        }
-        // Only an explicit submit validates an empty field. Commands and
-        // click-away leave an empty or unchanged note without an Undo entry.
-        // Save keeps an empty or unchanged note open and still runs Save.
-        if self.draft_is_empty_or_unchanged(cx) {
+        if self
+            .editor
+            .active()
+            .is_none_or(|d| !d.snapshot(cx).has_local_changes())
+        {
+            if matches!(intent, FinishNote::Leave | FinishNote::Then(_)) {
+                self.cancel_note(window, cx)
+            }
             match intent {
-                FinishNote::KeepOpenThen(run) => {
-                    run(self, window, cx);
-                    return;
+                FinishNote::Then(run) | FinishNote::KeepOpenThen(run) => {
+                    return run(self, window, cx);
                 }
-                FinishNote::Leave => {
-                    self.cancel_note(window, cx);
-                    return;
-                }
-                FinishNote::Then(run) => {
-                    self.cancel_note(window, cx);
-                    run(self, window, cx);
-                    return;
-                }
-                FinishNote::Share => return,
+                FinishNote::Leave | FinishNote::Share => return,
                 FinishNote::Commit | FinishNote::DeleteComment => {}
             }
         }
-        let Some(draft) = &self.editor.draft else {
+        let Some(draft) = self.editor.active() else {
             return;
         };
-        let existing_sticky = draft.note.sticky_note()
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .is_some_and(|edits| edits.get(draft.note.id()).is_some());
-        if matches!(intent, FinishNote::Commit) && existing_sticky && !self.has_unsaved_note(cx) {
-            self.cancel_note(window, cx);
-            return;
-        }
-        self.editor.carry = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()
@@ -1793,6 +1929,13 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
+        let existing_sticky = draft.note.sticky_note() && edits.get(draft.note.id()).is_some();
+        if matches!(intent, FinishNote::Commit)
+            && existing_sticky
+            && !draft.snapshot(cx).has_local_changes()
+        {
+            return self.cancel_note(window, cx);
+        }
         let command_target = matches!(intent, FinishNote::Then(_) | FinishNote::KeepOpenThen(_))
             .then(|| (self.shown_generation(), edits.generation()));
         let mut note = draft.note.clone();
@@ -1822,6 +1965,7 @@ impl Viewer {
             }
         }
         let field = draft.field.clone();
+        self.editor.carry = None;
         let submitted = if keep_open {
             field.read(cx).entry().map(str::to_owned)
         } else if matches!(intent, FinishNote::DeleteComment) && note.markup_comment() {
@@ -1844,9 +1988,7 @@ impl Viewer {
         note.text = text;
         let note_id = note.id().to_owned();
         let field_id = field.entity_id();
-        let sticky_note = note.sticky_note();
-        let markup_comment = note.markup_comment();
-        let sticky = sticky_note.then(|| digest(&note.text));
+        let sticky = note.sticky_note().then(|| digest(&note.text));
         let finish = move |viewer: &mut Self,
                            result: Result<(PilotEdit, Option<u64>), Error>,
                            window: &mut Window,
@@ -1855,7 +1997,7 @@ impl Viewer {
                 Ok((edits, next_key)) => {
                     let committed_entity =
                         keep_open.then(|| edits.get(&note_id).cloned()).flatten();
-                    if !viewer.commit_edits(edits, cx) {
+                    if !viewer.commit_with_notes(edits, std::slice::from_ref(&note_id), cx) {
                         if !keep_open {
                             field.update(cx, |field, cx| field.finish_commit(false, cx));
                             if !sharing && !crate::application::update::sealed(cx) {
@@ -1870,8 +2012,8 @@ impl Viewer {
                         field.update(cx, |field, cx| field.finish_commit(true, cx));
                     }
                     if keep_open {
-                        if let Some(draft) = &mut viewer.editor.draft
-                            && draft.field.entity_id() == field_id
+                        if let Some(draft) = viewer.editor.active_mut()
+                            && draft.id() == field_id
                         {
                             draft.session_undo_key = next_key;
                             if let Some(entity) = committed_entity.as_ref() {
@@ -1882,27 +2024,16 @@ impl Viewer {
                         viewer.hide_edited_label();
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
-                        if let FinishNote::KeepOpenThen(run) = intent {
-                            run(viewer, window, cx);
-                        }
                     } else {
-                        viewer.editor.draft = None;
-                        let keep_selected = !sticky_note || markup_comment;
-                        if !keep_selected && viewer.editor.selected() == Some(note_id.as_str()) {
-                            viewer.editor.select(None);
-                        }
-                        viewer.editor.feedback_key("");
-                        if sticky.is_some() || field.focus_handle(cx).is_focused(window) {
-                            window.focus(&viewer.focus, cx);
-                        }
+                        viewer.cancel_note(window, cx);
                         if let Some(digest) = sticky {
                             viewer.record(json!({"event":"note-added","page":number,"kind":"note","draft":digest}));
                         } else {
                             viewer.record(json!({"event":"note-added","page":number}));
                         }
-                        if let FinishNote::Then(run) = intent {
-                            run(viewer, window, cx);
-                        }
+                    }
+                    if let FinishNote::Then(run) | FinishNote::KeepOpenThen(run) = intent {
+                        run(viewer, window, cx)
                     }
                 }
                 Err(error) => {
@@ -1942,9 +2073,10 @@ impl Viewer {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
                 // This draft went while the engine shaped it: `end_dropped_commit` ended its command.
-                if viewer.editor.draft.as_ref().map(|d| d.field.entity_id()) != Some(field_id) {
+                if !viewer.editor.cards.iter().any(|d| d.id() == field_id) {
                     return;
                 }
+                viewer.editor.active = Some(field_id);
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 let result = result.and_then(|note| {
@@ -2563,6 +2695,18 @@ impl Viewer {
         if save_as && self.is_older_copy(cx) {
             return self.drop_older_copy(receipt.take(), cx);
         }
+        if let Some((id, page)) = shared.read(cx).unfinished_note() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let detail = format!("{} {page} · {id}", strings.text("annotations.page"));
+            self.editor
+                .feedback_key_with_detail("errors.annotation.finishNote", detail.clone());
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(format!("Finish the note on {detail} before saving.")));
+            }
+            self.settle_close(false, cx);
+            cx.notify();
+            return;
+        }
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
@@ -2644,7 +2788,10 @@ impl Viewer {
                 .timer(crate::workspace::document::LONG_SAVE)
                 .await;
             // Its views say so from now on (`notice_toasts`).
-            let _ = slow.update(cx, |_, cx| cx.notify());
+            let _ = slow.update(cx, |document, cx| {
+                document.settle_flushes();
+                cx.notify();
+            });
         })
         .detach();
         cx.spawn(async move |this, cx| {

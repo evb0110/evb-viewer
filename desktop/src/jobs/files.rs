@@ -331,6 +331,13 @@ impl Cancel {
         let Some(waiting) = removed else {
             return false;
         };
+        // Dropping the senders wakes the GPUI test scheduler, which only accepts
+        // wakes on its own thread. Only the test guard installs these lanes.
+        #[cfg(test)]
+        if TEST_LANES.with(|current| current.get().is_some_and(|l| std::ptr::eq(l, lanes))) {
+            drop(waiting.work);
+            return true;
+        }
         crate::worker::run("evb-file-drop", move |_| drop(waiting.work));
         true
     }
@@ -402,6 +409,18 @@ pub(crate) fn run<T: Send + 'static>(
     // GPUI's test scheduler does not wait for other threads.
     if cfg!(test) {
         return Answer::immediate(executor.spawn(async move { work() }));
+    }
+    run_on(&LANES, lane, work)
+}
+
+/// The worker asks the window for a reply, so even in tests it needs its own thread.
+pub(crate) fn with_reply<T: Send + 'static>(
+    lane: Lane,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Answer<T> {
+    #[cfg(test)]
+    if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
+        return run_on(lanes, lane, work);
     }
     run_on(&LANES, lane, work)
 }
@@ -577,6 +596,15 @@ pub(crate) mod testing {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("held folder call began");
             self.held.push(end);
+        }
+
+        pub(crate) fn waiting_for(&self, lane: &Lane) -> usize {
+            let (Lane::Local(file) | Lane::Folder(file)) = lane;
+            lock(self.lanes)
+                .waiting
+                .iter()
+                .filter(|job| &job.file == file)
+                .count()
         }
 
         pub(crate) fn waiting_count(&self) -> usize {

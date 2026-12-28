@@ -41,7 +41,7 @@ use crate::{
         LayeredImagePayload, LayeredPdfImage, LayeredPdfPage, MaskPdfPage, PdfWriter,
         SoftLayeredPdfPage, SoftMaskStream,
     },
-    tiff_io::{visit_tiff_pdf_pages_from_file_budgeted, TiffBudget},
+    tiff_io::{visit_tiff_pdf_pages_from_reader, TiffBudget},
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -894,7 +894,7 @@ fn load_open_file_source(
             if auto_unprocessed && path_has_extension(&label, &["tif", "tiff"]) {
                 let source_label = label.display().to_string();
                 let mut first = None;
-                let page_count = visit_tiff_pdf_pages_from_file_budgeted(
+                let page_count = visit_tiff_pdf_pages_from_reader(
                     file,
                     &source_label,
                     options.max_pixels,
@@ -4153,6 +4153,38 @@ mod tests {
             contains_bytes(&output, b"<< /Type /Page /Parent"),
             "the first frame's page must be written before the second frame is decoded"
         );
+        assert!(error.to_string().contains("frames.tiff"), "{error}");
+        assert!(error.to_string().contains("frame 2"), "{error}");
+    }
+
+    #[test]
+    fn tiff_errors_identify_the_failed_directory_and_keep_the_pixel_limit_code() {
+        let tiff = two_page_tiff();
+        let import = |data: &[u8], max_pixels| {
+            write_pdf(
+                Vec::new(),
+                [image_page("book.tif", data, None, FramePolicy::All)],
+                &PdfBuildOptions {
+                    max_pixels,
+                    ..PdfBuildOptions::default()
+                },
+                |_| {},
+            )
+            .unwrap_err()
+        };
+
+        // The first page has one pixel, the second has two.
+        let limited = import(&tiff, 1);
+        assert_eq!(
+            limited.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::TooLarge
+        );
+        // The encoder ends the file with the second directory.
+        let truncated = import(&tiff[..tiff.len() - 24], DEFAULT_MAX_IMAGE_PIXELS);
+        for error in [limited, truncated] {
+            assert!(error.to_string().contains("book.tif"), "{error}");
+            assert!(error.to_string().contains("frame 2"), "{error}");
+        }
     }
 
     #[test]

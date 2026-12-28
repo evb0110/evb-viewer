@@ -1125,13 +1125,26 @@ fn build_print_layout_with_spellings(
     if groups.len == 0 {
         return Err("PDF print layout produced no pages".into());
     }
-    let preview = export
-        .and_then(|p| p.preview_page)
-        .map(|n| groups.resolve(n, choice).map(|group| (n, group)))
-        .transpose()?;
+    let preview = match export.and_then(|p| p.preview_page.map(|n| (p, n))) {
+        Some((plan, n)) => {
+            let (group, count) = if let Some((slots, count)) = plan.sheet {
+                (
+                    print_plan::Resolved {
+                        pages: (1..=page_ids.len() as u32).collect(),
+                        slots,
+                    },
+                    count as usize,
+                )
+            } else {
+                (groups.resolve(n, choice)?, groups.len)
+            };
+            Some((n, group, count))
+        }
+        None => None,
+    };
     let mut placed = Vec::with_capacity(preview.as_ref().map_or_else(
         || choice.count(page_ids.len()),
-        |(_, group)| group.pages.len(),
+        |(_, group, _)| group.pages.len(),
     ));
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
@@ -1159,7 +1172,7 @@ fn build_print_layout_with_spellings(
         )?);
         Ok(())
     };
-    if let Some((_, group)) = &preview {
+    if let Some((_, group, _)) = &preview {
         group.pages.iter().copied().try_for_each(embed)?;
     } else {
         choice.pages(page_ids.len()).try_for_each(embed)?;
@@ -1175,7 +1188,7 @@ fn build_print_layout_with_spellings(
     };
     for index in range {
         let spread = match &preview {
-            Some((_, group)) => group.slots,
+            Some((_, group, _)) => group.slots,
             None => groups.at(index).unwrap(),
         };
         let sheet = if export.is_none() && view_mode == PrintViewMode::Single {
@@ -1183,8 +1196,8 @@ fn build_print_layout_with_spellings(
         } else {
             spread_sheet(&placed, spread, orientation, export.map(|plan| plan.target))?
         };
-        if let Some((number, _)) = &preview {
-            report.preview = Some(sheet.preview_data(&placed, *number, groups.len));
+        if let Some((number, _, count)) = &preview {
+            report.preview = Some(sheet.preview_data(&placed, *number, *count));
         }
         sheet_ids.push(add_sheet(
             document,

@@ -76,7 +76,7 @@ fn recognize_with(
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
-            input: basis.input.clone(),
+            basis: basis.into(),
             pages: Pages::All { count: pages },
             settings,
             owner: 7,
@@ -447,11 +447,10 @@ fn review_corrections_apply_to_the_layer_and_undo() {
     let words = correction(&page, &draft.paragraphs).expect("a word-for-word edit");
     edits.review.put(&page, draft);
     let basis = edits.ocr_basis().unwrap();
-    let (applied, review) = edits
-        .clone()
-        .correct_ocr(&basis, &revision, &page, &words, &Default::default())
+    let (_scratch, output) = edits.correct_ocr(&basis, &page, &words).unwrap();
+    let applied = edits
+        .adopt_ocr(&basis, &revision, &output, &Default::default(), &|| false)
         .unwrap();
-    edits.review = review;
     edits.ocr_adopted(applied);
     let after = edits.working().unwrap().path.clone();
     let read = text_of(&after);
@@ -507,6 +506,7 @@ fn docx_request(input: &Path) -> crate::output::docx::Request {
     let root = input.parent().unwrap();
     crate::output::docx::Request {
         source: crate::output::Source {
+            preview: None,
             originals: Vec::new(),
             grant: crate::application::grant::Grant::acquire(input.to_owned()).unwrap(),
             destination: input.to_owned(),
@@ -560,7 +560,8 @@ fn docx_exports_readable_text_but_names_incomplete_page() {
     assert_eq!(
         outcome,
         crate::output::docx::Outcome::Saved {
-            unavailable: vec![1]
+            unavailable: vec![1],
+            path: crate::store::fsio::resolve_destination(&dir.path().join("mixed.docx")).unwrap(),
         }
     );
     assert!(xml.unwrap().contains("ABC"));
@@ -682,7 +683,8 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
     assert_eq!(
         outcome,
         Outcome::Saved {
-            unavailable: vec![]
+            unavailable: vec![],
+            path: crate::store::fsio::resolve_destination(&docx).unwrap(),
         }
     );
     let xml = xml.unwrap();

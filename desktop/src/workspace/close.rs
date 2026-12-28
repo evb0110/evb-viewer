@@ -1,6 +1,6 @@
 //! Closing is a decision about a particular set of edits. Keep confirmations
 //! separate from the documents until every affected view agrees to close.
-use crate::pilot_edit::{NoteDraft, NoteDrafts};
+use crate::pilot_edit::NoteDraft;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub struct Changes {
     /// Document and preference generation of cleanup choices a write could not keep.
     pub scan: Option<(u64, u64)>,
     /// A composition belongs to one tab, even in a linked document.
-    pub note: Option<(String, NoteDraft)>,
+    pub notes: Vec<(String, NoteDraft)>,
     /// The jobs that closing would stop.
     pub jobs: Vec<Job>,
 }
@@ -56,7 +56,7 @@ impl Changes {
     pub fn without_save(&self) -> bool {
         (self.review.is_some() || self.scan.is_some() || !self.jobs.is_empty())
             && self.document.is_none()
-            && self.note.is_none()
+            && self.notes.is_empty()
     }
 }
 
@@ -65,7 +65,7 @@ pub struct Confirmations {
     documents: BTreeMap<u64, u64>,
     reviews: BTreeMap<u64, u64>,
     scan: BTreeMap<u64, u64>,
-    notes: NoteDrafts,
+    notes: BTreeMap<String, BTreeMap<String, NoteDraft>>,
     jobs: BTreeSet<Job>,
 }
 
@@ -80,8 +80,11 @@ impl Confirmations {
         if let Some((key, generation)) = changes.scan {
             self.scan.insert(key, generation);
         }
-        if let Some((tab, note)) = &changes.note {
-            self.notes.insert(tab.clone(), note.clone());
+        for (tab, note) in &changes.notes {
+            self.notes
+                .entry(tab.clone())
+                .or_default()
+                .insert(note.id().to_owned(), note.clone());
         }
         self.jobs.extend(&changes.jobs);
     }
@@ -96,10 +99,7 @@ impl Confirmations {
             && changes
                 .scan
                 .is_none_or(|(key, generation)| self.scan.get(&key) == Some(&generation))
-            && changes
-                .note
-                .as_ref()
-                .is_none_or(|(tab, note)| self.notes.get(tab) == Some(note))
+            && changes.notes.iter().all(|(t, n)| self.covers_note(t, n))
             && changes.jobs.iter().all(|job| self.jobs.contains(job))
     }
 
@@ -112,7 +112,7 @@ impl Confirmations {
     }
 
     pub fn covers_note(&self, tab: &str, note: &NoteDraft) -> bool {
-        self.notes.get(tab) == Some(note)
+        self.notes.get(tab).and_then(|cards| cards.get(note.id())) == Some(note)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -129,13 +129,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quit_remembers_both_edited_copies_of_a_template_and_another_card() {
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 200., 200.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let card = || NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        let mut first = card();
+        let mut copy = first.clone();
+        first.text = "first".into();
+        copy.text = "copy".into();
+        let mut extra = card();
+        extra.text = "extra".into();
+        let changes = |notes| Changes {
+            document: None,
+            review: None,
+            scan: None,
+            notes,
+            jobs: vec![],
+        };
+        let mut left = changes(vec![("left".into(), first), ("left".into(), extra)]);
+        let right = changes(vec![("right".into(), copy)]);
+        let mut answers = Confirmations::default();
+        answers.record(&left);
+        answers.record(&right);
+        assert!(answers.covers(&left) && answers.covers(&right));
+        left.notes[0].1.text.push('!');
+        assert!(!answers.covers(&left) && answers.covers(&right));
+    }
+
+    #[test]
     fn linked_views_share_a_decision_only_for_unchanged_edits() {
         let mut answers = Confirmations::default();
         let mut changes = Changes {
             document: Some((7, 3)),
             review: None,
             scan: None,
-            note: Some((
+            notes: vec![(
                 "left".into(),
                 NoteDraft::new(
                     2,
@@ -148,15 +179,15 @@ mod tests {
                     14.,
                 )
                 .unwrap(),
-            )),
+            )],
             jobs: Vec::new(),
         };
         assert!(!answers.covers(&changes));
         answers.record(&changes);
         assert!(answers.covers(&changes));
-        changes.note.as_mut().unwrap().1.text.push('!');
+        changes.notes[0].1.text.push('!');
         assert!(!answers.covers(&changes));
-        changes.note = None;
+        changes.notes.clear();
         assert!(answers.covers(&changes));
         changes.document = Some((7, 4));
         assert!(!answers.covers(&changes));
