@@ -830,10 +830,10 @@ fn an_original_exchanged_for_identical_bytes_survives_a_later_writer() {
     fs::create_dir_all(&folder).unwrap();
     File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
     record(&folder, std::slice::from_ref(&file)).unwrap();
-    assert_eq!(
-        replace::exchange(&file.temp, &target),
-        replace::Exchange::Swapped
-    );
+    assert!(matches!(
+        replace::exchange(&file.temp, &target, &|| Ok(())),
+        Ok(replace::Exchange::Swapped)
+    ));
     assert_eq!(witness::path_fact(&file.temp).unwrap(), original);
     fs::write(b.path("later"), b"later").unwrap();
     fs::rename(b.path("later"), &target).unwrap();
@@ -2936,6 +2936,32 @@ fn dismissing_a_kept_copy_before_retirement_preserves_the_new_batch_notice() {
     assert_eq!(replay.batches, [(folder.clone(), replacement)]);
     replay.told();
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_kept_export_names_the_full_path_and_dismissal_after_retirement_is_a_noop() {
+    let (batch, _, folder) = abandoned();
+    let recovered = recover([batch.store.as_path()]);
+    let mut kept = Kept {
+        target: recovered.kept[0].target.clone(),
+        copy: recovered.kept[0].copy.clone(),
+        exported: true,
+        receipt: None,
+    };
+    let strings = crate::shell::catalog::Strings::default();
+    assert!(kept.notice(&strings).contains(&kept.copy.display().to_string()));
+    kept.exported = false;
+    assert!(kept.notice(&strings).contains(&kept.copy.display().to_string()));
+    let receipt = recovered
+        .messages(&strings)
+        .into_iter()
+        .find_map(|(_, receipt)| receipt)
+        .unwrap();
+    receipt.acknowledge().unwrap();
+    assert!(!folder.exists());
+    receipt.acknowledge().unwrap();
+    assert!(!folder.exists());
+    assert!(recover([batch.store.as_path()]).problems.is_empty());
 }
 
 #[test]

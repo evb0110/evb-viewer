@@ -523,6 +523,7 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
     assert!(!recent::is_missing(path));
     let stored = Stored {
         directories: BTreeMap::new(),
+        partial: false,
         workspace: checkpoint::Workspace {
             version: 1,
             captured_at: 1,
@@ -584,6 +585,47 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
     });
     std::fs::remove_file(path).unwrap();
     assert!(recent::is_missing(path));
+}
+
+#[gpui::test]
+fn export_notices_deduplicate_only_the_same_receipt(cx: &mut TestAppContext) {
+    let first = crate::output::Interrupted::new();
+    let second = crate::output::Interrupted::new();
+    let receipt = |export: &crate::output::Interrupted| {
+        crate::output::recover([export.root.as_path()])
+            .messages(&crate::shell::catalog::Strings::default())
+            .into_iter()
+            .find_map(|(_, receipt)| receipt)
+            .unwrap()
+    };
+    let a = receipt(&first);
+    let b = receipt(&second);
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options, vec![], None, cx);
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| {
+                workspace.push_notices(
+                    [
+                        ("same message".into(), Some(a.clone())),
+                        ("same message".into(), Some(a)),
+                        ("same message".into(), Some(b)),
+                        ("same message".into(), None),
+                    ],
+                    true,
+                    cx,
+                );
+                assert_eq!(
+                    workspace
+                        .notice_texts()
+                        .iter()
+                        .filter(|text| text.as_str() == "same message")
+                        .count(),
+                    3
+                );
+            })
+            .unwrap();
+    });
 }
 
 /// Three tabs of one window on drives that do not answer. The unsaved work that is whole in the store shows
