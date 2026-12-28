@@ -8,7 +8,7 @@
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
 use super::{
-    CopyAttempt, DuringSave, Error, PilotEdit, during_save, ensure_draft_directory, store_error,
+    CopyAttempt, DuringSave, Error, PilotEdit, during_save, opening_directory, store_error,
 };
 use crate::{
     engine, jobs,
@@ -47,8 +47,7 @@ pub struct OcrBasis {
 
 struct Pinned {
     copy: jobs::Output,
-    seen: witness::Seen,
-    trusted_opening: bool,
+    lasting: Option<String>,
 }
 
 impl OcrBasis {
@@ -74,12 +73,24 @@ impl OcrBasis {
             .approval
             .as_ref()
             .is_some_and(|opened| opened.approval() != seen.approval());
-        if original.is_none() && (retimed || different_opening) {
-            return Err(changed());
-        }
-        let scratch = match jobs::Output::scratch(&jobs::root(), "input.pdf") {
-            Err(e) if e.kind() == std::io::ErrorKind::StorageFull && !retimed => {
-                return Ok(&self.input);
+        // A weak opening clock can miss a same-tick rewrite outside a large PDF's sample.
+        let no_room = || {
+            if trusted_opening && !retimed {
+                Ok(&self.input)
+            } else {
+                Err(super::scratch_error(std::io::ErrorKind::StorageFull.into()))
+            }
+        };
+        let scratch = match store::drill::point("ocr-input")
+            .and_then(|()| jobs::Output::scratch(&jobs::root(), "input.pdf"))
+        {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                return no_room();
             }
             result => result?,
         };
@@ -100,13 +111,15 @@ impl OcrBasis {
                 }
                 Err(e) => return Err(e.into()),
             };
-        if !wanted() || !seen.admits(&std::fs::File::open(&self.input)?) || (!copied && retimed) {
+        if !wanted() || !seen.admits(&std::fs::File::open(&self.input)?) {
             return Err(changed());
         }
         if !copied {
-            return Ok(&self.input);
+            return no_room();
         }
-        if std::fs::metadata(path)?.len() != length {
+        if std::fs::metadata(path)?.len() != length
+            || (original.is_none() && (retimed || different_opening))
+        {
             return Err(changed());
         }
         if let Some(expected) = original
@@ -115,57 +128,59 @@ impl OcrBasis {
         {
             return Err(changed());
         }
+        if original.is_none()
+            && !trusted_opening
+            && let Some(sample) = self.opened.sample.get()
+            && super::sample(path)? != *sample
+        {
+            return Err(changed());
+        }
         let pin = self.pinned.get_or_init(|| Pinned {
             copy: scratch,
-            seen,
-            trusted_opening,
+            lasting: seen.lasting(),
         });
         Ok(&pin.copy.path)
     }
 
     /// Compare outside the directory lock. Only paths and cancellation cross
     /// into the watched read, so a late answer cannot change the store.
-    fn proven_approval(&self) -> Option<String> {
-        let admitted = self.admitted.as_ref()?;
-        let approval = witness::approval(&self.input).ok()??;
-        let fact = witness::approved_fact(&approval)?;
-        // An unpinned engine can have read another PDF between two
-        // visits to the same path. Never relax its revision check.
-        let Some(pin) = self.pinned.get() else {
-            return (&approval == admitted).then_some(approval);
-        };
-        if !pin.seen.proves(&approval) {
-            let (length, _) = witness::size_and_mtime(fact)?;
-            // A large PDF may have only a sample. Complete its opening
-            // witness in the same pass, only if the pin came from that opening.
-            let digest = (pin.trusted_opening && self.opened.content.get().is_none())
-                .then(witness::ContentHasher::default);
-            let (path, pin, stop) = (self.input.clone(), pin.copy.path.clone(), self.stop.clone());
-            let digest = reach::while_it_delivers(
-                &self.input,
-                reach::patience_for(&self.input),
-                move || {
-                    reach::still_wanted().ok()?;
-                    let mut file = std::fs::File::open(pin).ok()?;
-                    if stop.stopped() || file.metadata().ok()?.len() != length {
+    fn proof(&self) -> Option<(String, String)> {
+        let admitted = self.admitted.clone()?;
+        let path = self.input.clone();
+        let stop = self.stop.clone();
+        let pin = self
+            .pinned
+            .get()
+            .map(|p| (p.copy.path.clone(), p.lasting.clone()));
+        let known = self.opened.content.get().cloned();
+        reach::while_it_delivers(&self.input, reach::patience_for(&self.input), move || {
+            reach::still_wanted().ok()?;
+            let approval = witness::approval(&path).ok()??;
+            let (length, _) = witness::size_and_mtime(witness::approved_fact(&approval)?)?;
+            let digest = match pin {
+                Some((copy, lasting)) if lasting.as_ref() != Some(&approval) => {
+                    let mut file = std::fs::File::open(copy).ok()?;
+                    let mut hash = witness::ContentHasher::default();
+                    if file.metadata().ok()?.len() != length
+                        || !witness::compare(&path, &mut file, length, |bytes| {
+                            hash.update(bytes);
+                            !stop.stopped() && reach::still_wanted().is_ok()
+                        })
+                        .ok()?
+                    {
                         return None;
                     }
-                    let mut digest = digest;
-                    witness::compare(&path, &mut file, length, |bytes| {
-                        if let Some(hash) = &mut digest {
-                            hash.update(bytes);
-                        }
-                        !stop.stopped() && reach::still_wanted().is_ok()
-                    })
-                    .ok()?
-                    .then(|| digest.map(witness::ContentHasher::finish))
-                },
-            )??;
-            if let Some(digest) = digest {
-                let _ = self.opened.content.set(digest);
-            }
-        }
-        Some(approval)
+                    hash.finish()
+                }
+                Some((copy, _)) => known
+                    .clone()
+                    .or_else(|| witness::content_of_path(&copy, length).ok())?,
+                None if approval == admitted => witness::content_of_path(&path, length).ok()?,
+                None => return None,
+            };
+            (known.is_none_or(|opened| opened == digest) && !stop.stopped())
+                .then_some((approval, digest))
+        })?
     }
 
     /// The store revision read. The file as opened becomes revision 1.
@@ -218,7 +233,7 @@ impl PilotEdit {
     /// Whether the document is still the one the run read, for a result that commits nothing.
     /// Call on a worker, as for `apply_ocr`.
     pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
-        let proof = basis.proven_approval();
+        let proof = basis.proof();
         let slot = self.document.directory.lock().unwrap();
         let manifest = slot.as_ref().map(|doc| doc.snapshot());
         let current = manifest
@@ -230,7 +245,7 @@ impl PilotEdit {
         current == basis.revision()
             && !basis.stop.stopped()
             && (basis.file_revision.is_none()
-                || proof.is_some_and(|approval| {
+                || proof.is_some_and(|(approval, _)| {
                     witness::approval(path).ok().flatten() == Some(approval)
                 }))
     }
@@ -267,7 +282,7 @@ impl PilotEdit {
                 "Could not confirm that the file on disk is the same one.",
             )
         };
-        let proof = basis.proven_approval();
+        let proof = basis.proof();
         if stopped() {
             return Err(Error::new("cancelled", "OCR stopped before adoption"));
         }
@@ -275,25 +290,35 @@ impl PilotEdit {
             return Err(file_changed());
         }
         let mut slot = self.document.hold();
-        // The first view may have opened a different file even before OCR started.
-        ensure_draft_directory(&mut slot, &self.document, &self.source, revision).map_err(
-            |error| match error.code.as_str() {
-                "revision" => file_changed(),
-                _ => error,
-            },
-        )?;
-        let check_destination = |document: &mut store::directory::DocumentDirectory| {
-            if basis.file_revision.is_some() {
+        if slot.is_none() {
+            if self
+                .document
+                .fact
+                .as_deref()
+                .and_then(engine::witness_revision)
+                .as_deref()
+                != Some(revision)
+            {
+                return Err(file_changed());
+            }
+            *slot = Some(opening_directory(&self.document, &self.source)?);
+        }
+        let check_destination = |document: &store::directory::DocumentDirectory| {
+            if let Some((approval, _)) = &proof {
                 let destination = document
-                    .state()
+                    .snapshot()
                     .destination
-                    .map_or_else(|| self.source.clone(), PathBuf::from);
-                if witness::approval(&destination).ok().flatten().as_ref() != proof.as_ref()
-                    || self.document.destination(document)?.is_none()
+                    .as_deref()
+                    .ok_or_else(file_changed)?;
+                if document.is_away()
+                    || witness::approval(Path::new(destination))
+                        .ok()
+                        .flatten()
+                        .as_ref()
+                        != Some(approval)
                 {
                     return Err(file_changed());
                 }
-                self.document.describe_opened(document, None)?;
             }
             Ok(())
         };
@@ -302,7 +327,6 @@ impl PilotEdit {
         if super::history_revision(document) != basis.revision() {
             return Err(changed());
         }
-        check_destination(document)?;
         let before = document.state();
         if stopped() {
             return Err(Error::new("cancelled", "OCR stopped before adoption"));
@@ -328,6 +352,54 @@ impl PilotEdit {
         }
         if stopped() {
             return Err(Error::new("cancelled", "OCR stopped before adoption"));
+        }
+        // Revision one may have arrived while OCR or the window was busy.
+        // Keep its lease through the watched read and revalidate after relocking.
+        if let Some((_, digest)) = &proof
+            && let Some(lease) = document.lease_current()
+        {
+            let path = lease.path.clone();
+            drop(slot);
+            let read = reach::while_it_delivers(&path, reach::patience_for(&path), move || {
+                witness::content_of_path(&lease.path, lease.length).ok()
+            });
+            if read.flatten().as_ref() != Some(digest) {
+                return Err(file_changed());
+            }
+            slot = self.document.hold();
+        }
+        let document = slot.as_mut().ok_or_else(changed)?;
+        let now = document.state();
+        if now.id != state.id
+            || now.current != state.current
+            || now.byte_revision != state.byte_revision
+            || now.baseline != state.baseline
+            || now.destination != state.destination
+        {
+            return Err(changed());
+        }
+        check_destination(document)?;
+        if let Some((approval, digest)) = &proof
+            && self.document.recovery_file != super::RecoveryFile::Changed
+        {
+            let fact = witness::approved_fact(approval).ok_or_else(file_changed)?;
+            if document
+                .snapshot()
+                .opened_content()
+                .is_some_and(|old| old != digest)
+            {
+                return Err(file_changed());
+            }
+            if document.snapshot().current.is_none()
+                && document.snapshot().opened_content().is_none()
+            {
+                document
+                    .describe_opened(digest, None, None)
+                    .map_err(store_error)?;
+            }
+            if !witness::same(document.snapshot().baseline.as_deref(), Some(fact)) {
+                document.rebaseline(fact.to_owned()).map_err(store_error)?;
+            }
         }
         let expected = state.current.as_ref().map(|current| current.id);
         let next = document.snapshot().next;

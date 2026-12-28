@@ -4381,6 +4381,73 @@ fn ocr_does_not_date_an_unconfirmed_file_change_to_the_run() {
 }
 
 #[test]
+fn full_scratch_never_sends_a_replacement_to_ocr_while_the_opening_copy_arrives() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+    edits.remember_content(u64::MAX);
+    let a = std::fs::read(&source).unwrap();
+    let staged = edits.document.hold().as_ref().unwrap().copy_path();
+    std::fs::write(&staged, &a).unwrap();
+    let date = source.metadata().unwrap().modified().unwrap();
+    let mut b = a.clone();
+    b[10] ^= 1;
+    std::fs::write(&source, b).unwrap();
+    File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(date)
+        .unwrap();
+    store::drill::testing::stop_clock();
+    let basis = edits.ocr_basis().unwrap();
+    store::drill::testing::on("ocr-input", || Err(std::io::ErrorKind::StorageFull.into()));
+    let input = basis.pin(|| true);
+    store::drill::testing::clear();
+    edits
+        .document
+        .hold()
+        .as_mut()
+        .unwrap()
+        .adopt_copy(&staged)
+        .unwrap();
+    assert_eq!(input.unwrap_err().code, "temporary-disk-full");
+    assert_eq!(std::fs::read(edits.ocr_basis().unwrap().input).unwrap(), a);
+}
+
+#[test]
+fn ocr_cannot_replace_a_different_first_revision_that_arrived_during_handover() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let revision = engine::file_revision(&source).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.path().join("recognized.pdf");
+    std::fs::copy(basis.pin(|| true).unwrap(), &candidate).unwrap();
+    let mut other = std::fs::read(&source).unwrap();
+    other[10] ^= 1;
+    let result = edits.apply_ocr(
+        &basis,
+        &revision,
+        &candidate,
+        || {
+            let mut slot = edits.document.hold();
+            let doc = slot.as_mut().unwrap();
+            let staged = doc.copy_path();
+            std::fs::write(&staged, &other).unwrap();
+            doc.adopt_copy(&staged).unwrap();
+            drop(slot);
+            Some(DuringSave::new(edits.clone()))
+        },
+        None,
+        &|| false,
+    );
+    assert_eq!(result.unwrap_err().code, "file-changed");
+    assert_eq!(
+        std::fs::read(edits.ocr_basis().unwrap().input).unwrap(),
+        other
+    );
+}
+
+#[test]
 fn ocr_selects_the_opened_pages_after_a_touch_and_keeps_a_no_text_verdict() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.pdf");
