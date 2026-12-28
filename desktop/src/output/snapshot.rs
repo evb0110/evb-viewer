@@ -13,6 +13,7 @@ use std::{
     sync::Arc,
 };
 
+#[cfg_attr(test, derive(Clone))]
 pub struct Source {
     pub(crate) preview: Option<Arc<Snapshot>>,
     /// A protected original may have moved since unlock. A missing version is inconclusive.
@@ -58,10 +59,21 @@ impl PreviewSource {
         source.preview = std::mem::take(&mut self.0).ready.get().cloned();
     }
 
-    pub fn read(&self, source: &Source, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
+    pub fn read(&self, mut source: Source, stop: &Stop) -> Result<(Source, Arc<Snapshot>), Error> {
+        if let Some(ready) = self.0.ready.get() {
+            source.preview = Some(ready.clone());
+            return source.layout_input(stop);
+        }
+        let preview = self.clone();
+        let stop = stop.clone();
+        source.read_for_print(move |source| preview.freeze(source, &stop))
+    }
+
+    fn freeze(&self, source: &Source, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
         let state = &self.0;
         let mut making = state.making.lock().unwrap();
         while *making {
+            crate::store::reach::still_wanted()?;
             check(stop)?;
             making = state
                 .changed
@@ -76,9 +88,10 @@ impl PreviewSource {
         }
         *making = true;
         drop(making);
-        let result = source
-            .snapshot(stop)
-            .map(|snapshot| state.ready.get_or_init(|| Arc::new(snapshot)).clone());
+        let result = source.snapshot(stop).and_then(|snapshot| {
+            crate::store::reach::still_wanted()?;
+            Ok(state.ready.get_or_init(|| Arc::new(snapshot)).clone())
+        });
         *state.making.lock().unwrap() = false;
         state.changed.notify_all();
         result
@@ -125,12 +138,15 @@ impl Source {
         std::fs::read(&snapshot.inputs[0]).map_err(Into::into)
     }
 
-    pub(super) fn layout_input(&self, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
-        if let Some(held) = &self.preview {
-            self.recheck(stop)?;
-            return Ok(held.clone());
-        }
-        self.snapshot(stop).map(Arc::new)
+    pub(super) fn layout_input(self, stop: &Stop) -> Result<(Self, Arc<Snapshot>), Error> {
+        let stop = stop.clone();
+        self.read_for_print(move |source| {
+            if let Some(held) = &source.preview {
+                source.recheck(&stop)?;
+                return Ok(held.clone());
+            }
+            source.snapshot(&stop).map(Arc::new)
+        })
     }
 
     fn check_component((component, expected): &(ComponentGrant, String)) -> Result<(), Error> {
@@ -165,7 +181,7 @@ impl Source {
         } else {
             PDF_INPUT
         });
-        fsio::copy_working_while(&self.grant.path, &main, &|| check(stop))?;
+        fsio::copy_working_checked(&self.grant.path, &main, &|| check(stop))?;
         self.grant.recheck()?;
         check(stop)?;
         let (edited, input) = match &self.edits {
@@ -183,7 +199,7 @@ impl Source {
                 check(stop)?;
                 Self::check_component(entry)?;
                 let copy = snapshot.copy.path.join(format!("component-{i}"));
-                fsio::copy_working_while(&component.path, &copy, &|| check(stop))?;
+                fsio::copy_working_checked(&component.path, &copy, &|| check(stop))?;
                 Self::check_component(entry)?;
                 snapshot.inputs.push(copy);
                 snapshot.components.push(component.name.clone());

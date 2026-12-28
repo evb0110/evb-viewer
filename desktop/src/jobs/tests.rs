@@ -1325,7 +1325,7 @@ fn dropping_the_last_preview_reference_does_not_walk_its_folder_on_the_caller() 
     .unwrap();
     let source = crate::output::tests::local_source(&root, input);
     let preview = crate::output::PreviewSource::default();
-    let snapshot = preview.read(&source, &Stop::default()).unwrap();
+    let (_, snapshot) = preview.read(source, &Stop::default()).unwrap();
     let path = snapshot.preview_path_for_test();
     drop(preview);
     let (tx, rx) = mpsc::sync_channel(0);

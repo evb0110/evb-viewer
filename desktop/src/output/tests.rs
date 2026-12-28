@@ -135,7 +135,13 @@ fn export_in(
 ) -> Outcome {
     let request = request(format, pages);
     match request.choose(source, path, strings) {
-        Ok(chosen) => request.run(source, chosen, &Stop::default(), strings, &mut |_, _| {}),
+        Ok(chosen) => request.run(
+            source.clone(),
+            chosen,
+            &Stop::default(),
+            strings,
+            &mut |_, _| {},
+        ),
         Err(notice) => Outcome::Warning(notice),
     }
 }
@@ -688,12 +694,15 @@ fn successive_previews_share_one_private_file_and_release_it_on_close() {
     let source = local_source(&root, path.clone());
     let frozen = PreviewSource::default();
     let stop = Stop::default();
-    let first = frozen.read(&source, &stop).unwrap().inputs[0].clone();
+    let first = frozen.read(source.clone(), &stop).unwrap().1.inputs[0].clone();
     assert_ne!(first, path);
-    assert_eq!(frozen.read(&source, &stop).unwrap().inputs[0], first);
+    assert_eq!(
+        frozen.read(source.clone(), &stop).unwrap().1.inputs[0],
+        first
+    );
     assert_eq!(fs::read(&first).unwrap(), fs::read(&path).unwrap());
     fs::write(&path, b"replacement").unwrap();
-    assert!(frozen.read(&source, &stop).is_err());
+    assert!(frozen.read(source.clone(), &stop).is_err());
     drop(frozen);
     jobs::cleanup_done();
     assert!(!first.exists());
@@ -715,9 +724,9 @@ fn handing_over_an_unchanged_preview_uses_only_one_copy() {
         count.set(count.get() + 1);
         Ok(())
     });
-    let path = preview.read(&source, &stop).unwrap().inputs[0].clone();
+    let path = preview.read(source.clone(), &stop).unwrap().1.inputs[0].clone();
     preview.hand_over(&mut source);
-    let input = source.layout_input(&stop).unwrap();
+    let (source, input) = source.layout_input(&stop).unwrap();
     testing::clear();
     assert_eq!(copies.get(), 1);
     assert_eq!(input.inputs[0], path);
@@ -752,12 +761,12 @@ fn cancelling_a_snapshot_stops_at_the_next_copy_block() {
         Ok(())
     });
     let preview = PreviewSource::default();
-    let result = preview.read(&source, &stop);
+    let result = preview.read(source.clone(), &stop);
     testing::clear();
     crate::store::fsio::NO_CLONE.set(false);
     assert!(result.is_err());
     assert_eq!(pieces.get(), 1);
-    preview.read(&source, &Stop::default()).unwrap();
+    preview.read(source, &Stop::default()).unwrap();
 }
 
 #[test]
@@ -779,9 +788,9 @@ fn an_indirect_preview_rechecks_its_components_for_save_and_print() {
     )]));
     let mut preview = PreviewSource::default();
     let stop = Stop::default();
-    preview.read(&source, &stop).unwrap();
+    preview.read(source.clone(), &stop).unwrap();
     fs::write(path, b"replacement").unwrap();
-    assert!(preview.read(&source, &stop).is_err());
+    assert!(preview.read(source.clone(), &stop).is_err());
     preview.hand_over(&mut source);
     assert!(source.layout_input(&stop).is_err());
 }
@@ -814,7 +823,7 @@ fn two_preview_readers_on_a_slow_source_make_one_copy() {
                 let _ = held.recv_timeout(std::time::Duration::from_millis(500));
                 Ok(())
             });
-            preview.read(&one, &Stop::default()).unwrap()
+            preview.read(one, &Stop::default()).unwrap().1
         });
         started
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -825,7 +834,7 @@ fn two_preview_readers_on_a_slow_source_make_one_copy() {
                 let _ = release.send(());
                 Ok(())
             });
-            other.read(&two, &Stop::default()).unwrap()
+            other.read(two, &Stop::default()).unwrap().1
         });
         assert_eq!(first.join().unwrap().inputs, second.join().unwrap().inputs);
     });
@@ -836,4 +845,156 @@ impl snapshot::Snapshot {
     pub(crate) fn preview_path_for_test(&self) -> PathBuf {
         self.inputs[0].clone()
     }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_unreadable_text_is_distinct_from_a_blank_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let reference = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
+    )
+    .unwrap();
+    // Keep only the unmapped run, dropping the three mapped letters without moving the xref.
+    let tail = b"8 0 R 9 0 R 10 0 R";
+    let start = reference
+        .windows(tail.len())
+        .position(|w| w == tail)
+        .unwrap();
+    let mut unmapped = reference;
+    unmapped[start..start + tail.len()].fill(b' ');
+    let target = root.join("old.docx");
+    fs::write(&target, b"previous").unwrap();
+    let strings = Strings::default();
+    for (name, bytes) in [
+        ("blank.pdf", crate::whiteboard::build_blank_pdf(1)),
+        ("unmapped.pdf", unmapped),
+    ] {
+        let path = root.join(name);
+        fs::write(&path, bytes).unwrap();
+        let word = docx::Request {
+            source: local_source(&root, path),
+            pages: Some(vec![1]),
+            reviewed: Default::default(),
+            fallback_rtl: false,
+        };
+        let chosen = word.choose(&target, &strings).unwrap();
+        let outcome = word.run(chosen, &Stop::default(), &strings, &|_, _| {});
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        if name == "blank.pdf" {
+            assert_eq!(outcome.unwrap(), docx::Outcome::NoText);
+        } else {
+            assert_eq!(
+                outcome.unwrap_err().line,
+                strings
+                    .text("errors.copy.unreadable")
+                    .replace("{count}", "1")
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_stop_during_word_visibility() {
+    stop_on_start(
+        "release/packaged-core-smoke.pdf",
+        "pdf-operation ocrTextVisibility",
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_stop_during_word_text_read() {
+    stop_on_start("release/packaged-core-smoke.pdf", "search");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_stop_during_djvu_page_verification() {
+    stop_on_start("djvu/sources/mixed-dpi.djvu", "pdf-operation readPageSizes");
+}
+
+fn stop_on_start(fixture: &str, operation: &'static str) {
+    use crate::engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = fixture_source(&root, fixture);
+    let stop = Stop::default();
+    let cancel = stop.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    watch::set(Some(Box::new(move |event| {
+        if event == Seen::Started(operation.into()) {
+            cancel.stop();
+        }
+        seen.borrow_mut().push(event);
+    })));
+    let strings = Strings::default();
+    let target = root.join(if source.components.is_some() {
+        "out.pdf"
+    } else {
+        "out.docx"
+    });
+    fs::write(&target, b"previous").unwrap();
+    if source.components.is_some() {
+        let export = request(Format::Pdf, &[1]);
+        let chosen = export.choose(&source, &target, &strings).unwrap();
+        let result = export.run(source, chosen, &stop, &strings, &mut |_, _| {});
+        assert!(matches!(result, Outcome::Cancelled));
+    } else {
+        let word = docx::Request {
+            source,
+            pages: Some(vec![1]),
+            reviewed: Default::default(),
+            fallback_rtl: false,
+        };
+        let chosen = word.choose(&target, &strings).unwrap();
+        assert_eq!(
+            word.run(chosen, &stop, &strings, &|_, _| {}).unwrap(),
+            docx::Outcome::Cancelled
+        );
+    }
+    watch::set(None);
+    assert!(stop.stopped(), "{operation}");
+    assert_eq!(fs::read(&target).unwrap(), b"previous");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&Seen::Started(operation.into()))
+    );
+}
+
+#[test]
+fn layout_save_answers_when_the_preview_drive_stops_responding() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("book.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let stop = Stop::default();
+    let mut preview = PreviewSource::default();
+    let (mut source, _) = preview
+        .read(local_source(&root, path.clone()), &stop)
+        .unwrap();
+    preview.hand_over(&mut source);
+    let dest = root.join("saved.pdf");
+    let strings = Strings::default();
+    let copy = source
+        .choose_copy(std::time::SystemTime::now(), dest.clone(), &strings)
+        .unwrap();
+    let drive = crate::store::reach::drills::Dead::new(&path);
+    let outcome = request(Format::Pdf, &[1, 2]).run(
+        source,
+        Chosen::Layout(copy, PdfLayout::default()),
+        &stop,
+        &strings,
+        &mut |_, _| {},
+    );
+    drive.answer();
+    assert!(
+        matches!(outcome, Outcome::Warning(note) if note.line == "Print source stopped responding")
+    );
+    assert!(!dest.exists());
 }

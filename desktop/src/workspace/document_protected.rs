@@ -85,6 +85,7 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
         || witness::same_length(Some(own), Some(fact))
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct Original {
     pub path: PathBuf,
     pub version: Option<String>,
