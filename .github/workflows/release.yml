@@ -174,9 +174,9 @@ jobs:
           fi
           if [[ "${PAIRED_STABLE:-false}" == true ]]; then
             if [[ "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable || "$DRY_RUN" != true ||
-                  -z "$INPUT_CANDIDATE_SHA" ]] ||
+                  -z "$INPUT_CANDIDATE_SHA" || "$INPUT_CANDIDATE_SHA" != "$GITHUB_SHA" ]] ||
                ! printf '0.1.999\n%s\n' "$INPUT_VERSION" | sort -V -C -u; then
-              echo '::error::Paired rehearsals require a native Stable dry run, exact candidate SHA and an incoming version above 0.1.999.'
+              echo '::error::Paired rehearsals require a native Stable dry run, the exact main tip and an incoming version above 0.1.999.'
               exit 1
             fi
           fi
@@ -1634,12 +1634,14 @@ jobs:
     timeout-minutes: 20
     strategy: *stable_mac
     env: *native_env
+    outputs: &checked_mac_outputs
+      mac_arm64: &checked_mac_id ${{ needs[format('{0}package_mac_stable', env.JOB_PREFIX)].outputs.mac_arm64 }}
     steps: &check_mac_stable_steps
       - *mac_workflow_checkout
       - *native_setup
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          artifact-ids: ${{ needs[format('{0}package_mac_stable', env.JOB_PREFIX)].outputs.mac_arm64 }}
+          artifact-ids: *checked_mac_id
           path: ${{ runner.temp }}/signed
           merge-multiple: true
           digest-mismatch: error
@@ -1829,6 +1831,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      leg_ids: ${{ steps.select.outputs.ids }}
       archive_digest: ${{ steps.upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
@@ -1851,7 +1854,7 @@ jobs:
         id: select
         env:
           MATRIX: ${{ toJSON(needs[format('{0}package_native', env.JOB_PREFIX)].outputs) }}
-          MAC_ID: ${{ needs[format('{0}package_mac_stable', env.JOB_PREFIX)].outputs.mac_arm64 }}
+          MAC_ID: ${{ needs[format('{0}check_mac_stable', env.JOB_PREFIX)].outputs.mac_arm64 }}
         run: |
           node -e '
             const matrix = process.env.EVB_STABLE_MAC_COMMON ? {} : JSON.parse(process.env.MATRIX);
@@ -1944,6 +1947,7 @@ jobs:
     timeout-minutes: 20
     strategy: *stable_mac
     env: *low_env
+    outputs: *checked_mac_outputs
     steps: *check_mac_stable_steps
 
   low_native_release:
@@ -1958,6 +1962,7 @@ jobs:
       EVB_RELEASE_VERSION: '0.1.999'
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
     outputs:
+      leg_ids: ${{ steps.select.outputs.ids }}
       archive_digest: ${{ steps.upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps: *native_release_steps
@@ -1965,7 +1970,7 @@ jobs:
   attest_pair:
     name: Attest verified Stable package sets
     needs: [gate, native_release, low_native_release]
-    if: ${{ success() && inputs.paired_stable && github.sha == needs.gate.outputs.target_sha }}
+    if: ${{ success() && inputs.paired_stable }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -1983,6 +1988,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
           EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+          OUTGOING_LEGS: ${{ needs.low_native_release.outputs.leg_ids }}
+          INCOMING_LEGS: ${{ needs.native_release.outputs.leg_ids }}
           OUTGOING_DIGEST: ${{ needs.low_native_release.outputs.archive_digest }}
           INCOMING_DIGEST: ${{ needs.native_release.outputs.archive_digest }}
           OUTGOING_ID: ${{ needs.low_native_release.outputs.artifact_id }}
@@ -2017,6 +2025,7 @@ jobs:
       - name: Require successful protected rehearsal, matching attestation and exact archive bytes
         env:
           GH_TOKEN: ${{ github.token }}
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
           PAIRED_RUN: ${{ inputs.promote_run }}
         run: bash scripts/release/paired-stable.sh promote
       - name: Recheck candidate marker, package sizes and feed hashes

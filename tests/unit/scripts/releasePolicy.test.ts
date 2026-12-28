@@ -682,6 +682,10 @@ describe('release policy', () => {
         expect(builders.strategy?.matrix).toMatchObject({ part: ['app', 'engine'] });
         expect(packer.needs).toEqual(['gate', 'build_mac_parts']);
         expect(signed.needs).toEqual(['gate', 'package_mac_stable']);
+        expect(signed.outputs).toEqual({
+            mac_arm64: signed.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with?.['artifact-ids'],
+        });
+        expect(nativeRelease.steps.find((step) => step.id === 'select')?.env?.MAC_ID).toContain('check_mac_stable');
         expect(JSON.stringify([builders, signed])).not.toMatch(/CSC_LINK|APPLE_API_KEY|import-macos-codesign/u);
         expect(packer.steps[0]?.with?.ref).toBe('${{ github.sha }}');
         expect(packer.steps.flatMap((step) => (step.uses ? [step.uses.split('@')[0]] : []))).toEqual([
@@ -939,6 +943,7 @@ ${publicationCheck?.run}`,
             { DRY_RUN: 'false' },
             { STABLE_DESKTOP: 'electron' },
             { MAC_COMMON: 'v0.2.2' },
+            { INPUT_CANDIDATE_SHA: '2'.repeat(40) },
             { INPUT_VERSION: '0.0.1000' },
             { INPUT_VERSION: '0.1.998' },
             { INPUT_VERSION: '0.1.999' },
