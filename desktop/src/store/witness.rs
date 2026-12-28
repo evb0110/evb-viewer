@@ -315,24 +315,25 @@ pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
 
 /// `same_bytes` with a file that is already open and not read yet.
 pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bool> {
-    compare(left, right, length, |_| {})
+    compare(left, right, length, |_| true)
 }
 
 /// `same_bytes`, with the SHA-256 of those bytes; `None` when they differ.
 pub fn same_bytes_hash(left: &Path, right: &Path, length: u64) -> io::Result<Option<String>> {
     let mut hash = Sha256::new();
     let same = compare(left, &mut File::open(right)?, length, |bytes| {
-        hash.update(bytes)
+        hash.update(bytes);
+        true
     })?;
     Ok(same.then(|| hex(&hash.finalize())))
 }
 
-/// `each` gets the bytes in order while both files have the same.
-fn compare(
+/// `each` gets the bytes in order while both files have the same. Return false to stop.
+pub(crate) fn compare(
     left: &Path,
     right: &mut File,
     length: u64,
-    mut each: impl FnMut(&[u8]),
+    mut each: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<bool> {
     let mut left = File::open(left)?;
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
@@ -346,10 +347,9 @@ fn compare(
         }
         #[cfg(test)]
         super::drill::testing::count_read(count as u64);
-        if buffers.0[..count] != buffers.1[..count] {
+        if buffers.0[..count] != buffers.1[..count] || !each(&buffers.0[..count]) {
             return Ok(false);
         }
-        each(&buffers.0[..count]);
         rest -= count as u64;
     }
     Ok(true)

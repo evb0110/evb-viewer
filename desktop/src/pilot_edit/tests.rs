@@ -3917,34 +3917,38 @@ fn stopped_ocr_comparison_leaves_the_directory_free_and_cannot_commit_late() {
     let before = std::fs::read(&manifest).unwrap();
     let candidate = root.path().join("recognized.pdf");
     std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
-    let stop = crate::jobs::Stop::default();
+    let stop = basis.stop.clone();
     let (signal, watching) = mpsc::channel();
     let (send, drive) = mpsc::channel();
     let limit = Duration::from_secs(5);
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(|| {
-            let dead = drills::Dead::in_reads(&source);
-            send.send(dead).unwrap();
-            drills::WATCHED.set(Some(signal));
-            edits.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| {
-                stop.stopped()
-            })
+    let (done, answer) = mpsc::channel();
+    let worker = edits.clone();
+    let reader = std::thread::spawn(move || {
+        let dead = drills::Dead::in_reads(&basis.input);
+        send.send(dead).unwrap();
+        drills::WATCHED.set(Some(signal));
+        let result = worker.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| {
+            basis.stop.stopped()
         });
-        let drive = drive.recv_timeout(limit).unwrap();
-        let alive = watching.recv_timeout(limit).unwrap();
-        assert!(edits.document.directory.try_lock().is_ok());
-        let since = Instant::now();
-        stop.stop();
-        assert_eq!(reader.join().unwrap().unwrap_err().code, "cancelled");
-        assert!(since.elapsed() < limit);
-        assert_eq!(std::fs::read(&manifest).unwrap(), before);
-        drive.answer();
-        while alive.upgrade().is_some() && since.elapsed() < limit {
-            std::thread::yield_now();
-        }
-        assert!(alive.upgrade().is_none());
-        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        done.send(result).unwrap();
     });
+    let drive = drive.recv_timeout(limit).unwrap();
+    let alive = watching.recv_timeout(limit).unwrap();
+    assert!(edits.document.directory.try_lock().is_ok());
+    let since = Instant::now();
+    stop.stop();
+    assert_eq!(
+        answer.recv_timeout(limit).unwrap().unwrap_err().code,
+        "cancelled"
+    );
+    reader.join().unwrap();
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    drive.answer();
+    while alive.upgrade().is_some() && since.elapsed() < limit {
+        std::thread::yield_now();
+    }
+    assert!(alive.upgrade().is_none());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
 }
 
 #[test]

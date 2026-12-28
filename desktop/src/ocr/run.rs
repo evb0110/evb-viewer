@@ -294,7 +294,7 @@ pub fn start(
 ) -> std::io::Result<Handle> {
     let handle = Handle {
         cancel: Cancel::default(),
-        job: jobs::Stop::default(),
+        job: request.basis.stop.clone(),
     };
     let run = handle.clone();
     #[cfg(test)]
