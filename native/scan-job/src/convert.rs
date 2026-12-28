@@ -1039,6 +1039,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     if options.calibrate == Some(true) {
         return calibrate_only(host, options);
     }
+    // Preview returns physical halves. The panel already has the stored decision
+    // and arranges them without fetching a different page's record.
+    let mut resolved;
+    let options = if options.preview.is_none()
+        && options.settings["readingOrder"] == "auto"
+        && options.detection == Some(true)
+    {
+        resolved = options.clone();
+        let count = detect::record_count(host)?;
+        let rtl = count > 0 && detect::read(host, count, 0)?["bookReadingOrder"] == "rtl";
+        resolved.settings["readingOrder"] = json!(if rtl { "rtl" } else { "ltr" });
+        &resolved
+    } else {
+        options
+    };
     let mut source = ScanSource::snapshot(host)?;
     let count = source.page_count();
     if options.pages.is_some() && options.range.is_some() {
