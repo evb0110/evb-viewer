@@ -654,8 +654,7 @@ impl SharedDocument {
             && let Some(edits) = self.edits.clone()
         {
             files::run_detached(self.destination(), cx.background_executor(), move || {
-                edits.remember_content(CONTENT_AT_OPEN_BYTES);
-                edits.remember_sample(CONTENT_AT_OPEN_BYTES);
+                edits.remember_opening(CONTENT_AT_OPEN_BYTES);
             });
         }
         if ready {
