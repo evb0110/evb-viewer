@@ -947,6 +947,7 @@ impl SharedDocument {
         let current_review = self.scan_review.clone();
         let review = current_review.clone();
         let verifying = self.pending_scan.is_some();
+        let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
@@ -972,14 +973,15 @@ impl SharedDocument {
             drop(lease);
             let (own, found) = found.unzip();
             let found = found.flatten();
-            let mut replacement = None;
+            let mut held_digest = None;
             if verifying && found.is_none() {
-                // A replacement can prove the checkpoint, never the open view’s identity.
+                // A readable replacement ends Retry. Only the held file can authorize choices.
                 let now = FileId::of(&file);
                 if now.is_none() || on_disk.as_ref().map(|disk| &disk.file) == now.as_ref() {
                     return Err(std::io::Error::other("could not verify scan review source"));
                 }
-                replacement = Some(crate::preview_cache::hash_file(&file)?);
+                std::fs::File::open(&file)?;
+                held_digest = opened.and_then(|hash| hash(&on_disk.as_ref()?.file.revision));
                 if FileId::of(&file) != now {
                     return Err(std::io::Error::other(
                         "scan source changed during verification",
@@ -988,7 +990,7 @@ impl SharedDocument {
             }
             let hashed = on_disk.map(|known| (known.file.revision, found));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed, replacement))
+            Ok::<_, std::io::Error>((general, own.flatten(), hashed, held_digest))
         };
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
@@ -1018,10 +1020,10 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, mut own, hashed, replacement)| {
+                let read = read.map(|(general, mut own, hashed, held_digest)| {
                     if let Some((hash, text)) = document.pending_scan.take() {
                         let found = hashed.as_ref().and_then(|(_, f)| f.as_ref());
-                        if found.map(|(_, digest)| digest).or(replacement.as_ref()) == Some(&hash) {
+                        if found.map(|(_, digest)| digest).or(held_digest.as_ref()) == Some(&hash) {
                             let base = own.or_else(|| general.clone()).unwrap_or_default();
                             own = Self::decode_scan(&text, base);
                         } else {
@@ -1354,10 +1356,11 @@ impl SharedDocument {
                     if tracking.is_none()
                         && document.scan_review == review
                         && let Ok((_, digest)) = &written
-                        && let Some((hash, _)) = &mut document.pending_scan
-                        && on_disk.before_edits.get().is_some()
+                        && document.pending_scan.is_some()
+                        && let Some((mapped, _)) = on_disk.before_edits.get()
                     {
-                        hash.clone_from(digest);
+                        document.pending_scan =
+                            Some((digest.clone(), review::Review::encode_pages(mapped)));
                     }
                     document.know_file_hash(&revision, written.ok());
                     cx.notify();

@@ -860,13 +860,18 @@ impl Review {
         if o.page_overrides.is_empty() && o.page_override_defaults.is_default() {
             return None;
         }
-        let cached = self.checkpoint.get_or_init(|| {
-            serde_json::json!({
-                "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
-            })
-            .to_string()
-        });
-        Some(cached.clone())
+        Some(
+            self.checkpoint
+                .get_or_init(|| Self::encode_pages(o))
+                .clone(),
+        )
+    }
+
+    pub fn encode_pages(o: &Options) -> String {
+        serde_json::json!({
+            "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
+        })
+        .to_string()
     }
 
     fn note_prefs_change(&mut self, before: &Options) {
