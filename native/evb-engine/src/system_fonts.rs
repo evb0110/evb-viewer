@@ -540,7 +540,7 @@ impl Resolver {
                     }
                     // One blocked folder must not occupy another root's open slots.
                     if self.reads.iter().any(|(p, _)| p.parent() == path.parent())
-                        || self.reads.values().filter(|r| r.2 == root).count() >= 2
+                        || self.reads.values().filter(|r| r.2 == root).count() >= 4
                     {
                         for (_, state, ..) in self.reads.values() {
                             signal(state, 1, notify);
