@@ -1221,6 +1221,9 @@ impl Settings {
         reloaded.active.display_scale = shown.display_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
+        if !ok && store.native_nightly().is_some() {
+            reloaded.data["updateChannel"] = store.data["updateChannel"].clone();
+        }
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in cx.global_mut::<Self>().waiters.drain(..) {
             let _ = waiter.send(ok);
@@ -1231,7 +1234,7 @@ impl Settings {
         crash_report::obey(reloaded.active.error_reports);
         let previous = super::update::nightly_choice(cx);
         cx.set_global(reloaded);
-        if previous != super::update::nightly_choice(cx) {
+        if ok && previous != super::update::nightly_choice(cx) {
             super::update::choice_changed(cx);
         }
         Self::flush(cx);
