@@ -24,6 +24,8 @@ struct MemoryHost {
     sources: Rc<Vec<Vec<u8>>>,
     sink: Rc<RefCell<Vec<u8>>>,
     sink_writes: Rc<Cell<usize>>,
+    source_bytes: Rc<Cell<usize>>,
+    source_reads: Rc<Cell<usize>>,
     corrupt_sink_read_at: Option<u64>,
 }
 
@@ -33,6 +35,8 @@ impl MemoryHost {
             sources: Rc::new(sources),
             sink: Rc::new(RefCell::new(Vec::new())),
             sink_writes: Rc::new(Cell::new(0)),
+            source_bytes: Rc::default(),
+            source_reads: Rc::default(),
             corrupt_sink_read_at: None,
         }
     }
@@ -55,6 +59,9 @@ impl FileRequestIo for MemoryHost {
             .sources
             .get(index as usize)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing source"))?;
+        self.source_bytes
+            .set(self.source_bytes.get() + buffer.len());
+        self.source_reads.set(self.source_reads.get() + 1);
         source.as_slice().read_at(offset, buffer)
     }
 
@@ -565,6 +572,31 @@ fn document_writer_stops_at_the_output_cap_with_a_typed_error() {
     let mut document = Document::load_mem(&test_pdf_bytes()).unwrap();
     let error = crate::save_document_to_bytes_with_limit(&mut document, 16).unwrap_err();
     assert_too_large(error);
+}
+
+#[test]
+fn conformance_distinguishes_a_single_revision_from_a_saved_edit() {
+    let input = test_pdf_bytes();
+    let edit = save_mutations(
+        &input,
+        br#"{"modifiedAt":"D:20260831150000Z","mutations":{"pageCrops":[{"pageIndex":0,"top":10,"bottom":5,"left":12,"right":8}]}}"#,
+        None,
+    )
+    .unwrap();
+    for (pdf, single) in [(edit.data.as_slice(), false), (input.as_slice(), true)] {
+        for strict in [false, true] {
+            let facts = crate::conformance::pdf_conformance_facts_from_source(
+                &pdf,
+                pdf.len() as u64,
+                strict,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(facts).unwrap()["singleRevision"],
+                single
+            );
+        }
+    }
 }
 
 #[test]
@@ -1446,5 +1478,95 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
         );
         assert!(host.sink_bytes().is_empty());
         assert!(!extract(&bytes, &[2], payload).is_empty());
+    }
+}
+
+fn opening_book(count: i64, padding: usize) -> Vec<u8> {
+    let mut doc = Document::with_version("1.4");
+    let pages = doc.new_object_id();
+    let mut kids = Vec::new();
+    for i in 0..count {
+        let id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), (500 + i).into(), 700.into()],
+        });
+        kids.push(Object::Reference(id));
+        if padding > 0 {
+            let stream = doc.add_object(Stream::new(Dictionary::new(), vec![b' '; padding]));
+            doc.get_dictionary_mut(id).unwrap().set("Contents", stream);
+        }
+    }
+    let last = kids.last().unwrap().clone();
+    doc.set_object(
+        pages,
+        dictionary! {
+            "Type" => "Pages", "Count" => count, "Kids" => kids,
+        },
+    );
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages,
+        "OpenAction" => vec![last, Object::Name(b"Fit".to_vec())],
+    });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn opening_metadata_avoids_rereading_dense_page_dictionaries() {
+    check_opening_book(2000, 0);
+}
+
+#[test]
+fn opening_metadata_skips_intervening_page_streams() {
+    check_opening_book(64, 64 * 1024);
+}
+
+fn check_opening_book(count: i64, padding: usize) {
+    let bytes = opening_book(count, padding);
+    let len = bytes.len();
+    let host = MemoryHost::new(vec![bytes]);
+    for operation in [
+        FileOperation::ReadPageSizes,
+        FileOperation::ReadOpeningCatalog,
+    ] {
+        host.source_bytes.set(0);
+        host.source_reads.set(0);
+        let report = FileRequestRunner::new(host.clone())
+            .execute(FileRequest {
+                operation,
+                source_count: 1,
+                after_page: 0,
+                pages: &[],
+                payload: b"",
+            })
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&report.data).unwrap();
+        if operation == FileOperation::ReadPageSizes {
+            assert_eq!(json["pageCount"], count);
+            let pages = json["pages"].as_array().unwrap();
+            assert_eq!(pages.len(), count as usize);
+            for (i, page) in pages.iter().enumerate() {
+                assert_eq!(page["widthPoints"].as_f64(), Some(500. + i as f64));
+            }
+        } else {
+            assert_eq!(json["openingPageIndex"], count - 1);
+        }
+        let total = host.source_bytes.get();
+        if padding == 0 {
+            // Allow the index, trailer and overlapping page-tree boundaries, but
+            // neither a seek nor a fresh 4 KiB per page in a compact book.
+            assert!(
+                total < 4 * len,
+                "{operation:?} read {total} B of a {len} B book"
+            );
+            assert!(host.source_reads.get() < count as usize / 4);
+        } else {
+            assert!(
+                total < len / 8,
+                "{operation:?} read {total} B of a {len} B scan"
+            );
+        }
     }
 }

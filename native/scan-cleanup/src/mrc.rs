@@ -252,30 +252,7 @@ fn luminance_percentile(image: &GrayImage, numerator: usize, denominator: usize)
     let mut h2 = [0u32; 256];
     let mut h3 = [0u32; 256];
     let data = image.data();
-    let chunks = data.chunks_exact(8);
-    let remainder = chunks.remainder();
-    for chunk in chunks {
-        let i0 = chunk[0] as usize;
-        let i1 = chunk[1] as usize;
-        let i2 = chunk[2] as usize;
-        let i3 = chunk[3] as usize;
-        h0[i0] = h0[i0].wrapping_add(1);
-        h1[i1] = h1[i1].wrapping_add(1);
-        h2[i2] = h2[i2].wrapping_add(1);
-        h3[i3] = h3[i3].wrapping_add(1);
-        let i4 = chunk[4] as usize;
-        let i5 = chunk[5] as usize;
-        let i6 = chunk[6] as usize;
-        let i7 = chunk[7] as usize;
-        h0[i4] = h0[i4].wrapping_add(1);
-        h1[i5] = h1[i5].wrapping_add(1);
-        h2[i6] = h2[i6].wrapping_add(1);
-        h3[i7] = h3[i7].wrapping_add(1);
-    }
-    for &sample in remainder {
-        let idx = sample as usize;
-        h0[idx] = h0[idx].wrapping_add(1);
-    }
+    crate::mode_select::accumulate_hist_4way(data, &mut h0, &mut h1, &mut h2, &mut h3);
     let target = data.len().saturating_sub(1).saturating_mul(numerator) / denominator;
     let mut cumulative = 0usize;
     for level in 0..256 {

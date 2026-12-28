@@ -76,6 +76,7 @@ pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
 pub(super) fn local_source(root: &Path, destination: PathBuf) -> Source {
     let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
     Source {
+        originals: Vec::new(),
         grant: Grant::acquire(destination.clone()).unwrap(),
         destination,
         lease: None,
@@ -419,6 +420,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Matching grant and lease from the same revision produce an exact snapshot.
     let matching = Source {
+        originals: Vec::new(),
         grant: working_grant.clone(),
         destination: original_path.clone(),
         lease: Some(lease.clone()),
@@ -432,6 +434,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Joining an older grant with a different working lease is refused.
     let mismatched = Source {
+        originals: Vec::new(),
         grant: original_grant.clone(),
         destination: original_path,
         lease: Some(lease.clone()),
@@ -466,4 +469,159 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
     );
 
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn conversion_reports_keep_sparse_source_numbers_and_limits_through_publication() {
+    let export = request(Format::Pdf, &[3, 19]);
+    let report = json!({"pageCount":2, "sourceTextNotPreserved":true, "sourceTextLostPages":[19],
+        "dpiClamped":{"requestedDpi":600,"usedDpi":300,"pageCount":1}});
+    let result = export.conversion_report(&report).unwrap().published(
+        Ok(vec!["converted.pdf".into()]),
+        &Stop::default(),
+        &Strings::default(),
+    );
+    let Outcome::Saved {
+        text_lost,
+        dpi_clamped,
+        ..
+    } = result
+    else {
+        panic!("missing saved copy")
+    };
+    assert_eq!(text_lost, [19]);
+    assert_eq!(dpi_clamped, Some((600, 300, 1)));
+    for lost in [Value::Null, json!([2]), json!([19, 19]), json!([])] {
+        let mut bad = report.clone();
+        bad["sourceTextLostPages"] = lost;
+        assert!(export.conversion_report(&bad).is_err());
+    }
+}
+
+#[test]
+fn all_pages_with_either_omission_still_require_extraction() {
+    for (include_attachments, include_metadata) in
+        [(false, true), (true, false), (false, false), (true, true)]
+    {
+        let options = ExtractOptions {
+            include_attachments,
+            include_metadata,
+        };
+        assert!(options.requires_extraction(1, 2));
+        assert_eq!(
+            options.requires_extraction(2, 2),
+            !(include_attachments && include_metadata)
+        );
+    }
+}
+
+#[test]
+fn protected_copy_refuses_the_moved_original_and_its_remaining_link() {
+    for link in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("original.pdf");
+        let moved = root.join("moved.pdf");
+        let working = root.join("working.pdf");
+        fs::write(&path, b"%PDF-1.7 protected original").unwrap();
+        fs::write(&working, b"%PDF-1.7 working").unwrap();
+        let mut source = local_source(&root, working);
+        source.destination = path.clone();
+        source.originals.push(crate::workspace::document::Original {
+            path: path.clone(),
+            version: crate::store::witness::path_fact(&path).unwrap(),
+        });
+        if link {
+            fs::hard_link(&path, &moved).unwrap();
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::rename(&path, &moved).unwrap();
+        }
+        fs::write(&path, b"new document").unwrap();
+        let strings = Strings::default();
+        let image = root.join("renamed.png");
+        fs::hard_link(&moved, &image).unwrap();
+        assert!(
+            request(Format::Png, &[1])
+                .choose(&source, &image, &strings)
+                .is_err()
+        );
+        assert!(
+            source
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    root.join("other.pdf"),
+                    &strings
+                )
+                .is_ok()
+        );
+        assert!(
+            source
+                .choose_copy(std::time::SystemTime::now(), moved, &strings)
+                .is_err(),
+            "accepted the protected original, link={link}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn cancelling_the_signature_probe_stops_the_engine_before_its_answer() {
+    use crate::engine::watch::{self, Seen};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = fixture_source(&root, "release/packaged-core-smoke.pdf");
+    let strings = Strings::default();
+    let target = root.join("copy.pdf");
+    let copy = source
+        .choose_copy(std::time::SystemTime::now(), target.clone(), &strings)
+        .unwrap();
+    let stop = Stop::default();
+    let trigger = stop.clone();
+    let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = answered.clone();
+    watch::set(Some(Box::new(move |event| match event {
+        Seen::Started(name) if name.ends_with(" conformance") => trigger.stop(),
+        Seen::Answered if trigger.stopped() => seen.set(true),
+        _ => {}
+    })));
+    let result = source.extract(vec![0], Default::default(), copy, &strings, &stop);
+    watch::set(None);
+    assert!(stop.stopped());
+    assert_eq!(result.unwrap_err().code, "cancelled");
+    assert!(!target.exists());
+    assert!(
+        !answered.get(),
+        "the stopped probe ran through to its reply"
+    );
+}
+
+#[test]
+fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
+    let strings = Strings::default();
+    let kept = publication::Kept {
+        target: "out.pdf".into(),
+        copy: "retained.pdf".into(),
+        exported: true,
+    };
+    let stop = Stop::default();
+    stop.stop();
+    let result = ConversionReport {
+        text_lost: vec![19],
+        dpi_clamped: Some((600, 300, 1)),
+    }
+    .published(
+        Err(publication::Failure::Kept(
+            io::Error::other("retained"),
+            vec![kept],
+        )),
+        &stop,
+        &strings,
+    );
+    let Outcome::Warning(notice) = result else {
+        panic!("missing notice")
+    };
+    for part in ["retained.pdf", "19", "600", "300"] {
+        assert!(notice.line.contains(part), "{}", notice.line);
+    }
 }
