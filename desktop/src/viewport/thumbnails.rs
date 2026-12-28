@@ -458,8 +458,6 @@ pub(super) struct Rail {
     scroll: f32,
     /// The page the rail last followed into view.
     followed: usize,
-    /// Height the selection footer took from the rail when it appeared; zero without it.
-    bar_height: f32,
     /// Whether the last layout had the selection footer below the rail.
     bar_shown: bool,
     had_selection: bool,
@@ -578,7 +576,6 @@ impl Rail {
         self.shown = None;
         self.bar_shown = false;
         self.had_selection = false;
-        self.bar_height = 0.0;
         self.ticked = None;
         self.held = 0.0;
         self.wanted_visible.clear();
@@ -622,7 +619,7 @@ impl Rail {
     }
 
     /// Follows the selection footer in and out of the space below a rail now `height` tall.
-    fn settle_footer(&mut self, height: f32, previous: Option<f32>) {
+    fn settle_footer(&mut self, height: f32, full_height: f64, previous: Option<f32>) {
         let bar = !self.selection.pages.is_empty();
         let ticked = self.ticked.take();
         if bar == self.bar_shown {
@@ -634,12 +631,10 @@ impl Rail {
         self.bar_shown = bar;
         self.had_selection |= bar;
         if !bar {
-            self.bar_height = 0.0;
             self.held = self.scroll;
             return;
         }
         self.held = 0.0;
-        self.bar_height = previous.map_or(0.0, |previous| (previous - height).max(0.0));
         let Some(index) = ticked
             .and_then(|page| page.checked_sub(1))
             .filter(|index| *index < self.page_count)
@@ -648,7 +643,7 @@ impl Rail {
         };
         let top = self.row_top(index) - f64::from(self.scroll);
         // A page that was out of sight before stays where it is.
-        if top >= f64::from(height + self.bar_height) {
+        if top >= full_height {
             return;
         }
         let covered = top + self.layout.row_h - f64::from(height);
@@ -858,9 +853,20 @@ impl Viewer {
     /// Lays out the virtualized single-column page list in `bounds` with tier-derived
     /// virtual and render overscan, reading-order demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
+    #[cfg(test)]
     pub(super) fn prepare_rail(
         &mut self,
         bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.prepare_rail_in_slot(bounds, None, scale_factor, cx)
+    }
+
+    fn prepare_rail_in_slot(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        slot_height: Option<f64>,
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -871,15 +877,8 @@ impl Viewer {
             .map(|shown| f32::from(shown.size.height));
         let rail_w = f64::from(f32::from(bounds.size.width));
         let rail_h = f64::from(f32::from(bounds.size.height));
-        // The selection footer changes neither the size of the rows nor their width.
-        let bar_height = if self.rail.selection.pages.is_empty() {
-            0.0
-        } else if self.rail.bar_shown {
-            f64::from(self.rail.bar_height)
-        } else {
-            previous.map_or(0.0, |previous| (f64::from(previous) - rail_h).max(0.0))
-        };
-        let full_h = rail_h + bar_height;
+        // The selection footer takes space from the rail without changing row height.
+        let full_h = slot_height.unwrap_or(rail_h).max(rail_h);
         let ui_scale = cx.global::<Settings>().active.scale();
         let aspect = self.sample_rail_aspect_ratio();
         let layout = RowLayout::compute(rail_w, full_h, aspect, ui_scale);
@@ -889,7 +888,7 @@ impl Viewer {
             self.rail.held = 0.0;
         }
         self.rail
-            .settle_footer(f32::from(bounds.size.height), previous);
+            .settle_footer(f32::from(bounds.size.height), full_h, previous);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
         let live_bucket_w =
             raster_width_bucket(layout.slot_thumb_w, f64::from(scale_factor)).min(max_w);
@@ -1995,6 +1994,19 @@ impl Viewer {
                 .collect()
         };
 
+        let slot_height = std::rc::Rc::new(std::cell::Cell::new(None::<f32>));
+        let measure_slot = {
+            let slot_height = slot_height.clone();
+            canvas(
+                move |bounds, _, _| {
+                    slot_height.set(Some(f32::from(bounds.size.height)));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+
         let rail = div()
             .id("thumbnails")
             .role(Role::List)
@@ -2128,10 +2140,17 @@ impl Viewer {
                 canvas(
                     {
                         let entity = entity.clone();
+                        let slot_height = slot_height.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
+                            let full_height = slot_height.get().map(f64::from);
                             let changed = entity.update(cx, |viewer, cx| {
-                                let changed = viewer.prepare_rail(bounds, scale_factor, cx);
+                                let changed = viewer.prepare_rail_in_slot(
+                                    bounds,
+                                    full_height,
+                                    scale_factor,
+                                    cx,
+                                );
                                 if changed {
                                     // The tile plan follows the new layout.
                                     cx.notify();
@@ -2334,10 +2353,13 @@ impl Viewer {
 
         Some(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_h_0()
                 .w_full()
+                .child(measure_slot)
                 .child(div().flex().flex_col().flex_1().px_2().child(rail))
                 .children(selection_bar)
                 .into_any_element(),
@@ -4733,5 +4755,133 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Resizing the panel across a selection-footer button-wrap boundary keeps row height
+    /// equal to the live container height, unchanged when clearing the selection and identical
+    /// to a list that never had a selection.
+    #[gpui::test]
+    fn selection_footer_rewrap_on_resize_keeps_row_height_stable_when_cleared(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{layout::PageBox, shell::settings::PreferenceEdit};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-footer-rewrap", cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 10];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+
+        // At 125% (5 buttons wrap from 2 rows to 1) and 200% (3 rows to 1).
+        for (scale, sidebar_width, window_h, min_wrap_delta) in [
+            (1.25f32, 480.0f64, 760.0f32, 30.0f32),
+            (2.0, 400.0, 1050.0, 100.0),
+        ] {
+            // Never-selected baseline at the wide size.
+            cx.simulate_resize(size(px(1400.), px(window_h)));
+            cx.update(|_, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                Settings::set_preference(PreferenceEdit::SidebarWidth(sidebar_width), cx);
+                view.update(cx, |viewer, cx| {
+                    viewer.rail.selection.clear();
+                    viewer.rail.had_selection = false;
+                    viewer.rail.scroll = 0.0;
+                    cx.notify();
+                });
+            });
+            settle(cx);
+            let never_selected_row_h = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(!rail.had_selection);
+                rail.items[0].row_bounds.size.height
+            });
+
+            // Narrow the pane so the docked sidebar clamps to 227 px and the footer wraps.
+            cx.simulate_resize(size(px(548.), px(window_h)));
+            settle(cx);
+            let narrow_open_h = cx.read(|cx| view.read(cx).rail.shown.unwrap().size.height);
+
+            // Select page 1 at the narrow width.
+            let check = cx
+                .debug_bounds("thumb-check-1")
+                .expect("first page tick box bounds");
+            cx.simulate_click(check.center(), gpui::Modifiers::none());
+            settle(cx);
+            let narrow_selected_h = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(rail.selection.pages.contains(&1));
+                rail.shown.unwrap().size.height
+            });
+            let narrow_footer_h = narrow_open_h - narrow_selected_h;
+
+            // Widen back across the wrap boundary with the selection still open.
+            cx.simulate_resize(size(px(1400.), px(window_h)));
+            settle(cx);
+            let (wide_selected_h, wide_selected_row_h) = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(rail.selection.pages.contains(&1));
+                (
+                    rail.shown.unwrap().size.height,
+                    rail.items[0].row_bounds.size.height,
+                )
+            });
+
+            // Clear the selection and confirm row height does not change.
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            let (wide_cleared_h, wide_cleared_row_h) = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(rail.selection.pages.is_empty());
+                (
+                    rail.shown.unwrap().size.height,
+                    rail.items[0].row_bounds.size.height,
+                )
+            });
+            let wide_footer_h = wide_cleared_h - wide_selected_h;
+
+            assert!(
+                narrow_footer_h > wide_footer_h + px(min_wrap_delta),
+                "scale {scale}: expected footer height to shrink across wrap (narrow {narrow_footer_h:?}, wide {wide_footer_h:?})"
+            );
+            assert_eq!(
+                wide_selected_row_h, wide_cleared_row_h,
+                "scale {scale}: row height changed when clearing selection"
+            );
+            assert_eq!(
+                wide_selected_row_h, never_selected_row_h,
+                "scale {scale}: selected row height differed from never-selected list"
+            );
+            assert_eq!(
+                wide_cleared_row_h, never_selected_row_h,
+                "scale {scale}: cleared row height differed from never-selected list"
+            );
+        }
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
