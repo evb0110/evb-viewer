@@ -260,6 +260,20 @@ impl DirCheckpoints {
             let Ok(Some(owner)) = Self::lock(&dir) else {
                 continue;
             };
+            // A finished slot can outlive the cleanup worker at shutdown.
+            // Only positive absence under the claim bypasses retention.
+            let record = dir.join(RECORD_FILE);
+            match fs::symlink_metadata(&record) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    removed += usize::from(Self::discard(&dir, owner).is_ok());
+                    continue;
+                }
+                Ok(meta) if meta.is_file() && File::open(record).is_ok() => {}
+                _ => {
+                    release(owner);
+                    continue;
+                }
+            }
             let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
             // Read again: the age of one from the future was written anew.
             let found = Seen::now_at(&dir, if is_first { age } else { Duration::ZERO }, monotonic);
@@ -339,6 +353,16 @@ impl CheckpointStore for DirCheckpoints {
 static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
 impl Slot {
+    pub(super) fn prune(&self, output: &Path) {
+        // No surviving receipt may advertise payload we are about to delete.
+        if fs::remove_file(self.dir.join(RECORD_FILE))
+            .and_then(|()| crate::store::fsio::sync_dir(&self.dir))
+            .is_ok()
+        {
+            super::scratch::keep_result(&self.dir, output);
+        }
+    }
+
     /// Keeps the claim and the checkpoint until this process ends.
     pub fn hold_until_exit(mut self) {
         if let Some(owner) = self.owner.take() {
@@ -375,6 +399,119 @@ mod tests {
             key: key.into(),
             engine: engine.into(),
         }
+    }
+
+    #[test]
+    fn failed_invalidation_keeps_output_and_all_payload() {
+        let root = root("prune-failed");
+        let store = DirCheckpoints::new(&root);
+        let slot = store
+            .claim(&identity(&"a".repeat(64), "engine"), 1)
+            .unwrap()
+            .unwrap();
+        let record = slot.dir.join(RECORD_FILE);
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(record).unwrap();
+        let output = slot.dir.join("output");
+        fs::write(&output, b"book").unwrap();
+        fs::write(slot.dir.join("leaf"), b"page").unwrap();
+        slot.prune(&output);
+        assert_eq!(fs::read(output).unwrap(), b"book");
+        assert_eq!(fs::read(slot.dir.join("leaf")).unwrap(), b"page");
+        store.settle(slot, false);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn interrupted_result(name: &str, queued: bool) -> (PathBuf, Identity) {
+        use crate::jobs::{CLEANUP, Output, Workspace};
+        use std::{
+            env, process,
+            sync::{Arc, mpsc},
+        };
+        let id = identity(&"d".repeat(64), "engine");
+        if let Some(root) = env::var_os("EVB_TEST_RESULT_EXIT") {
+            let store = Arc::new(DirCheckpoints::new(Path::new(&root)));
+            let slot = store.claim(&id, 1).unwrap().unwrap();
+            let nested = slot.dir.join("job");
+            fs::create_dir(&nested).unwrap();
+            let path = nested.join("output");
+            fs::write(&path, b"book").unwrap();
+            fs::write(slot.dir.join("page-1"), b"receipt").unwrap();
+            fs::write(nested.join("leaf-1-0.pdf"), b"page").unwrap();
+            slot.prune(&path);
+            assert!(queued);
+            let (tx, _rx) = mpsc::sync_channel(0);
+            CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+            drop(Output {
+                path,
+                holder: Some(Workspace::Checkpoint(store, slot)),
+            });
+            process::exit(74);
+        }
+        let root = root(name);
+        let mut command = process::Command::new(env::current_exe().unwrap());
+        command
+            .args(["--exact", &format!("jobs::checkpoint::tests::{name}")])
+            .env("EVB_TEST_RESULT_EXIT", &root);
+        if !queued {
+            command.env("EVB_TEST_EXIT_ON_LEAF", "1");
+        }
+        let child = command.output().unwrap();
+        assert_eq!(
+            child.status.code(),
+            Some(if queued { 74 } else { 73 }),
+            "{child:?}"
+        );
+        (root, id)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn retry_after_exit_during_pruning_starts_fresh() {
+        let (root, id) = interrupted_result("retry_after_exit_during_pruning_starts_fresh", false);
+        let store = DirCheckpoints::new(&root);
+        let dir = store.root.join(&id.key);
+        assert!(!dir.join("job/leaf-1-0.pdf").exists());
+        assert!(dir.join("page-1").exists());
+        let slot = store.claim(&id, 2).unwrap().unwrap();
+        assert!(!slot.resumed, "resumed a receipt with no leaf");
+        assert!(!slot.dir.join("page-1").exists());
+        store.settle(slot, false);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn restart_after_exit_with_queued_cleanup_reclaims_result() {
+        let (root, id) = interrupted_result(
+            "restart_after_exit_with_queued_cleanup_reclaims_result",
+            true,
+        );
+        let store = DirCheckpoints::new(&root);
+        let dir = store.root.join(&id.key);
+        assert!(dir.join("job/output").exists());
+        assert!(!dir.join(RECORD_FILE).exists());
+        assert_eq!(store.sweep(MAX_AGE), 1);
+        assert!(!dir.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sweep_spares_live_unrecorded_and_unreadable_slots() {
+        let root = root("unrecorded");
+        let store = DirCheckpoints::new(&root);
+        let dir = store.root.join("a".repeat(64));
+        fs::create_dir_all(&dir).unwrap();
+        let owner = DirCheckpoints::lock(&dir).unwrap().unwrap();
+        assert_eq!(store.sweep(Duration::ZERO), 0);
+        assert!(dir.exists());
+        fs::create_dir(dir.join(RECORD_FILE)).unwrap();
+        fs::write(dir.join("payload"), b"data").unwrap();
+        release(owner);
+        assert_eq!(store.sweep(Duration::ZERO), 0);
+        assert!(dir.join("payload").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

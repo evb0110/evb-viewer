@@ -940,16 +940,12 @@ impl DocumentDirectory {
         if let Some(current) = self.stale(expected) {
             return Ok(MutationResult::Stale { current });
         }
-        let Some(next) = self
-            .prepare_mutation(mutation, removed_by_assistant)
-            .map_err(|error| self.name_full_disk(error))?
-        else {
-            return Ok(MutationResult::Conflict);
-        };
-        let revision = next.current.clone().expect("a mutation writes a revision");
-        self.commit_change(next)
-            .map_err(|error| self.name_full_disk(error))?;
-        Ok(MutationResult::Committed(revision))
+        self.write_mutation(mutation, removed_by_assistant, |store, revision, next| {
+            store.commit_change(next)?;
+            Ok(MutationResult::Committed(revision))
+        })
+        .map(|result| result.unwrap_or(MutationResult::Conflict))
+        .map_err(|error| self.name_full_disk(error))
     }
 
     fn name_full_disk(&self, error: StoreError) -> StoreError {
@@ -959,12 +955,13 @@ impl DocumentDirectory {
         }
     }
 
-    /// Only committing the returned manifest makes the private files current.
-    fn prepare_mutation(
+    /// Only the finish step can make the prepared private files current.
+    fn write_mutation<T>(
         &mut self,
         mutation: Mutation<'_>,
         removed_by_assistant: Option<u32>,
-    ) -> Result<Option<Manifest>, StoreError> {
+        finish: impl FnOnce(&mut Self, Revision, Manifest) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
         let base = if matches!(mutation.change, Change::Append(_)) {
             match self.ensure_current(false)? {
                 Some(base) => Some(base),
@@ -973,128 +970,147 @@ impl DocumentDirectory {
         } else {
             self.manifest.current.clone()
         };
-        // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
+        // Drafts first: a failure leaves no revision file, and a pre-commit failure removes the
+        // drafts file made by this attempt so retries do not accumulate orphans on a full disk.
         // A running Save gives all of it, or nothing.
         let has_all_unsaved_work = matches!(mutation.drafts, DraftsAfter::Replace(_));
+        let prev_drafts_seen = self.drafts_seen.clone();
+        let created_drafts =
+            matches!(&mutation.drafts, DraftsAfter::Replace(value) if !value.is_null());
         let drafts = self.write_drafts(mutation.drafts)?;
-        drill::point("s2-drafts-written")?;
-        let manifest = self.manifest.clone();
-        let id = manifest.next;
-        let is_imported = matches!(mutation.change, Change::Rewrite { imported: true, .. });
-        let parent_text_identity = manifest.current_text_identity();
-        let text_identity = match parent_text_identity {
-            Some(parent) if !is_imported && mutation.inherit_text_identity => parent,
-            _ => manifest::mint_text_identity(),
-        };
-        let extended = base
-            .clone()
-            .filter(|_| self.longer_than_current().is_empty());
-        let mut next_destination = manifest.destination.clone();
-        let revision = match (mutation.change, extended) {
-            (Change::Append(bytes), Some(extended)) => {
-                let path = self.dir.join(&extended.file);
-                let _write = gate::write()?;
-                let mut file = open_rw(&path)?;
-                file.seek(SeekFrom::Start(extended.length))?;
-                file.write_all(bytes)?;
-                drill::point("s2-appended")?;
-                fsio::sync_file(&file)?;
-                drop(file);
-                self.see_file(extended.file.clone());
-                Revision {
-                    text_identity: Some(text_identity),
-                    ocr_applied: extended.ocr_applied,
-                    ..Revision::new(id, extended.file, extended.length + bytes.len() as u64)
+        let own_drafts = created_drafts.then(|| drafts.clone()).flatten();
+        let prepared = (|| -> Result<(Revision, Manifest), StoreError> {
+            drill::point("s2-drafts-written")?;
+            let manifest = self.manifest.clone();
+            let id = manifest.next;
+            let is_imported = matches!(mutation.change, Change::Rewrite { imported: true, .. });
+            let parent_text_identity = manifest.current_text_identity();
+            let text_identity = match parent_text_identity {
+                Some(parent) if !is_imported && mutation.inherit_text_identity => parent,
+                _ => manifest::mint_text_identity(),
+            };
+            let extended = base
+                .clone()
+                .filter(|_| self.longer_than_current().is_empty());
+            let mut next_destination = manifest.destination.clone();
+            let revision = match (mutation.change, extended) {
+                (Change::Append(bytes), Some(extended)) => {
+                    let path = self.dir.join(&extended.file);
+                    let _write = gate::write()?;
+                    let mut file = open_rw(&path)?;
+                    file.seek(SeekFrom::Start(extended.length))?;
+                    file.write_all(bytes)?;
+                    drill::point("s2-appended")?;
+                    fsio::sync_file(&file)?;
+                    drop(file);
+                    self.see_file(extended.file.clone());
+                    Revision {
+                        text_identity: Some(text_identity),
+                        ocr_applied: extended.ocr_applied,
+                        ..Revision::new(id, extended.file, extended.length + bytes.len() as u64)
+                    }
                 }
-            }
-            (Change::Extend { ocr_applied }, Some(extended)) => {
-                let path = self.dir.join(&extended.file);
-                let file = open_rw(&path)?;
-                fsio::sync_file(&file)?;
-                self.see_file(extended.file.clone());
-                Revision {
-                    text_identity: Some(text_identity),
-                    ocr_applied: ocr_applied || extended.ocr_applied,
-                    ..Revision::new(id, extended.file, file.metadata()?.len())
+                (Change::Extend { ocr_applied }, Some(extended)) => {
+                    let path = self.dir.join(&extended.file);
+                    let file = open_rw(&path)?;
+                    fsio::sync_file(&file)?;
+                    self.see_file(extended.file.clone());
+                    Revision {
+                        text_identity: Some(text_identity),
+                        ocr_applied: ocr_applied || extended.ocr_applied,
+                        ..Revision::new(id, extended.file, file.metadata()?.len())
+                    }
                 }
-            }
-            (Change::Extend { .. }, None) => {
-                return Err(StoreError::Invalid(format!(
-                    "document {} cannot extend a file another revision extends",
-                    self.id
-                )));
-            }
-            (change, _) => {
-                let name = format!("r{id}.{}", manifest.ext);
-                let (created, open_only) = match change {
-                    Change::Rewrite {
-                        source,
-                        open_only,
-                        destination,
-                        ..
-                    } => {
-                        if is_imported && destination.is_some() {
-                            next_destination = destination;
-                        }
-                        (
-                            self.create_revision_file(&name, source, is_imported)?,
+                (Change::Extend { .. }, None) => {
+                    return Err(StoreError::Invalid(format!(
+                        "document {} cannot extend a file another revision extends",
+                        self.id
+                    )));
+                }
+                (change, _) => {
+                    let name = format!("r{id}.{}", manifest.ext);
+                    let (created, open_only) = match change {
+                        Change::Rewrite {
+                            source,
                             open_only,
-                        )
+                            destination,
+                            ..
+                        } => {
+                            if is_imported && destination.is_some() {
+                                next_destination = destination;
+                            }
+                            (
+                                self.create_revision_file(&name, source, is_imported)?,
+                                open_only,
+                            )
+                        }
+                        Change::Append(bytes) => {
+                            let base = base.expect("an append has a base revision");
+                            let from = self.dir.join(&base.file);
+                            let mut copy = |target: &mut File| {
+                                copy_then_append(&from, base.length, bytes, target)
+                            };
+                            (
+                                self.create_revision_file(&name, Source::Writer(&mut copy), false)?,
+                                false,
+                            )
+                        }
+                        Change::Extend { .. } => unreachable!("handled above"),
+                    };
+                    let can_mark_open_only = open_only
+                        && !is_imported
+                        && drafts.is_none()
+                        && manifest.has_no_user_edits();
+                    Revision {
+                        witness: created.witness,
+                        text_identity: Some(text_identity),
+                        open_only: can_mark_open_only,
+                        ..Revision::new(id, name, created.length)
                     }
-                    Change::Append(bytes) => {
-                        let base = base.expect("an append has a base revision");
-                        let from = self.dir.join(&base.file);
-                        let mut copy =
-                            |target: &mut File| copy_then_append(&from, base.length, bytes, target);
-                        (
-                            self.create_revision_file(&name, Source::Writer(&mut copy), false)?,
-                            false,
-                        )
-                    }
-                    Change::Extend { .. } => unreachable!("handled above"),
-                };
-                let can_mark_open_only =
-                    open_only && !is_imported && drafts.is_none() && manifest.has_no_user_edits();
-                Revision {
-                    witness: created.witness,
-                    text_identity: Some(text_identity),
-                    open_only: can_mark_open_only,
-                    ..Revision::new(id, name, created.length)
                 }
+            };
+            if let Err(error) = drill::point("s2-revision-written") {
+                if !manifest.named_files().contains(&revision.file) {
+                    self.discard_copy(&revision.file);
+                }
+                return Err(error.into());
             }
-        };
-        if let Err(error) = drill::point("s2-revision-written") {
-            if !manifest.named_files().contains(&revision.file) {
-                self.discard_copy(&revision.file);
+            let history = if revision.witness.is_none() {
+                self.history_after(&manifest.history)
+            } else {
+                Vec::new()
+            };
+            let baseline = revision.witness.clone().or(manifest.baseline.clone());
+            let mut next = Manifest {
+                next: id + 1,
+                current: Some(revision.clone()),
+                history,
+                destination: next_destination,
+                baseline,
+                drafts: drafts.clone(),
+                ..manifest
+            };
+            if revision.witness.is_some() {
+                next.forget_opened();
             }
-            return Err(error.into());
+            self.replace_meanwhile(&mut next);
+            if has_all_unsaved_work {
+                self.replace_earlier_meanwhile(&mut next);
+            }
+            if let Some(pages) = removed_by_assistant {
+                next.note_removed_by_assistant(pages);
+            }
+            Ok((revision, next))
+        })();
+        let result = prepared.and_then(|(revision, next)| finish(self, revision, next));
+        // A publication can stop before the manifest commit, even with an Ok conflict.
+        if self.lost.is_none() && self.manifest.drafts != drafts {
+            if let Some(name) = own_drafts {
+                self.discard_copy(&name);
+            }
+            self.drafts_seen = prev_drafts_seen;
         }
-        let history = if revision.witness.is_none() {
-            self.history_after(&manifest.history)
-        } else {
-            Vec::new()
-        };
-        let baseline = revision.witness.clone().or(manifest.baseline.clone());
-        let mut next = Manifest {
-            next: id + 1,
-            current: Some(revision.clone()),
-            history,
-            destination: next_destination,
-            baseline,
-            drafts,
-            ..manifest
-        };
-        if revision.witness.is_some() {
-            next.forget_opened();
-        }
-        self.replace_meanwhile(&mut next);
-        if has_all_unsaved_work {
-            self.replace_earlier_meanwhile(&mut next);
-        }
-        if let Some(pages) = removed_by_assistant {
-            next.note_removed_by_assistant(pages);
-        }
-        Ok(Some(next))
+        result.map(Some)
     }
 
     /// Makes revision `revision_id` that history keeps current again, with `drafts` over it in the same
@@ -1850,33 +1866,18 @@ impl DocumentDirectory {
         self.keep_destination_revision()?;
         let created = destination.clone();
         let result = if let Some(mutation) = candidate {
-            let drafts_before = self.drafts_seen.clone();
-            let before = self.byte_revision;
-            let result = self
-                .prepare_mutation(mutation, None)
-                .map_err(|error| self.name_full_disk(error))
-                .and_then(|prepared| {
-                    let prepared = prepared.expect("a rewrite needs no append base");
-                    let revision = prepared.current.clone().expect("a rewrite has a revision");
-                    self.publish_revision(
-                        revision,
-                        destination,
-                        expected,
-                        original,
-                        true,
-                        Some(&prepared),
-                    )
-                });
-            if self.lost.is_none()
-                && self.byte_revision == before
-                && self.drafts_seen != drafts_before
-            {
-                if let Some((name, _)) = &self.drafts_seen {
-                    self.discard_copy(name);
-                }
-                self.drafts_seen = drafts_before;
-            }
-            result
+            self.write_mutation(mutation, None, |store, revision, prepared| {
+                store.publish_revision(
+                    revision,
+                    destination,
+                    expected,
+                    original,
+                    true,
+                    Some(&prepared),
+                )
+            })
+            .map_err(|error| self.name_full_disk(error))?
+            .expect("a rewrite needs no append base")
         } else {
             self.publish_revision(
                 current,
