@@ -109,3 +109,30 @@ has 100 source sheets. All 40 sampled sheets show facing leaves. With
 sample sheet 6 as the remembered choice, use x = 0.50 and offsets 0.01,
 0.03 and 0.05 in separate runs. Count output pages independently of
 split diagnostics. This volume is outside the locked 60.
+
+## Additional photographed notebooks
+
+The separate six-volume replication expanded the library search through
+1929 for explicitly public-domain Jepson field books in the University of
+California collection. Rank by the original seed, exclude earlier files,
+check the source spreads by eye and use one private draw per triple.
+Two OPEN volumes follow. Each has 40 sampled facing sheets, with the
+remembered cut on sample 6 to the right of the approximate central fold.
+
+- [105 sheets, 3% offset](https://archive.org/download/cabeujh_000039/cabeujh_000039_access.pdf)
+  SHA256 `55752897dbd83873260bd21ca55c8523446dc0fb639ac7dd3816e2f0d233cf18`
+- [100 sheets, 5% offset](https://archive.org/download/cabeujh_000053/cabeujh_000053_access.pdf)
+  SHA256 `1b968476f79dd3d1b51072472749998906c9a015c06418ed97eab2c4ba39d9c5`
+
+For a rotation control, save sample page 2 with a relative PDF rotation of
+−90° in OPEN slots 11, 21, 32 and the first supplemental field book. Compare
+the untouched file with a +90° remembered correction on that page. Keep
+the opposite direction (turning an upright original sideways) separate.
+
+The primary blind review drew 240 sheets without replacement using
+Python random.Random(20261229).sample on the ordered book and sample
+page pairs after excluding the 60 calibration sheets. Review source
+beside main/default before reading flags. Keep refusals in the service
+denominator and out of the rendered-pair denominator. A thumbnail review
+can miss individual strokes. Report Wilson intervals as descriptions
+of this draw only. Keep the targeted checks outside the estimate.
