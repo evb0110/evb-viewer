@@ -2572,7 +2572,7 @@ impl DocumentDirectory {
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
         let mut pending_sync_error = None;
-        let mut confirmed_bytes = None;
+        let mut next = manifest.clone();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             if reach::is_known_silent(Path::new(&record.destination))
                 || publication::owed_files(record)
@@ -2601,10 +2601,14 @@ impl DocumentDirectory {
             if let Some(error) = settled.sync_error {
                 if is_pending {
                     pending_sync_error = Some(error);
-                    confirmed_bytes = settled.witness.filter(|proof| {
-                        witness::content_fact(proof).is_some()
-                            && witness::same(Some(proof), record.witness.as_deref())
-                    });
+                    // Save As may leave this record behind. Keep the verified bytes
+                    // with the original stage identity, without acknowledging the Save.
+                    if let (Some(proof), Some(old)) = (settled.witness, &mut next.pending_publish)
+                        && witness::content_fact(&proof).is_some()
+                        && witness::same(Some(&proof), record.witness.as_deref())
+                    {
+                        old.witness = Some(proof);
+                    }
                 }
                 return None;
             }
@@ -2628,7 +2632,6 @@ impl DocumentDirectory {
             && found.as_deref().and_then(witness::content_fact).is_some()
             && expected_source.is_some()
             && witness::same(found.as_deref(), expected_content().ok().as_deref());
-        let mut next = manifest.clone();
         if let (Some(pending), Some(found)) = (&pending, &found)
             && (direct || verified)
         {
@@ -2676,14 +2679,8 @@ impl DocumentDirectory {
             current.witness = None;
         }
         // A destination that could not be read keeps its record for later.
-        next.pending_publish = match settled {
-            Some(None) => pending,
-            _ => None,
-        };
-        // Preserve the stage identity and its verified bytes while the directory flush
-        // is still owed. An unreadable legacy transaction has no such proof.
-        if let (Some(record), Some(proof)) = (&mut next.pending_publish, confirmed_bytes) {
-            record.witness = Some(proof);
+        if !matches!(settled, Some(None)) {
+            next.pending_publish = None;
         }
         next.unsettled = (!left.is_empty()).then_some(left);
         // A Save As created the document's file, and the app ended before it could remove the record.

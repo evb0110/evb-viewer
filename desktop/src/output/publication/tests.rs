@@ -374,7 +374,7 @@ fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let mut kept = Vec::new();
     assert!(
         files[0]
-            .settle(&Looks::default(), false, &mut kept)
+            .settle(&Looks::default(), false, &mut kept, None)
             .is_err()
     );
     assert!(kept.is_empty());
@@ -510,6 +510,7 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
                 target: b.path("one.png"),
                 copy: b.path("one (original).png"),
                 exported: false,
+                receipt: None,
             }]
         );
         assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
@@ -1499,7 +1500,9 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             let read: Vec<Entry> =
                 serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
             let mut kept = Vec::new();
-            read[0].settle(&Looks::default(), true, &mut kept).unwrap();
+            read[0]
+                .settle(&Looks::default(), true, &mut kept, None)
+                .unwrap();
             assert_eq!(kept[0].copy, copy);
         } else {
             let result = chosen.write(&b.store, &|| Ok(()), |out| {
@@ -1908,7 +1911,7 @@ fn a_staged_export_written_during_its_check_is_not_removed() {
     testing::on("content-read", move || fs::write(&temp, b"another length"));
     assert!(
         files[0]
-            .settle(&Looks::default(), false, &mut Vec::new())
+            .settle(&Looks::default(), false, &mut Vec::new(), None)
             .is_err()
     );
     testing::clear();
@@ -2013,7 +2016,7 @@ fn a_file_with_the_bytes_of_the_export_that_took_its_place_stays() {
             fs::write(&target, b"first").unwrap();
         }
         let installed = entry
-            .settle(&Looks::default(), false, &mut Vec::new())
+            .settle(&Looks::default(), false, &mut Vec::new(), None)
             .unwrap();
         assert_eq!(installed, !replaced);
         assert!(!entry.temp.exists());
@@ -2029,7 +2032,7 @@ fn a_staged_export_changed_without_a_trace_is_not_removed() {
     change_unseen(&files[0].temp, b"other").unwrap();
     assert!(
         files[0]
-            .settle(&Looks::default(), false, &mut Vec::new())
+            .settle(&Looks::default(), false, &mut Vec::new(), None)
             .is_err()
     );
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");

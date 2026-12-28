@@ -346,17 +346,12 @@ impl Manifest {
         // After Save As, the old drive can still owe us a settlement. Its record
         // keeps the directory alive, but cannot make the new, acknowledged copy dirty.
         let is_open = |record: &PendingPublish| {
-            !record.is_installed()
-                && (record
-                    .witness
-                    .as_deref()
-                    .and_then(witness::content_fact)
-                    .is_none()
-                    || self.current.is_none()
-                    || self
-                        .destination
-                        .as_ref()
-                        .is_none_or(|path| path == &record.destination))
+            let proof = record.witness.as_deref().and_then(witness::content_fact);
+            let here = self
+                .destination
+                .as_ref()
+                .is_none_or(|p| p == &record.destination);
+            !record.is_installed() && (proof.is_none() || self.current.is_none() || here)
         };
         self.pending_publish.is_some()
             || (self.unsettled.iter().flatten()).any(is_open)

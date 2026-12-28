@@ -1006,12 +1006,13 @@ pub(crate) fn begin(profile: &Path) {
 /// Returns the notice bound to this operation's receipt and pre-move version evidence alongside the write result;
 /// an error leaves `notice.is_owed()` true.
 pub(super) fn expect(
+    folder: Option<&Path>,
     original: &Path,
     source: &Path,
     kept: &Path,
     cause: KeptCause,
 ) -> (KeptOriginal, io::Result<()>) {
-    let Some(profile) = active_profile() else {
+    let Some(profile) = folder.map(Path::to_owned).or_else(active_profile) else {
         return (KeptOriginal::new(original, kept.to_owned(), cause), Ok(()));
     };
     if let Err(error) = reach::still_wanted() {
@@ -1021,6 +1022,12 @@ pub(super) fn expect(
     }
     let (wanted, receipt) = (Wanted::new(original), fsio::random_hex(8));
     let fact = FileState::of(source).fact().map(str::to_owned);
+    if folder.is_some() && fact.is_none() {
+        return (
+            KeptOriginal::new(original, kept.to_owned(), cause),
+            Err(super::replace::changed()),
+        );
+    }
     let [from, name] = [source, kept].map(|path| path.to_string_lossy().into_owned());
     let place = fact.as_ref().map(|fact| (from.clone(), fact.clone()));
     let listed = RefCell::new(None);
@@ -1382,10 +1389,12 @@ pub(super) fn merge(
 /// The copies of `original` on the list. For one whose file did not get its name the notice names the place where it
 /// still is. A copy that is not there now, or cannot be asked for, stays and is not told.
 pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
+    try_find(profile, original).unwrap_or_default()
+}
+
+pub(crate) fn try_find(profile: &Path, original: &Path) -> io::Result<Vec<KeptOriginal>> {
     let found_at = next_generation();
-    let Ok(notices) = read_map(&path(profile)) else {
-        return Vec::new();
-    };
+    let notices = read_map(&path(profile))?;
     let wanted = Wanted::new(original);
     let mut told: BTreeMap<PathBuf, ((bool, u64), KeptOriginal)> = BTreeMap::new();
     let mut is_dated = true;
@@ -1445,7 +1454,7 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     if !is_dated && let Err(error) = change(profile, |notices| date(notices, &found)) {
         log::warn!("the list of kept versions keeps an old date: {error}");
     }
-    found
+    Ok(found)
 }
 
 /// Writes that `found` were seen now.
@@ -1627,7 +1636,8 @@ mod tests {
         let mut notice = None;
         for _ in 0..2 {
             begin(&dir);
-            let (expected, written) = expect(&original, &hidden, &hidden, KeptCause::FailedSave);
+            let (expected, written) =
+                expect(None, &original, &hidden, &hidden, KeptCause::FailedSave);
             written.unwrap();
             notice = Some(expected);
         }
