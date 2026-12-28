@@ -880,6 +880,42 @@ fn only_the_launch_with_a_secret_filters_its_failure() {
 }
 
 #[test]
+fn a_failed_providers_exit_cannot_end_the_waiting_message() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    streaming(&mut rig, &key);
+    let generation = rig.chats.get(&key).unwrap().generation;
+    send(&mut rig, "next");
+    // Deliver the terminal pair in order, before pumping any reply to the new turn.
+    let old = |event| Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(event),
+    };
+    assert!(
+        rig.chats
+            .apply(old(Event::Failed("Network unavailable.".into())))
+    );
+    assert!(
+        !rig.chats
+            .apply(old(Event::Exited("provider stopped".into())))
+    );
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let records = rig.records();
+    assert!(records.iter().any(|r| r["method"] == "thread/resume"));
+    assert_eq!(noted(&records, "turn/start").len(), 2);
+    rig.chats.shutdown();
+}
+
+#[test]
 fn codex_network_error_settles_once_and_the_next_turn_answers() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");

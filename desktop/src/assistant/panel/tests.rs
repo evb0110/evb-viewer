@@ -2718,6 +2718,68 @@ fn disabled_send_button_offers_neither_click_nor_focus(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn waiting_revisions_share_the_image_limit_and_leave_excess_in_the_composer(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{attachments::MAX_IMAGES, chat::Outgoing};
+    let (_dir, owner, key, host, visual) = setup_send_harness(cx, "tab-queue");
+    visual.update(|window, cx| {
+        let target = Target {
+            owner: owner.clone(),
+            viewer: host.read(cx).viewer.clone(),
+        };
+        let (_, mut earlier) = key_of(&target, cx).unwrap();
+        earlier.content = Some("before edit".into());
+        let instance = selected_instance(&owner, cx).unwrap();
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+        assert!(paste_image(&owner, cx));
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        let field = panel.field.clone();
+        let outgoing = Outgoing {
+            text: "earlier".into(),
+            shown: "earlier".into(),
+            images: vec![panel.images[0].attachment.clone(); MAX_IMAGES - 1],
+            settings: Default::default(),
+        };
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        chats.open_for_test(&key, instance.driver).status = Status::Streaming;
+        chats.send(&key, &instance, 1, earlier, outgoing).unwrap();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "last allowed", window, cx)
+        });
+        send(&target, window, cx);
+        assert!(cx.global::<Assistant>().panels[&owner].images.is_empty());
+        assert!(paste_image(&owner, cx));
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "keep me", window, cx)
+        });
+        send(&target, window, cx);
+        let assistant = cx.global::<Assistant>();
+        let panel = &assistant.panels[&owner];
+        assert_eq!(field.read(cx).text(), "keep me");
+        assert_eq!(panel.images.len(), 1);
+        assert!(panel.error.is_some());
+        assert_eq!(
+            assistant
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued(),
+            ["earlier", "last allowed"]
+        );
+    });
+}
+
+#[gpui::test]
 fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppContext) {
     let (_dir, owner, key, _host, visual) = setup_send_harness(cx, "tab-ime");
     // Starting an IME composition with an attached image disables Send again.
