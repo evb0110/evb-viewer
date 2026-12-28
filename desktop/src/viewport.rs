@@ -10811,7 +10811,9 @@ mod tests {
                     viewer.run_search("", cx);
                     let found = viewer.found_mut().unwrap();
                     found.query.text = "A".into();
-                    found.results.push(find::tests::hit(1, 0, 0, "A"));
+                    let mut hit = find::tests::hit(1, 0, 0, "A");
+                    hit.excerpt.after = "😀".into();
+                    found.results.push(hit);
                     let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
                     let mut generation = 1;
                     viewer.prepare(bounds, 2.0, false, cx);

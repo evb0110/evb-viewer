@@ -311,6 +311,7 @@ impl Viewer {
                 let retry = self.has_password_dialog();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
                 cx.emit(TabEvent::PasswordQuestion);
+                self.all_search_open_failed(cx);
                 if let Some(Dialog {
                     panel: Panel::Password(dialog),
                     selected,

@@ -2399,3 +2399,33 @@ fn literal_markup_occurrences_keep_their_page_ordinals_and_source_ranges() {
         }
     }
 }
+
+#[test]
+fn printed_arabic_forms_match_in_both_directions_with_original_spans() {
+    let mut index = build_index(1, &[(1, "😀 بﻻد بلاد ①")]);
+    for query in ["بلاد", "بﻻد"] {
+        let hits = search_index(&mut index, &options(query)).unwrap().results;
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].start_offset, hits[0].end_offset), (3, 6));
+        assert_eq!(hits[0].excerpt.matched_text, "بﻻد");
+    }
+    let hits = search_index(&mut index, &options("ل")).unwrap().results;
+    assert_eq!((hits[0].start_offset, hits[0].end_offset), (4, 5));
+    assert!(search_index(&mut index, &options("1"))
+        .unwrap()
+        .results
+        .is_empty());
+}
+
+#[test]
+fn printed_regex_syntax_is_never_ligature_folded() {
+    let mut index = build_index(1, &[(1, "f i fi ﬁ")]);
+    for query in ["[ﬁ]", "ﬁ+"] {
+        let mut request = options(query);
+        request.use_regex = true;
+        assert!(search_index(&mut index, &request)
+            .unwrap()
+            .results
+            .is_empty());
+    }
+}

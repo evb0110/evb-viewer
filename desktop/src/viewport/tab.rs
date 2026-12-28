@@ -969,17 +969,7 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
-        let search_source = self.document.as_ref().map(|doc| match &doc.source {
-            super::Source::Pdf(_) => crate::search::Source::Pdf {
-                grant: doc.grant.clone(),
-                pages: doc.pages.len() as u32,
-            },
-            super::Source::Djvu(djvu) => crate::search::Source::Djvu {
-                grant: doc.grant.clone(),
-                components: djvu.components.clone(),
-                revision: doc.revision.to_string(),
-            },
-        });
+        let search_source = self.document.as_ref().map(Document::search_source);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
         self.remember(cx);
@@ -2075,6 +2065,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.all_search_open_failed(cx);
         self.tab.pending_all_jump = None;
         self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
