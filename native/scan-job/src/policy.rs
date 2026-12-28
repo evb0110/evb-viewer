@@ -417,11 +417,23 @@ fn keep_half_replays_matching_automatic_split_without_inventing_one() {
 
 #[test]
 fn odd_page_sizes_keep_layout_detail_within_source_and_analysis_limits() {
+    for mm in [100., 150.] {
+        let long = mm * 72. / 25.4;
+        let size = (long * 0.7, long);
+        for dpi in 600..=2400 {
+            assert_eq!(evb_scan_cleanup::scan_placement_scale(long, dpi as f64), 1.);
+            assert_eq!(analysis(size, dpi as f64), 150);
+        }
+    }
     for (size, source) in [
         ((5.39815, 8.78606), 20487.),
         ((12.4974, 16.5616), 14403.),
         ((1536., 2500.), 72.),
     ] {
+        if source > 2400. {
+            let scale = evb_scan_cleanup::scan_placement_scale(size.1, source);
+            assert!((scale - size.1 / 72. * 150. / 1024.).abs() < 1e-12);
+        }
         let dpi = analysis(size, source);
         let (w, h) = dimensions(size, dpi);
         assert!(

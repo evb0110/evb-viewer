@@ -704,6 +704,8 @@ fn unit_scale() -> f64 {
 /// placement on a longer page is taken as a placeholder.
 const PLACEHOLDER_DPI: f64 = 72.0;
 const PLAUSIBLE_PAGE_LONG_SIDE_MM: f64 = 500.0;
+/// Preserve the physical dimensions of small, high-resolution book scans.
+const MAX_PLAUSIBLE_SCAN_DPI: f64 = 2400.0;
 /// The resolution a placeholder scan is taken at: the archival default, or
 /// the finer one when even that leaves the page longer than half a metre.
 const PLACEHOLDER_SCAN_DPI: [f64; 2] = [300.0, 600.0];
@@ -718,7 +720,7 @@ fn placeholder_scan_dpi(source_dpi: f64, long_side_mm: f64) -> Option<f64> {
     // Give an implausibly dense placement up to 1024 real samples along
     // its long side at the 150 DPI analysis ceiling, without upsampling.
     let inches = long_side_mm / 25.4;
-    if source_dpi > 600. && inches * 150. < 1024. {
+    if source_dpi > MAX_PLAUSIBLE_SCAN_DPI && inches * 150. < 1024. {
         return Some((inches * source_dpi * 150. / 1024.).max(150.));
     }
     if (source_dpi - PLACEHOLDER_DPI).abs() > 0.5 || long_side_mm <= PLAUSIBLE_PAGE_LONG_SIDE_MM {
