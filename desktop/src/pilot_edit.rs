@@ -1918,7 +1918,7 @@ impl PilotEdit {
     /// fields and bind to the object the read reports for their identity.
     #[cfg(test)]
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
-        self.import_with_pages(entities, revision, &[])
+        self.import_with_pages(entities, revision, &[]).map(|_| ())
     }
 
     /// Records the PDF object references of parent annotations whose reply thread
@@ -1945,10 +1945,10 @@ impl PilotEdit {
         entities: Vec<Entity>,
         revision: &str,
         pages: &[PageBox],
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let recovering = self.recovering_drafts();
         self.remember_labels(&entities);
-        Arc::make_mut(&mut self.history)
+        let kept_thread = Arc::make_mut(&mut self.history)
             .read(
                 entities,
                 self.unpublished,
@@ -1960,7 +1960,7 @@ impl PilotEdit {
         self.baseline = Baseline::Ready;
         self.content_kept();
         self.apply_late_edits();
-        Ok(())
+        Ok(kept_thread)
     }
 
     /// Border 2: reconciles one crash-recovered note draft against the live file read on `page`.

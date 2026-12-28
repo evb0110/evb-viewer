@@ -577,8 +577,8 @@ impl DocumentHistory {
         revision: Option<String>,
         pages: &[PageBox],
         recovering: bool,
-    ) -> Result<(), Error> {
-        let forgotten = self.annotations.replace_from_document(
+    ) -> Result<bool, Error> {
+        let (forgotten, kept_thread) = self.annotations.replace_from_document(
             entities,
             preserve_saved_baseline,
             revision,
@@ -587,7 +587,7 @@ impl DocumentHistory {
         )?;
         let discarded = self.ledger.forget(Source::Annotation, &forgotten);
         self.release(discarded);
-        Ok(())
+        Ok(kept_thread)
     }
 
     /// Takes drafts recovered after a crash: each entity as it was, and for a recovered deletion of a saved

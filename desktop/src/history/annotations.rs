@@ -1329,7 +1329,8 @@ impl AnnotationStore {
         read_revision: Option<String>,
         pages: &[PageBox],
         recovering: bool,
-    ) -> Result<BTreeSet<String>, Error> {
+    ) -> Result<(BTreeSet<String>, bool), Error> {
+        let mut kept_thread = false;
         let rounding_for = |page_index: u32| {
             pages
                 .get(page_index as usize)
@@ -1429,8 +1430,25 @@ impl AnnotationStore {
             .collect();
         let mut forgotten = BTreeSet::new();
         for id in scoped.iter() {
-            let current: &Entity = &self.entities[id];
+            let mut current: &Entity = &self.entities[id];
             let parsed = parsed_of(id);
+            // Withdraw only the forbidden deletion. Other edits still reconcile below.
+            let mut kept;
+            if recovering
+                && current.deleted
+                && current.is_dirty()
+                && let Some(file) = parsed.filter(|e| self.has_locked_reply(e))
+            {
+                kept_thread = true;
+                let changes = recovered_changes.get(id);
+                if changes.is_some_and(|keys| keys.len() == 1 && keys.contains("deleted")) {
+                    current = file;
+                } else {
+                    kept = current.clone();
+                    kept.deleted = false;
+                    current = &kept;
+                }
+            }
             let saved = self.saved.get(id).cloned();
             let rounding = parsed
                 .filter(|parsed| parsed.page_index == current.page_index)
@@ -1636,6 +1654,6 @@ impl AnnotationStore {
         }
         self.read_whole_document = true;
         self.read_revision = read_revision;
-        Ok(forgotten)
+        Ok((forgotten, kept_thread))
     }
 }

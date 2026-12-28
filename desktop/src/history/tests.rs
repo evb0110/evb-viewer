@@ -499,7 +499,7 @@ fn run_store(steps: &[Value]) -> Vec<Value> {
                     .map(|entity| note(entity, true))
                     .collect();
                 match history.read(entities, step["preserve"] == true, token, &[], false) {
-                    Ok(()) => true.into(),
+                    Ok(_) => true.into(),
                     Err(e) => error(e),
                 }
             }
@@ -1493,4 +1493,43 @@ fn pending_edits_are_measured_against_the_working_bytes() {
     assert!(!history.dirty() && !history.pending());
     assert!(history.undo());
     assert!(history.pending());
+}
+
+#[test]
+fn recovery_withdraws_only_the_locked_deletion_once() {
+    let parent = note(
+        &json!({"id":"A","contents":"parent","pdfRef":"5 0 R"}),
+        true,
+    );
+    let other = note(&json!({"id":"B","contents":"other","pdfRef":"6 0 R"}), true);
+    for unpublished in [false, true] {
+        for edited in [false, true] {
+            let mut history = DocumentHistory::default();
+            let mut draft = vec![parent.clone(), other.clone()];
+            for e in &mut draft {
+                e.deleted = true;
+                e.revision += 1;
+            }
+            if edited {
+                draft[0].fields["contents"] = "edited".into();
+            }
+            let mut changes = BTreeSet::from(["deleted".to_owned()]);
+            if edited {
+                changes.insert("contents".into());
+            }
+            history.recover(draft, HashMap::from([("A".into(), changes)]));
+            history.set_locked_reply_refs(BTreeSet::from(["5R".to_owned()]));
+            let read = || vec![parent.clone(), other.clone()];
+            assert!(history.read(read(), unpublished, None, &[], true).unwrap());
+            let kept = history.annotations().get("A").unwrap();
+            assert!(!kept.deleted);
+            assert_eq!(kept.is_dirty(), edited);
+            assert_eq!(
+                kept.fields["contents"],
+                if edited { "edited" } else { "parent" }
+            );
+            assert!(history.annotations().get("B").unwrap().deleted);
+            assert!(!history.read(read(), unpublished, None, &[], false).unwrap());
+        }
+    }
 }
