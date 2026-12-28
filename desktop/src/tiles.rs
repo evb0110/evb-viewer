@@ -700,6 +700,17 @@ impl<I> Tiles<I> {
     ) {
         self.replan = false;
         self.ahead_deferred = false;
+        // When a second account appears, withdraw only the previous sharp lead.
+        // Ordinary rows still recover after pressure. A zoom target is not a guess.
+        let mut withdrawn = Vec::new();
+        if self.before_base > 0
+            && !ledger.pool().single_view()
+            && self.read_ahead == ReadAhead::Continuous
+        {
+            withdrawn = std::mem::take(&mut self.ahead);
+            withdrawn.truncate(self.before_base);
+            ahead.retain(|key| !withdrawn.contains(key));
+        }
         self.before_base = 0;
         self.held_deferred = false;
         let mut primary_len = match self.read_ahead {
@@ -854,10 +865,7 @@ impl<I> Tiles<I> {
             }
             match std::mem::replace(&mut entry.state, State::Reserved) {
                 State::UploadPending(_) | State::Retained(_)
-                    if !held
-                        && entry.painted == 0
-                        && !entry.thumbnail
-                        && !ledger.pool().single_view() =>
+                    if !held && entry.painted == 0 && withdrawn.contains(&key) =>
                 {
                     self.retire(&key, ledger);
                 }
@@ -2034,9 +2042,7 @@ impl<I> Tiles<I> {
         let mut keep = Vec::new();
         for (key, entry) in &mut self.entries {
             if entry.thumbnail || keep_pages.contains(&key.page) {
-                if !self.refusals.contains_key(&key.page) {
-                    keep.push(key.clone());
-                }
+                keep.push(key.clone());
                 continue;
             }
             entry.wanted = false;
@@ -2056,6 +2062,7 @@ impl<I> Tiles<I> {
         for key in abandon_decoding {
             self.abandon_decoding(&key);
         }
+        keep.retain(|key| !self.refused(key));
         keep
     }
 
@@ -2458,6 +2465,12 @@ impl<I> Tiles<I> {
             }
         }
         count > 0
+    }
+
+    pub fn first_unmet<'a>(&self, visible: &'a [TileKey]) -> Option<&'a TileKey> {
+        visible
+            .iter()
+            .find(|key| self.image(key).is_none() && !self.refused(key))
     }
 
     pub fn visible_work_done(&self) -> bool {
@@ -4946,6 +4959,33 @@ mod tests {
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_turn_keeps_the_supported_scale_and_thumbnail_of_a_refused_page() {
+        let mut tiles = Tiles::<u32>::default();
+        let mut ledger = ledger();
+        let large = key(1, 2, 5., 0);
+        let small = key(1, 2, 1., 0);
+        let thumb = key(1, 2, 0.2, 0);
+        tiles.plan_with_rail(
+            vec![small.clone(), large.clone()],
+            vec![thumb.clone()],
+            vec![],
+            vec![],
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(small.clone()));
+        assert_eq!(
+            tiles.next_priority_rail_request(2, std::slice::from_ref(&thumb), &ledger),
+            Some(thumb.clone())
+        );
+        tiles.refuse(large, Error::new("too-large", "scan"));
+        let keep = tiles.invalidate_for_turn(2..=3, &mut ledger);
+        assert_eq!(keep.len(), 2);
+        assert!(keep.contains(&small) && keep.contains(&thumb));
+        tiles.close(&mut ledger);
         assert!(ledger.is_empty());
     }
 

@@ -1555,7 +1555,7 @@ impl Viewer {
                 }));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
-                doc.session.plan(&kept);
+                doc.session.plan(&kept, None);
                 self.planned = doc.tiles.viewport_plan().to_vec();
             } else {
                 retired.extend(doc.tiles.release_hidden(&mut self.ledger));
@@ -1563,7 +1563,7 @@ impl Viewer {
                 self.label_pictures.clear();
                 self.planned.clear();
                 self.rested = false;
-                doc.session.plan(&[]);
+                doc.session.plan(&[], None);
                 if !self.pane_visible {
                     self.ledger.set_hidden(true);
                 }
@@ -2998,7 +2998,7 @@ impl Viewer {
             .as_mut()
             .filter(|d| d.tiles.has_in_flight_outside(&keys))
         {
-            d.session.plan(&keys);
+            d.session.plan(&keys, None);
         }
     }
 
@@ -3067,7 +3067,7 @@ impl Viewer {
             .filter(|d| d.id == hold.frame.document_id)
         {
             let rail = self.rail.wanted().to_vec();
-            doc.session.plan(&keep);
+            doc.session.plan(&keep, None);
             doc.tiles
                 .plan_with_rail(keep, rail, vec![], vec![], &mut self.ledger);
             doc.tiles.clear_held(true, &mut self.ledger);
@@ -3173,7 +3173,7 @@ impl Viewer {
             let (Source::Pdf(_), Some(geometry)) = (&document.source, &self.geometry) else {
                 return;
             };
-            let Some(range) = geometry.visibility(self.scroll, 0.).range else {
+            let Some(range) = geometry.visibility(geometry.settled(self.scroll), 0.).range else {
                 return;
             };
             range
@@ -3187,7 +3187,7 @@ impl Viewer {
         let keep = document
             .tiles
             .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
-        document.session.plan(&keep);
+        document.session.plan(&keep, None);
     }
 
     // The minimum scale can leave even a fitted strip taller than the window.
@@ -4458,8 +4458,10 @@ impl Viewer {
             {
                 tiles::HeldCoexistence::FitsNow => {}
                 tiles::HeldCoexistence::WaitForRelease => {
-                    doc.session
-                        .plan(&self.page_turn_hold.as_ref().expect("held").frame.keys);
+                    doc.session.plan(
+                        &self.page_turn_hold.as_ref().expect("held").frame.keys,
+                        None,
+                    );
                     return true;
                 }
                 tiles::HeldCoexistence::CannotCoexist => {
@@ -4544,7 +4546,11 @@ impl Viewer {
                     );
                 }
                 wanted.retain(|key| !document.tiles.refused(key));
-                document.session.plan_with_ahead(&wanted, admitted);
+                let unmet = match document.source {
+                    Source::Djvu(_) => document.tiles.first_unmet(document.tiles.viewport_plan()),
+                    Source::Pdf(_) => None,
+                };
+                document.session.plan_with_ahead(&wanted, unmet, admitted);
             }
         }
         true
@@ -4659,6 +4665,7 @@ impl Viewer {
         // Only predict a turn at a landing. A scroll needs the nearest strips
         // instead, including those remaining on this page.
         let sharp_first = budget_pages >= 2
+            && self.ledger.pool().single_view()
             && cx.power_mode() != gpui::PowerMode::LowPower
             && self.zoom_hold_before().is_none()
             && self.view_mode == layout::ViewMode::Single
@@ -4668,9 +4675,6 @@ impl Viewer {
                 .is_some_and(|doc| matches!(doc.source, Source::Pdf(_)))
             && placed.iter().any(|p| i64::from(p.raster.1) > device.1)
             && placed.iter().all(|p| i64::from(p.raster.0) <= device.0);
-        if sharp_first && !self.ledger.pool().single_view() {
-            return (Vec::new(), 0, tiles::ReadAhead::Continuous);
-        }
         let at_landing = !active_motion && self.jump_landing == Some(self.scroll);
         let mut landing = Vec::new();
         if sharp_first && at_landing {
@@ -9679,6 +9683,9 @@ mod tests {
                     Delivery::Stale
                 );
                 assert!(tiles.next_ahead_request(2002, &viewer.ledger).is_none());
+                assert!(tiles.admitted_ahead().iter().any(|key| key.page == 1));
+                assert!(tiles.next_base_request(2002).is_some());
+                tiles.defer_base(2002);
                 assert!(other.set_hidden(true));
                 viewer.prepare(area, 2., false, cx);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
@@ -13814,6 +13821,61 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    #[gpui::test]
+    fn xyz_with_null_left_keeps_the_narrow_landing_beside_a_wider_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::layer::{Destination, LinkTarget};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = |w, h| PageBox {
+                view_box: [0., 0., w, h],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages = vec![page(2600., 1200.), page(140., 100.), page(520., 1200.)];
+            doc.pages_generation += 1;
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(2.);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            viewer.scroll_by(1500., 0.);
+            viewer.prepare(area, 1., false, cx);
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let scroll = geometry.scroll_for_anchor(&Anchor::page_start(2), None);
+            let target = viewer
+                .visible_keys(&viewer.place_at(geometry, scroll, 1.), false)
+                .into_iter()
+                .find(|k| k.page == 2)
+                .unwrap();
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            tiles.plan_ahead(vec![], vec![target.clone()], &mut viewer.ledger);
+            assert_eq!(
+                tiles.next_ahead_request(1001, &viewer.ledger),
+                Some(target.clone())
+            );
+
+            let dest = Destination::bookmark(&json!({"kind":"XYZ","coordinates":[null,100.,null]}));
+            viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
+            let g = viewer.geometry.as_ref().unwrap();
+            assert_eq!(
+                g.visibility(g.settled(viewer.scroll), 0.).range,
+                Some((2, 3))
+            );
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            assert_eq!(
+                tiles.delivered(1001, true, &mut viewer.ledger),
+                Delivery::Ready(target)
+            );
+        });
     }
 
     #[gpui::test]
