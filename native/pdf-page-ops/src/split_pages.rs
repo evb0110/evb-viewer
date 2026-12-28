@@ -1,6 +1,177 @@
 use super::*;
 use lopdf::dictionary;
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SplitInTwoDirection {
+    LeftRight,
+    TopBottom,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SplitPagesInTwoPayload {
+    #[serde(deserialize_with = "deserialize_collection")]
+    pub(crate) pages: Vec<u32>,
+    #[serde(default, deserialize_with = "deserialize_collection")]
+    pub(crate) kept_pages: Vec<u32>,
+    pub(crate) direction: SplitInTwoDirection,
+    #[serde(default)]
+    pub(crate) right_first: bool,
+    pub(crate) cut_percent: f64,
+}
+
+pub(crate) fn plan_split_pages_in_two(
+    document: &impl PdfObjectSource,
+    pages: &BTreeMap<u32, ObjectId>,
+    payload: &SplitPagesInTwoPayload,
+) -> Result<SplitPagesFile> {
+    let invalid = |message| domain_error(NativeErrorCode::InvalidRequest, message);
+    if payload.pages.is_empty() || !(10.0..=90.0).contains(&payload.cut_percent) {
+        return Err(invalid("split in two requires selected pages and a cut from 10 to 90 percent"));
+    }
+    let selected: HashSet<_> = payload.pages.iter().copied().collect();
+    let kept: HashSet<_> = payload.kept_pages.iter().copied().collect();
+    if selected.union(&kept).any(|index| {
+        index.checked_add(1).is_none_or(|number| !pages.contains_key(&number))
+    }) {
+        return Err(invalid("split in two names a page outside the document"));
+    }
+    let count = pages.len().saturating_add(selected.difference(&kept).count());
+    if count > MAX_COLLECTION_ITEMS {
+        return Err(domain_error(NativeErrorCode::TooLarge, "split in two exceeds the output page ceiling"));
+    }
+    let mut instructions = Vec::with_capacity(pages.len());
+    for (&number, &page_id) in pages {
+        let index = number - 1;
+        let view = resolve_page_view(document, page_id)?;
+        let whole_page = !selected.contains(&index) || kept.contains(&index);
+        let rectangles = if whole_page {
+            vec![view]
+        } else {
+            let rotation = resolve_page_rotation(document, page_id)?;
+            // Which source axis the shown cut crosses, and whether the first
+            // shown half occupies its high end. /UserUnit scales both axes
+            // equally and therefore cancels in a percentage cut.
+            let (x_axis, first_high) = match (payload.direction, rotation) {
+                (SplitInTwoDirection::LeftRight, 0) | (SplitInTwoDirection::TopBottom, 90) => (true, false),
+                (SplitInTwoDirection::LeftRight, 180) | (SplitInTwoDirection::TopBottom, 270) => (true, true),
+                (SplitInTwoDirection::LeftRight, 90) | (SplitInTwoDirection::TopBottom, 180) => (false, false),
+                (SplitInTwoDirection::LeftRight, 270) | (SplitInTwoDirection::TopBottom, 0) => (false, true),
+                _ => return Err(invalid("split in two requires a quarter-turn page rotation")),
+            };
+            let fraction = payload.cut_percent / 100.0;
+            let fraction = if first_high { 1.0 - fraction } else { fraction };
+            let mut low = view;
+            let mut high = view;
+            if x_axis {
+                let cut = view.x1 + view.width() * fraction;
+                low.x2 = cut;
+                high.x1 = cut;
+            } else {
+                let cut = view.y1 + view.height() * fraction;
+                low.y2 = cut;
+                high.y1 = cut;
+            }
+            let right_first = matches!(payload.direction, SplitInTwoDirection::LeftRight) && payload.right_first;
+            if first_high ^ right_first { vec![high, low] } else { vec![low, high] }
+        };
+        let mut outputs = Vec::with_capacity(rectangles.len());
+        for rectangle in rectangles {
+            let crop_rect = SplitCropRect { x: rectangle.x1, y: rectangle.y1, width: rectangle.width(), height: rectangle.height() };
+            validate_crop_rect(crop_rect)?;
+            outputs.push(SplitPageOutput { crop_rect, content_transform: None, source_clip_rect: (!whole_page).then_some(crop_rect) });
+        }
+        instructions.push(SplitPageInstruction { source_page_index: index as usize, rotation_quarter_turns: 0, whole_page, kept_region: None, outputs });
+    }
+    Ok(SplitPagesFile { page_operation: true, from_scan_inspection: false, pages: instructions, provenance_stamp_hex: None, catalog: SplitCatalog::Source })
+}
+
+#[cfg(test)]
+mod split_in_two_plan_tests {
+    use super::*;
+
+    #[test]
+    fn cuts_follow_the_shown_axes_and_preserve_source_page_order() {
+        let mut doc = Document::with_version("1.7");
+        let root = doc.new_object_id();
+        let page_ids: Vec<_> = [0, 90, 180, 270, 0, 0]
+            .into_iter()
+            .map(|rotation| {
+                doc.add_object(dictionary! {
+                    "Type" => "Page", "Parent" => root,
+                    "MediaBox" => vec![(-80).into(), (-40).into(), 200.into(), 100.into()],
+                    "CropBox" => vec![(-40).into(), (-20).into(), 160.into(), 60.into()],
+                    "TrimBox" => vec![(-35).into(), (-15).into(), 155.into(), 55.into()],
+                    "Rotate" => rotation, "UserUnit" => 2,
+                    "Resources" => dictionary! {},
+                })
+            })
+            .collect();
+        doc.set_object(root, dictionary! {
+            "Type" => "Pages", "Count" => 6,
+            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+        });
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        doc.trailer.set("Root", catalog);
+        let pages = doc.get_pages();
+        let rect = |r: SplitCropRect| [r.x, r.y, r.x + r.width, r.y + r.height];
+        for (direction, expected) in [
+            ("leftRight", [
+                [-40., -20., 10., 60.], [-40., -20., 160., 0.],
+                [110., -20., 160., 60.], [-40., 40., 160., 60.],
+            ]),
+            ("topBottom", [
+                [-40., 40., 160., 60.], [-40., -20., 10., 60.],
+                [-40., -20., 160., 0.], [110., -20., 160., 60.],
+            ]),
+        ] {
+            let payload = |right_first| serde_json::from_value::<SplitPagesInTwoPayload>(serde_json::json!({
+                "pages":[0,1,2,3,4],"keptPages":[4],"direction":direction,
+                "rightFirst": right_first,"cutPercent":25
+            })).unwrap();
+            let plan = plan_split_pages_in_two(&doc, &pages, &payload(false)).unwrap();
+            let reversed = plan_split_pages_in_two(&doc, &pages, &payload(true)).unwrap();
+            assert!(plan.page_operation);
+            assert_eq!(plan.pages.len(), 6);
+            for (i, page) in plan.pages.iter().enumerate() {
+                assert_eq!(page.source_page_index, i);
+                assert_eq!(page.rotation_quarter_turns, 0);
+                assert_eq!(resolve_page_user_unit(&doc, page_ids[i]).unwrap(), 2.0);
+                if i >= 4 {
+                    assert!(page.whole_page);
+                    assert_eq!(page.outputs.len(), 1);
+                    assert!(page.outputs[0].source_clip_rect.is_none());
+                    assert_eq!(rect(page.outputs[0].crop_rect), [-40., -20., 160., 60.]);
+                    continue;
+                }
+                assert!(!page.whole_page);
+                assert_eq!(page.outputs.len(), 2);
+                assert_eq!(rect(page.outputs[0].crop_rect), expected[i]);
+                for (j, output) in page.outputs.iter().enumerate() {
+                    assert_eq!(rect(output.source_clip_rect.unwrap()), rect(output.crop_rect));
+                    assert!(output.content_transform.is_none());
+                    let other = if direction == "leftRight" { 1 - j } else { j };
+                    assert_eq!(rect(reversed.pages[i].outputs[other].crop_rect), rect(output.crop_rect));
+                }
+                let a = rect(page.outputs[0].crop_rect);
+                let b = rect(page.outputs[1].crop_rect);
+                assert_eq!([a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])], [-40.,-20.,160.,60.]);
+                assert_eq!((a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]), 200. * 80.);
+            }
+        }
+        for bad in [
+            serde_json::json!({"pages":[0],"direction":"leftRight","cutPercent":9}),
+            serde_json::json!({"pages":[0],"direction":"leftRight","cutPercent":91}),
+            serde_json::json!({"pages":[6],"direction":"leftRight","cutPercent":50}),
+            serde_json::json!({"pages":[0],"keptPages":[6],"direction":"leftRight","cutPercent":50}),
+        ] {
+            let payload = serde_json::from_value::<SplitPagesInTwoPayload>(bad).unwrap();
+            assert!(plan_split_pages_in_two(&doc, &pages, &payload).is_err());
+        }
+    }
+}
+
 pub(crate) fn parse_split_pages(bytes: &[u8]) -> Result<SplitPagesFile> {
     let instructions: SplitPagesFile = parse_json_sidecar_bytes(bytes, "split-pages instructions")?;
     if instructions.pages.is_empty() {
