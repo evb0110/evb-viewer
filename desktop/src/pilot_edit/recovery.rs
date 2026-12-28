@@ -1513,13 +1513,15 @@ pub(crate) fn decode(
     // Match identities before decoding an editor, so that one with a malformed
     // field does not cost its committed annotation.
     let mut editors = BTreeMap::new();
-    for draft in payload.drafts {
+    let mut order = BTreeMap::new();
+    for (index, draft) in payload.drafts.into_iter().enumerate() {
         let Value::Object(mut fields) = draft else {
             unread = true;
             continue;
         };
         match fields.remove("annotationId") {
             Some(Value::String(id)) if !editors.contains_key(&id) => {
+                order.insert(id.clone(), index);
                 editors.insert(id, fields);
             }
             _ => unread = true,
@@ -1577,7 +1579,14 @@ pub(crate) fn decode(
     Ok(if earlier {
         reader.into_earlier(&payload.held_fields)
     } else {
-        reader.into_recovered(tab)
+        // The last restored card takes focus. Pending history entries come first in
+        // entities, regardless of where their editors were in the recorded drafts.
+        let mut recovered = reader.into_recovered(tab);
+        recovered
+            .notes
+            .0
+            .sort_by_key(|(_, note)| order.get(note.id()).copied());
+        recovered
     })
 }
 

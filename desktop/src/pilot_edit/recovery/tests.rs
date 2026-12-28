@@ -952,6 +952,7 @@ fn orphan_notes_all_open_in_the_claiming_tab() {
     let mut notes = NoteDrafts::from([
         ("gone".into(), note("First")),
         ("lost".into(), note("Second")),
+        ("tab".into(), note("Third")),
     ]);
     edits.seat_notes(&mut notes, "tab", &[&"tab".to_owned()]);
     assert_eq!(
@@ -959,7 +960,7 @@ fn orphan_notes_all_open_in_the_claiming_tab() {
             .for_tab("tab")
             .map(|n| n.text.as_str())
             .collect::<Vec<_>>(),
-        ["First", "Second"]
+        ["First", "Second", "Third"]
     );
     assert!(!edits.dirty());
 
@@ -2940,9 +2941,10 @@ fn editor_only_recovery_never_overwrites_another_sticky_note() {
 }
 
 // Exercise the older one-editor reader's late replay even though both cards now fit.
-fn defer_second_card(notes: &mut NoteDrafts, late: &mut Vec<LateEdit>) {
+fn defer_card(notes: &mut NoteDrafts, late: &mut Vec<LateEdit>, id: &str) {
     assert_eq!(notes.for_tab("tab").count(), 2);
-    let (_, second) = notes.0.pop().unwrap();
+    let index = notes.0.iter().position(|(_, n)| n.id() == id).unwrap();
+    let (_, second) = notes.0.remove(index);
     late.extend(LateEdit::of_note(second));
 }
 
@@ -2955,7 +2957,7 @@ fn a_second_recovered_editor_copies_its_words_instead_of_changing_a_namesake() {
         Some(square_page())
     })
     .unwrap();
-    defer_second_card(&mut read.notes, &mut read.late);
+    defer_card(&mut read.notes, &mut read.late, "anno_n1");
     assert_eq!(only(&read.notes, "tab").text, "box edited");
     assert_eq!(read.late.len(), 1);
     let mut bytes = read_of_the_same_bytes();
@@ -3016,7 +3018,14 @@ fn a_second_recovered_editor_updates_its_unsaved_or_displaced_note_once() {
         restored.baseline = crate::pilot_edit::Baseline::Recovering;
         Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
         restored.seat_notes(&mut read.notes, "tab", &[]);
-        defer_second_card(&mut read.notes, &mut restored.late);
+        assert_eq!(
+            read.notes
+                .for_tab("tab")
+                .map(|n| n.text.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "typed"]
+        );
+        defer_card(&mut read.notes, &mut restored.late, &id);
         assert_eq!(only(&read.notes, "tab").text, "first");
         assert_eq!(restored.late.len(), 1);
         if displaced {

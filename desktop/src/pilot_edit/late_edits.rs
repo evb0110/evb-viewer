@@ -119,13 +119,16 @@ impl LateEdit {
 impl PilotEdit {
     /// Keep every orphan card and at most one inline label on the fallback tab.
     pub(crate) fn seat_notes(&mut self, notes: &mut NoteDrafts, tab: &str, owners: &[&String]) {
-        let (owned, strays): (Vec<_>, Vec<_>) = std::mem::take(&mut notes.0)
-            .into_iter()
-            .partition(|(id, _)| owners.contains(&id));
-        notes.0 = owned;
-        for (_, note) in strays {
-            if let Some(label) = notes.seat(tab.to_owned(), note) {
-                self.late.extend(LateEdit::of_note(label));
+        // An owned label has priority over an orphan, without moving the cards around it.
+        let mut has_label = notes.for_tab(tab).any(|n| !n.sticky_note());
+        for (owner, note) in std::mem::take(&mut notes.0) {
+            if owner == tab || owners.contains(&&owner) {
+                notes.0.push((owner, note));
+            } else if has_label && !note.sticky_note() {
+                self.late.extend(LateEdit::of_note(note));
+            } else {
+                has_label |= !note.sticky_note();
+                notes.0.push((tab.to_owned(), note));
             }
         }
     }
