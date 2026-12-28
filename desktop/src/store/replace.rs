@@ -641,11 +641,19 @@ pub fn atomic_replace(
             .map(|changed| (changed, kept.lost)),
         None => Ok((false, false)),
     };
+    // Keep the identity of the file whose bytes are checked across the rename.
+    let staged_file =
+        (!matches!(target, Target::Cache | Target::Any)).then(|| witness::open_for_metadata(temp));
+    let installed_stamp = || match &staged_file {
+        Some(Ok(file)) => Stamp(witness::approval_of_file(file).ok()),
+        Some(Err(_)) => Stamp(None),
+        None => Stamp::take(destination),
+    };
     assert_current()?;
     drill::point("s4-checked")?;
     let (_, mut lost_rights) = follow(destination, temp)?;
     let installed = |lost_rights| {
-        let stamp = Stamp::take(destination);
+        let stamp = installed_stamp();
         if matches!(target, Target::Cache) {
             fsio::sync_parent(destination);
         } else {
@@ -680,7 +688,7 @@ pub fn atomic_replace(
             return installed(lost_rights);
         }
         if exchanged == Exchange::Swapped {
-            let mut stamp = Stamp::take(destination);
+            let mut stamp = installed_stamp();
             let set_aside = drill::point("s4-exchanged")
                 .and_then(|()| {
                     stamp.renew(destination, || {

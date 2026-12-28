@@ -1636,17 +1636,13 @@ fn finished_scan_restarts_once() {
             );
             let made =
                 jobs::checkpoint::waiting::act(&store, &dir, receipt.clone(), false, |selected| {
-                    let jobs::checkpoint::waiting::Selected::Pdf(path) = selected else {
+                    let jobs::checkpoint::waiting::Selected::Pdf { file: path, id } = selected
+                    else {
                         panic!()
                     };
                     assert_eq!(crate::engine::read_page_sizes(path).unwrap().page_count, 1);
-                    PilotEdit::generated_as(
-                        &store,
-                        root.join("cleaned.pdf"),
-                        path,
-                        Some(receipt["id"].as_str().unwrap().into()),
-                    )
-                    .map_err(|e| io::Error::other(e.to_string()))
+                    PilotEdit::generated_as(&store, root.join("cleaned.pdf"), path, Some(id))
+                        .map_err(|e| io::Error::other(e.to_string()))
                 })
                 .unwrap()
                 .unwrap();

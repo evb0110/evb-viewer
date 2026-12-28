@@ -2392,19 +2392,29 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
             ..SaveOptions::default()
         });
         crate::store::fsio::NO_CLONE.set(false);
-        let SaveResult::Saved { kept_original, .. } = saved.unwrap() else {
-            panic!("{case}: not saved");
-        };
-        assert_eq!(
-            std::fs::read(&source).unwrap(),
-            b"%PDF-1.7\nwith the note\n",
-            "{case}"
-        );
-        assert_eq!(
-            kept_original.map(|kept| std::fs::read(&kept.kept).unwrap()),
-            foreign.then_some(changed),
-            "{case}"
-        );
+        if foreign {
+            assert!(
+                matches!(saved.unwrap(), SaveResult::Conflict { .. }),
+                "{case}"
+            );
+            assert_eq!(std::fs::read(&source).unwrap(), changed, "{case}");
+        } else {
+            assert!(
+                matches!(
+                    saved.unwrap(),
+                    SaveResult::Saved {
+                        kept_original: None,
+                        ..
+                    }
+                ),
+                "{case}"
+            );
+            assert_eq!(
+                std::fs::read(&source).unwrap(),
+                b"%PDF-1.7\nwith the note\n",
+                "{case}"
+            );
+        }
     }
 }
 
@@ -3346,6 +3356,8 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         })
         .unwrap();
         assert_eq!(drill::take_read(), 0, "{case}");
+        // The earlier frozen change time can no longer prove the destination.
+        drill::clear();
         let mut slot = edits.document.directory.lock().unwrap();
         let directory = slot.as_mut().unwrap();
         // What a page command and Undo ask before they take the file for the document's own.
@@ -3359,15 +3371,11 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
             })
             .unwrap();
         drill::clear();
-        let kept = match saved {
-            SaveResult::Conflict { .. } => source,
-            SaveResult::Saved {
-                kept_original: Some(kept),
-                ..
-            } => kept.kept,
-            saved => panic!("{case}: {saved:?}"),
-        };
-        assert_eq!(std::fs::read(kept).unwrap(), other, "{case}");
+        assert!(
+            matches!(saved, SaveResult::Conflict { .. }),
+            "{case}: {saved:?}"
+        );
+        assert_eq!(std::fs::read(source).unwrap(), other, "{case}");
     }
 }
 
@@ -3530,18 +3538,6 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                     ..SaveOptions::default()
                 })
                 .unwrap();
-            if known == Known::Copy && in_place {
-                // The store compares only the numbers here, and keeps the bytes it replaced.
-                let SaveResult::Saved {
-                    kept_original: Some(kept),
-                    ..
-                } = saved
-                else {
-                    panic!("{case}: {saved:?}");
-                };
-                assert_eq!(std::fs::read(&kept.kept).unwrap(), bytes, "{case}");
-                continue;
-            }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
         }
@@ -4465,6 +4461,78 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
             Err(error) => assert_eq!(error.code, "file-changed"),
         }
     }
+}
+
+#[test]
+fn recovery_refuses_a_rewrite_during_a_weakly_stamped_copy() {
+    use crate::store::drill::testing as drill;
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    as_an_older_version(&store, &id);
+    let original = std::fs::read(&source).unwrap();
+    let mut bytes = original.clone();
+    bytes[10] ^= 1;
+    replace_preserving_time(&source, &bytes);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let path = source.clone();
+    drill::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    drill::on("recovery-copy", move || {
+        let modified = path.metadata()?.modified()?;
+        std::fs::write(&path, &original)?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(modified)
+    });
+    let recovered = PilotEdit::recover(source, &store, directory, "tab", |_| Some(page()));
+    drill::clear();
+    assert!(matches!(recovered, Err(Unrecovered::Failed(_))));
+    assert!(
+        DocumentDirectory::open(&store, &id)
+            .unwrap()
+            .drafts()
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn recovered_input_survives_replacement_before_inventory_and_save_as() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    as_an_older_version(&store, &id);
+    let mut bytes = std::fs::read(&source).unwrap();
+    let replace = |bytes: &[u8]| replace_preserving_time(&source, bytes);
+    bytes[10] ^= 1;
+    replace(&bytes);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (edits, _, _) =
+        PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+            assert_eq!(std::fs::read(input).unwrap(), bytes);
+            |i| (i < 3).then(page)
+        })
+        .unwrap();
+    assert!(edits.changed_since_crash());
+    let mut intervening = bytes.clone();
+    intervening[11] ^= 1;
+    replace(&intervening);
+
+    let input = edits.projection().working;
+    let view = input.as_ref().map_or(&source, |lease| &lease.path);
+    assert_eq!(std::fs::read(view).unwrap(), bytes);
+
+    let mut held = edits.document.hold();
+    let base = edits.document.base(held.as_mut().unwrap(), None).unwrap();
+    assert_eq!(std::fs::read(&base.path).unwrap(), bytes);
+    base.check().unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), intervening);
 }
 
 #[test]
