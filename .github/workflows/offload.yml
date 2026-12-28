@@ -22,6 +22,7 @@ on:
           - rust-native
           - desktop-build
           - desktop-package
+          - installed-update-trial
           - windows-check
           - android-build
           - e2e-targeted
@@ -52,7 +53,7 @@ on:
           - macos-print-dialog
           - macos-hidden-bundle
       filter:
-        description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), registered Windows test file (windows-check), or the MAJOR.MINOR.PATCH version (desktop-package)
+        description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), registered Windows test file (windows-check), MAJOR.MINOR.PATCH version (desktop-package), or run:commit[:nightly] (installed-update-trial)
         required: false
         default: ''
         type: string
@@ -95,6 +96,207 @@ jobs:
           echo "offload.yml only runs on pushed topic branches of evb0110/evb-viewer (never main, tags, or forks) so main's 10 GB cache pool stays untouched." >&2
           echo "Observed repository=$REPO_NAME ref_type=$REF_TYPE ref=$REF_NAME" >&2
           exit 1
+
+  installed_update_trial:
+    name: Installed update trial (${{ matrix.system }})
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'installed-update-trial' }}
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: mac-arm64, os: macos-15, suffix: arm64.dmg }
+          - { system: win-x64, os: windows-2022, suffix: x64-setup.exe }
+          - { system: win-arm64, os: windows-11-arm, suffix: arm64-setup.exe }
+          - { system: linux-x64, os: ubuntu-22.04, suffix: amd64.deb }
+          - { system: linux-arm64, os: ubuntu-22.04-arm, suffix: arm64.deb }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      SYSTEM: ${{ matrix.system }}
+      SUFFIX: ${{ matrix.suffix }}
+      TRIAL: ${{ inputs.filter }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check paired run ID, candidate commit and optional Mac Nightly
+        env:
+          STANDARD: ${{ inputs.target == 'default' && inputs.suite == 'default' && inputs.drill_ca == '' && !inputs.run_emulator }}
+        run: |
+          set -euo pipefail
+          test "$STANDARD" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ $TRIAL =~ ^[1-9][0-9]*:[0-9a-f]{40}(:[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[1-9][0-9]*)?$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+      - name: Verify both successful rehearsal aggregates by ID and public release bytes
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          py=python3
+          if [[ $RUNNER_OS == Windows ]]; then py=python; fi
+          "$py" -I - <<'PY'
+          import hashlib, json, os, pathlib, re, shutil, subprocess, zipfile
+          repo = 'evb0110/evb-viewer'
+          parts = os.environ['TRIAL'].split(':')
+          run, commit = parts[0], parts[1]
+          nightly = parts[2] if len(parts) == 3 else ''
+          suffix = os.environ['SUFFIX']
+          root = pathlib.Path('trial-packages')
+          root.mkdir()
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', 'repos/' + repo + '/' + path], timeout=45))
+          def verify(path, size, digest):
+              h = hashlib.sha256()
+              with path.open('rb') as f:
+                  for block in iter(lambda: f.read(1048576), b''):
+                      h.update(block)
+              if not size or size != path.stat().st_size or digest != 'sha256:' + h.hexdigest():
+                  raise ValueError('Bad size or digest for ' + path.name)
+              print(path.name, digest)
+          def names(version):
+              prefix = 'EVB-Viewer-' + version + '-'
+              return [prefix + suffix] + ([prefix + 'arm64.zip'] if suffix == 'arm64.dmg' else [])
+          base = 'actions/runs/' + run
+          info = api(base)
+          if (info['head_repository']['full_name'], info['head_branch'], info['head_sha'], info['event'], info['path'],
+              info['status'], info['conclusion']) != (repo, 'main', commit, 'workflow_dispatch', '.github/workflows/release.yml', 'completed', 'success'):
+              raise ValueError('Not a successful release run on main for ' + commit)
+          attempt = info['run_attempt']
+          listing = api(base + '/artifacts?per_page=100')
+          if listing['total_count'] != len(listing['artifacts']):
+              raise ValueError('Incomplete artifact list')
+          pat = re.compile(rf'^native-release-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-{attempt}$')
+          paired = {}
+          for item in listing['artifacts']:
+              match = pat.fullmatch(item['name'])
+              if match and not item['expired'] and item['workflow_run']['id'] == int(run):
+                  if match[1] in paired:
+                      raise ValueError('Duplicate paired artifact for ' + match[1])
+                  paired[match[1]] = item
+          if '0.1.999' not in paired or len(paired) != 2:
+              raise ValueError('Expected 0.1.999 and one candidate aggregate in run ' + run)
+          incoming_version, = [version for version in paired if version != '0.1.999']
+          marker = 'evb-viewer-native.json'
+          for role, version in [('outgoing', '0.1.999'), ('incoming', incoming_version)]:
+              item = paired[version]
+              print(item['name'], 'artifact ID', item['id'])
+              archive = root / (role + '.zip')
+              with archive.open('xb') as f:
+                  subprocess.run(['gh', 'api', f"repos/{repo}/actions/artifacts/{item['id']}/zip"], stdout=f, check=True, timeout=600)
+              verify(archive, item['size_in_bytes'], item['digest'])
+              directory = root / role
+              directory.mkdir()
+              expected = [marker, 'latest-mac.yml', 'latest-win-x64.yml', 'latest-win-arm64.yml']
+              expected += ['EVB-Viewer-' + version + '-' + end for end in
+                           ['arm64.dmg', 'arm64.zip', 'x64-setup.exe', 'arm64-setup.exe', 'amd64.deb', 'arm64.deb']]
+              with zipfile.ZipFile(archive) as z:
+                  if sorted(z.namelist()) != sorted(expected):
+                      raise ValueError('Unexpected aggregate contents')
+                  if json.loads(z.read(marker)) != dict(schema=1, version=version, commit=commit):
+                      raise ValueError('Wrong paired release marker')
+                  for file in names(version) + [marker]:
+                      with z.open(file) as src, (directory / file).open('xb') as dest:
+                          shutil.copyfileobj(src, dest)
+              archive.unlink()
+          stable = api('releases/latest')
+          tag = stable['tag_name']
+          if stable['draft'] or stable['prerelease'] or not re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag):
+              raise ValueError('Expected the public Stable release')
+          public_version = tag[1:]
+          def download_release(release, role, version):
+              directory = root / role
+              directory.mkdir()
+              for name in names(version):
+                  asset, = [a for a in release['assets'] if a['name'] == name and a['state'] == 'uploaded']
+                  subprocess.run(['gh', 'release', 'download', release['tag_name'], '-R', repo, '-p', name, '-D', str(directory)], check=True, timeout=300)
+                  verify(directory / name, asset['size'], asset['digest'])
+          download_release(stable, 'public', public_version)
+          if suffix == 'arm64.dmg' and nightly:
+              ntag = 'native-v' + nightly
+              nrel = api('releases/tags/' + ntag)
+              if nrel['draft'] or not nrel['prerelease'] or nrel['tag_name'] != ntag:
+                  raise ValueError('Wrong public Nightly release')
+              download_release(nrel, 'nightly', nightly)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8', newline='\n') as out:
+              print('outgoing=0.1.999', file=out)
+              print('incoming=' + incoming_version, file=out)
+              print('public=' + public_version, file=out)
+              print('nightly=' + (nightly if suffix == 'arm64.dmg' else ''), file=out)
+          PY
+      - name: Check installed updates on a fresh account
+        env:
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+          OUTGOING_VERSION: ${{ steps.inputs.outputs.outgoing }}
+          INCOMING_VERSION: ${{ steps.inputs.outputs.incoming }}
+          PUBLIC_VERSION: ${{ steps.inputs.outputs.public }}
+          NIGHTLY_VERSION: ${{ steps.inputs.outputs.nightly }}
+        run: |
+          set -euo pipefail
+          IFS=: read -r _ commit _ <<< "$TRIAL"
+          package() { printf 'trial-packages/%s/EVB-Viewer-%s-%s' "$1" "$2" "$SUFFIX"; }
+          args=(
+            scripts/release/rehearsal/installedUpdate.mjs
+            --system "$SYSTEM" --commit "$commit"
+            --outgoing "$(package outgoing "$OUTGOING_VERSION")"
+            --public "$(package public "$PUBLIC_VERSION")" --public-version "$PUBLIC_VERSION"
+            --incoming "$(package incoming "$INCOMING_VERSION")" --version "$INCOMING_VERSION"
+            --receipt "evidence/$SYSTEM.json"
+          )
+          if [[ $SYSTEM == mac-arm64 && -n $NIGHTLY_VERSION ]]; then
+            args+=(--nightly-version "$NIGHTLY_VERSION" --nightly "$(package nightly "$NIGHTLY_VERSION")")
+          fi
+          node "${args[@]}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: installed-update-${{ matrix.system }}-${{ github.run_attempt }}
+          path: evidence/${{ matrix.system }}.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Report route status
+        if: always()
+        env:
+          INCOMING_VERSION: ${{ steps.inputs.outputs.incoming }}
+          PUBLIC_VERSION: ${{ steps.inputs.outputs.public }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const system = process.env.SYSTEM;
+            const path = "evidence/" + system + ".json";
+            const summary = process.env.GITHUB_STEP_SUMMARY;
+            const lines = ["### Installed update trial: " + system, "", "| Route | Status |", "| --- | --- |"];
+            if (fs.existsSync(path)) {
+              const receipt = JSON.parse(fs.readFileSync(path, "utf8"));
+              const status = receipt.result === "passed" ? "PASS" : "FAIL";
+              for (const route of receipt.routes ?? []) {
+                lines.push("| " + route + " | " + status + " |");
+              }
+              if (Array.isArray(receipt.notCovered) && receipt.notCovered.length > 0) {
+                lines.push("", "Not covered: " + receipt.notCovered.join(", "));
+              }
+            } else {
+              lines.push("| all planned routes (" + (process.env.PUBLIC_VERSION || "public") + " -> " + (process.env.INCOMING_VERSION || "candidate") + ") | FAIL |");
+            }
+            const text = lines.join("\n") + "\n";
+            console.log(text);
+            if (summary) fs.appendFileSync(summary, text);
+          '
 
   rust_native:
     name: Offload Rust Native (${{ inputs.target == 'linux-arm64' && 'linux-arm64' || 'linux-x64' }})

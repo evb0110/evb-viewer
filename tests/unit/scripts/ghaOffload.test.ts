@@ -663,7 +663,7 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
 
         for (const [jobId, job] of Object.entries(doc.jobs)) {
             expect(job['timeout-minutes'], `${jobId} timeout`).toBeDefined();
-            const limit = jobId === 'desktop_build' ? 70 : 45;
+            const limit = jobId === 'installed_update_trial' ? 75 : jobId === 'desktop_build' ? 70 : 45;
             expect(job['timeout-minutes'] ?? 999, `${jobId} timeout <= ${limit}`).toBeLessThanOrEqual(limit);
 
             if (jobId !== 'reject_invalid_ref') {
@@ -689,6 +689,65 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
                 }
             }
         }
+    });
+
+    it('keeps installed_update_trial read-only across all five installed systems without optional service gates', () => {
+        const raw = readFileSync(path.resolve(process.cwd(), '.github/workflows/offload.yml'), 'utf8');
+        const trialSchema = v.object({
+            jobs: v.object({
+                installed_update_trial: v.object({
+                    permissions: v.record(v.string(), v.string()),
+                    strategy: v.object({
+                        'fail-fast': v.boolean(),
+                        matrix: v.object({
+                            include: v.array(v.object({ system: v.string(), os: v.string(), suffix: v.string() })),
+                        }),
+                    }),
+                    steps: v.array(
+                        v.object({
+                            id: v.optional(v.string()),
+                            name: v.optional(v.string()),
+                            if: v.optional(v.string()),
+                            uses: v.optional(v.string()),
+                            env: v.optional(v.record(v.string(), v.string())),
+                            with: v.optional(v.record(v.string(), v.unknown())),
+                            run: v.optional(v.string()),
+                        }),
+                    ),
+                }),
+            }),
+        });
+        const trial = v.parse(trialSchema, parse(raw)).jobs.installed_update_trial;
+        expect(trial.permissions).toEqual({ actions: 'read', contents: 'read' });
+        expect(trial.strategy).toEqual({
+            'fail-fast': false,
+            matrix: {
+                include: [
+                    { system: 'mac-arm64', os: 'macos-15', suffix: 'arm64.dmg' },
+                    { system: 'win-x64', os: 'windows-2022', suffix: 'x64-setup.exe' },
+                    { system: 'win-arm64', os: 'windows-11-arm', suffix: 'arm64-setup.exe' },
+                    { system: 'linux-x64', os: 'ubuntu-22.04', suffix: 'amd64.deb' },
+                    { system: 'linux-arm64', os: 'ubuntu-22.04-arm', suffix: 'arm64.deb' },
+                ],
+            },
+        });
+        expect(JSON.stringify(trial)).not.toContain('secrets.');
+        const inputs = trial.steps.find((step) => step.id === 'inputs');
+        expect(inputs?.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+        expect(inputs?.run).not.toContain('evb-viewer.com');
+        const check = trial.steps.find((step) => step.name === 'Check installed updates on a fresh account');
+        expect(check?.env?.GH_TOKEN).toBeUndefined();
+        expect(check?.env?.GITHUB_TOKEN).toBeUndefined();
+        expect(check?.run).toContain('scripts/release/rehearsal/installedUpdate.mjs');
+        expect(check?.run).not.toMatch(/\b\d+\.\d+\.\d+\b/u);
+        const upload = trial.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+        expect(upload?.if).toBeUndefined();
+        expect(upload?.with).toEqual({
+            name: 'installed-update-${{ matrix.system }}-${{ github.run_attempt }}',
+            path: 'evidence/${{ matrix.system }}.json',
+            'if-no-files-found': 'error',
+            'retention-days': 2,
+        });
     });
 
     it('keeps desktop_native and offload desktop_build in sync and includes unit-policy for macOS policy tests', () => {
