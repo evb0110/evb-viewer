@@ -309,6 +309,30 @@ mod tests {
                         page.row_mut(j)[x..x + 2].fill(20);
                     }
                 }
+                let turned = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi: 150.,
+                        source_dpi: Some(600.),
+                        layout: crate::LayoutMode::Single,
+                        output_mode: OutputMode::Grayscale,
+                        crop_content: false,
+                        manual_skew_degrees: Some(0.5),
+                        ..Default::default()
+                    },
+                );
+                let map = turned.metadata.forward_transform.unwrap();
+                for y in [5, 13] {
+                    let p = map.apply(scan_primitives::Point::new(884., y as f64 + 1.));
+                    assert!(
+                        p.x >= 0.
+                            && p.y >= 0.
+                            && p.x < turned.image.width() as f64
+                            && p.y < turned.image.height() as f64
+                            && turned.image.get(p.x as usize, p.y as usize) < 128,
+                        "turned colon lost on paper {paper}, rail {rail}, y {y} at {p:?}"
+                    );
+                }
                 let output = clean_page_on_own_grid(
                     &page,
                     &CleanupOptions {
