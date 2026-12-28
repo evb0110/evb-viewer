@@ -141,6 +141,8 @@ jobs:
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
       desktop_crates: ${{ steps.classify.outputs.desktop_crates }}
       desktop_matrix: ${{ steps.classify.outputs.desktop_matrix }}
+      desktop_mac_matrix: ${{ steps.classify.outputs.desktop_mac_matrix }}
+      desktop_other_matrix: ${{ steps.classify.outputs.desktop_other_matrix }}
       reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
       reused_baseline_attempt: ${{ steps.classify.outputs.reused_baseline_attempt }}
       reused_baseline_wasm_attempt: ${{ steps.classify.outputs.reused_baseline_wasm_attempt }}
@@ -1142,6 +1144,28 @@ jobs:
   # desktop_engine_tests. Full
   # thin-LTO release builds for all 5 targets run nightly in ci-nightly.yml and
   # release.yml.
+  mac_admission:
+    name: Give Stable Mac builders priority
+    needs: changed_areas
+    if: >-
+      ${{ (github.ref == 'refs/heads/main' || startsWith(github.head_ref || github.ref_name, 'repair/')) &&
+          fromJSON(needs.changed_areas.outputs.desktop_mac_matrix)[0] != null }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 32
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            !/*/
+            /scripts/ci/mac-admission.mjs
+          sparse-checkout-cone-mode: false
+      - run: node scripts/ci/mac-admission.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   desktop_native:
     name: ${{ matrix.label }}
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && fromJSON(needs.changed_areas.outputs.desktop_matrix)[0] != null }}
@@ -1151,18 +1175,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changed_areas.outputs.desktop_matrix) }}
-    defaults:
+        include: ${{ fromJSON(needs.changed_areas.outputs.desktop_other_matrix) }}
+    defaults: &desktop_defaults
       run:
         shell: bash
         working-directory: desktop
-    env:
+    env: &desktop_env
       TARGET: ${{ matrix.target }}
       # Match native/Cargo.toml's debug = false in CI so desktop debug/test builds
       # link faster and stay well within the 10 GB cache ceiling.
       CARGO_PROFILE_DEV_DEBUG: '0'
 
-    steps:
+    steps: &desktop_steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1417,6 +1441,20 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 3
+
+  desktop_native_macos:
+    name: ${{ matrix.label }}
+    needs: [changed_areas, mac_admission]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && fromJSON(needs.changed_areas.outputs.desktop_mac_matrix)[0] != null }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changed_areas.outputs.desktop_mac_matrix) }}
+    defaults: *desktop_defaults
+    env: *desktop_env
+    steps: *desktop_steps
 
   desktop_native_linux_build:
     name: Desktop Native Build (x86_64-unknown-linux-gnu)
@@ -2864,6 +2902,7 @@ jobs:
       - unit_wasm
       - rust
       - desktop_native
+      - desktop_native_macos
       - desktop_native_linux_build
       - desktop_native_linux_tests
       - desktop_native_linux_roundtrip
@@ -2980,7 +3019,7 @@ jobs:
         run: |
           passed_json="$(node -e '
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
-            const excluded = new Set(["changed_areas","browser_integration_esbuild","desktop_native_linux_build","desktop_native_linux_tests","desktop_native_linux_roundtrip","desktop_native_windows_exe","packaging_scripts","desktop_engine_tests"]);
+            const excluded = new Set(["changed_areas","browser_integration_esbuild","desktop_native_linux_build","desktop_native_linux_tests","desktop_native_linux_roundtrip","desktop_native_macos","desktop_native_windows_exe","packaging_scripts","desktop_engine_tests"]);
             const passed = new Set(
               Object.entries(needs)
                 .filter(([k, v]) => !excluded.has(k) && v?.result === "success")

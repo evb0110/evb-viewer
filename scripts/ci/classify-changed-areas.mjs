@@ -967,7 +967,13 @@ export function requireWorkflowGates(needs, event) {
     if (outputs.desktop_matrix !== undefined) {
         const desktopMatrix = JSON.parse(outputs.desktop_matrix);
         const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet);
-        if (!isDeepStrictEqual(desktopMatrix, expectedDesktopMatrix)) {
+        if (
+            !isDeepStrictEqual(desktopMatrix, expectedDesktopMatrix) ||
+            (outputs.desktop_mac_matrix !== undefined &&
+                outputs.desktop_mac_matrix !== JSON.stringify(expectedDesktopMatrix.filter((entry) => entry.os.startsWith('macos-')))) ||
+            (outputs.desktop_other_matrix !== undefined &&
+                outputs.desktop_other_matrix !== JSON.stringify(expectedDesktopMatrix.filter((entry) => !entry.os.startsWith('macos-'))))
+        ) {
             throw new Error('Invalid desktop_native matrix selection');
         }
     }
@@ -1006,7 +1012,7 @@ export function requireWorkflowGates(needs, event) {
                     failures.push(`${companion}: ${companionResult}`);
                 }
             }
-            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests']) {
+            for (const companion of ['desktop_native_macos', 'desktop_native_windows_exe', 'desktop_engine_tests']) {
                 const companionResult = needs[companion]?.result ?? 'missing';
                 if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
                     failures.push(`${companion}: ${companionResult}`);
@@ -2097,6 +2103,8 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
         `desktop_crates=${JSON.stringify(selection.desktop_crates)}`,
         `desktop_matrix=${JSON.stringify(desktopMatrix)}`,
+        `desktop_mac_matrix=${JSON.stringify(desktopMatrix.filter((entry) => entry.os.startsWith('macos-')))}`,
+        `desktop_other_matrix=${JSON.stringify(desktopMatrix.filter((entry) => !entry.os.startsWith('macos-')))}`,
         `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app')))}`,
         `reused_baseline_run_id=${reusedBaseline?.runId ?? ''}`,
         `reused_baseline_attempt=${reusedBaseline?.attempt ?? ''}`,

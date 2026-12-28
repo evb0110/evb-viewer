@@ -782,7 +782,7 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
 
     it.skipIf(process.platform === 'win32').each([
         ['platform-breakpoint.yml', 2],
-        ['ci.yml', 1],
+        ['ci.yml', 2],
     ])('%s runs every desktop test command after a red one, and ends red', (file, steps) => {
         const workflow = v.parse(
             v.object({ jobs: v.record(v.string(), v.object({ steps: v.array(v.object({ run: v.optional(v.string()) })) })) }),

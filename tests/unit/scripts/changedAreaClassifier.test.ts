@@ -1314,6 +1314,9 @@ describe('changed-area classifier', () => {
                 desktop_native_linux_build: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_roundtrip: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
+                desktop_native_macos: {
+                    result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
+                },
                 desktop_native_windows_exe: {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
@@ -1401,6 +1404,7 @@ describe('changed-area classifier', () => {
                     'desktop_native_linux_build',
                     'desktop_native_linux_tests',
                     'desktop_native_linux_roundtrip',
+                    'desktop_native_macos',
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
                     'browser_integration_esbuild',
@@ -1408,7 +1412,7 @@ describe('changed-area classifier', () => {
                     ...ALL_JOBS,
                 ]),
             );
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 9);
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 10);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
@@ -1869,6 +1873,11 @@ describe('changed-area classifier', () => {
                 }
             }
 
+            for (const result of ['failure', 'cancelled', 'skipped'] as const) {
+                const missingMac = makeNeeds(['desktop/src/main.rs'], 'push');
+                missingMac.desktop_native_macos = { result };
+                expect(() => requireWorkflowGates(missingMac, 'push')).toThrow('desktop_native_macos: ' + result);
+            }
             const missingWinExe = makeNeeds(['desktop/src/main.rs']);
             missingWinExe.desktop_native_windows_exe = { result: 'skipped' };
             expect(() => requireWorkflowGates(missingWinExe, 'pull_request')).toThrow('desktop_native_windows_exe: skipped');
@@ -1903,6 +1912,11 @@ describe('changed-area classifier', () => {
             mixedNeeds.changed_areas.outputs.desktop_only = 'true';
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
 
+            for (const key of ['desktop_mac_matrix', 'desktop_other_matrix']) {
+                const incomplete = makeNeeds(['desktop/src/main.rs'], 'push');
+                incomplete.changed_areas.outputs[key] = '[]';
+                expect(() => requireWorkflowGates(incomplete, 'push')).toThrow('Invalid desktop_native matrix selection');
+            }
             const tamperedMatrix = makeNeeds(['desktop/src/main.rs'], 'push');
             tamperedMatrix.changed_areas.outputs.desktop_matrix = JSON.stringify(expandDesktopNativeMatrix(true, false));
             expect(() => requireWorkflowGates(tamperedMatrix, 'push')).toThrow('Invalid desktop_native matrix selection');
@@ -2202,6 +2216,7 @@ describe('changed-area classifier', () => {
                 desktop_native_linux_build: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_linux_roundtrip: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
+                desktop_native_macos: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_engine_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
@@ -2400,6 +2415,8 @@ describe('changed-area classifier', () => {
                 'rust_catastrophe=true',
                 'desktop_crates=[]',
                 'desktop_matrix=[]',
+                'desktop_mac_matrix=[]',
+                'desktop_other_matrix=[]',
                 `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
                 'reused_baseline_run_id=',
                 'reused_baseline_attempt=',
@@ -2873,6 +2890,7 @@ describe('changed-area classifier', () => {
                     'desktop_native_linux_build',
                     'desktop_native_linux_tests',
                     'desktop_native_linux_roundtrip',
+                    'desktop_native_macos',
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
                     'scan_cleanup_catastrophe',

@@ -171,6 +171,15 @@ export const CI_LANES = [
         reason: 'Resolves changed files, caches, and active lanes from scripts/ci/lanes.ts',
     },
     {
+        id: 'mac_admission',
+        workflows: [{ file: 'ci.yml', jobId: 'mac_admission' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: DESKTOP_NATIVE_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Give protected Stable builders priority before discretionary Mac jobs',
+        afterMerge: true,
+    },
+    {
         id: 'gates_ok',
         workflows: [{ file: 'ci.yml', jobId: 'gates_ok' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
@@ -243,7 +252,7 @@ export const CI_LANES = [
     {
         id: 'desktop_native_macos',
         workflows: [
-            { file: 'ci.yml', jobId: 'desktop_native' },
+            { file: 'ci.yml', jobId: 'desktop_native_macos' },
             { file: 'platform-breakpoint.yml', jobId: 'macos_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
