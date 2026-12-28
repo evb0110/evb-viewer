@@ -154,12 +154,27 @@ fn write_new(path: &Path, token: &str) -> io::Result<()> {
     crate::store::fsio::sync_file(&file)
 }
 
-/// The external server's token: `configured` (`EVB_MCP_TOKEN`) when set, else the persistent one.
-pub fn external(profile: &Path, configured: Option<String>) -> io::Result<String> {
-    match configured.filter(|token| !token.trim().is_empty()) {
-        Some(token) => Ok(token.trim().to_owned()),
-        None => ensure(profile),
-    }
+fn configured(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Cleanup may only prove ownership with an existing key. Never repair storage here.
+pub fn existing(profile: &Path, value: Option<String>) -> Option<String> {
+    configured(value).or_else(|| {
+        let dir = profile.join(DIRECTORY);
+        if !fs::symlink_metadata(&dir).ok()?.is_dir() {
+            return None;
+        }
+        match read(&dir.join(FILE)).ok()? {
+            Found::Token(token, true) => Some(token),
+            _ => None,
+        }
+    })
+}
+
+/// Only server startup may create or replace the persistent key.
+pub fn external(profile: &Path, value: Option<String>) -> io::Result<String> {
+    configured(value).map_or_else(|| ensure(profile), Ok)
 }
 
 /// The persistent token, created or rotated as needed. Several workers can ask at once, so one of

@@ -151,7 +151,7 @@ impl Codex {
         home.join("config.toml")
     }
 
-    pub fn state(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
+    pub fn state(&self, name: &str, launch: &Launch, token: Option<&str>) -> Result<State, String> {
         let output = self.run(&["mcp", "get", name, "--json"])?;
         if !output.ok {
             return Ok(State::Missing);
@@ -170,7 +170,7 @@ impl Codex {
             && transport["command"].as_str() == Some(&*launch.command.to_string_lossy())
             && args == launch.args.iter().map(String::as_str).collect::<Vec<_>>()
             && env["EVB_MCP_URL"].as_str() == Some(launch.url.as_str())
-            && env["EVB_MCP_TOKEN"].as_str() == Some(token);
+            && token.is_some_and(|key| env["EVB_MCP_TOKEN"].as_str() == Some(key));
         Ok(if ours {
             State::Configured
         } else {
@@ -196,7 +196,7 @@ impl Codex {
 
     /// Registers EVB's server. The user confirmed; an entry by the same name is replaced.
     pub fn register(&self, name: &str, launch: &Launch, token: &str) -> Result<(), String> {
-        if self.state(name, launch, token)? != State::Missing {
+        if self.state(name, launch, Some(token))? != State::Missing {
             self.remove(name, token)?;
         }
         let url = format!("EVB_MCP_URL={}", launch.url);
@@ -261,7 +261,7 @@ impl Codex {
 
     /// Removes EVB's entry only while it is exactly EVB's; returns the state left.
     pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
-        match self.state(name, launch, token)? {
+        match self.state(name, launch, Some(token))? {
             State::Configured => {
                 self.remove(name, token)?;
                 Ok(State::Missing)
@@ -371,12 +371,12 @@ mod tests {
         assert_eq!(launch.args, ["--mcp-proxy"]);
         let token = "a".repeat(64);
         assert_eq!(
-            codex.state("evb_viewer", &launch, &token).unwrap(),
+            codex.state("evb_viewer", &launch, Some(&token)).unwrap(),
             State::Missing
         );
         codex.register("evb_viewer", &launch, &token).unwrap();
         assert_eq!(
-            codex.state("evb_viewer", &launch, &token).unwrap(),
+            codex.state("evb_viewer", &launch, Some(&token)).unwrap(),
             State::Configured
         );
         let config = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
@@ -396,7 +396,7 @@ mod tests {
             State::Mismatched
         );
         assert_eq!(
-            codex.state("evb_viewer", &launch, &token).unwrap(),
+            codex.state("evb_viewer", &launch, Some(&token)).unwrap(),
             State::Configured
         );
         assert_eq!(
