@@ -1599,7 +1599,7 @@ export default {
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
         pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
-        pageTextMissing: 'Une partie du texte de cette page n’a pas pu être affichée.',
+        pageTextMissing: 'Certaines polices sont manquantes. Cette page peut avoir un aspect différent.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {

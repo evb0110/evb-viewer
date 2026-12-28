@@ -45,7 +45,7 @@ pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
 const JPEG_QUALITY: u8 = 58;
 /// Version 2 also stored the previews of protected PDFs, which its folders do not tell apart.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const META_NAME: &str = "meta.json";
 const MAX_TOTAL_BYTES: u64 = 128 << 20;
 const MAX_DOCUMENTS: usize = 32;

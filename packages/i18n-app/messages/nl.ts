@@ -1593,7 +1593,7 @@ export default {
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
         pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
-        pageTextMissing: 'Een deel van de tekst op deze pagina kon niet worden weergegeven.',
+        pageTextMissing: 'Sommige lettertypen ontbreken. Deze pagina kan er anders uitzien.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {

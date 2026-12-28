@@ -395,9 +395,6 @@ impl Document {
     ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
             Delivery::Ready(key) => {
-                if let Some(flaw) = flaw {
-                    self.tiles.note_flaw(&key, flaw);
-                }
                 let prepared = if key.rect[2] == width && key.rect[3] == height {
                     image::RgbaImage::from_raw(width, height, pixels)
                         .ok_or_else(|| {
@@ -415,6 +412,7 @@ impl Document {
                 };
                 match prepared {
                     Ok(image) => {
+                        self.tiles.note_flaw(&key, flaw);
                         self.tiles.uploaded(&key, image, ledger);
                         Ok(Some(key))
                     }

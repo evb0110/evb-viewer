@@ -1594,7 +1594,7 @@ export default {
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível apresentar esta página',
         pageImageIncomplete: 'Uma imagem desta página está danificada. Só é apresentada uma parte.',
-        pageTextMissing: 'Não foi possível apresentar parte do texto desta página.',
+        pageTextMissing: 'Faltam alguns tipos de letra. Esta página pode ter um aspeto diferente.',
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
     print: {

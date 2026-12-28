@@ -781,7 +781,7 @@ mod tests {
             ),
             (
                 Flaw::MissingText,
-                "Some text on this page could not be shown.",
+                "Some fonts are missing. This page may look different.",
             ),
         ] {
             assert_eq!(

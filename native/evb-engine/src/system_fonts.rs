@@ -1,11 +1,9 @@
 //! Installed fonts for PDF text whose font the file does not carry.
 //!
-//! This is the one owner of that choice. The process installs it once, so the
-//! screen, print, picture export, OCR and Scan Cleanup draw the same shapes.
-//! A font is looked for by file name and only when a drawn character needs it.
-//! No font is opened to find out what it is.
+//! The engine resolves missing forms lazily, outside the desktop process.
+//! Only the filenames below can be opened.
 
-use evb_pdf_tile::{set_system_fonts, CjkCollection, SystemFont, SystemFontQuery};
+use evb_pdf_tile::{set_system_fonts, CjkCollection, SystemFont, SystemFontQuery, SystemGlyph};
 use memmap2::Mmap;
 use std::{
     cmp::Reverse,
@@ -13,7 +11,7 @@ use std::{
     env,
     fs::File,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 use Script::{Alphabetic, Any, Japanese, Korean, SimplifiedChinese, TraditionalChinese};
 
@@ -22,7 +20,7 @@ pub fn install() {
     set_system_fonts(Arc::new(find));
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Script {
     Alphabetic,
     Japanese,
@@ -100,47 +98,27 @@ macro_rules! files {
     };
 }
 
+// The PostScript name selects a face inside a collection.
+macro_rules! collection {
+    ($script:ident, $serif:literal, $names:expr => $($face:expr),+ $(,)?) => {
+        family($script, $serif, $names, &[$($face),+])
+    };
+}
+
 // Noto packages the same regional faces as individual files, collections
 // and variable collections. Source Han uses K and HC for Korean and Hong Kong.
 macro_rules! noto_cjk {
     ($script:ident, $serif:literal, $style:literal, $title:literal, $region:literal, $han:literal) => {
-        family(
-            $script,
-            $serif,
-            &[
-                concat!("noto", $style, "cjk", $region),
-                concat!("noto", $style, $region),
-                concat!("sourcehan", $style, $han),
-                concat!("sourcehan", $style, $region),
-                concat!("sourcehan", $style),
-            ],
-            &[
-                (
-                    concat!("noto", $style, "cjk-regular.ttc"),
-                    concat!("Noto", $title, "CJK", $region),
-                    0,
-                ),
-                (
-                    concat!("noto", $style, "cjk-bold.ttc"),
-                    concat!("Noto", $title, "CJK", $region),
-                    BOLD,
-                ),
-                (
-                    concat!("noto", $style, "cjk", $region, "-regular.otf"),
-                    "",
-                    0,
-                ),
-                (
-                    concat!("noto", $style, "cjk", $region, "-bold.otf"),
-                    "",
-                    BOLD,
-                ),
-                (
-                    concat!("noto", $style, "cjk-vf.ttc"),
-                    concat!("Noto", $title, "CJK", $region),
-                    0,
-                ),
-            ],
+        collection!($script, $serif, &[
+            concat!("noto", $style, "cjk", $region), concat!("noto", $style, $region),
+            concat!("sourcehan", $style, $han), concat!("sourcehan", $style, $region),
+            concat!("sourcehan", $style),
+        ] =>
+            (concat!("noto", $style, "cjk-regular.ttc"), concat!("Noto", $title, "CJK", $region), 0),
+            (concat!("noto", $style, "cjk-bold.ttc"), concat!("Noto", $title, "CJK", $region), BOLD),
+            (concat!("noto", $style, "cjk", $region, "-regular.otf"), "", 0),
+            (concat!("noto", $style, "cjk", $region, "-bold.otf"), "", BOLD),
+            (concat!("noto", $style, "cjk-vf.ttc"), concat!("Noto", $title, "CJK", $region), 0),
         )
     };
 }
@@ -151,17 +129,9 @@ const FAMILIES: &[Family] = &[
     latin!(Serif, &["liberationserif"] =>
         "liberationserif", "-regular", "-bold", "-italic", "-bolditalic"),
     latin!(Serif, &["georgia"] => "georgia", "", "b", "i", "z", "georgia"),
-    family(
-        Alphabetic,
-        true,
-        &["cambria"],
-        &[
-            ("cambria.ttc", "Cambria", 0),
-            ("cambriab.ttf", "", BOLD),
-            ("cambriai.ttf", "", ITALIC),
-            ("cambriaz.ttf", "", BOLD | ITALIC),
-        ],
-    ),
+    collection!(Alphabetic, true, &["cambria"] =>
+        ("cambria.ttc", "Cambria", 0), ("cambriab.ttf", "", BOLD), ("cambriai.ttf", "", ITALIC),
+        ("cambriaz.ttf", "", BOLD | ITALIC)),
     latin!(Serif, &["notoserif"] => "notoserif", "-regular", "-bold", "-italic", "-bolditalic"),
     latin!(Serif, &["dejavuserif"] => "dejavuserif", "", "-bold", "-italic", "-bolditalic"),
     latin!(Serif, &["freeserif"] => "freeserif", "", "bold", "italic", "bolditalic"),
@@ -170,16 +140,8 @@ const FAMILIES: &[Family] = &[
         "liberationsans", "-regular", "-bold", "-italic", "-bolditalic"),
     latin!(Sans, &["calibri"] => "calibri", "", "b", "i", "z"),
     latin!(Sans, &["verdana"] => "verdana", "", "b", "i", "z", "verdana"),
-    family(
-        Alphabetic,
-        false,
-        &["tahoma"],
-        &[
-            ("tahoma.ttf", "", 0),
-            ("tahomabd.ttf", "", BOLD),
-            ("tahoma bold.ttf", "", BOLD),
-        ],
-    ),
+    collection!(Alphabetic, false, &["tahoma"] =>
+        ("tahoma.ttf", "", 0), ("tahomabd.ttf", "", BOLD), ("tahoma bold.ttf", "", BOLD)),
     latin!(Sans, &["notosans"] => "notosans", "-regular", "-bold", "-italic", "-bolditalic"),
     latin!(Sans, &["dejavusans"] => "dejavusans", "", "-bold", "-oblique", "-boldoblique"),
     latin!(Sans, &["freesans"] => "freesans", "", "bold", "oblique", "boldoblique"),
@@ -191,15 +153,8 @@ const FAMILIES: &[Family] = &[
     files!(Japanese, true, &["msmincho", "mspmincho", "heiseimin", "kozmin", "ryumin"] =>
         ["msmincho.ttc"]),
     files!(Japanese, true, &["yumin"] => ["yumin.ttf"] bold ["yumindb.ttf"]),
-    family(
-        Japanese,
-        true,
-        &["hiramin", "hiraginomin"],
-        &[
-            ("ヒラギノ明朝 pron.ttc", "HiraMinProN-W3", 0),
-            ("ヒラギノ明朝 pron.ttc", "HiraMinProN-W6", BOLD),
-        ],
-    ),
+    collection!(Japanese, true, &["hiramin", "hiraginomin"] =>
+        ("ヒラギノ明朝 pron.ttc", "HiraMinProN-W3", 0), ("ヒラギノ明朝 pron.ttc", "HiraMinProN-W6", BOLD)),
     noto_cjk!(Japanese, true, "serif", "Serif", "jp", "jp"),
     files!(Japanese, true, &["ipamincho", "ipaexmincho", "takaomincho"] =>
         ["ipaexm.ttf", "ipam.ttf", "takaomincho.ttf", "fonts-japanese-mincho.ttf"]),
@@ -215,97 +170,43 @@ const FAMILIES: &[Family] = &[
         ["ipaexg.ttf", "ipag.ttf", "takaogothic.ttf", "vl-gothic-regular.ttf", "fonts-japanese-gothic.ttf"]),
     files!(SimplifiedChinese, true, &["simsun", "nsimsun", "stsong", "fangsong", "stfangsong"] =>
         ["simsun.ttc"]),
-    family(
-        SimplifiedChinese,
-        true,
-        &["stsongti", "songti", "stsongtisc", "songtisc"],
-        &[
-            ("songti.ttc", "STSongti-SC-Regular", 0),
-            ("songti.ttc", "STSongti-SC-Bold", BOLD),
-        ],
-    ),
+    collection!(SimplifiedChinese, true, &["stsongti", "songti", "stsongtisc", "songtisc"] =>
+        ("songti.ttc", "STSongti-SC-Regular", 0), ("songti.ttc", "STSongti-SC-Bold", BOLD)),
     noto_cjk!(SimplifiedChinese, true, "serif", "Serif", "sc", "sc"),
     files!(SimplifiedChinese, true, &["umingcn", "arplumingcn"] => ["uming.ttc"]),
     files!(SimplifiedChinese, false, &["simhei"] => ["simhei.ttf"]),
-    family(
-        SimplifiedChinese,
-        false,
-        &["stheiti", "stheitisc", "heitisc"],
-        &[
-            ("stheiti light.ttc", "STHeitiSC", 0),
-            ("stheiti medium.ttc", "STHeitiSC", BOLD),
-        ],
-    ),
+    collection!(SimplifiedChinese, false, &["stheiti", "stheitisc", "heitisc"] =>
+        ("stheiti light.ttc", "STHeitiSC", 0), ("stheiti medium.ttc", "STHeitiSC", BOLD)),
     files!(SimplifiedChinese, false, &["microsoftyahei", "msyh"] =>
         ["msyh.ttc"] bold ["msyhbd.ttc"]),
-    family(
-        SimplifiedChinese,
-        false,
-        &["hiraginosansgb"],
-        &[
-            ("hiragino sans gb.ttc", "HiraginoSansGB-W3", 0),
-            ("hiragino sans gb.ttc", "HiraginoSansGB-W6", BOLD),
-        ],
-    ),
+    collection!(SimplifiedChinese, false, &["hiraginosansgb"] =>
+        ("hiragino sans gb.ttc", "HiraginoSansGB-W3", 0),
+        ("hiragino sans gb.ttc", "HiraginoSansGB-W6", BOLD)),
     noto_cjk!(SimplifiedChinese, false, "sans", "Sans", "sc", "sc"),
     files!(SimplifiedChinese, false, &["wenquanyi"] => ["wqy-microhei.ttc", "wqy-zenhei.ttc"]),
     files!(TraditionalChinese, true, &["mingliu", "pmingliu", "lisong", "msung"] =>
         ["mingliu.ttc"]),
-    family(
-        TraditionalChinese,
-        true,
-        &["stsongti", "songti", "stsongtitc", "songtitc"],
-        &[
-            ("songti.ttc", "STSongti-TC-Regular", 0),
-            ("songti.ttc", "STSongti-TC-Bold", BOLD),
-        ],
-    ),
+    collection!(TraditionalChinese, true, &["stsongti", "songti", "stsongtitc", "songtitc"] =>
+        ("songti.ttc", "STSongti-TC-Regular", 0), ("songti.ttc", "STSongti-TC-Bold", BOLD)),
     noto_cjk!(TraditionalChinese, true, "serif", "Serif", "tc", "tc"),
     noto_cjk!(TraditionalChinese, true, "serif", "Serif", "hk", "hc"),
     files!(TraditionalChinese, false, &["microsoftjhenghei", "msjh", "mhei"] =>
         ["msjh.ttc"] bold ["msjhbd.ttc"]),
-    family(
-        TraditionalChinese,
-        false,
-        &["stheiti", "stheititc", "heititc"],
-        &[
-            ("stheiti light.ttc", "STHeitiTC", 0),
-            ("stheiti medium.ttc", "STHeitiTC", BOLD),
-        ],
-    ),
+    collection!(TraditionalChinese, false, &["stheiti", "stheititc", "heititc"] =>
+        ("stheiti light.ttc", "STHeitiTC", 0), ("stheiti medium.ttc", "STHeitiTC", BOLD)),
     noto_cjk!(TraditionalChinese, false, "sans", "Sans", "tc", "tc"),
     noto_cjk!(TraditionalChinese, false, "sans", "Sans", "hk", "hc"),
     files!(Korean, true, &["batang", "gungsuh", "applemyungjo", "hysmyeongjo", "nanummyeongjo"] =>
         ["batang.ttc", "applemyungjo.ttf", "nanummyeongjo.ttf"] bold ["nanummyeongjobold.ttf"]),
     noto_cjk!(Korean, true, "serif", "Serif", "kr", "k"),
-    family(
-        Korean,
-        false,
-        &[
-            "malgungothic",
-            "gulim",
-            "dotum",
-            "applesdgothic",
-            "nanumgothic",
-            "hygothic",
-        ],
-        &[
-            ("malgun.ttf", "", 0),
-            ("malgunbd.ttf", "", BOLD),
-            ("gulim.ttc", "", 0),
-            ("applesdgothicneo.ttc", "AppleSDGothicNeo-Regular", 0),
-            ("applesdgothicneo.ttc", "AppleSDGothicNeo-Bold", BOLD),
-            ("nanumgothic.ttf", "", 0),
-            ("nanumgothicbold.ttf", "", BOLD),
-        ],
-    ),
+    collection!(Korean, false, &["malgungothic", "gulim", "dotum", "applesdgothic", "nanumgothic", "hygothic"] =>
+        ("malgun.ttf", "", 0), ("malgunbd.ttf", "", BOLD), ("gulim.ttc", "", 0),
+        ("applesdgothicneo.ttc", "AppleSDGothicNeo-Regular", 0),
+        ("applesdgothicneo.ttc", "AppleSDGothicNeo-Bold", BOLD), ("nanumgothic.ttf", "", 0),
+        ("nanumgothicbold.ttf", "", BOLD)),
     noto_cjk!(Korean, false, "sans", "Sans", "kr", "k"),
-    family(
-        Any,
-        false,
-        &["arialunicode"],
-        &[("arialuni.ttf", "", 0), ("arial unicode.ttf", "", 0)],
-    ),
+    collection!(Any, false, &["arialunicode"] =>
+        ("arialuni.ttf", "", 0), ("arial unicode.ttf", "", 0)),
     family(Any, false, &["segoeui"], &[("segoeui.ttf", "", 0)]),
     family(Any, false, &[], &[("seguisym.ttf", "", 0)]),
     family(Any, false, &[], &[("apple symbols.ttf", "", 0)]),
@@ -322,45 +223,97 @@ const FAMILIES: &[Family] = &[
     family(Any, false, &[], &[("droidsansfallbackfull.ttf", "", 0)]),
 ];
 
-/// A run of glyphs in one Adobe collection has a single family order.
-/// Retain only the last order per worker. Each character still needs coverage.
-fn find(query: &SystemFontQuery) -> Option<SystemFont> {
-    let covering = |family: &&Family| {
-        let font = open(family, query)?;
-        font.has(query.character).then_some(font)
-    };
-    if query.collection.is_none() {
-        return ranked(query).iter().find_map(covering);
-    }
-    type Order = (SystemFontQuery, Vec<&'static Family>);
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<Order>> = const { std::cell::RefCell::new(None) };
-    }
-    LAST.with_borrow_mut(|last| {
-        if let Some((previous, order)) = last.as_ref() {
-            if previous.name == query.name
-                && previous.collection == query.collection
-                && previous.fixed_pitch == query.fixed_pitch
-                && previous.serif == query.serif
-            {
-                return order.iter().find_map(covering);
-            }
-        }
-        let (_, order) = last.insert((query.clone(), ranked(query)));
-        order.iter().find_map(covering)
-    })
+type Form = (char, Option<char>, bool);
+type Style = (String, Option<CjkCollection>, Script, bool, bool, u8);
+type Matches = (Vec<Face>, HashMap<Form, Option<SystemGlyph>>);
+
+#[derive(Default)]
+struct Resolver {
+    files: HashMap<&'static str, Option<Arc<Mmap>>>,
+    faces: HashMap<(Face, bool), Option<SystemFont>>,
+    orders: HashMap<Style, Matches>,
 }
 
-/// All families, best first. For the characters of one script the order depends
-/// on the PDF font alone, so a word does not mix fonts that all have it.
-fn ranked(query: &SystemFontQuery) -> Vec<&'static Family> {
-    let name = String::from_utf8_lossy(&query.name);
-    let name = name.split_once('+').map_or(&*name, |(_, name)| name);
+fn style_key(query: &SystemFontQuery) -> Style {
+    let raw = &query.name;
+    let name = raw.splitn(2, |c| *c == b'+').last().unwrap_or_default();
     let name: String = name
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
+        .iter()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| char::from(c.to_ascii_lowercase()))
         .collect();
+    let style = u8::from(query.bold) | (u8::from(query.italic) * ITALIC);
+    let script = scripts(query, &name, None)[0];
+    let serif = serif_by_words(raw, &name).unwrap_or(query.serif);
+    (
+        name,
+        query.collection,
+        script,
+        query.fixed_pitch,
+        serif,
+        style,
+    )
+}
+
+fn find(query: &SystemFontQuery) -> Option<SystemGlyph> {
+    static CACHE: LazyLock<Mutex<Resolver>> = LazyLock::new(Default::default);
+    let key = style_key(query);
+    let style = key.5;
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let Resolver {
+        files,
+        faces,
+        orders,
+    } = &mut *cache;
+    if orders.len() >= 32 && !orders.contains_key(&key) {
+        orders.clear();
+    }
+    let (candidates, forms) = orders.entry(key).or_insert_with_key(|key| {
+        // Prefer the exact style, then regular before adding a different emphasis.
+        let styles = [[0, 1, 2, 3], [1, 0, 3, 2], [2, 0, 3, 1], [3, 1, 0, 2]];
+        let mut candidates = Vec::new();
+        for family in ranked(query, &key.0, key.4) {
+            for wanted in styles[usize::from(style)] {
+                candidates.extend(family.faces.iter().copied().filter(|face| face.2 == wanted));
+            }
+        }
+        (candidates, HashMap::new())
+    });
+    if forms.len() >= 512 {
+        forms.clear();
+    }
+    forms
+        .entry((query.character, query.selector, query.vertical))
+        .or_insert_with(|| {
+            candidates.iter().find_map(|&face| {
+                let font = faces.entry((face, query.bold)).or_insert_with(|| {
+                    let data = files.entry(face.0).or_insert_with(|| map_file(face.0));
+                    SystemFont::new(data.clone()?, face.1, if query.bold { 700. } else { 400. })
+                });
+                font.as_ref()?.resolve(query)
+            })
+        })
+        .clone()
+}
+
+fn map_file(name: &str) -> Option<Arc<Mmap>> {
+    let file = File::open(installed(name)?).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !(1..=128 * 1024 * 1024).contains(&meta.len()) {
+        return None;
+    }
+    // SAFETY: read-only for the lifetime of this engine. Installed fonts must
+    // be replaced atomically. An in-place truncation can fault this process.
+    unsafe {
+        memmap2::MmapOptions::new()
+            .len(meta.len() as usize)
+            .map(&file)
+    }
+    .ok()
+    .map(Arc::new)
+}
+
+fn ranked(query: &SystemFontQuery, name: &str, serif: bool) -> Vec<&'static Family> {
     // A collection can contain several faces covering exactly the same Han
     // characters. Without CIDSystemInfo, the longest prefix gives the region
     // (e.g. STSongti-TC rather than STSong). Equal matches keep table order.
@@ -380,13 +333,9 @@ fn ranked(query: &SystemFontQuery) -> Vec<&'static Family> {
     let region = named
         .map(|family| family.script)
         .filter(|script| !matches!(script, Alphabetic | Any));
-    let scripts = scripts(query, &name, region);
+    let scripts = scripts(query, name, region);
     // The name tells the style better than the flags, which many files set wrong.
-    let serif = named
-        .map(|family| family.serif)
-        .or_else(|| serif_by_words(&query.name, &name))
-        .unwrap_or(query.serif);
-
+    let serif = named.map_or(serif, |family| family.serif);
     let mut families: Vec<_> = FAMILIES.iter().collect();
     families.sort_by_cached_key(|family| {
         let script = scripts.iter().position(|script| *script == family.script);
@@ -479,36 +428,6 @@ fn scripts(query: &SystemFontQuery, name: &str, region: Option<Script>) -> [Scri
     order
 }
 
-/// Opened fonts by face and by whether a variable font was set to bold.
-/// None: the face is not installed or cannot be used.
-type Opened = HashMap<(Face, bool), Option<SystemFont>>;
-
-/// The installed font of a family that is nearest to the style.
-fn open(family: &Family, query: &SystemFontQuery) -> Option<SystemFont> {
-    /// Each file is mapped once. The system reads and drops its pages as needed.
-    static OPEN: Mutex<Option<Opened>> = Mutex::new(None);
-
-    let style = (u8::from(query.bold) * BOLD) | (u8::from(query.italic) * ITALIC);
-    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let open = open.get_or_insert_default();
-    [style, style & BOLD, 0]
-        .into_iter()
-        .flat_map(|style| family.faces.iter().filter(move |face| face.2 == style))
-        .find_map(|face| {
-            let font = open.entry((*face, query.bold));
-            font.or_insert_with(|| read(face, query.bold)).clone()
-        })
-}
-
-fn read(&(file, name, _): &Face, bold: bool) -> Option<SystemFont> {
-    let file = File::open(installed(file)?).ok()?;
-    // SAFETY: the mapping is only read. The file belongs to the system or to a
-    // font the user installed; an installer replaces such a file and does not
-    // change it in place.
-    let data = unsafe { Mmap::map(&file) }.ok()?;
-    SystemFont::new(Arc::new(data), name, if bold { 700. } else { 400. })
-}
-
 /// Windows and macOS keep fonts directly in known folders, and their file
 /// systems ignore the case and the composition of a name.
 #[cfg(any(windows, target_os = "macos"))]
@@ -520,7 +439,7 @@ fn installed(file: &str) -> Option<PathBuf> {
 /// Linux systems sort fonts into folders of their own. Only names are read, once.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn installed(file: &str) -> Option<PathBuf> {
-    static FILES: std::sync::LazyLock<HashMap<String, PathBuf>> = std::sync::LazyLock::new(|| {
+    static FILES: LazyLock<HashMap<String, PathBuf>> = LazyLock::new(|| {
         const MAX_FILES: usize = 20_000;
         let wanted: std::collections::HashSet<&str> = FAMILIES
             .iter()
@@ -584,6 +503,8 @@ mod tests {
     fn query(name: &[u8], character: char, collection: Option<CjkCollection>) -> SystemFontQuery {
         SystemFontQuery {
             character,
+            selector: None,
+            vertical: false,
             collection,
             name: name.to_vec(),
             serif: false,
@@ -591,6 +512,11 @@ mod tests {
             italic: false,
             fixed_pitch: false,
         }
+    }
+
+    fn ranked(query: &SystemFontQuery) -> Vec<&'static Family> {
+        let key = style_key(query);
+        super::ranked(query, &key.0, key.4)
     }
 
     fn first(query: &SystemFontQuery) -> (Script, bool, &'static str) {

@@ -164,3 +164,21 @@ fn shared_han_character_uses_the_regional_outline_on_screen_and_in_output() {
         assert_eq!(ink.max(), Some(left + 9), "{name} {ordering}");
     }
 }
+
+#[test]
+fn vertical_punctuation_uses_another_style_when_the_first_face_cannot_draw_it() {
+    let home = Scratch(std::env::temp_dir().join(format!("evb-vertical-{}", std::process::id())));
+    let folder = home.0.join(".fonts");
+    fs::create_dir_all(&folder).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let font = "<</Type/Font/Subtype/Type0/BaseFont/YuMin/Encoding/90ms-RKSJ-V/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/YuMin/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>>>]>>";
+    let regular = folder.join("yumin.ttf");
+    fs::copy(fixtures.join("boxes.ttf"), &regular).unwrap();
+    let expected = render(&home, font, "<8141>", false);
+    assert!(dark(&expected) > 0);
+    fs::rename(&regular, folder.join("yumindb.ttf")).unwrap();
+    fs::copy(fixtures.join("regional-bars.ttc"), &regular).unwrap();
+    assert!(render(&home, font, "<8141>", false) == expected);
+    fs::write(&regular, b"damaged").unwrap();
+    assert!(render(&home, font, "<8141>", false) == expected);
+}

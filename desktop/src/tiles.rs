@@ -1866,7 +1866,15 @@ impl<I> Tiles<I> {
     }
 
     /// Damage found by one tile outweighs missing text found by another.
-    pub fn note_flaw(&mut self, key: &TileKey, flaw: Flaw) {
+    pub fn note_flaw(&mut self, key: &TileKey, flaw: Option<Flaw>) {
+        let Some(flaw) = flaw else {
+            if key.rect == [0, 0, key.raster.0, key.raster.1]
+                && let Some(known) = self.flaws.get_mut(&key.page)
+            {
+                known.retain(|(old, flaw)| *flaw != Flaw::MissingText || !old.same_picture(key));
+            }
+            return;
+        };
         let known = self.flaws.entry(key.page).or_default();
         known.retain(|(old, _)| old.revision == key.revision);
         match known.iter_mut().find(|(old, _)| old.same_picture(key)) {
@@ -4849,12 +4857,21 @@ mod tests {
         let mut tiles = Tiles::<()>::default();
         let tile = key(1, 2, 1.0, 0);
         let zoomed = key(1, 2, 2.0, 512);
-        tiles.note_flaw(&tile, Flaw::MissingText);
+        tiles.note_flaw(&tile, Some(Flaw::MissingText));
         assert_eq!(tiles.flaw(&zoomed), Some(Flaw::MissingText));
         assert_eq!(tiles.flaw(&key(2, 2, 1.0, 0)), None);
         assert_eq!(tiles.flaw(&key(1, 3, 1.0, 0)), None);
-        tiles.note_flaw(&zoomed, Flaw::Damaged);
-        tiles.note_flaw(&tile, Flaw::MissingText);
+        tiles.note_flaw(&zoomed, None);
+        assert_eq!(tiles.flaw(&tile), Some(Flaw::MissingText));
+        let whole = TileKey {
+            rect: [0, 0, tile.raster.0, tile.raster.1],
+            ..tile.clone()
+        };
+        tiles.note_flaw(&whole, None);
+        assert_eq!(tiles.flaw(&tile), None);
+        tiles.note_flaw(&zoomed, Some(Flaw::Damaged));
+        tiles.note_flaw(&whole, None);
+        tiles.note_flaw(&tile, Some(Flaw::MissingText));
         assert_eq!(tiles.flaw(&tile), Some(Flaw::Damaged));
         assert_eq!(
             tiles.flaw(&TileKey {

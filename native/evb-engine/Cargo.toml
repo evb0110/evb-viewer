@@ -18,8 +18,8 @@ evb-ml = { version = "0.1.0", path = "../evb-ml" }
 evb-ocr = { version = "0.1.0", path = "../evb-ocr" }
 evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
 evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops", features = ["optimization"] }
-evb-pdf-reader = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "2c926e12b2958778d92987a15eb1e7a108f16e42" }
-evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "2c926e12b2958778d92987a15eb1e7a108f16e42" }
+evb-pdf-reader = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "0a56dc4a83fdb02b02d1949bce6f684aa8215cd2" }
+evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "0a56dc4a83fdb02b02d1949bce6f684aa8215cd2" }
 evb-image-codecs = { version = "0.1.0", path = "../evb-image-codecs" }
 evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
 jpeg-encoder = "0.7.1"
