@@ -1304,29 +1304,47 @@ impl Viewer {
                                 })
                             };
                             (chosen, source, request)
-                        })
+                        }).ok_or(drive)
                     });
                     match futures::future::Abortable::new(check, registration).await {
-                        Ok(answer) => answer.ok_or(()).map(Some),
+                        Ok(answer) => answer.map(Some).map_err(|path| {
+                            let file = path.file_name().unwrap_or_default().to_string_lossy();
+                            strings.text("errors.workspace.driveSilentFileDescription")
+                                .replace("{fileName}", &format!("\u{2068}{file}\u{2069}"))
+                        }),
                         Err(_) => Ok(None),
                     }
                 }
                 Ok(Ok(_)) => Ok(None),
-                _ => Err(()),
+                _ => Err(strings.text("errors.export.writeFailed").to_owned()),
             };
             let Ok(Some((chosen, source, request))) = viewer.update_in(cx, |viewer, window, cx| {
                 cx.notify();
                 if !stop.stopped() && viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
-                    match choice {
-                        Ok(Some(approved)) if (layout.is_none() || revision == viewer.pdf_revision(cx))
-                            && viewer.targets_current(generation, cx) => {
+                    let problem = match choice {
+                        Ok(Some(_)) if layout.is_some() && revision != viewer.pdf_revision(cx) => {
+                            Some(strings.text("errors.export.documentChanged").to_owned())
+                        }
+                        Ok(Some(approved)) if viewer.targets_current(generation, cx) => {
                             let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
                             viewer.export.running = Some((Running::Engine(stop.clone(), format), 0, total));
                             viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
                             return Some(approved);
                         }
-                        Err(()) => viewer.open_error("errors.export.writeFailed", None, cx),
-                        Ok(_) => {}
+                        Err(message) => Some(message),
+                        Ok(_) => None,
+                    };
+                    if let Some(line) = problem {
+                        viewer.export.last_result = Some(Err(line.clone()));
+                        viewer.export.outcome = Some(ExportOutcome {
+                            seq: next_export_outcome_seq(),
+                            line,
+                            description: None,
+                            detail: None,
+                            warn: true,
+                            retry: None,
+                            reveal: None,
+                        });
                     }
                 }
                 viewer.export.running = None;

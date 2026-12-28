@@ -2584,9 +2584,7 @@ mod tests {
         );
     }
 
-    // The native dialog has answered but its drive hasn't. Use a held folder
-    // so clicks go through the real modal while destination approval waits.
-    fn pending_destination<'a>(
+    fn click_pdf_save<'a>(
         name: &str,
         existing: bool,
         cx: &'a mut gpui::TestAppContext,
@@ -2594,7 +2592,6 @@ mod tests {
         std::path::PathBuf,
         Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
-        crate::jobs::files::testing::Guard,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
         let target = dir.join("chosen.pdf");
@@ -2610,9 +2607,74 @@ mod tests {
         let save = cx.debug_bounds("dialog-button-2").unwrap();
         cx.simulate_click(save.center(), gpui::Modifiers::none());
         cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        (target, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_linked_page_change_explains_why_the_pdf_was_not_written(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx) = click_pdf_save("export-reordered", true, cx);
+        view.update_in(cx, |v, _, cx| {
+            v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
+        });
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let toast = v.export_toast("t", &view, cx).unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.export.documentChanged")
+            );
+            assert!(v.accepts_input());
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn a_silent_export_destination_names_the_file_and_preserves_it(cx: &mut gpui::TestAppContext) {
+        use crate::store::reach::drills;
+        let (target, view, cx) = click_pdf_save("export-unresponsive", true, cx);
+        let drive = drills::Dead::in_reads(&target);
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let toast = v.export_toast("t", &view, cx).unwrap();
+            assert!(
+                toast.title.contains("chosen.pdf") && toast.title.contains("does not answer"),
+                "{}",
+                toast.title
+            );
+            assert!(!v.exporting());
+        });
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        drive.answer();
+        drills::next_start(&target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    // The native dialog has answered but its drive hasn't. Use a held folder
+    // so clicks go through the real modal while destination approval waits.
+    fn pending_destination<'a>(
+        name: &str,
+        existing: bool,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+        crate::jobs::files::testing::Guard,
+    ) {
+        let (target, view, cx) = click_pdf_save(name, existing, cx);
         let mut drive =
             crate::jobs::files::testing::Guard::new(2, std::time::Duration::from_secs(3600));
-        drive.hold(dir.join("other.pdf"));
+        drive.hold(target.with_file_name("other.pdf"));
         cx.simulate_new_path_selection(|_| Some(target.clone()));
         cx.run_until_parked();
         assert_eq!(drive.waiting_count(), 1);
