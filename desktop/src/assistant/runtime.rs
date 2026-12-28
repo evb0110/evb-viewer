@@ -1731,7 +1731,7 @@ pub fn load_instances(cx: &mut App) {
 
 /// Reloads providers and clears stale failure/sign-out caches on panel open or return from Settings.
 pub fn recheck_on_return(cx: &mut App) {
-    if !cx.has_global::<Assistant>() {
+    if !enabled(cx) {
         return;
     }
     load_instances(cx);

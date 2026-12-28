@@ -1945,6 +1945,15 @@ fn a_chosen_provider_that_cannot_be_used_is_not_replaced(cx: &mut gpui::TestAppC
         Err("Sign in to this instance to send a message.".into())
     );
 
+    // Leaving Settings with Assistant off must not restart account checks.
+    // The previous sign-in requirement stays until a real refresh.
+    cx.update(|cx| Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(false), cx));
+    cx.update(runtime::recheck_on_return);
+    assert_eq!(
+        receiver(&owner, cx),
+        Err("Sign in to this instance to send a message.".into())
+    );
+
     // Removed while a tab shows it: neither the tab nor the next start takes another one.
     cx.update(|cx| {
         runtime::select_instance(&owner, "claude_work".into(), cx);
