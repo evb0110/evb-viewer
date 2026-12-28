@@ -23,6 +23,9 @@
 //!   document that stops the viewer cannot do it again on every start. With
 //!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
+
+/// Open-file witness or immutable working revision, optional digest, and page choices.
+pub type ScanCheckpoint = (String, Option<String>, String);
 use crate::{
     bounded_json,
     layout::Anchor,
@@ -96,8 +99,12 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scan_review: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scan_review: Option<ScanCheckpoint>,
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,

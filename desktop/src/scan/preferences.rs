@@ -754,7 +754,7 @@ fn readable(entry: &RawValue) -> bool {
 }
 
 impl Saved {
-    /// Keep unreadable entries and legacy pages intact, including when making room.
+    /// Preserve legacy pages on update. Only readable entries can be evicted at the limit.
     fn record_document(
         &mut self,
         sha256: &str,

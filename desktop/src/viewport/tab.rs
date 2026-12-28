@@ -22,7 +22,7 @@ use crate::{
     },
     ui::{self, tokens},
     workspace::{
-        checkpoint::TabState,
+        checkpoint::{ScanCheckpoint, TabState},
         close::{Changes, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
@@ -223,7 +223,7 @@ pub struct ViewState {
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
-    scan_review: Option<String>,
+    scan_review: Option<ScanCheckpoint>,
 }
 
 impl super::HeldView {
@@ -1468,7 +1468,7 @@ impl Viewer {
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
         if let Some(owner) = self.shared() {
-            state.scan_review = owner.read(cx).scan.checkpoint();
+            state.scan_review = owner.read(cx).scan_checkpoint();
         } else if let Some(tab) = &self.tab.restoring {
             state.scan_review.clone_from(&tab.scan_review);
         }
@@ -1641,11 +1641,11 @@ impl Viewer {
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
             let joins_at = self.tab.joins_at;
             shared.update(cx, |shared, cx| {
+                shared.adopt_grant(&grant);
                 if shared.views() == 0 {
                     let pending = self.tab.pending_view.as_ref().filter(|_| !replaced);
-                    shared.start_scan_review(pending.and_then(|v| v.scan_review.as_deref()));
+                    shared.start_scan_review(pending.and_then(|v| v.scan_review.clone()));
                 }
-                shared.adopt_grant(&grant);
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
                     shared.import(cx);

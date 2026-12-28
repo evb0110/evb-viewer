@@ -2,6 +2,7 @@
 //! like its OCR run: it goes on while the workspace is closed or its tab is in the background, every
 //! view shows it, and closing the document's last view stops it.
 use super::{SharedDocument, session};
+use crate::workspace::checkpoint::ScanCheckpoint;
 use crate::{
     jobs::{self, files},
     pilot_edit::{OcrBasis, OpenedContent, PilotEdit, Receipt},
@@ -861,13 +862,41 @@ impl SharedDocument {
         }
     }
 
-    pub fn start_scan_review(&mut self, data: Option<&str>) {
+    fn decode_scan(text: &str, base: Options) -> Option<Options> {
+        preferences::Saved::pages(&serde_json::from_str(text).ok()?, base)
+    }
+
+    fn scan_stamp(&self) -> Option<String> {
+        match self.working.as_ref() {
+            Some(lease) => Some(lease.path.to_str()?.to_owned()),
+            None => self.scan.on_disk.as_ref()?.file.version.clone(),
+        }
+    }
+
+    pub fn scan_checkpoint(&self) -> Option<ScanCheckpoint> {
+        let Some(pages) = self.scan.checkpoint() else {
+            return self.pending_scan.clone();
+        };
+        let digest = self
+            .scan
+            .on_disk
+            .as_ref()
+            .filter(|_| self.working.is_none())
+            .and_then(|d| d.sha256.clone());
+        Some((self.scan_stamp()?, digest, pages))
+    }
+
+    pub fn start_scan_review(&mut self, data: Option<ScanCheckpoint>) {
         self.scan_review = crate::workspace::model::new_id("review");
         self.scan.clear_page_choices();
-        self.scan.options = data
-            .and_then(|text| serde_json::from_str(text).ok())
-            .and_then(|pages| preferences::Saved::pages(&pages, Options::default()))
-            .unwrap_or_default();
+        self.scan.options = Options::default();
+        self.pending_scan = data;
+        if let Some((stamp, _, text)) = &self.pending_scan
+            && self.scan_stamp().as_ref() == Some(stamp)
+        {
+            self.scan.options = Self::decode_scan(text, Options::default()).unwrap_or_default();
+            self.pending_scan = None;
+        }
     }
 
     /// Reads document settings and the choices of this open review once
@@ -913,6 +942,7 @@ impl SharedDocument {
         let place = self.work_lane(on_disk.is_none() && lease.is_some());
         let current_review = self.scan_review.clone();
         let review = current_review.clone();
+        let pending = self.pending_scan.is_some();
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
@@ -923,7 +953,8 @@ impl SharedDocument {
                 // A file too large to be read at open is read here, while it still shows no change.
                 .filter(|saved| {
                     let is_read = matches!(content, Some(OpenedContent::Whole(_)));
-                    saved.has_documents()
+                    pending
+                        || saved.has_documents()
                         || on_disk
                             .as_ref()
                             .is_some_and(|file| !is_read || file.before_edits.get().is_some())
@@ -979,7 +1010,22 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, own, hashed)| {
+                let read = read.map(|(general, mut own, hashed)| {
+                    if let Some((_, hash, text)) = document.pending_scan.take() {
+                        let found = hashed.as_ref().and_then(|(_, f)| f.as_ref());
+                        if let Some((_, actual)) = found
+                            && Some(actual) == hash.as_ref()
+                        {
+                            let base = own.or_else(|| general.clone()).unwrap_or_default();
+                            own = Self::decode_scan(&text, base);
+                        } else {
+                            crate::app_log::job(
+                                cx.entity_id(),
+                                "scan-settings",
+                                "checkpoint-file-changed",
+                            );
+                        }
+                    }
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
