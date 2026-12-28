@@ -1421,36 +1421,47 @@ fn link_tracks(
     finished
 }
 
-/// The fitted centre at row `y`: medians of run centres in fixed Y bins,
-/// linearly interpolated between supported bins.
-fn fitted_center(track: &Track, y: usize, scale: &Scale) -> f64 {
-    let bin = scale.px(FIT_BIN_MM);
-    let mut centres: Vec<(f64, f64)> = Vec::new();
-    let mut index = 0;
-    while index < track.runs.len() {
-        let bin_start = track.runs[index].y / bin;
-        let mut values = Vec::new();
-        let mut rows = Vec::new();
-        while index < track.runs.len() && track.runs[index].y / bin == bin_start {
-            values.push(track.runs[index].center());
-            rows.push(track.runs[index].y as f64);
-            index += 1;
+/// Fit each fixed track once, before tracing its gaps and both ends.
+struct FittedTrack<'a> {
+    track: &'a Track,
+    centres: Vec<(f64, f64)>,
+}
+
+impl<'a> FittedTrack<'a> {
+    fn new(track: &'a Track, scale: &Scale) -> Self {
+        let bin = scale.px(FIT_BIN_MM);
+        let mut centres: Vec<(f64, f64)> = Vec::new();
+        let mut index = 0;
+        while index < track.runs.len() {
+            let bin_start = track.runs[index].y / bin;
+            let mut values = Vec::new();
+            let mut rows = Vec::new();
+            while index < track.runs.len() && track.runs[index].y / bin == bin_start {
+                values.push(track.runs[index].center());
+                rows.push(track.runs[index].y as f64);
+                index += 1;
+            }
+            values.sort_by(f64::total_cmp);
+            rows.sort_by(f64::total_cmp);
+            centres.push((rows[rows.len() / 2], values[values.len() / 2]));
         }
-        values.sort_by(f64::total_cmp);
-        rows.sort_by(f64::total_cmp);
-        centres.push((rows[rows.len() / 2], values[values.len() / 2]));
+        Self { track, centres }
     }
-    if centres.len() == 1 || (y as f64) <= centres[0].0 {
-        return centres[0].1;
-    }
-    let y = y as f64;
-    for pair in centres.windows(2) {
-        if y <= pair[1].0 {
-            let fraction = (y - pair[0].0) / (pair[1].0 - pair[0].0).max(1.0);
-            return pair[0].1 + (pair[1].1 - pair[0].1) * fraction;
+
+    fn center(&self, y: usize) -> f64 {
+        let y = y as f64;
+        let centres = &self.centres;
+        let i = centres.partition_point(|&(row, _)| row < y);
+        if i == 0 {
+            return centres[0].1;
         }
+        let (y0, x0) = centres[i - 1];
+        let Some(&(y1, x1)) = centres.get(i) else {
+            return x0;
+        };
+        let fraction = (y - y0) / (y1 - y0).max(1.0);
+        x0 + (x1 - x0) * fraction
     }
-    centres.last().map_or(0.0, |centre| centre.1)
 }
 
 /// Joins collinear fragments on one trajectory: dashes of an outer line, or
@@ -1490,8 +1501,8 @@ fn chain_collinear(
                 // millimetres off stays a separate track.
                 let drift = (MAX_SLOPE * track.top().saturating_sub(previous.bottom()) as f64)
                     .min(tolerance * 2.0);
-                let predicted = fitted_center(previous, track.top(), scale);
-                let back = fitted_center(&track, previous.bottom(), scale);
+                let predicted = FittedTrack::new(previous, scale).center(track.top());
+                let back = FittedTrack::new(&track, scale).center(previous.bottom());
                 let offset = (predicted - track.runs[0].center()).abs();
                 (offset <= tolerance + drift
                     && (back - previous.runs.last().map_or(0.0, |run| run.center())).abs()
@@ -1684,18 +1695,20 @@ fn qualify(
         return None;
     }
     let sheet = sheet_vertical_bounds(search.raw);
-    let (mut top_flare, mut top_contact) = trace_flare(search, scale, &track, true, sheet);
-    let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &track, false, sheet);
+    let fitted = FittedTrack::new(&track, scale);
+    let (mut top_flare, mut top_contact) = trace_flare(search, scale, &fitted, true, sheet);
+    let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &fitted, false, sheet);
     let mut cap_gaps = Vec::new();
     if !top_contact {
-        if let Some(cap) = detached_cap(search, scale, components, &track, true, sheet, x_height) {
+        if let Some(cap) = detached_cap(search, scale, components, &fitted, true, sheet, x_height) {
             top_flare.extend(cap.rows);
             cap_gaps.extend(cap.gaps);
             top_contact = true;
         }
     }
     if !bottom_contact {
-        if let Some(cap) = detached_cap(search, scale, components, &track, false, sheet, x_height) {
+        if let Some(cap) = detached_cap(search, scale, components, &fitted, false, sheet, x_height)
+        {
             bottom_flare.extend(cap.rows);
             cap_gaps.extend(cap.gaps);
             bottom_contact = true;
@@ -1721,9 +1734,11 @@ fn qualify(
     }
     let mut flare = top_flare;
     flare.extend(bottom_flare);
-    flare.extend(zone_gap_flare(search, scale, &track, sheet));
-    flare.extend(widen_binding_zone_runs(search, scale, &track, true, sheet));
-    flare.extend(widen_binding_zone_runs(search, scale, &track, false, sheet));
+    flare.extend(zone_gap_flare(search, scale, &fitted, sheet));
+    flare.extend(widen_binding_zone_runs(search, scale, &fitted, true, sheet));
+    flare.extend(widen_binding_zone_runs(
+        search, scale, &fitted, false, sheet,
+    ));
     let priority = span
         * track.hit_share()
         * if track.kind == TrackKind::Binding {
@@ -2222,10 +2237,11 @@ fn flare_merged_run(
 fn trace_flare(
     search: &TrackSearch<'_>,
     scale: &Scale,
-    track: &Track,
+    fitted: &FittedTrack<'_>,
     upward: bool,
     sheet: (usize, usize),
 ) -> (Vec<RowRun>, bool) {
+    let track = fitted.track;
     let height = search.raw.height();
     let (sheet_top, sheet_bottom) = sheet;
     let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
@@ -2276,7 +2292,7 @@ fn trace_flare(
         } else {
             return (rows, true);
         };
-        let predicted = fitted_center(track, next_y, scale);
+        let predicted = fitted.center(next_y);
         let Some(run) =
             flare_merged_run(search, scale, is_binding_flare, predicted, previous, next_y)
         else {
@@ -2309,10 +2325,11 @@ fn trace_flare(
 fn widen_binding_zone_runs(
     search: &TrackSearch<'_>,
     scale: &Scale,
-    track: &Track,
+    fitted: &FittedTrack<'_>,
     upward: bool,
     sheet: (usize, usize),
 ) -> Vec<RowRun> {
+    let track = fitted.track;
     let (sheet_top, sheet_bottom) = sheet;
     let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
     let (zone_fraction, lateral_mm, is_binding_flare) = flare_params(search, track, sheet_height);
@@ -2339,7 +2356,7 @@ fn widen_binding_zone_runs(
             },
             _ => run,
         };
-        let predicted = fitted_center(track, run.y, scale);
+        let predicted = fitted.center(run.y);
         let Some(merged) = flare_merged_run(search, scale, true, predicted, seed, run.y) else {
             previous = Some(run);
             return;
@@ -2386,9 +2403,10 @@ fn widen_binding_zone_runs(
 fn zone_gap_flare(
     search: &TrackSearch<'_>,
     scale: &Scale,
-    track: &Track,
+    fitted: &FittedTrack<'_>,
     sheet: (usize, usize),
 ) -> Vec<RowRun> {
+    let track = fitted.track;
     let (sheet_top, sheet_bottom) = sheet;
     let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
     let (zone_fraction, lateral_mm, is_binding_flare) = flare_params(search, track, sheet_height);
@@ -2402,7 +2420,7 @@ fn zone_gap_flare(
         }
         let mut previous = pair[0];
         for y in pair[0].y + 1..pair[1].y {
-            let predicted = fitted_center(track, y, scale);
+            let predicted = fitted.center(y);
             let Some(run) =
                 flare_merged_run(search, scale, is_binding_flare, predicted, previous, y).filter(
                     |run| {
@@ -2434,11 +2452,12 @@ fn detached_cap(
     search: &TrackSearch<'_>,
     scale: &Scale,
     components: &ComponentMap,
-    track: &Track,
+    fitted: &FittedTrack<'_>,
     upward: bool,
     sheet: (usize, usize),
     x_height: f64,
 ) -> Option<DetachedCap> {
+    let track = fitted.track;
     let (zone_fraction, lateral_mm) = if track.kind == TrackKind::Binding && search.seam_supported {
         (BINDING_FLARE_ZONE_FRACTION, BINDING_FLARE_LATERAL_MM)
     } else {
@@ -2471,7 +2490,7 @@ fn detached_cap(
                 return None;
             }
             let middle = (component.top + component.bottom) / 2;
-            let predicted = fitted_center(track, middle, scale);
+            let predicted = fitted.center(middle);
             let collinear = (component.left as f64) >= predicted - lateral
                 && (component.right as f64) <= predicted + lateral
                 && (component.left as f64) <= predicted + tolerance
@@ -2617,8 +2636,8 @@ fn deduplicate(accepted: &mut Vec<OwnedTrack>, scale: &Scale) {
                 && (overlap_bottom - overlap_top) as f64 >= candidate.track.span() as f64 * 0.5
                 && {
                     let middle = (overlap_top + overlap_bottom) / 2;
-                    (fitted_center(&owner.track, middle, scale)
-                        - fitted_center(&candidate.track, middle, scale))
+                    (FittedTrack::new(&owner.track, scale).center(middle)
+                        - FittedTrack::new(&candidate.track, scale).center(middle))
                     .abs()
                         <= tolerance
                 }
