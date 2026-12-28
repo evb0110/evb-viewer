@@ -4379,7 +4379,7 @@ impl WorkspaceWindow {
             let strings = &cx.global::<Settings>().active.strings;
             let notice = format!("{}: {}", strings.text("errors.file.open"), entry.title);
             self.add_notices(vec![notice], cx);
-            session::push_closed_tab(entry, cx);
+            session::defer_closed_tab(entry, cx);
         } else if let Some((entry, true)) = found {
             let reopen_path = entry.path.clone();
             let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
