@@ -11,9 +11,11 @@
 use crate::store::fsio;
 use image::codecs::jpeg::JpegEncoder;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -175,9 +177,18 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Streams the document through the store's SHA-256 reader.
+/// Hash the whole document through one handle, including any tail.
 pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
-    crate::store::witness::sha256_of_path(path, fs::metadata(path)?.len())
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(crate::store::witness::hex(&hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+    }
 }
 
 /// Result of opening a document's content-hashed preview cache on a background thread.

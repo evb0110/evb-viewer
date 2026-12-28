@@ -529,7 +529,7 @@ impl Seen {
         }
     }
 
-    fn at(file: &File, stat: &Stat) -> Self {
+    pub(crate) fn at(file: &File, stat: &Stat) -> Self {
         let changed = super::drill::point("change-time")
             .and_then(|()| change_time(file, stat))
             .ok()
@@ -550,6 +550,14 @@ impl Seen {
             is_lasting: is_past && file_id(&fact).is_some() && keeps_our_time(file),
             approval: format!("{fact}{CHANGED}{changed}"),
         }
+    }
+
+    pub fn proves(&self, now: &str) -> bool {
+        self.is_lasting && self.approval == now
+    }
+
+    pub fn admits(&self, file: &File) -> bool {
+        approval_of_file(file).is_ok_and(|now| proves_unchanged(&now, &self.approval))
     }
 
     pub fn fact(&self) -> &str {

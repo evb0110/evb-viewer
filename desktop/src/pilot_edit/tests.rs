@@ -2584,6 +2584,10 @@ fn first_draft_keeps_known_bytes_without_rereading_a_clone_or_renumbered_file() 
             replace_preserving_time(&source, ORIGINAL);
         }
         testing::take_read();
+        if !replaced {
+            assert!(edits.document.unchanged(&source).is_some());
+            drop(edits.document.opened_bytes().unwrap());
+        }
         let permit = Arc::new(());
         edits
             .clone()
@@ -2699,12 +2703,13 @@ fn opening_attribute_change_before_first_note_still_allows_large_save_as() {
 fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    edits.remember_content(u64::MAX);
+    assert!(edits.document.content.get().is_some());
     testing::on(
         "change-time",
         || Err(std::io::ErrorKind::Unsupported.into()),
     );
-    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
-    edits.remember_content(u64::MAX);
     let revision = engine::file_revision(&source).unwrap();
     let modified = source.metadata().unwrap().modified().unwrap();
     let mut file = File::options().write(true).open(&source).unwrap();

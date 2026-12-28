@@ -3494,7 +3494,7 @@ fn a_private_copy_is_the_unchanged_first_revision() {
     let lease = document.baseline_copy().unwrap();
     assert_eq!(fs::read(&lease.path).unwrap(), b"opened");
     // There is never a second one.
-    document.clone_destination().unwrap();
+    document.clone_destination(|_| true).unwrap();
     assert_eq!(document.state().current, state.current);
     document.rebaseline("file-v2:6:1:2:3".into()).unwrap();
     assert!(!document.snapshot().needs_publication());
@@ -3526,7 +3526,7 @@ fn the_copy_of_a_locked_file_can_be_removed() {
     };
     lock("uchg,uappnd,hidden");
     let mut document = fixture.open_from(&source);
-    document.clone_destination().unwrap();
+    document.clone_destination(|_| true).unwrap();
     let copy = document.baseline_copy().unwrap();
     let flags = std::os::macos::fs::MetadataExt::st_flags(&fs::metadata(&copy.path).unwrap());
     assert_eq!(flags, libc::UF_HIDDEN, "only what blocks writing goes");

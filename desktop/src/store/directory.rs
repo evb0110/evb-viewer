@@ -1518,7 +1518,10 @@ impl DocumentDirectory {
 
     /// Gives the document a private copy of its destination where the disk can share the bytes.
     /// Fails where it cannot, and when the destination no longer holds the baseline.
-    pub fn clone_destination(&mut self) -> Result<(), StoreError> {
+    pub fn clone_destination(
+        &mut self,
+        verify: impl FnOnce(&Path) -> bool,
+    ) -> Result<(), StoreError> {
         self.admit()?;
         if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
@@ -1527,6 +1530,10 @@ impl DocumentDirectory {
         let created = self
             .create_from_destination(&name, false, true)?
             .ok_or_else(|| StoreError::Invalid("the destination changed".into()))?;
+        if !verify(&self.dir.join(&name)) {
+            self.discard_copy(&name);
+            return Err(StoreError::Invalid("the destination changed".into()));
+        }
         self.commit_first(name, created).map(drop)
     }
 

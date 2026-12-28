@@ -208,7 +208,7 @@ type Proof = Option<witness::Look<String>>;
 /// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
 struct Slot {
     unknown: std::sync::atomic::AtomicU8,
-    approval: Option<String>,
+    approval: Option<witness::Seen>,
     /// What `remember_sample` read of a large file. No proof for a Save.
     sample: std::sync::OnceLock<String>,
     store: Option<Store>,
@@ -456,6 +456,12 @@ impl Slot {
         digest: Option<&str>,
         stored: Option<&str>,
     ) -> Result<Evidence, Error> {
+        if digest.is_none()
+            && self.fact.is_some()
+            && witness::approval_of_file(file).is_ok_and(|now| self.trusted(&now))
+        {
+            return Ok(Evidence::Same);
+        }
         if let Some(known) = stored.or_else(|| self.content.get().map(String::as_str)) {
             return Ok(match digest {
                 Some(read) if read == known => Evidence::Same,
@@ -475,6 +481,20 @@ impl Slot {
             );
         }
         Ok(Evidence::Unknown)
+    }
+
+    fn trusted(&self, now: &str) -> bool {
+        self.approval.as_ref().is_some_and(|seen| seen.proves(now))
+    }
+
+    fn check_copy(&self, file: &mut File) -> std::io::Result<()> {
+        if self.content.get().is_none() && self.sample.get().is_none() {
+            return Ok(());
+        }
+        match self.check_opening(file, None, None) {
+            Ok(Evidence::Same | Evidence::Unknown) => Ok(()),
+            _ => Err(std::io::ErrorKind::InvalidData.into()),
+        }
     }
 
     fn opened_bytes(&self) -> Result<store::held::Bytes<'_>, Error> {
@@ -628,17 +648,14 @@ impl Slot {
             if state.current.is_some()
                 || dir.is_away()
                 || self.recovery_file == RecoveryFile::Changed
-                || (self.opened_content(dir).is_some()
-                    && witness::approval(Path::new(&path)).ok().flatten() == self.approval)
             {
                 break;
             }
+            let known = self.opened_content(dir).is_some();
             drop(slot);
             let path = Path::new(&path);
-            let read = witness::Seen::at_path(path)
-                .ok()
-                .flatten()
-                .and_then(witness::Seen::lasting)
+            let read = lasting(path)
+                .filter(|now| !known || !self.trusted(now))
                 .and_then(|_| witness::first_look(path));
             slot = self.hold();
             if let Some(now) = slot.as_ref().map(DocumentDirectory::state)
@@ -666,7 +683,7 @@ impl Slot {
         let read = proof.and_then(|p| p.still_at(path));
         let known = manifest.opened_content();
         if ((known.is_none() && self.content.get().is_none())
-            || witness::approval(path)? != self.approval)
+            || !witness::approval(path)?.is_some_and(|now| self.trusted(&now)))
             && self.check_opening(&mut File::open(path)?, read.as_deref(), known)?
                 == Evidence::Changed
         {
@@ -717,7 +734,7 @@ impl Slot {
             });
         }
         if let Some((path, _)) = destination {
-            let before = witness::approval(&path)?.ok_or_else(changed)?;
+            let before = witness::Seen::at_path(&path)?.ok_or_else(changed)?;
             self.describe_opened(directory, proof)?;
             let known = self.opened_content(directory);
             return Ok(Base {
@@ -734,7 +751,9 @@ impl Slot {
         let mut opened = self.opened_bytes()?;
         let scratch = Scratch::create()?;
         let path = scratch.path().join("opened.pdf");
-        std::io::copy(&mut *opened, &mut File::create_new(&path)?)?;
+        let mut copy = File::create_new(&path)?;
+        std::io::copy(&mut *opened, &mut copy)?;
+        self.check_copy(&mut copy)?;
         Ok(Base {
             path,
             kept: Kept::Opened(scratch),
@@ -1000,6 +1019,10 @@ fn content(file: &mut File) -> std::io::Result<String> {
     witness::content_of_file(file, length)
 }
 
+fn lasting(path: &Path) -> Option<String> {
+    witness::Seen::at_path(path).ok()??.lasting()
+}
+
 fn changed() -> Error {
     Error::new("revision", "The source changed.")
 }
@@ -1012,7 +1035,7 @@ struct Base {
 
 enum Kept {
     Working(#[allow(dead_code, reason = "held, never read")] store::lease::ReadLease),
-    Destination(String, Option<String>),
+    Destination(witness::Seen, Option<String>),
     Opened(#[allow(dead_code, reason = "held, never read")] Scratch),
 }
 
@@ -1021,8 +1044,12 @@ impl Base {
     fn check(&self) -> Result<(), Error> {
         if let Kept::Destination(before, known) = &self.kept {
             let now = witness::approval(&self.path)?.ok_or_else(changed)?;
-            if now != *before {
-                let expected = known.as_deref().ok_or_else(changed)?;
+            if witness::approved_fact(&now) != Some(before.fact()) {
+                return Err(changed());
+            }
+            if let Some(expected) = known
+                && !before.proves(&now)
+            {
                 holds_content(&self.path, expected).ok_or_else(changed)?;
                 if witness::approval(&self.path)? != Some(now) {
                     return Err(changed());
@@ -1676,13 +1703,15 @@ fn ensure_draft_directory(
 fn opening_directory(document: &Slot, source: &Path) -> Result<DocumentDirectory, Error> {
     let fact = document.fact.clone().ok_or_else(changed)?;
     let init = Init::Opened(document.real.as_deref().unwrap_or(source), fact);
-    DocumentDirectory::create(
+    let mut dir = DocumentDirectory::create(
         document.store()?,
         Name::File(&file_name(source)),
         None,
         init,
     )
-    .map_err(store_error)
+    .map_err(store_error)?;
+    document.describe_known(&mut dir);
+    Ok(dir)
 }
 
 fn file_name(source: &Path) -> String {
@@ -1717,7 +1746,10 @@ fn create_directory(
             .transpose()?
             .map(|path| path.to_string_lossy().into_owned());
         document.replaced.store(true, Ordering::Relaxed);
-        let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
+        let mut copy = |out: &mut File| {
+            std::io::copy(&mut *opened, out)?;
+            document.check_copy(out)
+        };
         DocumentDirectory::create(
             store,
             Name::File(&name),
@@ -1737,8 +1769,17 @@ fn create_directory(
     } else {
         DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source)).map(
             |mut directory| {
-                document.describe_known(&mut directory);
-                let _ = directory.clone_destination();
+                let stable = lasting(source).filter(|now| document.trusted(now));
+                let cloned = directory.clone_destination(|path| {
+                    stable.is_some_and(|before| {
+                        witness::approval(source).ok().flatten() == Some(before)
+                    }) || File::open(path)
+                        .and_then(|mut f| document.check_copy(&mut f))
+                        .is_ok()
+                });
+                if cloned.is_err() {
+                    document.describe_known(&mut directory);
+                }
                 directory
             },
         )
@@ -1750,14 +1791,16 @@ fn create_directory(
 pub struct OpenedFile {
     file: store::held::Held,
     real: Option<PathBuf>,
-    approval: Option<String>,
+    approval: Option<witness::Seen>,
 }
 
 impl OpenedFile {
     pub fn open(path: &Path) -> Option<Self> {
         let file = File::open(path).ok()?;
         Some(Self {
-            approval: witness::approval_of_file(&file).ok(),
+            approval: witness::stat(&file)
+                .ok()
+                .map(|stat| witness::Seen::at(&file, &stat)),
             real: store::fsio::resolve_destination(path).ok(),
             file: store::held::Held::new(file),
         })
@@ -1780,10 +1823,7 @@ impl PilotEdit {
             source,
             document: Arc::new(Slot {
                 unknown: Default::default(),
-                fact: approval
-                    .as_deref()
-                    .and_then(witness::approved_fact)
-                    .map(str::to_owned),
+                fact: approval.as_ref().map(|seen| seen.fact().to_owned()),
                 approval,
                 content: Default::default(),
                 sample: Default::default(),
@@ -1826,37 +1866,27 @@ impl PilotEdit {
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {
-        let slot = &self.document;
-        if slot.content.get().is_some() || slot.fact.is_none() {
-            return;
-        }
-        // Its own handle: a Save may need the cursor of the other one meanwhile.
-        let Ok(mut file) = File::open(&self.source) else {
-            return;
-        };
-        let same = |file: &File| witness::metadata_fact(file).ok() == slot.fact;
-        if same(&file)
-            && file
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() <= limit)
-            && let Ok(content) = content(&mut file)
-            && same(&file)
-        {
-            let _ = slot.content.set(content);
-        }
+        self.remember(limit, false);
     }
 
-    /// Reads a sample of the opened file above `limit` bytes, which `remember_content` leaves out. Call it
-    /// on a worker.
     pub fn remember_sample(&self, limit: u64) {
+        self.remember(limit, true);
+    }
+
+    fn remember(&self, limit: u64, sample: bool) {
         let slot = &self.document;
-        let same = || witness::path_fact(&self.source).ok().flatten() == slot.fact;
-        if std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
-            && same()
-            && let Ok(sample) = sample(&self.source)
-            && same()
+        let Some(before) = &slot.approval else { return };
+        let cell = if sample { &slot.sample } else { &slot.content };
+        let read = if sample { sample_file } else { content };
+        if slot.fact.is_some()
+            && cell.get().is_none()
+            && let Ok(mut file) = File::open(&self.source)
+            && file.metadata().is_ok_and(|m| (m.len() > limit) == sample)
+            && before.admits(&file)
+            && let Ok(read) = read(&mut file)
+            && before.admits(&file)
         {
-            let _ = slot.sample.set(sample);
+            let _ = cell.set(read);
         }
     }
 
