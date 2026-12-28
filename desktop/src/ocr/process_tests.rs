@@ -506,6 +506,7 @@ fn docx_request(input: &Path) -> crate::output::docx::Request {
     let root = input.parent().unwrap();
     crate::output::docx::Request {
         source: crate::output::Source {
+            originals: Vec::new(),
             grant: crate::application::grant::Grant::acquire(input.to_owned()).unwrap(),
             destination: input.to_owned(),
             lease: None,

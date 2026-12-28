@@ -38,7 +38,7 @@ mod pages;
 mod protected;
 pub(crate) use pages::EXTRACTION_WAIT;
 pub use pages::Forgotten;
-pub use protected::{find_prepared, prepared};
+pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 

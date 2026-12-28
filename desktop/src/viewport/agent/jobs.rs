@@ -197,7 +197,13 @@ fn ocr_options(input: &Map<String, Value>) -> Result<OcrOptions, String> {
 }
 
 /// The parse steps of these handlers, which run before a dry run answers.
-pub(super) fn parse(id: &str, input: &Map<String, Value>, total: u32) -> Result<(), String> {
+pub(super) fn parse(
+    viewer: &Viewer,
+    id: &str,
+    input: &Map<String, Value>,
+    cx: &App,
+) -> Result<(), String> {
+    let total = viewer.pages().len() as u32;
     match id {
         "document.capture_page_image" => {
             if let Some(page) = number(input, "page").or_else(|| number(input, "pageNumber")) {
@@ -213,7 +219,15 @@ pub(super) fn parse(id: &str, input: &Map<String, Value>, total: u32) -> Result<
             pages_input(input, id, total)?;
         }
         "ocr.start" => {
-            ocr_options(input)?;
+            let options = ocr_options(input)?;
+            if options.custom.is_some()
+                && options
+                    .page_range
+                    .or_else(|| viewer.shared().map(|s| s.read(cx).ocr.settings.page_range))
+                    != Some(PageRange::Custom)
+            {
+                return Err("customRange requires pageRange custom.".into());
+            }
         }
         _ => {}
     }
@@ -727,8 +741,7 @@ impl Viewer {
             }
             "export.docx" => {
                 if self.exporting_docx() {
-                    self.agent_dispatch(Action::Reader(Reader::ExportDocx), window, cx)?;
-                    return done(json!({}));
+                    return Err("A DOCX export is already running.".into());
                 }
                 self.agent_export_wait(Action::Reader(Reader::ExportDocx), window, cx)
             }
@@ -1490,6 +1503,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 assert!((ok_wait.poll)(cx).is_none());
                 let written = crate::output::pdf_copy::Written {
+                    signature_warning: false,
                     path: saved,
                     content: String::new(),
                 };
@@ -1608,6 +1622,85 @@ mod tests {
             assert_eq!(finished.unwrap().unwrap(), json!({}));
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[gpui::test]
+    fn assistant_docx_start_does_not_cancel_the_readers_export(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-docx-running", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let stop = viewer.start_docx_for_test();
+                let result =
+                    viewer.agent_action("export.docx", &serde_json::Map::new(), false, window, cx);
+                assert!(
+                    !stop.stopped(),
+                    "the Assistant cancelled the reader's export"
+                );
+                assert!(result.is_err());
+                assert!(viewer.exporting_docx());
+                assert_eq!(viewer.dialog_kind(), None);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn assistant_ocr_never_silently_ignores_a_custom_range(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-scope", cx);
+        cx.executor().allow_parking();
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            view.update(cx, |viewer, cx| {
+                let mut input =
+                    object(json!({"customRange":"2","replaceAllAcknowledged":true,"open":false}));
+                for mode in [None, Some("all"), Some("current")] {
+                    if let Some(mode) = mode {
+                        input.insert("pageRange".into(), mode.into());
+                    }
+                    for dry in [true, false] {
+                        assert!(
+                            viewer
+                                .agent_action("ocr.start", &input, dry, window, cx)
+                                .is_err(),
+                            "mode {mode:?}, preview {dry}"
+                        );
+                        assert!(!shared.read(cx).ocr.active());
+                    }
+                }
+                shared.update(cx, |doc, _| doc.ocr.settings.page_range = PageRange::Custom);
+                input.remove("pageRange");
+                assert!(
+                    viewer
+                        .agent_action("ocr.start", &input, true, window, cx)
+                        .is_ok()
+                );
+                shared.update(cx, |doc, _| doc.ocr.settings.page_range = PageRange::All);
+                input.insert("pageRange".into(), "custom".into());
+                assert!(
+                    viewer
+                        .agent_action("ocr.start", &input, true, window, cx)
+                        .is_ok()
+                );
+                assert!(matches!(
+                    viewer.agent_action("ocr.start", &input, false, window, cx),
+                    Ok(Run::Change(..))
+                ));
+                assert_eq!(
+                    shared
+                        .read(cx)
+                        .ocr
+                        .run
+                        .as_ref()
+                        .unwrap()
+                        .pages
+                        .numbers()
+                        .collect::<Vec<_>>(),
+                    [2]
+                );
+                shared.update(cx, |doc, _| doc.ocr.cancel());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

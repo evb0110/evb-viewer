@@ -3912,6 +3912,67 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
 }
 
 #[test]
+fn assistant_delayed_label_update_cannot_restore_a_deleted_box() {
+    delayed_agent_label(true);
+}
+
+#[test]
+fn assistant_delayed_label_update_cannot_overwrite_newer_text() {
+    delayed_agent_label(false);
+}
+
+fn delayed_agent_label(delete: bool) {
+    let mut edits = PilotEdit::new("sample.pdf".into(), None);
+    let mut saved = entity(
+        Kind::TextBox,
+        0,
+        None,
+        json!({"text":"Original","rect":{"left":0.1,"top":0.2,"width":0.4,"height":0.3},"fontSize":14,"rotation":0,"color":"#000000"}),
+    );
+    saved.identity.pdf_ref = Some("12 0 R".into());
+    saved.persisted_revision = 0;
+    let id = saved.identity.id.clone();
+    edits.import(vec![saved], "rev-1").unwrap();
+    let original = edits.get(&id).unwrap().clone();
+    let mut proposal = original.clone();
+    proposal.fields["text"] = "Assistant".into();
+    let prepare = || PreparedNote {
+        document: edits.document.clone(),
+        byte_revision: edits.bytes,
+        entity: proposal.clone(),
+        style: Default::default(),
+        rect_before: None,
+        appearance: Arc::new(Appearance {
+            digest: "held".into(),
+            document: "held".into(),
+        }),
+        bytes: vec![],
+    };
+    let mut live = edits.clone();
+    live.accept_agent_note(prepare(), &original).unwrap();
+    assert_eq!(live.get(&id).unwrap().fields["text"], "Assistant");
+    let held = prepare();
+    if delete {
+        edits.remove(&id).unwrap();
+    } else {
+        edits
+            .update(&id, json!({"text":"Reader"}).as_object().unwrap().clone())
+            .unwrap();
+    }
+    let before = edits.content();
+    let result = edits.accept_agent_note(held, &original);
+    if delete {
+        assert!(edits.get(&id).is_none(), "deleted text box returned");
+    } else {
+        assert_eq!(edits.get(&id).unwrap().fields["text"], "Reader");
+    }
+    assert!(result.is_err());
+    assert_eq!(edits.content(), before);
+    assert!(edits.undo());
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Original");
+}
+
+#[test]
 fn late_label_text_does_not_republish_paint_in_the_old_color() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let original = entity(

@@ -157,6 +157,144 @@ fn session_files(root: &Path) -> PathBuf {
     root.join("store").join(checkpoint::WORKSPACES_DIR)
 }
 
+fn close_one(cx: &mut TestAppContext) {
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.finish_close(cx);
+            window.remove_window();
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn closed_windows_stay_closed_when_the_writer_stops(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("stopped-writer");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        for name in ["One.pdf", "Two.pdf", "Three.pdf"] {
+            let seed = disk.seed(name, None, cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 3);
+    close_one(cx);
+    let accepted = disk.jobs.try_recv().unwrap();
+    drop(disk.jobs);
+    drop(accepted);
+    cx.run_until_parked();
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 2);
+    close_one(cx);
+    cx.run_until_parked();
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn restart_waits_for_a_failed_window_removal(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("restart-removal");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        for name in ["One.pdf", "Two.pdf"] {
+            let seed = disk.seed(name, None, cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    drill::on("workspace-remove", || Err(io::Error::other("held")));
+    close_one(cx);
+    let drain = |cx: &mut TestAppContext| {
+        let result = cx.update(|cx| checkpoints_written(cx));
+        for job in disk.jobs.try_iter() {
+            disk.ledger.perform(job);
+        }
+        result.now_or_never().unwrap().unwrap()
+    };
+    assert!(!drain(cx), "restart would restore a closed window");
+    drill::clear();
+    assert!(drain(cx));
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn kill_at_marker(mut command: Command, marker: &Path, step: &str) {
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while !marker.exists() {
+        assert!(child.try_wait().unwrap().is_none(), "the child ended early");
+        assert!(std::time::Instant::now() < deadline, "{step} never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[gpui::test]
+fn checkpoint_drill_child(cx: &mut TestAppContext) {
+    let Some(root) = std::env::var_os(ROOT_ENV).map(PathBuf::from) else {
+        return;
+    };
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Saved.pdf", Some(written("Last draft")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let (window, saved) = disk.ledger.checkpoints.read_all().unwrap().pop().unwrap();
+    let mut replacement = saved.unwrap().unwrap();
+    replacement.workspace.captured_at = -1;
+    let ledger = disk.ledger;
+    std::thread::spawn(move || {
+        drill::on("manifest-temp-written", || {
+            drill::point("checkpoint-replace")
+        });
+        ledger.perform(Job::Write {
+            window,
+            stored: Box::new(replacement),
+            written: None,
+            tag: None,
+        });
+    })
+    .join()
+    .unwrap();
+    panic!("checkpoint replacement did not pause");
+}
+
+#[gpui::test]
+fn killing_the_writer_before_replace_restores_the_last_checkpoint(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("killed-checkpoint");
+    let marker = root.join("drill-marker");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "workspace::session::tests::recovery::checkpoint_drill_child",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env(ROOT_ENV, &root)
+        .env(drill::PAUSE_ENV, "checkpoint-replace")
+        .env(drill::MARKER_ENV, &marker);
+    kill_at_marker(command, &marker, "checkpoint-replace");
+    let disk = Disk::open(&root, cx);
+    let mut files = disk.ledger.checkpoints.read_all().unwrap();
+    assert_eq!(files.len(), 1);
+    let saved = files.pop().unwrap().1.unwrap().unwrap();
+    assert_ne!(saved.workspace.captured_at, -1);
+    disk.restore(cx);
+    assert_eq!(
+        disk.shown(cx),
+        vec![vec![(
+            "Saved.pdf".to_owned(),
+            Some("Last draft".to_owned())
+        )]]
+    );
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The process that is killed at one step of the move. Its first window can
 /// neither delete its file nor, as the parent plays it, write it again.
 #[gpui::test]
@@ -215,15 +353,7 @@ fn a_killed_move_opens_the_tab_once_in_the_window_that_holds_it(cx: &mut TestApp
         if sibling {
             command.env(SIBLING_ENV, "1");
         }
-        let mut child = command.spawn().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(120);
-        while !marker.exists() {
-            assert!(child.try_wait().unwrap().is_none(), "the child ended early");
-            assert!(std::time::Instant::now() < deadline, "{step} never came");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
+        kill_at_marker(command, &marker, step);
         if sibling && step == committed {
             // The first window's write without the tab failed as well.
             copy_files(&root.join("before"), &session_files(&root));

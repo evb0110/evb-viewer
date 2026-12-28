@@ -1270,12 +1270,6 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     assert!(supervisor.forget(id3));
 }
 
-fn cleanup_done() {
-    let (tx, rx) = mpsc::sync_channel(0);
-    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
-    rx.recv_timeout(Duration::from_secs(20)).unwrap();
-}
-
 #[test]
 fn drop_does_not_walk_two_thousand_records_on_the_caller() {
     let fixture = Fixture::new("drop-records");
