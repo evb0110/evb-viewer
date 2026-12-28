@@ -1276,11 +1276,27 @@ fn make_image(dir: &Path, name: &str, version: &str, id: &str) -> PathBuf {
     make_app(&content.join("EVB Viewer.app"), version, NATIVE, id);
     std::os::unix::fs::symlink("/Applications", content.join("Applications")).unwrap();
     let image = dir.join(name);
-    run(Command::new("/usr/bin/hdiutil")
-        .args(["create", "-quiet", "-format", "UDZO", "-volname", "Fixture"])
-        .arg("-srcfolder")
-        .arg(&content)
-        .arg(&image));
+    // The system can briefly hold the volume it just built (EBUSY). Any other refusal fails here.
+    for attempt in 1.. {
+        let output = Command::new("/usr/bin/hdiutil")
+            .args(["create", "-ov", "-format", "UDZO", "-volname", "Fixture"])
+            .arg("-srcfolder")
+            .arg(&content)
+            .arg(&image)
+            .output()
+            .unwrap();
+        if output.status.success() {
+            break;
+        }
+        assert!(
+            output.status.code() == Some(16) && attempt < 5,
+            "hdiutil create, attempt {attempt}, {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // chance-ok: DiskImages gives no event for the end of a transient EBUSY.
+        std::thread::sleep(Duration::from_secs(attempt));
+    }
     run(Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-"])
         .arg(&image));
