@@ -348,7 +348,8 @@ fn formatted_review_html(draft: &Draft) -> Option<String> {
             }
             continue;
         }
-        write!(out, r#"<table dir="{}">"#, direction(region.direction)).unwrap();
+        let dir = direction(region.direction);
+        write!(out, r#"<table border="1" cellspacing="0" dir="{dir}">"#).unwrap();
         let mut occupied_until = vec![0; region.columns];
         for row in 0..rows {
             out.push_str("<tr>");
@@ -3241,16 +3242,23 @@ pub(super) mod tests {
                     col_span: Some(2),
                     ..cell(0, 0, "source")
                 },
-                cell(0, 2, "B"),
+                cell(0, 2, "Привет"),
                 cell(1, 2, "C"),
             ],
         });
         let mut draft = Draft::new(&page);
+        draft.edit(0, "first\n\nsecond".into(), Choice::Auto);
+        for undo in [true, false] {
+            assert!(draft.step(undo));
+            let groups = draft.regions.iter().flat_map(|r| &r.groups);
+            let ids = groups.flat_map(|g| g.paragraphs.iter().copied());
+            assert!(ids.eq(0..draft.paragraphs.len()));
+        }
         draft.paragraphs[0].text = r#"مرحبا <script>"&"#.into();
         draft.paragraphs[0].direction = Choice::Rtl;
         let expected = concat!(
-            r#"<table dir="ltr"><tr><td rowspan="2" colspan="2"><p dir="rtl">مرحبا &lt;script&gt;&quot;&amp;</p></td>"#,
-            r#"<td rowspan="1" colspan="1"><p dir="ltr">B</p></td></tr>"#,
+            r#"<table border="1" cellspacing="0" dir="ltr"><tr><td rowspan="2" colspan="2"><p dir="rtl">مرحبا &lt;script&gt;&quot;&amp;</p></td>"#,
+            r#"<td rowspan="1" colspan="1"><p dir="ltr">Привет</p></td></tr>"#,
             r#"<tr><td rowspan="1" colspan="1"><p dir="ltr">C</p></td></tr></table>"#
         );
         assert_eq!(formatted_review_html(&draft).as_deref(), Some(expected));

@@ -39,6 +39,8 @@ pub fn html(metadata: Option<&String>) -> Option<&str> {
 pub fn review_metadata(fragment: String) -> String {
     #[cfg(target_os = "windows")]
     let fragment = cf_html(&fragment);
+    #[cfg(not(target_os = "windows"))]
+    let fragment = format!(r#"<meta charset="utf-8">{fragment}"#);
     format!("{HTML}{fragment}")
 }
 
