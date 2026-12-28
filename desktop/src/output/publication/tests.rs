@@ -2900,6 +2900,38 @@ fn the_displaced_export_waits_for_its_durable_kept_name() {
 }
 
 #[test]
+fn dismissing_a_kept_copy_before_retirement_preserves_the_new_batch_notice() {
+    let (batch, files, folder) = abandoned();
+    let journal = folder.clone();
+    testing::on("atomic-directory-sync", move || {
+        if !kept_notices::batch(&journal)?[0].is_empty() {
+            return Err(io::Error::other(drill::Forced));
+        }
+        Ok(())
+    });
+    let start = || recover([batch.store.as_path()]);
+    let first = start();
+    testing::clear();
+    assert_eq!(first.kept.len(), 1);
+    assert!(first.batches.is_empty() && folder.join(PLAN).is_file());
+    first.told();
+    let resumed = start();
+    assert!(resumed.problems.is_empty() && resumed.kept.is_empty());
+    assert_eq!(resumed.batches.len(), 1);
+    assert_eq!(fs::read(&first.kept[0].copy).unwrap(), b"old one.png");
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    let lock = scratch::lock_owner(&folder).unwrap().unwrap();
+    resumed.told();
+    let replacement = [vec!["later.png".to_owned()], vec![], vec![]];
+    kept_notices::record_batch(&folder, &replacement).unwrap();
+    scratch::release(lock);
+    let replay = start();
+    assert_eq!(replay.batches, [(folder.clone(), replacement)]);
+    replay.told();
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_retry_that_finds_the_whole_batch_clears_the_old_partial_notice() {
     let (batch, files, folder) = abandoned();
     let journal = folder.clone();
@@ -3053,9 +3085,7 @@ fn an_unverified_kept_export_survives_acknowledging_its_verified_sibling() {
     let lock = scratch::lock_owner(&folder).unwrap().unwrap();
     both.told();
     scratch::release(lock);
-    let both = start();
-    assert_eq!(both.kept.len(), 2);
-    both.told();
+    // The verified receipt was dismissed while the owner was still working.
     let next = start();
     assert_eq!(next.kept.len(), 1);
     assert_eq!(next.kept[0].copy, changed);
