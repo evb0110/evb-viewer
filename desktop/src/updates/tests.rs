@@ -559,6 +559,31 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
 }
 
 #[test]
+fn cancelling_slow_channel_check_drops_late_nightly_answer() {
+    let (probe, server) = (Probe::new(), Server::new());
+    let body = r#"{"release":{"tag":"v0.1.630"}}"#;
+    let cookie = format!("evb_release_cohort={COHORT}; Secure");
+    let resp = Response::ok(body).header("Set-Cookie", &cookie);
+    server.set("/landing/api/releases/latest", resp);
+    let exe = format!("EVB-Viewer-{VERSION}-x64-setup.exe");
+    let tag = format!("native-v{VERSION}");
+    let url = "/landing/api/releases/native-nightly?platform=all";
+    let files = ["native-nightly-win-x64.yml", exe.as_str()];
+    publish_as(&server, VERSION, &tag, url, files, &[]);
+    let mut app = viewer(&probe, &server, "0.1.630");
+    app.set_native_nightly(Some(true));
+    let nightly = app.check().unwrap();
+    assert!(app.cancel_check());
+    app.set_native_nightly(Some(false));
+    let stable = app.check().unwrap();
+    assert_eq!(app.finish(nightly.run()), Event::Stale);
+    assert!(matches!(app.state(), State::Checking));
+    let expected = Event::UpToDate(Some(release("0.1.630")));
+    assert_eq!(app.finish(stable.run()), expected);
+    assert!(matches!(app.state(), State::Idle));
+}
+
+#[test]
 fn checking_next_never_downloads_or_visits_an_electron_feed() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
