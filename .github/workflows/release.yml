@@ -2058,7 +2058,7 @@ jobs:
             --version "$EVB_RELEASE_VERSION" --receipt "evidence/$SYSTEM.json"
           node -e '
             const fs = require("node:fs");
-            const path = `evidence/${process.env.SYSTEM}.json`;
+            const path = "evidence/" + process.env.SYSTEM + ".json";
             const receipt = JSON.parse(fs.readFileSync(path, "utf8"));
             if (receipt.result !== "passed") throw new Error("Incomplete installed update check");
             receipt.paired = JSON.parse(fs.readFileSync("installed-packages/binding.json", "utf8"));
