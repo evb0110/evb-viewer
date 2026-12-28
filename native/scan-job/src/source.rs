@@ -1318,8 +1318,8 @@ impl MatchedCanvas {
         p.options.crop_content = p.options.margins_mm.is_some();
         p.options.cropped_margin_scale = Some(1.);
         p.options.page_alignment = evb_scan_cleanup::PageAlignment::TopLeft;
-        let turn = &full["paperTurn"];
-        p.options.automatic_skew_degrees.full = turn.as_f64().or((turn == "held").then_some(0.));
+        // Only a certified angle may turn a fixed sheet, even if rendering finds fresh skew.
+        p.options.automatic_skew_degrees.full = Some(full["paperTurn"].as_f64().unwrap_or(0.));
     }
 }
 
@@ -2299,7 +2299,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_paper_turn_does_not_vote_or_override_rendering() {
+    fn unknown_paper_turn_keeps_fixed_paper_unturned_without_voting() {
         let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
         let mut acc = CanvasAccumulator::new(false);
         let (mut p, mut r) = leaf(0, 500., 20);
@@ -2311,7 +2311,7 @@ mod tests {
         assert!(plan.papers.iter().all(Option::is_none));
         plan.place(&mut p, &r, &settings);
         assert!(p.options.original_paper.is_some());
-        assert_eq!(p.options.automatic_skew_degrees.full, None);
+        assert_eq!(p.options.automatic_skew_degrees.full, Some(0.));
     }
 
     #[test]
