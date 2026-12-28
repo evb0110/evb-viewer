@@ -384,7 +384,7 @@ impl Refused {
 }
 
 /// `open_granted` for the queue. Whatever asks the drive is done here, in the time and place of this file alone.
-fn open_queued(
+pub(crate) fn open_queued(
     grant: Result<Grant, Error>,
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,

@@ -2012,6 +2012,76 @@ mod tests {
         pdf.into_bytes()
     }
 
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn explicit_reopen_draws_a_fresh_tile_after_touch(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::session;
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("touch.pdf");
+        std::fs::write(&path, colored("1 0 0")).unwrap();
+        let readers = cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.global::<session::Session>().readers.clone()
+        });
+        let show = |cx: &mut gpui::TestAppContext| {
+            let opened = crate::application::open_queued(
+                Grant::acquire(path.clone()),
+                readers.clone(),
+                None,
+            )
+            .map_err(|e| e.error)
+            .unwrap();
+            cx.update(|cx| session::present(opened, false, cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let w = session::workspaces(cx)[0].read(cx).unwrap();
+                let v = w.active_viewer().unwrap().read(cx);
+                (
+                    v.shared().unwrap().clone(),
+                    v.document.as_ref().unwrap().reader.clone(),
+                )
+            })
+        };
+        let (owner, old) = show(cx);
+        let edits = cx.read(|cx| owner.read(cx).edits.clone().unwrap());
+        edits.remember_content(4096);
+        let expected = first_page(&old);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let (current, reader) = show(cx);
+        assert_eq!(owner, current);
+        assert!(first_page(&reader) == expected);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn explicit_reopen_draws_new_bytes_at_the_same_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("revised.pdf");
+        let readers = Readers::default();
+        let put = |color| {
+            std::fs::write(&path, colored(color)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
+                .map_err(|e| e.error)
+                .unwrap()
+        };
+        let red = put("1 0 0");
+        let pixels = first_page(&red.reader);
+        let blue = put("0 0 1");
+        assert!(first_page(&blue.reader) != pixels);
+    }
+
     /// Extract can write over a PDF that is open. On a share without file ids the new file then has the name,
     /// the size and the time of the old one, but its reader shows the new pages.
     #[test]

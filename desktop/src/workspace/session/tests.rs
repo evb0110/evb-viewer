@@ -5613,6 +5613,34 @@ fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn explicit_reopen_rechecks_a_second_write_during_comparison(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-changed-twice", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    let edits = view.read(|cx| owner.read(cx).edits.clone().unwrap());
+    edits.remember_content(1024);
+    let readers = view.read(|cx| cx.global::<Session>().readers.clone());
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    std::fs::write(&path, b"%PDF-1.5\n").unwrap();
+    let candidate = readers.inert_pdf_pages(path.clone(), vec![page; 2]);
+    std::fs::write(&path, b"%PDF-1.6\n% final revision\n").unwrap();
+    let _latest = readers.inert_pdf_pages(path, vec![page; 3]);
+    gpui::TestAppContext::update(&mut view, |cx| present(candidate, false, cx));
+    view.run_until_parked();
+    let count = handle
+        .update(&mut view, |w, _, cx| {
+            w.active_viewer().unwrap().read(cx).page_count()
+        })
+        .unwrap();
+    assert_eq!(count, 3);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
     let owner = front_document(handle, &mut view).1;
