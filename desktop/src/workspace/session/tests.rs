@@ -5595,6 +5595,72 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-touched", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    let edits = view.read(|cx| owner.read(cx).edits.clone().unwrap());
+    edits.remember_content(1024);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    drop(file);
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+    let grant = crate::application::grant::Grant::acquire(path).unwrap();
+    assert!(!view.read(|cx| owner.read(cx).changed_on_disk(&grant)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
+    let owner = front_document(handle, &mut view).1;
+    view.update(|_, cx| owner.update(cx, |doc, _| doc.saving = true));
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised\n").unwrap();
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+    assert!(view.read(|cx| owner.read(cx).saving));
+    assert!(!view.read(|cx| owner.read(cx).save_failed()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_file_raises_the_requested_linked_pane(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-linked", &["book.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::SplitRight);
+    view.run_until_parked();
+    let pane = handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            assert_eq!(tabs[0].3.read(cx).shared(), tabs[1].3.read(cx).shared());
+            tabs[1].1.clone()
+        })
+        .unwrap();
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised\n").unwrap();
+    present_path(
+        &path,
+        Some(crate::application::OpenTarget {
+            window: handle,
+            pane: pane.clone(),
+        }),
+        &mut view,
+    );
+    assert_eq!(front_document(handle, &mut view).0, pane);
+    handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            assert_eq!(tabs[0].3.read(cx).shared(), tabs[1].3.read(cx).shared());
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("open-rewritten-dirty");
     let (handle, mut view) = unsaved_tabs(&root, cx);
@@ -5624,6 +5690,7 @@ fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpu
             let v = viewer.read(cx);
             assert_eq!(w.agent_tabs().1.len(), 4);
             assert_eq!(v.shared(), Some(&owner));
+            assert!(!owner.read(cx).save_failed());
             assert!(v.unsaved(cx));
             assert_eq!(v.page_count(), 1);
             assert!(
