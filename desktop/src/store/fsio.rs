@@ -639,10 +639,11 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    move_by(source, target, keep_source_on_error, |source, target| {
+    let fallback = |source: &Path, target: &Path| {
         super::reach::still_wanted()?;
         fs::rename(source, target)
-    })
+    };
+    move_by(source, target, keep_source_on_error, &|| Ok(()), fallback)
 }
 
 /// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
@@ -653,7 +654,16 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 /// Only for one that holds the lock of `target`: a Save As or an export to a new name, and `keep_original_beside`.
 /// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
-    move_by(source, target, false, |source, target| {
+    move_to_new_checked(source, target, &|| Ok(()))
+}
+
+/// Check before each attempt to take the name. Once taken, finish the move even after Stop.
+pub(crate) fn move_to_new_checked(
+    source: &Path,
+    target: &Path,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    let fallback = |source: &Path, target: &Path| {
         super::reach::still_wanted()?;
         let made = witness::stat(
             &OpenOptions::new()
@@ -680,13 +690,15 @@ pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
                 let _ = fs::remove_file(target);
             }
         })
-    })
+    };
+    move_by(source, target, false, check, fallback)
 }
 
 fn move_by(
     source: &Path,
     target: &Path,
     keep_source_on_error: bool,
+    check: &dyn Fn() -> io::Result<()>,
     last_way: fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     #[cfg(test)]
@@ -695,11 +707,15 @@ fn move_by(
     // Exercise an exclusive rename that returns after startup stopped waiting.
     #[cfg(test)]
     if super::reach::drills::stalls_rename(target) {
+        check()?;
         return rename_to_missing(source, target);
     }
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
+        if let Err(error) = check() {
+            return Ok(Err(error));
+        }
         let renamed = super::drill::point("move-write-through")
             .and_then(|()| rename_to_missing(source, target));
         let Err(error) = renamed else {
@@ -714,13 +730,20 @@ fn move_by(
     }) {
         return settled;
     }
-    let linked = super::drill::point("move-hard-link")
-        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
-    match linked {
-        Ok(()) => {}
+    let link = super::drill::point("move-hard-link").and_then(|()| {
+        retry_windows(|| {
+            if let Err(error) = check() {
+                return Ok(Err(error));
+            }
+            fs::hard_link(source, target).map(Ok)
+        })
+    });
+    match link {
+        Ok(result) => result?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {
             return retry_windows(|| {
+                check()?;
                 let exclusive = super::drill::point("move-exclusive-rename")
                     .and_then(|()| rename_to_missing(source, target));
                 match exclusive {
@@ -734,6 +757,7 @@ fn move_by(
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         super::drill::point("move-plain-rename")?;
+                        check()?;
                         last_way(source, target)
                     }
                     Err(error) => Err(error),

@@ -1487,15 +1487,16 @@ impl Viewer {
                             let dialog = self.controls.dialog.take();
                             self.confirm_pdf_copy(window, cx, move |v, accepted, w, cx| {
                                 v.controls.dialog = dialog;
-                                if v.pane_visible
-                                    && let Some(d) = &v.controls.dialog
-                                {
-                                    w.focus(&d.focus, cx);
-                                }
-                                v.refresh_pdf(false, cx);
                                 if accepted && revision == v.pdf_revision(cx) {
                                     let clicked = Some((layout, source));
                                     v.choose_layout(request, clicked, generation, w, cx)
+                                } else {
+                                    if v.pane_visible
+                                        && let Some(d) = &v.controls.dialog
+                                    {
+                                        w.focus(&d.focus, cx);
+                                    }
+                                    v.refresh_pdf(false, cx);
                                 }
                                 cx.notify();
                             });
@@ -2581,6 +2582,163 @@ mod tests {
             d.request(revision, pages),
             Ok((1, vec![1], [612., 792.], None)),
         );
+    }
+
+    fn click_pdf_save<'a>(
+        name: &str,
+        existing: bool,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        let target = dir.join("chosen.pdf");
+        if existing {
+            std::fs::write(&target, b"original").unwrap();
+        }
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            ready_export(v, w, cx);
+        });
+        cx.run_until_parked();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        cx.simulate_click(save.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        (target, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_linked_page_change_explains_why_the_pdf_was_not_written(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx) = click_pdf_save("export-reordered", true, cx);
+        view.update_in(cx, |v, _, cx| {
+            v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
+        });
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let toast = v.export_toast("t", &view, cx).unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.export.documentChanged")
+            );
+            assert!(v.accepts_input());
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn a_silent_export_destination_names_the_file_and_preserves_it(cx: &mut gpui::TestAppContext) {
+        use crate::store::reach::drills;
+        let (target, view, cx) = click_pdf_save("export-unresponsive", true, cx);
+        let drive = drills::Dead::in_reads(&target);
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let toast = v.export_toast("t", &view, cx).unwrap();
+            assert!(
+                toast.title.contains("chosen.pdf") && toast.title.contains("does not answer"),
+                "{}",
+                toast.title
+            );
+            assert!(!v.exporting());
+        });
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        drive.answer();
+        drills::next_start(&target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    // The native dialog has answered but its drive hasn't. Use a held folder
+    // so clicks go through the real modal while destination approval waits.
+    fn pending_destination<'a>(
+        name: &str,
+        existing: bool,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+        crate::jobs::files::testing::Guard,
+    ) {
+        let (target, view, cx) = click_pdf_save(name, existing, cx);
+        let mut drive =
+            crate::jobs::files::testing::Guard::new(2, std::time::Duration::from_secs(3600));
+        drive.hold(target.with_file_name("other.pdf"));
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        assert_eq!(drive.waiting_count(), 1);
+        (target, view, cx, drive)
+    }
+
+    #[gpui::test]
+    fn a_pending_pdf_save_cannot_be_replaced_by_print(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("save-before-print", true, cx);
+        // This is Print this layout in the original window, Cancel during the save.
+        let first = cx.debug_bounds("dialog-button-0").unwrap();
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("dialog-button-2").is_some(),
+            "return to the export settings"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).accepts_input()));
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let decision = view.update_in(cx, |v, w, cx| {
+            v.may_close(Scope::Quit, false, &Confirmations::default(), w, cx)
+        });
+        assert_eq!(decision, Decision::Ready);
+        drive.release();
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn cancel_withdraws_pdf_replacement_before_the_drive_answers(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("cancel-before-replace", true, cx);
+        let cancel = cx
+            .debug_bounds("dialog-button-1")
+            .or_else(|| cx.debug_bounds("dialog-button-0"))
+            .unwrap();
+        cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            drive.waiting_count(),
+            0,
+            "cancel must withdraw the save immediately"
+        );
+        drive.release();
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!cx.read(|cx| view.read(cx).exporting()));
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn escape_withdraws_a_new_pdf_before_the_drive_answers(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("escape-before-create", false, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(drive.waiting_count(), 0);
+        assert!(!cx.read(|cx| view.read(cx).exporting()));
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        drive.release();
+        cx.run_until_parked();
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
     }
 
     #[gpui::test]
