@@ -1091,20 +1091,19 @@ fn page_subset<S: ByteSource>(
         let pdf = &clone_context.target;
         let attached: HashSet<_> = form_nodes(pdf, |_, _| true).into_iter().collect();
         for &input in &contributing_indices {
-            for &page in clone_context.retained_pages[input].values() {
-                if crate::split_pages::page_annotation_array(pdf, pdf.get_dictionary(page)?)?
-                    .iter()
-                    .any(|entry| {
-                        is_widget(pdf, entry)
-                            && !entry.as_reference().is_ok_and(|id| attached.contains(&id))
+            let source = sources[input];
+            if form_nodes(source, |_, _| true).into_iter().any(|id| {
+                clone_context
+                    .object_map
+                    .get(&(input, id))
+                    .is_some_and(|copy| {
+                        !attached.contains(copy) && is_widget(pdf, &Object::Reference(*copy))
                     })
-                {
-                    disabled_actions.push(DisabledAction {
-                        input,
-                        action: FormAction::Field,
-                    });
-                    break;
-                }
+            }) {
+                disabled_actions.push(DisabledAction {
+                    input,
+                    action: FormAction::Field,
+                });
             }
         }
     }
