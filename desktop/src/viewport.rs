@@ -9836,6 +9836,119 @@ mod tests {
     }
 
     #[gpui::test]
+    fn resizing_during_prediction_wait_requests_the_new_visible_raster_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("prediction-resize", cx);
+        let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+        let initial = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let area = tall_scan(viewer, 16 << 30);
+                viewer.prepare(area, 2., false, cx);
+                deliver_tiles(viewer, &mut 1000);
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text = Layer::default();
+                doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+                doc.session = doc.reader.subscribe().0;
+                viewer.rested = false;
+                viewer.send_requests(cx);
+                let _ = viewer.painted(viewer.planned.clone(), false, window, cx);
+                assert!(viewer.rested);
+                viewer.send_requests(cx);
+                viewer.planned.clone()
+            })
+        });
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(60));
+        view.update(cx, |viewer, _| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert_ne!(viewer.planned[0].raster, initial[0].raster);
+            assert_eq!(doc.reader.take_page(), Some(1));
+            let requests = doc.tiles.in_flight_entries();
+            assert!(!requests.is_empty());
+            for (key, _) in requests {
+                assert!(viewer.planned.contains(&key) && !initial.contains(&key));
+            }
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn redraw_during_prediction_wait_keeps_one_sharp_next_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("landing-redraw", cx);
+        let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+        };
+        view.update(cx, |viewer, _| {
+            tall_scan(viewer, 16 << 30);
+            viewer.options.tile = 256;
+            viewer.rested = false;
+        });
+        draw(cx);
+        let visible = view.update(cx, |viewer, _| {
+            deliver_tiles(viewer, &mut 1000);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.text = Layer::default();
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            viewer.planned.clone()
+        });
+        draw(cx);
+        assert!(cx.read(|cx| view.read(cx).rested));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        draw(cx);
+        let queued = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.planned, visible);
+                viewer.document.as_ref().unwrap().reader.queued_tiles()
+            })
+        };
+        assert!(queued(cx).is_empty());
+        cx.executor().advance_clock(Duration::from_millis(60));
+        let first = queued(cx);
+        assert_eq!(first.first(), Some(&(2, false)));
+        let requests = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .in_flight_entries()
+            })
+        };
+        let started = requests(cx);
+        assert!(!started.is_empty());
+        assert_eq!(
+            started
+                .iter()
+                .map(|(key, _)| key)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            started.len()
+        );
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(110));
+        assert_eq!(queued(cx), first);
+        assert_eq!(requests(cx), started, "a redraw must not restart any tile");
+        view.update(cx, |viewer, _| {
+            let reader = &viewer.document.as_ref().unwrap().reader;
+            assert_eq!(reader.take_page(), Some(2));
+            assert_eq!(reader.take_page(), None);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn continuous_turn_waits_for_sharp_rest_then_serializes_while_paged_turns_pipeline(
         cx: &mut gpui::TestAppContext,
     ) {
