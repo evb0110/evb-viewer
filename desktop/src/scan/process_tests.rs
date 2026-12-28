@@ -1273,7 +1273,7 @@ mod turned_export {
         use crate::scan::settings::{PageLayout, Split};
         let dir = tempfile::tempdir().unwrap();
         let mut raster = synthetic_spread_raster(800, 560, 36, 40);
-        for row in raster.chunks_exact_mut(800) {
+        for row in raster.as_chunks_mut::<800>().0 {
             row[400..].fill(255);
         }
         let basis = Basis {
