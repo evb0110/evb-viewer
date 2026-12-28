@@ -1545,3 +1545,43 @@ fn check_opening_book(count: i64, padding: usize) {
         }
     }
 }
+
+#[test]
+fn signature_only_distinguishes_a_reservation_from_a_filled_field() {
+    for (ranges, contents, signed) in [
+        ([0, 0, 0, 0], vec![], false),
+        ([0, 0, 0, 0], vec![0; 512], false),
+        ([0, 1, 2, 3], vec![0], true),
+        ([0, 0, 0, 0], vec![1], true),
+    ] {
+        let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+        let signature = doc.add_object(dictionary! {
+            "Type" => "Sig",
+            "ByteRange" => Object::Array(ranges.into_iter().map(Object::Integer).collect()),
+            "Contents" => Object::String(contents, StringFormat::Hexadecimal),
+        });
+        let field = doc.add_object(dictionary! {"FT" => "Sig", "V" => signature});
+        let parent = doc.add_object(dictionary! {"Kids" => vec![Object::Reference(field)]});
+        doc.catalog_mut().unwrap().set(
+            "AcroForm",
+            dictionary! {
+                "Fields" => vec![Object::Reference(parent)]
+            },
+        );
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let report = FileRequestRunner::new(MemoryHost::new(vec![bytes]))
+            .execute(FileRequest {
+                operation: FileOperation::Conformance,
+                after_page: 8,
+                source_count: 1,
+                pages: &[],
+                payload: &[],
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&report.data).unwrap(),
+            serde_json::json!({"isSigned": signed})
+        );
+    }
+}

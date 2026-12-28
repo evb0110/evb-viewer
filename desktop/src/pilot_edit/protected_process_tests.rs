@@ -547,3 +547,29 @@ fn a_damaged_pdf_opens_as_its_repaired_copy_and_repair_and_save_publishes_a_vali
     assert!(text(&source).contains("Page number 1"));
     edits.retire(false).unwrap();
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_second_save_as_still_refuses_the_renamed_signed_original() {
+    for replaced in [false, true] {
+        let (docs, store) = root(&format!("renamed-signed-{replaced}"));
+        let source = docs.join("Book.pdf");
+        let moved = docs.join("Book-old.pdf");
+        signature_field(&source, true);
+        let original = fs::read(&source).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store));
+        let (revision, pages) = marked(&source, &mut edits, true);
+        fs::rename(&source, &moved).unwrap();
+        if replaced {
+            plain(&source, false);
+        }
+        let other = fs::read(&source).ok();
+        for _ in 0..2 {
+            let error = edits.save(Some(&moved), &revision, &pages).unwrap_err();
+            assert_eq!(error.code, "signed-original");
+            assert_eq!(fs::read(&moved).unwrap(), original);
+            assert_eq!(fs::read(&source).ok(), other);
+            assert!(edits.dirty());
+        }
+    }
+}
