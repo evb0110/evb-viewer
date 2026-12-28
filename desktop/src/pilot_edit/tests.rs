@@ -4830,6 +4830,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
     let mut slot = edits.document.directory.lock().unwrap();
     let (_, result, _) = publish(
         slot.as_mut().unwrap(),
+        None,
         &edits.document,
         save_as,
         Expected::Any,
