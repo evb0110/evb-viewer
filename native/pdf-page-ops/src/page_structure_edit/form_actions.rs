@@ -191,14 +191,14 @@ impl Scope<'_> {
         Some(())
     }
 
-    // No renames or cross-input scripts in a subset. Keep every surviving
-    // selector, but never turn an empty inclusion list into Reset All.
+    // Never turn an empty inclusion list into Reset All.
     fn subset_loss(
         target: &Document,
         action: &mut Dictionary,
-        kind: &[u8],
         omitted: &HashSet<ObjectId>,
     ) -> Option<FormAction> {
+        let subtype = action.get(b"S").ok()?;
+        let kind = deref_local(target, subtype)?.as_name().ok()?;
         let (key, loss) = match kind {
             b"ResetForm" => (b"Fields".as_slice(), FormAction::Reset),
             b"SubmitForm" => (b"Fields".as_slice(), FormAction::Submit),
@@ -232,39 +232,41 @@ impl Scope<'_> {
         let Ok(action) = node.as_dict_mut() else {
             return true;
         };
-        let kind = action
-            .get(b"S")
-            .ok()
-            .and_then(|s| deref_local(target, s)?.as_name().ok());
-        let disabled = match (self.omitted, kind) {
-            (Some(ids), Some(kind)) => Self::subset_loss(target, action, kind, ids),
-            (None, Some(b"SubmitForm")) => self
-                .select(target, action, true)
-                .is_none()
-                .then_some(FormAction::Submit),
-            (None, Some(b"ResetForm")) => self
-                .select(target, action, false)
-                .is_none()
-                .then_some(FormAction::Reset),
-            (None, Some(b"Hide")) => self
-                .visibility(target, action)
-                .is_none()
-                .then_some(FormAction::Visibility),
-            (None, Some(b"ImportData")) => Some(FormAction::Import),
-            (None, Some(b"JavaScript")) if script_kind.is_some() => {
-                let followed = action
-                    .get(b"JS")
-                    .ok()
-                    .and_then(|js| lopdf::decode_text_string(deref_local(target, js)?).ok())
-                    .and_then(|script| calculation::follow_renames(&script, self.renames));
-                if let Some(script) = followed {
-                    action.set("JS", lopdf::text_string(&script));
-                    None
-                } else {
-                    script_kind
+        let disabled = match self.omitted {
+            Some(ids) => Self::subset_loss(target, action, ids),
+            None => match action
+                .get(b"S")
+                .ok()
+                .and_then(|s| deref_local(target, s)?.as_name().ok())
+            {
+                Some(b"SubmitForm") => self
+                    .select(target, action, true)
+                    .is_none()
+                    .then_some(FormAction::Submit),
+                Some(b"ResetForm") => self
+                    .select(target, action, false)
+                    .is_none()
+                    .then_some(FormAction::Reset),
+                Some(b"Hide") => self
+                    .visibility(target, action)
+                    .is_none()
+                    .then_some(FormAction::Visibility),
+                Some(b"ImportData") => Some(FormAction::Import),
+                Some(b"JavaScript") if script_kind.is_some() => {
+                    let followed = action
+                        .get(b"JS")
+                        .ok()
+                        .and_then(|js| lopdf::decode_text_string(deref_local(target, js)?).ok())
+                        .and_then(|script| calculation::follow_renames(&script, self.renames));
+                    if let Some(script) = followed {
+                        action.set("JS", lopdf::text_string(&script));
+                        None
+                    } else {
+                        script_kind
+                    }
                 }
-            }
-            _ => None,
+                _ => None,
+            },
         };
         if let Some(action) = disabled {
             self.disabled.push(DisabledAction {
