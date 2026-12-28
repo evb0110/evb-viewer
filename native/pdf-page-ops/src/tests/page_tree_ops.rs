@@ -5288,3 +5288,53 @@ fn subset_answers_disable_only_a_script_naming_the_removed_field() {
         assert_eq!(pdf_string_to_text(widget.get(b"V").unwrap()).unwrap(), "saved total");
     }
 }
+
+#[test]
+fn split_subset_refuses_an_omitted_answer_reachable_from_the_catalog() {
+    let (mut doc, _, live, gone) = subset_family();
+    let answer = doc.add_object(Object::string_literal("private"));
+    doc.catalog_mut().unwrap().set("Extra", answer);
+    doc.get_dictionary_mut(gone).unwrap().set("V", answer);
+    let first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+    let bytes = ws09_save(&mut doc);
+    let result = crate::split_pages::split_pages_bytes(&bytes, &first);
+    assert!(result.err().is_some_and(|e| e.to_string().contains("Cannot omit form answers")));
+
+    doc.get_dictionary_mut(live).unwrap().set("V", answer);
+    let shared = crate::split_pages::split_pages_bytes(&ws09_save(&mut doc), &first).unwrap();
+    let out = Document::load_mem(&shared.data).unwrap();
+    let kid = &subset_group(&out).get(b"Kids").unwrap().as_array().unwrap()[0];
+    let widget = out.resolved(kid).unwrap().as_dict().unwrap();
+    assert_eq!(pdf_string_to_text(widget.get_deref(b"V", &out).unwrap()).as_deref(), Some("private"));
+}
+
+#[test]
+fn split_subset_drops_unused_inherited_answers_and_refuses_an_append_that_keeps_them() {
+    let (mut doc, parent, live, gone) = subset_family();
+    doc.get_dictionary_mut(parent).unwrap().set("V", Object::string_literal("private"));
+    doc.get_dictionary_mut(live).unwrap().set("T", Object::string_literal("live"));
+    doc.get_dictionary_mut(live).unwrap().set("V", Object::string_literal("visible"));
+    doc.get_dictionary_mut(gone).unwrap().set("T", Object::string_literal("gone"));
+    let bytes = ws09_save(&mut doc);
+    let first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+    let split = crate::split_pages::split_pages_bytes(&bytes, &first).unwrap();
+    let out = Document::load_mem(&split.data).unwrap();
+    assert!(!subset_group(&out).has(b"V"));
+    let mut source = SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
+    let mut inc = source.take_append_base().unwrap();
+    let instructions: SplitPagesFile = serde_json::from_slice(&first).unwrap();
+    let result = split_pages_incremental(&mut inc, Some(&source as StructuralSource), &instructions);
+    assert!(result.err().is_some_and(|e| e.to_string().contains("Cannot omit form answers")));
+}
+
+#[test]
+fn split_subset_refuses_xfa_but_preserves_a_complete_form() {
+    let bytes = include_bytes!("../../tests/fixtures/ws03/forms-xfa.pdf");
+    let first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+    let all = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+    let result = crate::split_pages::split_pages_bytes(bytes, &first);
+    assert!(result.err().is_some_and(|e| e.to_string().contains("XFA")));
+    let split = crate::split_pages::split_pages_bytes(bytes, &all).unwrap();
+    let out = Document::load_mem(&split.data).unwrap();
+    assert_eq!(crate::conformance::catalog_xfa_form(&out), Some("hybrid"));
+}
