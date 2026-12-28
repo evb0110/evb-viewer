@@ -1808,6 +1808,87 @@ fn painted_labels(path: &Path, extra: &str) {
 }
 
 #[test]
+#[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
+fn label_write_recovers_inline_paint_after_undo_of_a_saved_edit() {
+    let mut doc = check_pdf("inline-after-undo", |path| {
+        // U+4E2D drawn as paths, independent of the portable editor fonts.
+        let ink = "0.1 0.2 0.8 RG 3 w 10 10 30 20 re S 25 2 m 25 38 l S";
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /FreeText /P 3 0 R /NM (foreign) /Contents <FEFF4E2D> /Rect [20 100 180 140] /DA (/Helv 16 Tf 0 g) /AP << /N 5 0 R >> >>".into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 40] /Resources << >> /Length {} >>\nstream\n{ink}\nendstream", ink.len()),
+        ]);
+    });
+    let render = |path: &Path| {
+        let result = Command::new("pdftoppm")
+            .args([
+                "-singlefile",
+                "-r",
+                "72",
+                "-x",
+                "20",
+                "-y",
+                "60",
+                "-W",
+                "160",
+                "-H",
+                "40",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(result.status.success() && result.stdout.starts_with(b"P6"));
+        result.stdout
+    };
+    let original = render(&doc.source);
+    let pages = boxes(&doc);
+    let label = doc.edits.get("foreign").unwrap();
+    assert!(label.fields.contains_key("recoveryData"));
+    let mut draft = super::NoteDraft::editing(label).unwrap();
+    draft.text = "Latin".into();
+    doc.edits
+        .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert_ne!(render(&doc.source), original);
+    assert!(doc.edits.undo());
+    doc.revision = engine::file_revision(&doc.source).unwrap();
+    store_drafts(&doc);
+    let store = doc.edits.document.store.clone().unwrap();
+    let id = doc.edits.directory_id().unwrap();
+    let source = doc.source.clone();
+    drop(doc);
+
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(pages[0])).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let saved = PilotEdit::read_annotations(&source).unwrap();
+    assert_eq!(saved[0].fields["text"], "Latin");
+    edits.import_with_pages(saved, &revision, &pages).unwrap();
+    edits.regenerate_previews(|_| Some(pages[0]));
+    assert!(edits.preview(edits.get("foreign").unwrap()).is_some());
+    let mut note = super::NoteDraft::sticky(0, pages[0], [240., 155.], "#ffc400").unwrap();
+    note.text = "Independent note".into();
+    edits.accept_sticky(note).unwrap();
+    edits.save(None, &revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&source).unwrap();
+    assert!(
+        reopened
+            .iter()
+            .any(|e| e.identity.id == "foreign" && e.fields["text"] == "中")
+    );
+    assert!(reopened.iter().any(|e| {
+        e.fields
+            .get("contents")
+            .is_some_and(|v| v == "Independent note")
+    }));
+    assert_eq!(render(&source), original);
+}
+
+#[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_previews_a_move_when_the_original_graph_reaches_a_page() {
     let mut doc = check_pdf("private-label", |path| {

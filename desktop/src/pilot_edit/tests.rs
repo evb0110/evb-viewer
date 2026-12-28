@@ -630,7 +630,14 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
         assert!(edits.undo());
         let undone = request(&edits, false);
         assert_eq!(undone["rect"], moved["rect"]);
-        assert!(undone.get("originalAppearance").is_none());
+        if inline {
+            assert_eq!(
+                undone["originalAppearance"]["recoveryData"],
+                "original-appearance"
+            );
+        } else {
+            assert!(undone.get("originalAppearance").is_none());
+        }
         assert!(edits.undo());
         let opened = request(&edits, true);
         assert_eq!(opened["rect"], before["rect"]);
