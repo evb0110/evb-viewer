@@ -1625,7 +1625,7 @@ fn encode_mask_payload(mask: &PbmP4Image) -> Result<BilevelPayload> {
 
 fn encode_fallback_bilevel_payload(mask: &PbmP4Image) -> Result<BilevelPayload> {
     let flate = deflate_bytes(&mask.bitmap)?;
-    let ccitt = match encode_mask_ccitt_g4(mask) {
+    let ccitt = match encode_mask_ccitt_g4_if_smaller(mask, flate.len()) {
         Ok(data) => data,
         Err(error) => {
             eprintln!(
@@ -1719,17 +1719,25 @@ fn ccitt_initial_capacity_bits(bitmap_len: usize) -> usize {
     (bitmap_len / 4).max(4096)
 }
 
+#[cfg(test)]
 fn encode_mask_ccitt_g4(mask: &PbmP4Image) -> Result<Option<Vec<u8>>> {
+    encode_mask_ccitt_g4_if_smaller(mask, usize::MAX)
+}
+
+fn encode_mask_ccitt_g4_if_smaller(
+    mask: &PbmP4Image,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>> {
     if u16::try_from(mask.width).is_err() {
         return Ok(None);
     }
-    let data = evb_image_codecs::bilevel::encode_ccitt_g4_unverified(
+    evb_image_codecs::bilevel::encode_ccitt_g4_unverified_if_smaller(
         &mask.bitmap,
         mask.width,
         mask.height,
+        max_bytes,
     )
-    .map_err(|_| "Failed to encode CCITT Group 4 mask")?;
-    Ok(Some(data))
+    .map_err(|_| "Failed to encode CCITT Group 4 mask".into())
 }
 
 enum ColorImagePayloadRef<'a> {
@@ -2421,6 +2429,77 @@ mod tests {
 
         assert!(payload.data().len() < deflate_bytes(&mask.bitmap).unwrap().len());
         assert!(matches!(payload, BilevelPayload::CcittG4(_)));
+    }
+
+    #[test]
+    fn bounded_group4_fallback_matches_full_pdf_bytes_for_win_loss_and_tie() {
+        use std::cmp::Ordering;
+
+        let mut seen = [false; 3];
+        // Vary the number of identical all-white rows: G4 adds one bit per
+        // row, while Flate stores repeated bytes. Exercise actual compressed
+        // payload lengths, not artificially padded candidates.
+        'fixtures: for width in [8u32, 16, 32, 64] {
+            let row_stride = (width as usize).div_ceil(8);
+            for height in 1..=256u32 {
+                let mask = PbmP4Image {
+                    width,
+                    height,
+                    row_stride,
+                    bitmap: vec![0; row_stride * height as usize],
+                };
+                let group4 = encode_mask_ccitt_g4(&mask).unwrap().unwrap();
+                let flate = deflate_bytes(&mask.bitmap).unwrap();
+                let case = match group4.len().cmp(&flate.len()) {
+                    Ordering::Less => 0,
+                    Ordering::Greater => 1,
+                    Ordering::Equal => 2,
+                };
+                if seen[case] {
+                    continue;
+                }
+                let expected = if case == 0 {
+                    BilevelPayload::CcittG4(group4)
+                } else {
+                    BilevelPayload::Flate(flate)
+                };
+                let actual = encode_fallback_bilevel_payload(&mask).unwrap();
+                assert_eq!(actual, expected);
+                assert_eq!(
+                    build_test_mask_pdf(&mask, &actual),
+                    build_test_mask_pdf(&mask, &expected)
+                );
+                seen[case] = true;
+                if seen.iter().all(|found| *found) {
+                    break 'fixtures;
+                }
+            }
+        }
+        assert_eq!(seen, [true; 3]);
+
+        // A much longer losing stream crosses the bound well before EOF.
+        let mask = PbmP4Image {
+            width: 8,
+            height: 1024,
+            row_stride: 1,
+            bitmap: vec![0; 1024],
+        };
+        let flate = deflate_bytes(&mask.bitmap).unwrap();
+        assert!(encode_mask_ccitt_g4(&mask).unwrap().unwrap().len() > flate.len() + 8);
+        assert_eq!(
+            encode_mask_ccitt_g4_if_smaller(&mask, flate.len()).unwrap(),
+            None
+        );
+        let expected = BilevelPayload::Flate(flate);
+        assert_eq!(
+            build_test_mask_pdf(&mask, &encode_fallback_bilevel_payload(&mask).unwrap()),
+            build_test_mask_pdf(&mask, &expected)
+        );
+        // The limit must not hide dimension errors.
+        assert!(evb_image_codecs::bilevel::encode_ccitt_g4_unverified_if_smaller(
+            &[], 8, 1, 0
+        )
+        .is_err());
     }
 
     #[test]

@@ -224,6 +224,17 @@ fn encode_g4_row(writer: &mut FastBitWriter, reference: &[i32], current: &[i32],
 /// pass, matching `fax::encoder::Encoder` bit-for-bit (including ignoring any
 /// non-zero padding bits past `width` on each row).
 pub fn encode_ccitt_g4_unverified(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    Ok(encode_ccitt_g4_unverified_if_smaller(rows, width, height, usize::MAX)?
+        .expect("unbounded G4 encoding"))
+}
+
+/// Encode exactly as the full encoder, but return None if not smaller than the limit.
+pub fn encode_ccitt_g4_unverified_if_smaller(
+    rows: &[u8],
+    width: u32,
+    height: u32,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>> {
     let stride = validate_rows(rows, width, height)?;
     let line_width = u16::try_from(width).map_err(|_| "Bilevel width exceeds CCITT limits")?;
     let width_i32 = i32::from(line_width);
@@ -236,6 +247,10 @@ pub fn encode_ccitt_g4_unverified(rows: &[u8], width: u32, height: u32) -> Resul
     let mut prev_row: Option<&[u8]> = None;
 
     for row in rows.chunks_exact(stride) {
+        // Flushed bytes can only grow; equal-length candidates lose too.
+        if writer.data.len() >= max_bytes {
+            return Ok(None);
+        }
         if prev_row == Some(row) {
             writer.write_ones(ref_len + 1);
             continue;
@@ -255,7 +270,8 @@ pub fn encode_ccitt_g4_unverified(rows: &[u8], width: u32, height: u32) -> Resul
     }
     writer.write(EDFB_HALF.data, EDFB_HALF.len);
     writer.write(EDFB_HALF.data, EDFB_HALF.len);
-    Ok(writer.finish())
+    let data = writer.finish();
+    Ok((data.len() < max_bytes).then_some(data))
 }
 
 /// A Group 4 (`/K -1`) stream of `rows`, with black coded as black, so a PDF
