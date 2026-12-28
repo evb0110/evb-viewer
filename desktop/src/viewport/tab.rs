@@ -1538,7 +1538,10 @@ impl Viewer {
 
     /// What a move to another window carries, or `None` while the view is busy.
     pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
-        if !self.movable() || self.composing_card(cx).is_some() {
+        if !self.movable()
+            || self.composing_card(cx).is_some()
+            || self.composing_bookmark_title(cx).is_some()
+        {
             return None;
         }
         if self.document.is_some() {

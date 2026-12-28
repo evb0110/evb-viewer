@@ -3372,6 +3372,11 @@ impl Viewer {
         });
     }
 
+    pub(crate) fn composing_bookmark_title(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        let rename = self.tab.sidebar.as_ref()?.outline.rename.as_ref()?;
+        rename.field.read(cx).is_composing().then(|| rename.field.focus_handle(cx))
+    }
+
     pub(crate) fn is_typing_bookmark_title(&self) -> bool {
         let sidebar = self.tab.sidebar.as_ref();
         sidebar.is_some_and(|sidebar| sidebar.outline.rename.is_some())

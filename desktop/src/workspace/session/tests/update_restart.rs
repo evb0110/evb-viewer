@@ -2459,6 +2459,56 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
 
+#[gpui::test]
+fn moving_a_tab_refocuses_its_composing_bookmark_title(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let profile = Profile::new("moving-composing-bookmark");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let path = profile.root.join("book.pdf");
+        std::fs::write(&path, blank()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(profile.store.clone()));
+        read(&mut edits, &revision);
+        edits.import_metadata(Metadata {
+            bookmarks: Some(vec![serde_json::json!({
+                "title": "Old title",
+                "pageIndex": 0,
+                "namedDest": null,
+                "bold": false,
+                "italic": false,
+                "color": null,
+                "items": []
+            })]),
+            ..Default::default()
+        });
+        let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+        register(&shared, cx);
+        window::open(options, vec![seed(&shared, cx)], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle.update(cx, |w, window, cx| {
+        window.activate_window();
+        let viewer = w.active_viewer().unwrap().clone();
+        let tab = w.agent_tabs().0.unwrap().clone();
+        let field = viewer.update(cx, |v, cx| v.start_bookmark_rename_for_test(window, cx));
+        field.update(cx, |f, cx| f.replace_and_mark_text_in_range(None, "第１章", Some(0..3), window, cx));
+        let other = cx.focus_handle();
+        window.focus(&other, cx);
+        assert!(field.read(cx).is_composing());
+        w.transfer(&tab, window::Target::NewWindow, window, cx);
+        assert_eq!(w.active_viewer(), Some(&viewer));
+        assert!(field.read(cx).is_composing());
+        assert_eq!(field.read(cx).text(), "第１章");
+        assert!(field.focus_handle(cx).is_focused(window));
+    }).unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
 /// An unfocused bookmark rename with an active IME composition is kept before draft proof so
 /// sealing and restarting preserves the exact title the reader saw.
 #[gpui::test]

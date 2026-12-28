@@ -5008,6 +5008,14 @@ impl WorkspaceWindow {
             self.notice("errors.annotation.finishNote", "", cx);
             return;
         }
+        if let Some(focus) = viewer.read(cx).composing_bookmark_title(cx) {
+            if self.model.active_tab().is_none_or(|id| id != tab) {
+                self.activate(tab, window, cx);
+            }
+            window.focus(&focus, cx);
+            self.notice("bookmarks.exitEditMode", "", cx);
+            return;
+        }
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
