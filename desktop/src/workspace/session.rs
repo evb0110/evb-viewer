@@ -1826,6 +1826,51 @@ pub(crate) fn present_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    let grant = opened.grant();
+    if let Some((owner, content)) = documents(cx).find_map(|owner| {
+        let doc = owner.read(cx);
+        if !doc.shows(grant) || !doc.changed_on_disk(grant) {
+            return None;
+        }
+        Some((owner.clone(), doc.reopen_content(grant)?))
+    }) {
+        let candidate = grant.clone();
+        let check = files::run(
+            candidate.path.clone(),
+            cx.background_executor(),
+            move || {
+                let same = crate::store::witness::holds(&candidate.path, &content).unwrap_or(false);
+                (candidate.recheck().is_ok(), same, content)
+            },
+        );
+        cx.spawn(async move |cx| {
+            let (current, same, content) = check.await;
+            cx.update(|cx| {
+                let grant = opened.grant();
+                if !current
+                    || !owner.read(cx).shows(grant)
+                    || owner.read(cx).reopen_content(grant) != Some(content.clone())
+                {
+                    return;
+                }
+                if same {
+                    owner.update(cx, |doc, _| doc.touched(grant, &content));
+                }
+                present_checked(opened, new_tab, target, cx);
+            });
+        })
+        .detach();
+        return;
+    }
+    present_checked(opened, new_tab, target, cx);
+}
+
+fn present_checked(
+    opened: Opened,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     let from_disk = handle.is_some_and(|handle| {
         handle
@@ -1842,34 +1887,28 @@ pub(crate) fn present_in(
         let Ok(workspace) = window.read(cx) else {
             continue;
         };
-        for (tab, _, _, viewer) in workspace.agent_tabs().1 {
+        for (tab, pane, _, viewer) in workspace.agent_tabs().1 {
             if let Some(owner) = viewer.read(cx).shared() {
                 let doc = owner.read(cx);
                 if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
-                    changed.push((window, tab.clone(), viewer.clone()));
+                    let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
+                    let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
+                    changed.push((window, tab.clone(), viewer.clone(), preferred, dirty));
                 }
             }
         }
     }
     if !changed.is_empty() {
-        let blocked = changed.iter().position(|(_, _, viewer)| {
-            let v = viewer.read(cx);
-            v.is_eviction_protected(cx)
-                || v.shows_unsaved(cx)
-                || v.shared().is_some_and(|doc| doc.read(cx).unsaved())
-        });
-        let (window, tab, viewer) = &changed[blocked.unwrap_or(0)];
-        if blocked.is_some() {
-            viewer.update(cx, |v, cx| {
-                v.save_refused(
-                    crate::engine::Error::new("conflict", "File changed on disk"),
-                    cx,
-                );
-                cx.notify();
-            });
-        } else {
+        changed.sort_by_key(|entry| (!entry.4, !entry.3));
+        let (window, tab, viewer, _, dirty) = &changed[0];
+        if *dirty {
+            viewer.update(cx, Viewer::disk_conflict);
+        } else if !changed
+            .iter()
+            .any(|entry| entry.2.read(cx).is_eviction_protected(cx))
+        {
             let mut ready = opened;
-            for (_, _, view) in &changed {
+            for (_, _, view, ..) in &changed {
                 view.update(cx, |v, cx| {
                     v.release_cold(cx);
                     v.resume_with(Some(ready.for_view()), cx);

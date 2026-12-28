@@ -2077,7 +2077,13 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
+    pub(crate) fn disk_conflict(&mut self, cx: &mut Context<Self>) {
+        self.editor.feedback_key("errors.save.originalChanged");
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
         self.save_refused_intent(error, SaveKind::Save, cx);
     }
 

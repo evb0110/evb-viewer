@@ -778,14 +778,30 @@ impl SharedDocument {
 
     // Save retires the old grant and installs the published version instead.
     pub(crate) fn changed_on_disk(&self, grant: &Grant) -> bool {
-        self.grant.as_ref().map_or_else(
-            || {
-                self.version().is_some_and(|v| {
-                    !crate::store::witness::same_version(Some(v), Some(grant.version()))
-                })
-            },
-            |own| own.fact() != grant.fact(),
-        )
+        let version = self.grant.as_ref().map(Grant::version).or(self.version());
+        version.is_some() && !crate::store::witness::same_version(version, Some(grant.version()))
+    }
+
+    pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
+        use crate::{pilot_edit::OpenedContent, store::witness};
+        let version = self
+            .version()
+            .or_else(|| self.grant.as_ref().map(Grant::version))?;
+        if !witness::same_length(Some(version), Some(grant.version())) {
+            return None;
+        }
+        if let Some(content) = witness::content_fact(version) {
+            return Some(content.to_owned());
+        }
+        match self.edits.as_ref()?.opened_content(version)? {
+            OpenedContent::Whole(content) => Some(content),
+            OpenedContent::Sample(_) => None,
+        }
+    }
+
+    pub(super) fn touched(&mut self, grant: &Grant, content: &str) {
+        self.version = Some(format!("{} {content}", grant.fact()));
+        self.grant = Some(grant.clone());
     }
 
     /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
