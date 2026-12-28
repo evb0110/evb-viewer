@@ -174,6 +174,13 @@ impl Viewer {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
 
+    #[cfg(test)]
+    pub(super) fn start_docx_for_test(&mut self) -> Stop {
+        let stop = Stop::default();
+        self.export.running = Some((Running::Docx(stop.clone()), 1, 5));
+        stop
+    }
+
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
     }

@@ -4536,10 +4536,11 @@ impl Viewer {
                     .iter()
                     .find(|(now, _)| now == job)
                     .and_then(|(_, pages)| *pages);
-                [
-                    pages.map(|pages| pages_done(pages, cx)),
-                    Some(text(cx, words(job.kind).1)),
-                ]
+                let mut description = text(cx, words(job.kind).1);
+                if let Some(name) = crate::workspace::session::extracted_from(job, cx) {
+                    description = format!("\u{2068}{name}\u{2069} · {description}");
+                }
+                [pages.map(|pages| pages_done(pages, cx)), Some(description)]
             })
             .flatten()
             .collect();

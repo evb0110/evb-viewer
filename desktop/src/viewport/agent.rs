@@ -658,7 +658,7 @@ impl Viewer {
                 crate::assistant::mcp::bookmarks::parse(id, input)?;
             }
             id if id.starts_with("annotation.") => annotations::parse(id, input)?,
-            _ => jobs::parse(id, input, total)?,
+            _ => jobs::parse(self, id, input, cx)?,
         }
         Ok(())
     }

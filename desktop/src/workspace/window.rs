@@ -334,6 +334,10 @@ fn open_window(
     let initial = Placement::initial(bounds, display_id, cx);
     let options = window_options(frame, display_id, bounds);
     let activate = !options.show;
+    #[cfg(test)]
+    if let Err(error) = crate::store::drill::point("open-workspace-window") {
+        return gpui::Task::ready(Err(error.into()));
+    }
     cx.open_window(options, move |window, cx| {
         // A quit can also come while the system makes the window.
         session::window_opens(cx);

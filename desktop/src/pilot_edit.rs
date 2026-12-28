@@ -2720,6 +2720,24 @@ impl PilotEdit {
         }
     }
 
+    pub(crate) fn accept_agent_note(
+        &mut self,
+        note: PreparedNote,
+        original: &Entity,
+    ) -> Result<(), Error> {
+        // An Assistant update cannot recreate a deleted box as a recovered draft can.
+        if !Arc::ptr_eq(&self.document, &note.document)
+            || self.bytes != note.byte_revision
+            || self.get(&original.identity.id) != Some(original)
+        {
+            return Err(Error::new(
+                "changed",
+                "The text box changed. Read it again before editing.",
+            ));
+        }
+        self.accept_note(note)
+    }
+
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         self.accept_note_session(note, None).map(|_| ())
