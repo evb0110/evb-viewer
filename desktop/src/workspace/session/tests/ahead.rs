@@ -213,6 +213,27 @@ fn a_file_changed_after_the_rest_is_read_again(cx: &mut TestAppContext) {
     assert_eq!(start.shown(), None, "the old pages must not appear");
 }
 
+#[gpui::test]
+fn reopen_proof_rejects_a_rewritten_hover_at_the_same_size_and_time(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let _readers = start.rest_on_first(readers);
+    let file = &start.files[0];
+    let time = std::fs::metadata(file).unwrap().modified().unwrap();
+    std::fs::write(file, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let row = start.row(0);
+    start.view.simulate_click(row, Modifiers::default());
+    start.until("the queue settles", |start| {
+        start.view.read(crate::application::pending) == 0
+    });
+    assert_eq!(start.shown(), None, "the hover must not supply old pages");
+}
+
 /// The history writer reads file dates, and a share that stopped answering holds it up.
 #[gpui::test]
 fn a_recent_file_opens_while_the_history_writer_is_held_up(cx: &mut TestAppContext) {

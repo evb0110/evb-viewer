@@ -2013,6 +2013,56 @@ mod tests {
         pdf.into_bytes()
     }
 
+    #[test]
+    fn reopen_proof_counts_whole_reads_on_takeover() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("takeover.pdf");
+        let bytes = colored("1 0 0");
+        std::fs::write(&path, &bytes).unwrap();
+        for weak in [false, true] {
+            testing::let_time_pass();
+            if weak {
+                testing::no_file_ids();
+            }
+            let readers = Readers::default();
+            let held = readers.inert_pdf_pages(path.clone(), Vec::new());
+            testing::take_read();
+            let grant = Grant::acquire(path.clone()).unwrap();
+            let lasting = grant.lasting;
+            let opened = crate::application::open_queued(Ok(grant), readers, None)
+                .map_err(|e| e.error)
+                .unwrap();
+            let read = testing::take_read();
+            testing::clear();
+            assert!(Arc::ptr_eq(&held.reader, &opened.reader));
+            assert_eq!(read, if lasting { 0 } else { bytes.len() as u64 });
+        }
+    }
+
+    #[test]
+    fn reopen_proof_rejects_a_write_after_the_comparison() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("after-check.pdf");
+        std::fs::write(&path, colored("1 0 0")).unwrap();
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let readers = Readers::default();
+        let held = readers.inert_pdf_pages(path.clone(), Vec::new());
+        let grant = Grant::acquire(path.clone()).unwrap();
+        std::fs::write(&path, colored("0 0 1")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        testing::stop_clock();
+        let result = crate::application::open_queued(Ok(grant), readers, None);
+        testing::clear();
+        assert!(!result.is_ok_and(|opened| Arc::ptr_eq(&held.reader, &opened.reader)));
+    }
+
     fn explicit_grant(path: &std::path::Path) -> Result<Grant, Error> {
         let mut grant = Grant::acquire(path.to_owned())?;
         grant.explicit = true;

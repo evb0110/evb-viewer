@@ -5688,6 +5688,39 @@ fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("reopen-late-owner");
+    let path = root.join("book.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (options, readers) =
+        cx.update(|cx| (test_session(cx), cx.global::<Session>().readers.clone()));
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let first = readers.inert_pdf(path.clone(), page);
+    std::fs::write(&path, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let next = readers.inert_pdf_pages(path, vec![page; 2]);
+    cx.update(|cx| window::open(options, vec![Seed::opened(Ok(first))], None, cx));
+    cx.run_until_parked();
+    cx.update(|cx| present(next, false, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let w = workspaces(cx)[0].read(cx).unwrap();
+        assert_eq!(w.active_viewer().unwrap().read(cx).page_count(), 2);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("reopen-saved", &["book.pdf"], cx);
     let path = root.join("book.pdf");
