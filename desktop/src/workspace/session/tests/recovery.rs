@@ -768,7 +768,10 @@ fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bo
     let path = root.join("Book.pdf");
     let bytes = crate::whiteboard::build_blank_pdf(1);
     std::fs::write(&path, &bytes).unwrap();
-    let bookmarks = vec![json!({"title": "Unsaved title", "pageIndex": 0, "items": []})];
+    let bookmarks = vec![
+        json!({"title": "Unsaved title", "pageIndex": 0, "pageYRatio": 0.,
+        "namedDest": null, "bold": false, "italic": false, "color": null, "items": []}),
+    ];
     cx.update(|cx| {
         let seed = disk.seed("Book.pdf", None, cx);
         let shared = seed.tab.shared.clone().unwrap();

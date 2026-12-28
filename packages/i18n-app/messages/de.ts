@@ -3127,8 +3127,6 @@ export default {
                 'Die Dateien konnten nicht geschrieben werden. Prüfen Sie den Ordner und den freien Speicherplatz und exportieren Sie erneut.',
             partialBatch: 'Exportiert: {complete}. Fehlend oder ungeprüft: {missing}.',
             originalKept: '{file} wurde beibehalten. Die frühere Version liegt daneben als {kept}.',
-            originalKept:
-                '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             completionUnconfirmed:
                 'Die Dateien wurden geschrieben, aber der Abschluss des Schreibvorgangs konnte auf diesem Laufwerk nicht bestätigt werden.',
             restoredOnNextStart:
