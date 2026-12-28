@@ -64,6 +64,32 @@ fn recover(store: &Store, source: &std::path::Path, id: &str) -> PilotEdit {
         .0
 }
 
+/// The working rewrite has lost the signature page. The engine is absent in this test.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn a_recovered_rewrite_checks_the_original_and_allows_an_empty_field() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    for filled in [false, true] {
+        let source = root.path().join(format!("form-{filled}.pdf"));
+        super::protected_process_tests::signature_field(&source, filled);
+        let original = fs::read(&source).unwrap();
+        let edits = document(&store, &source, false, None);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let mut edits = recover(&store, &source, &id);
+        let saved = edits.save(None, "", &[]);
+        if filled {
+            assert_eq!(saved.unwrap_err().code, "save-as");
+            assert_eq!(fs::read(&source).unwrap(), original);
+            assert!(edits.dirty());
+        } else {
+            saved.unwrap();
+            assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 working copy");
+        }
+    }
+}
+
 #[test]
 fn recovery_knows_the_original_that_was_moved_while_the_app_was_away() {
     use crate::store::witness::{approval, same_version};

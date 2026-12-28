@@ -3370,6 +3370,7 @@ impl WorkspaceWindow {
                 }
             }
             TabEvent::PagesExtracted(written) => {
+                self.push_losses("extract-losses", &written.losses, cx);
                 if let Some(handle) = WorkspaceHandle::of(window.window_handle())
                     && let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone())
                 {
@@ -4461,10 +4462,14 @@ impl WorkspaceWindow {
         {
             return crate::viewport::RestartState::Busy;
         }
+        self.tab_restart_state(cx)
+    }
+
+    pub(super) fn tab_restart_state(&self, cx: &App) -> crate::viewport::RestartState {
         self.tabs
             .values()
             .fold(crate::viewport::RestartState::Ready, |state, viewer| {
-                state.combine(viewer.read(cx).restart_state(cx))
+                state.max(viewer.read(cx).restart_state(cx))
             })
     }
 
@@ -6812,6 +6817,7 @@ impl Render for WorkspaceWindow {
             commands::DeleteAnnotation => Action::DeleteAnnotation,
             commands::InsertPagesBefore => Action::InsertPagesBefore,
             commands::InsertPagesAfter => Action::InsertPagesAfter,
+            commands::InsertBlankPage => Action::InsertBlankPage,
             commands::AddWhiteboardPage => Action::AddWhiteboardPage,
             commands::RotatePagesClockwise => Action::RotatePagesClockwise,
             commands::RotatePagesCounterclockwise => Action::RotatePagesCounterclockwise,

@@ -784,6 +784,14 @@ export default {
         noModelsFound: 'Nenhum modelo encontrado',
         showMore: 'Mostrar mais',
         showLess: 'Mostrar menos',
+        effortNone: 'Nenhum',
+        effortOff: 'Desativado',
+        effortMinimal: 'Mínimo',
+        effortLow: 'Baixo',
+        effortMedium: 'Médio',
+        effortHigh: 'Alto',
+        effortExtraHigh: 'Muito alto',
+        effortMax: 'Máximo',
         effortDefault: 'Predefinido',
         noEffortLevels: 'Sem níveis de raciocínio',
         selectInstance: 'Selecionar instância',
@@ -1595,6 +1603,7 @@ export default {
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível apresentar esta página',
         pageImageIncomplete: 'Uma imagem desta página está danificada. Só é apresentada uma parte.',
+        selectionUnavailable: 'Não foi possível selecionar esse texto.',
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
     print: {
@@ -2445,6 +2454,7 @@ export default {
         rotateCcw: 'Rodar no sentido anti-horário',
         insertBefore: 'Inserir páginas antes',
         insertAfter: 'Inserir páginas depois',
+        insertBlankPage: 'Inserir página em branco',
         setOpeningPage: 'Definir como página inicial',
         resetOpeningPage: 'Repor página inicial',
         selectAll: 'Selecionar tudo',
@@ -2471,6 +2481,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
         extractPageItems: 'Mantêm-se os elementos exclusivos de cada página.',
+        omittedAnswers: 'Não é possível eliminar ou extrair estas páginas. O PDF poderia manter as respostas das páginas excluídas.',
         extractShared: 'Uma página ou outro elemento usa os dados a omitir. Não foi criado nenhum PDF.',
         extractIncludesBoth:
             'Os anexos de todo o documento e os metadados do documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
@@ -2480,6 +2491,18 @@ export default {
         extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
         extractOmitMetadata: 'Deixar de fora os metadados do documento',
         extractAction: 'Extrair…',
+        deletedDone: plural({
+            one: '{count} página eliminada',
+            other: '{count} páginas eliminadas',
+        }),
+        movedDone: plural({
+            one: '{count} página movida',
+            other: '{count} páginas movidas',
+        }),
+        rotatedDone: plural({
+            one: '{count} página rodada',
+            other: '{count} páginas rodadas',
+        }),
     },
     activity: {
         regionLabel: 'Tarefas em curso',
@@ -2800,8 +2823,13 @@ export default {
         restartingStatus: 'A reiniciar para atualizar...',
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
-        restartHeldDescription:
-            'O EVB Viewer continua aberto porque não foi possível guardar parte do seu trabalho. Guarde os documentos e reinicie para atualizar.',
+        restartHeldDescription: 'Havia outras tarefas em curso. Quando terminarem, feche este aviso e reinicie a aplicação.',
+        draftPending: 'Ficou uma mensagem por enviar no EVB Assistant. Envie-a ou apague-a, feche este aviso e reinicie a aplicação.',
+        draftOff:
+            'O EVB Assistant está desativado, mas ficou uma mensagem por enviar. Ative-o para enviar ou apagar a mensagem, feche este aviso e reinicie a aplicação.',
+        combinePending:
+            'Ainda havia ficheiros na lista para combinar. Combine-os ou limpe a lista, feche este aviso e reinicie a aplicação.',
+        draftNotKept: 'Não foi possível guardar algumas alterações. Guarde o documento, feche este aviso e reinicie a aplicação.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },
@@ -3090,6 +3118,8 @@ export default {
         annotation: {
             gone: 'Essa anotação já não está disponível.',
             lockedNote: 'Este comentário está bloqueado no ficheiro. Pode ser lido aqui, mas não alterado.',
+            unmatchedNote: 'Já não foi possível identificar esta nota, pelo que não foi eliminada.',
+            keptThread: 'Durante a recuperação, foi mantido um comentário porque uma resposta impede a sua eliminação.',
             lockedReply: 'Este comentário tem uma resposta bloqueada no ficheiro, pelo que não pode ser eliminado.',
             readOnlyLabel: 'Não é possível editar aqui o estilo do contorno desta caixa de texto. A aparência original é mantida.',
             enterText: 'Introduza texto nesta caixa de texto.',
@@ -3314,6 +3344,9 @@ export default {
         scopeSelectedPage: 'Página selecionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Remover recorte',
+        mirrorMargins: 'Espelhar as margens esquerda e direita nas páginas pares e ímpares',
+        previewEven: 'Pares',
+        previewOdd: 'Ímpares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar o tamanho das páginas',

@@ -783,6 +783,14 @@ export default {
         noModelsFound: 'Nessun modello trovato',
         showMore: 'Mostra altro',
         showLess: 'Mostra meno',
+        effortNone: 'Nessuno',
+        effortOff: 'Disattivato',
+        effortMinimal: 'Minimo',
+        effortLow: 'Basso',
+        effortMedium: 'Medio',
+        effortHigh: 'Alto',
+        effortExtraHigh: 'Molto alto',
+        effortMax: 'Massimo',
         effortDefault: 'Predefinito',
         noEffortLevels: 'Nessun livello di ragionamento',
         selectInstance: 'Seleziona istanza',
@@ -1595,6 +1603,7 @@ export default {
         pdfPage: 'Pagina PDF {page}',
         pageRenderFailed: 'Impossibile visualizzare questa pagina',
         pageImageIncomplete: 'Un’immagine di questa pagina è danneggiata. Ne viene mostrata solo una parte.',
+        selectionUnavailable: 'Impossibile selezionare questo testo.',
         pageInteractionFailed: 'Impossibile caricare i collegamenti e le interazioni con le annotazioni della pagina {page}.',
     },
     print: {
@@ -2448,6 +2457,7 @@ export default {
         rotateCcw: 'Ruota in senso antiorario',
         insertBefore: 'Inserisci pagine prima',
         insertAfter: 'Inserisci pagine dopo',
+        insertBlankPage: 'Inserisci pagina vuota',
         setOpeningPage: 'Imposta come pagina iniziale',
         resetOpeningPage: 'Ripristina pagina iniziale',
         selectAll: 'Seleziona tutto',
@@ -2474,6 +2484,7 @@ export default {
         exportPages: 'Esporta pagine',
         extractUnknown: 'Impossibile verificare allegati e metadati. Scegli cosa escludere.',
         extractPageItems: 'Gli elementi delle singole pagine vengono conservati.',
+        omittedAnswers: 'Non puoi eliminare o estrarre queste pagine. Il PDF potrebbe conservare le risposte delle pagine escluse.',
         extractShared: 'Una pagina o un altro elemento usa ancora i dati da escludere. Nessun PDF creato.',
         extractIncludesBoth:
             'Gli allegati dell’intero documento e i metadati del documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
@@ -2483,6 +2494,18 @@ export default {
         extractOmitAttachments: 'Escludi gli allegati dell’intero documento',
         extractOmitMetadata: 'Escludi i metadati del documento',
         extractAction: 'Estrai…',
+        deletedDone: plural({
+            one: '{count} pagina eliminata',
+            other: '{count} pagine eliminate',
+        }),
+        movedDone: plural({
+            one: '{count} pagina spostata',
+            other: '{count} pagine spostate',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina ruotata',
+            other: '{count} pagine ruotate',
+        }),
     },
     activity: {
         regionLabel: 'Attività in corso',
@@ -2800,8 +2823,14 @@ export default {
         restartingStatus: 'Riavvio per l’aggiornamento...',
         retryStatus: 'Riprova aggiornamento',
         restartHeldTitle: 'Riavvio rimandato',
-        restartHeldDescription:
-            'EVB Viewer è rimasto aperto perché non è stato possibile salvare parte del tuo lavoro. Salva i documenti, poi riavvia per aggiornare.',
+        restartHeldDescription: 'Erano in corso altre attività. Al termine, chiudi questo avviso e riavvia l’applicazione.',
+        draftPending:
+            'In EVB Assistant era rimasto un messaggio da inviare. Invialo o cancellalo, poi chiudi questo avviso e riavvia l’applicazione.',
+        draftOff:
+            'EVB Assistant è disattivato, ma era rimasto un messaggio da inviare. Attivalo per inviare o cancellare il messaggio, poi chiudi questo avviso e riavvia l’applicazione.',
+        combinePending: 'C’erano ancora file da unire. Uniscili o svuota l’elenco, poi chiudi questo avviso e riavvia l’applicazione.',
+        draftNotKept:
+            'Non è stato possibile salvare alcune modifiche. Salva il documento, poi chiudi questo avviso e riavvia l’applicazione.',
         appliedTitle: 'Aggiornato a {version}',
         appliedDescription: 'L’aggiornamento è stato installato.',
     },
@@ -3091,6 +3120,8 @@ export default {
         annotation: {
             gone: 'Questa annotazione non è più presente.',
             lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
+            unmatchedNote: 'Non è stato possibile identificare questa nota, quindi non è stata eliminata.',
+            keptThread: 'Durante il recupero è stato mantenuto un commento perché una risposta ne impedisce l’eliminazione.',
             lockedReply: 'Questo commento ha una risposta bloccata nel file, quindi non può essere eliminato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
@@ -3321,6 +3352,9 @@ export default {
         scopeSelectedPage: 'Pagina selezionata ({page})',
         apply: 'Applica ritaglio',
         removeCrop: 'Rimuovi ritaglio',
+        mirrorMargins: 'Rispecchia i margini sinistro e destro sulle pagine pari e dispari',
+        previewEven: 'Pari',
+        previewOdd: 'Dispari',
     },
     equalizeSizes: {
         dialogTitle: 'Rendi le pagine della stessa dimensione',
