@@ -11,6 +11,7 @@ use std::{
     fs::File,
     path::PathBuf,
     sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
+    task::Poll,
 };
 use CjkCollection::{Japanese, Korean, SimplifiedChinese, TraditionalChinese};
 use Script::{Alphabetic, Any, Regional};
@@ -281,7 +282,7 @@ fn style_key(query: &SystemFontQuery) -> Style {
 }
 
 impl Resolver {
-    fn lookup(&mut self, query: &SystemFontQuery) -> Option<SystemGlyph> {
+    fn lookup(&mut self, query: &SystemFontQuery) -> Poll<Option<SystemGlyph>> {
         use std::time::{Duration, Instant};
         let incomplete = loop {
             let wait = self.deadline.saturating_duration_since(Instant::now());
@@ -293,9 +294,8 @@ impl Resolver {
                 Err(reason) => break reason == mpsc::RecvTimeoutError::Timeout,
             }
         };
-        if let Some(path) = &self.pending {
-            self.files
-                .insert(path.clone(), self.results.try_recv().ok()?.map(Arc::new));
+        if let (Some(path), Ok(data)) = (&self.pending, self.results.try_recv()) {
+            self.files.insert(path.clone(), data.map(Arc::new));
             self.pending = None;
         }
         let key = style_key(query);
@@ -310,7 +310,7 @@ impl Resolver {
             let styles = [[0, 1, 2, 3], [1, 0, 3, 2], [2, 0, 3, 1], [3, 1, 0, 2]];
             let mut candidates = Vec::new();
             for family in ranked(query, &key.0, key.4) {
-                let uncertain = incomplete || query.collection.is_some() && family.script != key.2;
+                let uncertain = query.collection.is_some() && family.script != key.2;
                 for wanted in styles[usize::from(key.5)] {
                     for &face in family.faces.iter().filter(|f| f.2 == wanted) {
                         for root in &self.roots {
@@ -325,21 +325,30 @@ impl Resolver {
         });
         let form = (query.character, query.selector, query.vertical);
         if let Some(hit) = forms.get(&form) {
-            return hit.clone();
+            return Poll::Ready(hit.clone());
         }
         let mut found = None;
+        let mut skipped = incomplete;
         for &(face, ref path, uncertain) in candidates.clone().iter() {
             if !self.files.contains_key(path) {
+                if self.pending.is_some() {
+                    skipped = true;
+                    continue;
+                }
                 let used: usize = self.files.values().flatten().map(|b| b.len()).sum();
                 if used > 2 * LIMIT {
                     self.files.clear();
                     self.faces.clear();
                     self.orders.clear();
                 }
-                self.reads.send(path.clone()).ok()?;
-                self.pending = Some(path.clone());
-                let data = self.results.recv_timeout(Duration::from_millis(100)).ok()?;
-                self.pending = None;
+                if self.reads.send(path.clone()).is_err() {
+                    return Poll::Pending;
+                }
+                let Ok(data) = self.results.recv_timeout(Duration::from_millis(100)) else {
+                    self.pending = Some(path.clone());
+                    skipped = true;
+                    continue;
+                };
                 self.files.insert(path.clone(), data.map(Arc::new));
             }
             let id = (path.clone(), face.1, query.bold);
@@ -349,10 +358,13 @@ impl Resolver {
                 .entry(id)
                 .or_insert_with(|| SystemFont::new(self.files[path].clone()?, face.1, weight));
             if let Some(mut glyph) = font.as_ref().and_then(|f| f.resolve(query)) {
-                glyph.uncertain = uncertain;
+                glyph.uncertain = uncertain || skipped;
                 found = Some(glyph);
                 break;
             }
+        }
+        if skipped {
+            return found.map_or(Poll::Pending, |glyph| Poll::Ready(Some(glyph)));
         }
         if let Some((_, forms)) = self.orders.get_mut(&key) {
             if forms.len() >= 512 {
@@ -360,7 +372,7 @@ impl Resolver {
             }
             forms.insert(form, found.clone());
         }
-        found
+        Poll::Ready(found)
     }
 }
 
@@ -700,6 +712,13 @@ mod tests {
             Some(CjkCollection::SimplifiedChinese)
         );
     }
+    fn resolved(result: Poll<Option<SystemGlyph>>) -> SystemGlyph {
+        let Poll::Ready(Some(glyph)) = result else {
+            panic!("expected a resident glyph")
+        };
+        glyph
+    }
+
     fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/boxes.ttf")
     }
@@ -713,13 +732,39 @@ mod tests {
         let paths = Paths::from([("msmincho.ttc".into(), vec![fixture()])]);
         tx.send((0, paths)).unwrap();
         let q = query(b"MS-Mincho", '日', None);
-        assert!(resolver.lookup(&q).unwrap().uncertain);
+        assert!(resolved(resolver.lookup(&q)).uncertain);
         tx.send((1, Paths::new())).unwrap();
         drop(tx);
-        assert!(!resolver.lookup(&q).unwrap().uncertain);
+        assert!(!resolved(resolver.lookup(&q)).uncertain);
         let mut vertical = query(b"SourceHanSansSC", '日', None);
         vertical.vertical = true;
-        assert!(resolver.lookup(&vertical).unwrap().uncertain);
+        assert!(resolved(resolver.lookup(&vertical)).uncertain);
+    }
+
+    #[test]
+    fn a_pending_read_keeps_resident_shapes_available() {
+        let mut resolver = Resolver::new(vec![]);
+        resolver.roots.push(Paths::from([
+            ("arial.ttf".into(), vec![fixture()]),
+            ("msmincho.ttc".into(), vec!["slow".into()]),
+        ]));
+        let local = query(b"Arial", 'Б', None);
+        resolved(resolver.lookup(&local));
+        let (tx, results) = mpsc::channel();
+        resolver.results = results;
+        let (reads, rx) = mpsc::channel();
+        resolver.reads = reads;
+        let slow = query(b"MS-Mincho", '日', None);
+        assert!(resolved(resolver.lookup(&slow)).uncertain);
+        assert!(resolver
+            .lookup(&query(b"MS-Mincho", '本', None))
+            .is_pending());
+        assert_eq!(rx.try_recv().unwrap(), PathBuf::from("slow"));
+        resolved(resolver.lookup(&local));
+        resolved(resolver.lookup(&query(b"Arial", '日', None)));
+        assert!(rx.try_recv().is_err());
+        tx.send(Some(std::fs::read(fixture()).unwrap())).unwrap();
+        assert!(!resolved(resolver.lookup(&slow)).uncertain);
     }
 
     #[test]
@@ -731,7 +776,7 @@ mod tests {
         std::fs::write(root.join("a/arial.ttf"), b"damaged").unwrap();
         std::fs::copy(fixture(), root.join("c/arial.ttf")).unwrap();
         let mut resolver = Resolver::new(vec![root.clone()]);
-        assert!(resolver.lookup(&query(b"Arial", 'Б', None)).is_some());
+        resolved(resolver.lookup(&query(b"Arial", 'Б', None)));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -764,9 +809,7 @@ mod tests {
                     let mut resolver = Resolver::new(vec![root.clone()]);
                     for i in [a, b, c, 6 - a - b - c] {
                         let (name, file) = families[i];
-                        assert!(resolver
-                            .lookup(&query(name.as_bytes(), 'Б', None))
-                            .is_some());
+                        resolved(resolver.lookup(&query(name.as_bytes(), 'Б', None)));
                         assert!(
                             resolver
                                 .files
