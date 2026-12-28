@@ -2482,10 +2482,9 @@ mod tests {
 
     #[test]
     fn page_indicator_at_the_document_edges() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/page-indicator-edges.json"
-        ))
-        .unwrap();
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/page-indicator-edges.json"))
+                .unwrap();
         for case in cases {
             let geometry = Geometry::layout(&LayoutInput {
                 pages: vec![(180., 100.); 10],
