@@ -24,7 +24,7 @@ import {
     verifyAndroidBlobBytes,
     verifySignedAndroidManifest,
 } from './androidReleaseArtifacts.mjs';
-import { compareSemverTags, isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
+import { MAC_ONLY_MARKER, compareSemverTags, isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
 
 const RETAINED_RELEASE_COUNT = 4;
 const STABLE_ROOT = 'evb-viewer/';
@@ -233,6 +233,9 @@ export async function publishReleaseMirror({
     }
 
     let prunedTags = /** @type {string[]} */ ([]);
+    if (publishChannel && assets.some(({ name }) => name === MAC_ONLY_MARKER)) {
+        throw new Error('A Mac-only release must never replace the common mirror pointer');
+    }
     if (publishChannel) {
         // Publish the mutable channel pointer last, after every immutable object
         // has been uploaded and verified. Clients cannot discover a partial release.
@@ -295,6 +298,20 @@ export async function publishReleaseMirror({
             // The release is live from here on. Old files are only cleaned up
             // now, and no failure of that may take the release back.
             const wayBack = [previousChannel?.tag, transaction?.transaction.previousChannel?.tag].filter((tag) => tag !== undefined);
+            for (const pin of [
+                environment.NUXT_RELEASE_STABLE_TAGS,
+                environment.NUXT_RELEASE_CANARY_TAG,
+                environment.NUXT_RELEASE_MAC_CANARY_TAG,
+                environment.NUXT_RELEASE_WINDOWS_TAG,
+                environment.NUXT_RELEASE_LINUX_TAG,
+            ]) {
+                wayBack.push(
+                    ...(pin ?? '')
+                        .split(',')
+                        .map((tag) => tag.trim())
+                        .filter(acceptsTag),
+                );
+            }
             try {
                 prunedTags = await pruneOldReleases(client, bucket, releaseTag, wayBack, mirrorPaths.releasePrefix, acceptsTag);
             } catch (error) {

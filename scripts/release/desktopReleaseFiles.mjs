@@ -1,6 +1,27 @@
 // The exact desktop files and update feeds of a release, for both desktop apps.
 // Dependency-free: the finalize job runs without a package install.
 
+import { MAC_ONLY_MARKER, compareSemverTags, isReleaseTagForChannel } from '../../packages/contracts/releaseChannels.mjs';
+
+/** @param {string} version @param {string} commit @param {string} common */
+export function macOnlyMarker(version, commit, common) {
+    const tag = 'v' + version;
+    if (
+        !isReleaseTagForChannel(tag, 'stable') ||
+        !isReleaseTagForChannel(common, 'stable') ||
+        compareSemverTags(tag, common) <= 0 ||
+        !/^[0-9a-f]{40}$/u.test(commit)
+    ) {
+        throw new Error('A Mac-only cut needs a newer Stable version, a commit and a common fallback');
+    }
+    return JSON.stringify({ schema: 1, version, commit, common }) + '\n';
+}
+
+/** @param {string} version */
+export function macOnlyFiles(version) {
+    return [`EVB-Viewer-${version}-arm64.dmg`, `EVB-Viewer-${version}-arm64.zip`, 'latest-mac.yml', nativeMarkerFile, MAC_ONLY_MARKER];
+}
+
 // Windows 10 version 1803, the first the app runs on. The Electron updater
 // compares it with os.release(), so an older Windows is never offered an app
 // it cannot start. desktop/scripts/windows/stable.nsh checks it again.
@@ -26,7 +47,10 @@ export const shippedUpdaterLimits = Object.freeze({
  * @param {string} name @param {number} size
  */
 export function assertDesktopAssetSize(name, size) {
-    const limit = name.endsWith('.yml') || name === nativeMarkerFile ? shippedUpdaterLimits.feedBytes : shippedUpdaterLimits.artifactBytes;
+    const limit =
+        name.endsWith('.yml') || name === nativeMarkerFile || name === MAC_ONLY_MARKER
+            ? shippedUpdaterLimits.feedBytes
+            : shippedUpdaterLimits.artifactBytes;
     if (!Number.isSafeInteger(size) || size <= 0 || size > limit) {
         throw new Error(`${name} is ${size} bytes, outside the 1..${limit} byte limit of shipped 0.2.0 updaters`);
     }

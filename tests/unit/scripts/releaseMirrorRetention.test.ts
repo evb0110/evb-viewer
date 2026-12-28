@@ -98,16 +98,36 @@ function mirror(live: string, tags: string[], staged: Record<string, 'no record'
     };
 }
 
-async function publish(releaseTag: string, bucket: ReturnType<typeof mirror>) {
+async function publish(releaseTag: string, bucket: ReturnType<typeof mirror>, pins = {}) {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-retention-');
     await writeFile(join(artifactDirectory, 'setup.exe'), releaseTag);
-    const options = { artifactDirectory, releaseTag, environment, client: bucket.state, uploadRetryDelayMs: 0 };
+    const options = {
+        artifactDirectory,
+        releaseTag,
+        environment: { ...environment, ...pins },
+        client: bucket.state,
+        uploadRetryDelayMs: 0,
+    };
     await publishReleaseMirror({ ...options, publishChannel: false });
     return await publishReleaseMirror({ ...options, activateOnly: true, durableTransaction: true });
 }
 
 describe('mirror retention', () => {
+    it('retains pinned packages and refuses to move the common pointer onto a Mac-only set', async () => {
+        const bucket = mirror('v0.2.4', ['v0.2.0', 'v0.2.1', 'v0.2.2', 'v0.2.3', 'v0.2.4']);
+        await publish('v0.2.5', bucket, { NUXT_RELEASE_WINDOWS_TAG: 'v0.2.0', NUXT_RELEASE_MAC_CANARY_TAG: 'v0.2.1' });
+        expect(bucket.tags()).toEqual(expect.arrayContaining(['v0.2.0', 'v0.2.1']));
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-mac-');
+        await writeFile(join(artifactDirectory, 'evb-viewer-mac-only.json'), '{}');
+        const options = { artifactDirectory, releaseTag: 'v0.2.6', environment, client: bucket.state, uploadRetryDelayMs: 0 };
+        await publishReleaseMirror({ ...options, publishChannel: false });
+        await expect(publishReleaseMirror({ ...options, activateOnly: true, durableTransaction: true })).rejects.toThrow(
+            /common mirror pointer/u,
+        );
+        expect(bucket.live()).toBe('v0.2.5');
+    });
+
     it('stays on the new release when old files cannot be removed', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const bucket = mirror('v0.2.4', ['v0.2.0', 'v0.2.1', 'v0.2.2', 'v0.2.3', 'v0.2.4']);

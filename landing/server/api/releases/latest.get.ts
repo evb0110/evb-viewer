@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { RELEASE_CHANNELS, compareSemverTags, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
+import { MAC_ONLY_MARKER, RELEASE_CHANNELS, compareSemverTags, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
 import { createApkChecksumLoader } from '../../utils/apkChecksums';
 import { githubAssetsMatchNightlyWitness, readActiveNightlyWitness, type INightlyReleaseWitness } from '@evb/releaseSelection/server';
 import { isIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
@@ -182,7 +182,7 @@ function isPublishedGithubRelease(release: IGithubRelease): release is TPublishe
 }
 
 function isMacOnly(release: IGithubRelease) {
-    return release.assets?.some(({ name }) => name === 'evb-viewer-mac-only.json') ?? false;
+    return release.assets?.some(({ name }) => name === MAC_ONLY_MARKER) ?? false;
 }
 
 async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witness?: INightlyReleaseWitness) {
