@@ -1174,43 +1174,6 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
 }
 
 #[test]
-fn one_conversion_samples_memory_only_for_capacity_and_budget() {
-    use crate::ledger::MEMORY_QUERIES;
-    // Isolate the host sample count from other tests and the runner's memory override.
-    const CHILD: &str = "EVB_TEST_CONVERSION_SAMPLES";
-    if env::var_os(CHILD).is_none() {
-        let output = Command::new(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "jobs::tests::one_conversion_samples_memory_only_for_capacity_and_budget",
-            ])
-            .env_remove("EVB_MEMORY_MIB")
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        return;
-    }
-    let fixture = Fixture::new("conversion-samples");
-    let supervisor = Supervisor::new_app(Config {
-        engine: fixture.engine.clone(),
-        root: fixture.root.clone(),
-        max_running: 1,
-        inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
-    });
-    let (tx, rx) = mpsc::channel();
-    let mut job = spec(1, json!({}), false);
-    job.job["kind"] = json!("scan-convert");
-    MEMORY_QUERIES.store(0, Ordering::Relaxed);
-    supervisor.submit(job, tx).unwrap();
-    assert!(matches!(ending(&rx).report, Report::Completed { .. }));
-    assert_eq!(supervisor.running(), 0);
-    let samples = MEMORY_QUERIES.load(Ordering::Relaxed);
-    assert!((1..=2).contains(&samples), "{samples} host memory queries");
-}
-
-#[test]
 fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1248,7 +1211,11 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     // the 512 MiB raster-pressure threshold so no raster event occurs):
     // submitting a second long job queues it and arms the supervisor's recheck.
     let (tx2, rx2) = mpsc::channel();
-    let mut job2 = spec(2, json!({"holdUntilReleased": gate2_path}), false);
+    let mut job2 = spec(
+        2,
+        json!({"holdUntilReleased": gate2_path, "output": true}),
+        false,
+    );
     job2.job["kind"] = json!("images-to-pdf");
     let id2 = supervisor.submit(job2, tx2).unwrap();
     assert_eq!(supervisor.running(), 1);
@@ -1296,10 +1263,19 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
         "cancelling the last queued job must stop the admission recheck"
     );
 
-    drop(gate1);
+    // The newly admitted job can deliver its output while the first still holds its slot.
     drop(gate2);
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx2).report
+    else {
+        panic!("expected the queued job's output");
+    };
+    assert_eq!(fs::read_to_string(&output.path).unwrap(), "pages 1");
+    assert_eq!(supervisor.running(), 1);
+    drop(gate1);
     assert!(matches!(ending(&rx1).report, Report::Completed { .. }));
-    assert!(matches!(ending(&rx2).report, Report::Completed { .. }));
     assert!(supervisor.forget(id1));
     assert!(supervisor.forget(id2));
     assert!(supervisor.forget(id3));

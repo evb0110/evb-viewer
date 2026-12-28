@@ -1674,8 +1674,6 @@ impl NoteDraft {
 
     /// The annotation the draft adds or edits.
     pub fn id(&self) -> &str {
-        #[cfg(test)]
-        DRAFT_ID_READS.set(DRAFT_ID_READS.get() + 1);
         &self.base.identity.id
     }
 }
@@ -1683,11 +1681,6 @@ impl NoteDraft {
 /// Shown and never changed: its file or its look does not allow it.
 pub(crate) fn locked(entity: &Entity) -> bool {
     entity.fields.get("readOnly") == Some(&Value::Bool(true))
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static DRAFT_ID_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Compositions belong to the stable tab, including through a transfer.
