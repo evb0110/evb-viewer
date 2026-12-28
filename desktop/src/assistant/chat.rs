@@ -382,6 +382,8 @@ fn find_message<'a>(
 /// One message from the composer or a preset.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outgoing {
+    /// Preset work must remain unsaved for the reader to review.
+    pub leave_unsaved: bool,
     /// What the transcript shows: the typed text or the preset's label.
     pub shown: String,
     /// What the provider reads: the text and a preset's workflow.
@@ -651,6 +653,7 @@ impl Chats {
                     .filter(|t| !t.trim().is_empty())
                     .collect::<Vec<_>>()
                     .join("\n\n");
+                merged.leave_unsaved |= outgoing.leave_unsaved;
                 merged.images.extend(outgoing.images);
                 merged.settings = outgoing.settings;
                 queued.shown.push(line);

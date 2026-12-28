@@ -338,6 +338,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         }
     };
     let outgoing = Outgoing {
+        leave_unsaved: false,
         shown: message.clone(),
         text: message,
         images,
@@ -385,6 +386,7 @@ pub(super) fn send_preset(
         return;
     };
     let outgoing = Outgoing {
+        leave_unsaved: true,
         text: format!("{label}\n\n{}", preset_workflow(kind)),
         shown: label,
         images: Vec::new(),
@@ -425,6 +427,7 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         return;
     };
     let outgoing = Outgoing {
+        leave_unsaved: false,
         shown: last_user.clone(),
         text: last_user,
         images: Vec::new(),

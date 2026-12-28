@@ -164,6 +164,7 @@ impl Rig {
 fn say(text: &str, model: Option<String>) -> Outgoing {
     let text = text.to_owned();
     Outgoing {
+        leave_unsaved: false,
         shown: text.clone(),
         text,
         images: Vec::new(),
@@ -1158,6 +1159,7 @@ fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
         let key = rig.key(driver.id(), "tab-a");
         let image = png();
         let outgoing = Outgoing {
+            leave_unsaved: false,
             shown: String::new(),
             text: String::new(),
             images: vec![image.clone()],
@@ -1240,6 +1242,7 @@ fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
                 1,
                 rig.guard("tab-a"),
                 Outgoing {
+                    leave_unsaved: false,
                     shown: "again".into(),
                     text: "again".into(),
                     images: Vec::new(),
