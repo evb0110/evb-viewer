@@ -17,7 +17,6 @@ enum Request {
     Opened(PathBuf),
     /// Where the reader left the version of a file this store witness names.
     Position(PathBuf, String, ReadingView),
-    /// A recent file was chosen and is gone.
     Remove(PathBuf),
     /// New answers for the files known as gone: remove those that still are.
     RemoveGone(HashMap<String, Availability>),

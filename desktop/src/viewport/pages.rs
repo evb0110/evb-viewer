@@ -347,7 +347,7 @@ impl Viewer {
             return;
         }
         // Callers finish an open note first. One opened since then still names its page by number.
-        if self.editor.composing() {
+        if self.editor.label_draft().is_some() || self.has_unsaved_note(cx) {
             let error = Error::new("busy", "pageOps.operationInProgress");
             self.page_op_failed(op.name(), &error, cx);
             return;

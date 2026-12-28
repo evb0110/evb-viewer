@@ -38,6 +38,7 @@ use std::{
     ffi::OsString,
     io::Read as _,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Mutex,
     time::Duration,
 };
@@ -140,13 +141,19 @@ enum Origin {
     External,
 }
 
+#[derive(PartialEq)]
+pub(crate) struct PictureSelection {
+    pub first: u64,
+    pub tab: std::cell::RefCell<Option<String>>,
+}
+
 struct Request<G, T> {
     id: u64,
     path: PathBuf,
     started: bool,
     skippable: bool,
     /// First request of a selection that may consist entirely of pictures.
-    pictures: Option<u64>,
+    pictures: Option<Rc<PictureSelection>>,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
@@ -245,7 +252,12 @@ impl<G, T> Queue<G, T> {
             && paths
                 .iter()
                 .all(|path| ending(path).is_none_or(crate::pilot_edit::combine::image_format)))
-        .then_some(self.next + 1);
+        .then(|| {
+            Rc::new(PictureSelection {
+                first: self.next + 1,
+                tab: Default::default(),
+            })
+        });
         for path in paths {
             self.next += 1;
             self.items.push_back(Request {
@@ -253,7 +265,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
-                pictures,
+                pictures: pictures.clone(),
                 new_tab,
                 target: target.clone(),
                 external: origin == Origin::External,
@@ -356,22 +368,10 @@ impl<G, T> Queue<G, T> {
     }
 
     fn expire(&mut self, through: u64) {
-        // Keep identified pictures together in selection order, even if the first probe stalled.
-        // A lone picture and every unanswered probe go through ordinary admission.
-        let mut groups = std::collections::HashMap::new();
-        for item in self.items.iter().take_while(|r| r.id <= through) {
-            if let Some(group) = item.pictures
-                && item.grant.is_some()
-            {
-                groups.entry(group).or_insert((item.id, 0usize)).1 += 1;
+        for item in &mut self.items {
+            if item.id <= through {
+                item.skippable = true;
             }
-        }
-        for item in self.items.iter_mut().take_while(|r| r.id <= through) {
-            item.skippable = true;
-            item.pictures = item.pictures.and_then(|group| {
-                let &(first, count) = groups.get(&group)?;
-                (item.grant.is_some() && count > 1).then_some(first)
-            });
         }
     }
 
@@ -422,10 +422,10 @@ impl<T> Queue<Result<Grant, Error>, T> {
                 .items
                 .iter()
                 .find(|r| r.id == id)
-                .and_then(|r| r.pictures)
+                .and_then(|r| r.pictures.clone())
         {
             for request in &mut self.items {
-                if request.pictures == Some(group) {
+                if request.pictures.as_ref() == Some(&group) {
                     request.pictures = None;
                 }
             }
@@ -433,24 +433,28 @@ impl<T> Queue<Result<Grant, Error>, T> {
         self.probed(id, result);
     }
 
-    fn ready_pictures(&self) -> Option<u64> {
+    fn ready_pictures(&self) -> Option<Rc<PictureSelection>> {
         self.items.iter().find_map(|item| {
-            let group = item.pictures?;
-            (item.id == group
+            let group = item.pictures.as_ref()?;
+            // After the batch deadline, each ready subset can go to the same list.
+            if item.skippable {
+                return item.grant.is_some().then(|| group.clone());
+            }
+            (item.id == group.first
                 && self
                     .items
                     .iter()
-                    .filter(|r| r.pictures == Some(group))
+                    .filter(|r| r.pictures.as_ref() == Some(group))
                     .all(|r| r.grant.is_some()))
-            .then_some(group)
+            .then(|| group.clone())
         })
     }
 
-    fn take_pictures(&mut self, group: u64) -> Vec<PathBuf> {
+    fn take_pictures(&mut self, group: &Rc<PictureSelection>) -> Vec<(u64, PathBuf)> {
         let mut paths = Vec::new();
         self.items.retain(|item| {
-            if item.pictures == Some(group) {
-                paths.push(item.path.clone());
+            if item.pictures.as_ref() == Some(group) && item.grant.is_some() {
+                paths.push((item.id, item.path.clone()));
                 return false;
             }
             true
@@ -984,20 +988,13 @@ fn pump(cx: &mut App) {
                 if is_local {
                     queue.found_local(id);
                 }
-                let gone = queue
-                    .items
-                    .iter()
-                    .find(|r| missing && r.id == id && r.recent)
-                    .map(|r| r.path.clone());
-                if gone.is_some()
+                if missing
+                    && queue.items.iter().any(|r| r.id == id && r.recent)
                     && let Err(error) = &mut grant
                 {
                     error.code = "recent-missing".into();
                 }
                 queue.identified(id, grant);
-                if let Some(path) = gone {
-                    session::remove_recent(path, cx);
-                }
                 pump(cx);
             });
         })
@@ -1048,11 +1045,11 @@ fn pump(cx: &mut App) {
     }
     while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
         let workspace = cx.global_mut::<Workspace>();
-        let paths = workspace.queue.take_pictures(group);
-        for path in &paths {
+        let paths = workspace.queue.take_pictures(&group);
+        for (_, path) in &paths {
             workspace.ahead.settled(path);
         }
-        session::combine(paths, cx);
+        session::combine_input(session::CombineInput::Picked(group, paths), cx);
     }
     let workspace = cx.global_mut::<Workspace>();
     if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
@@ -1070,6 +1067,9 @@ fn pump(cx: &mut App) {
                     session::open_image_in(path, target, external, cx)
                 }
                 Err(Refused { error, .. }) => {
+                    if error.code == "recent-missing" {
+                        session::remove_recent(path.clone(), cx);
+                    }
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
                         path.display(),
@@ -1642,39 +1642,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_deadline_keeps_identified_pictures_in_order_and_admits_late_ones_alone() {
-        let paths = ["a.png", "b.jpg", "c.tif"].map(PathBuf::from);
-        // A missing first group leader, a hole in the middle, and a lone known picture.
-        for ready in [vec![1usize, 2], vec![0, 2], vec![0, 1], vec![1], vec![]] {
-            let mut queue = Queue::<Result<Grant, Error>, ()>::default();
-            let last = queue.enqueue(paths.to_vec()).unwrap();
-            let probes = queue.start_probes();
-            let image = || Err(Error::new("image", "picture"));
-            for &i in ready.iter().rev() {
-                queue.identified(probes[i].0, image());
-            }
-            assert!(queue.ready_pictures().is_none());
-            queue.expire(last);
-            if ready.len() > 1 {
-                let group = queue.ready_pictures().unwrap();
-                let expected: Vec<_> = ready.iter().map(|&i| paths[i].clone()).collect();
-                assert_eq!(queue.take_pictures(group), expected);
-                assert!(queue.start().is_empty());
-            } else {
-                assert!(queue.ready_pictures().is_none());
-                assert_eq!(queue.start().len(), ready.len());
-            }
-            for (i, (id, _)) in probes.into_iter().enumerate() {
-                if !ready.contains(&i) {
-                    queue.identified(id, image());
-                    assert!(queue.ready_pictures().is_none());
-                    assert_eq!(queue.start().pop().unwrap().0, id);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn one_selection_of_pictures_waits_for_its_headers_but_a_pdf_opens_separately() {
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("picture");
@@ -1705,10 +1672,84 @@ mod tests {
                 assert_eq!(queue.start().len(), 2);
             } else {
                 let group = queue.ready_pictures().unwrap();
-                assert_eq!(queue.take_pictures(group), files);
+                assert_eq!(
+                    queue.take_pictures(&group),
+                    [(1, files[0].clone()), (2, files[1].clone())]
+                );
                 assert!(queue.items.is_empty());
             }
         }
+    }
+
+    #[gpui::test]
+    fn stalled_picture_leaves_the_others_in_picker_order(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(cx, &["z.png", "slow.png", "a.png"], false);
+    }
+
+    #[gpui::test]
+    fn stalled_picture_cancel_ignores_a_late_answer(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(cx, &["z.png", "slow.png"], true);
+    }
+
+    fn check_stalled_picture(cx: &mut gpui::TestAppContext, chosen: &[&str], cancel_slow: bool) {
+        use crate::workspace::window::{self, Seed};
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = chosen.iter().map(|name| dir.path().join(name)).collect();
+        for path in &files {
+            std::fs::write(path, b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let options = cx.update(session::tests::test_session);
+        cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+        cx.run_until_parked();
+        let names = |cx: &gpui::TestAppContext| {
+            cx.read(|cx| {
+                let window = session::workspaces(cx)[0].read(cx).unwrap();
+                window
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .combine_names_for_test()
+            })
+        };
+        let slow = cx.update(|cx| {
+            submit(files.clone(), cx);
+            // The test workspace reserves the probe slots. Return real probes in reverse
+            // order, withholding just the second until after the batch deadline.
+            let workspace = cx.global_mut::<Workspace>();
+            workspace.presenting = false;
+            let queue = &mut workspace.queue;
+            queue.probing = 0;
+            let mut probes = queue.start_probes();
+            let slow = probes.remove(1);
+            for (id, path) in probes.into_iter().rev() {
+                queue.identified(id, probe(path));
+            }
+            pump(cx);
+            slow
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FIRST_BATCH_BUDGET);
+        cx.run_until_parked();
+        let mut ready = chosen.to_vec();
+        ready.remove(1);
+        assert_eq!(names(cx), ready);
+        cx.read(|cx| assert_eq!(pending_file(cx), files[1].file_name()));
+        cx.update(|cx| {
+            if cancel_slow {
+                cancel(cx);
+            }
+            cx.global_mut::<Workspace>()
+                .queue
+                .identified(slow.0, probe(slow.1));
+            pump(cx);
+        });
+        cx.run_until_parked();
+        if cancel_slow {
+            assert_eq!(names(cx), ready);
+        } else {
+            assert_eq!(names(cx), chosen);
+        }
+        cx.read(|cx| assert_eq!(pending(cx), 0));
     }
 
     #[test]

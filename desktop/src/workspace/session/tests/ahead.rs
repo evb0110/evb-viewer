@@ -302,6 +302,10 @@ fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestA
         unavailable(start) == 1
     });
     assert!(shown(&mut start).is_none(), "an offline file is not gone");
+    let mut seen = start.view.read(crate::application::probe_seq_for_test);
+    start.view.update(|_, cx| open_recent(offline.clone(), cx));
+    wait_for_open(&mut start.view, &mut seen);
+    assert!(start.recent().contains(&offline));
 
     let (first, second) = (start.files[0].clone(), start.files[1].clone());
     std::fs::remove_file(&second).unwrap();

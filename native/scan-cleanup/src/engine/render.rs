@@ -2373,17 +2373,7 @@ fn prepare_render_planes<'a, 'b>(
         }
         OutputMode::Color | OutputMode::Bw | OutputMode::Auto => None,
     };
-    let photo_preservation_alpha = match options.output_mode {
-        OutputMode::Grayscale => analysis_photo_preservation_alpha.as_deref(),
-        OutputMode::Mixed => analysis_photo_preservation_alpha.as_deref(),
-        OutputMode::Color
-            if output_mode_recommendation
-                .is_some_and(|recommendation| recommendation.diagnostics.significant_picture) =>
-        {
-            analysis_photo_preservation_alpha.as_deref()
-        }
-        OutputMode::Color | OutputMode::Bw | OutputMode::Auto => None,
-    };
+    let photo_preservation_alpha = analysis_photo_preservation_alpha.as_deref();
     let rotated_color_source = color_source.map(|image| match options.rotation {
         OrthogonalRotation::None => Cow::Borrowed(image),
         rotation => Cow::Owned(rotate_rgb_orthogonal(image, rotation)),

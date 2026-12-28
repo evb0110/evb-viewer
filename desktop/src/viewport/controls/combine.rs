@@ -57,6 +57,7 @@ pub(in crate::viewport) struct CombineFile {
     pub is_image: bool,
     /// Sent by the file manager, in no useful order.
     sent: bool,
+    picked: Option<(u64, u64)>,
 }
 
 /// A generated PDF ready to open.
@@ -182,6 +183,7 @@ fn prepare(paths: Vec<PathBuf>) -> Vec<Option<CombineFile>> {
                 path,
                 size: Some(size),
                 sent: false,
+                picked: None,
             })
         })
         .collect()
@@ -281,7 +283,7 @@ impl CombinePage {
                 skipped += 1;
                 continue;
             }
-            let id = self.append(path.clone(), None);
+            let id = self.append(path.clone(), None).id;
             added.push((id, path));
         }
         if skipped > 0 {
@@ -314,7 +316,7 @@ impl CombinePage {
         NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn append(&mut self, path: PathBuf, size: Option<u64>) -> u64 {
+    fn append(&mut self, path: PathBuf, size: Option<u64>) -> &mut CombineFile {
         self.reordered &= !self.files.is_empty();
         let name = path
             .file_name()
@@ -329,9 +331,10 @@ impl CombinePage {
             name,
             size,
             sent: false,
+            picked: None,
         });
         self.selected.get_or_insert(0);
-        id
+        self.files.last_mut().unwrap()
     }
 
     /// Takes the sizes read for added files. An empty or missing file (size 0) leaves the queue, and the notice
@@ -388,9 +391,16 @@ impl CombinePage {
         for file in &mut self.files[before..] {
             file.sent = true;
         }
-        if self.reordered {
-            return;
+        if !self.reordered {
+            self.sort_rows(|file| file.sent, |a, b| by_name(&a.path, &b.path));
         }
+    }
+
+    fn sort_rows(
+        &mut self,
+        include: impl Fn(&CombineFile) -> bool,
+        compare: impl Fn(&CombineFile, &CombineFile) -> Ordering,
+    ) {
         // The user can be choosing or dragging a row while more arrive.
         let id = |row: Option<usize>, files: &[CombineFile]| Some(files.get(row?)?.id);
         let selected = id(self.selected, &self.files);
@@ -398,11 +408,11 @@ impl CombinePage {
         let (rows, mut sent): (Vec<_>, Vec<_>) = self
             .files
             .iter()
-            .cloned()
             .enumerate()
-            .filter(|(_, file)| file.sent)
+            .filter(|(_, file)| include(file))
+            .map(|(index, file)| (index, file.clone()))
             .unzip();
-        sent.sort_by(|a, b| by_name(&a.path, &b.path));
+        sent.sort_by(compare);
         for (row, file) in rows.into_iter().zip(sent) {
             self.files[row] = file;
         }
@@ -447,6 +457,10 @@ impl CombinePage {
         let name = item.name.clone();
         self.files.insert(to, item);
         self.reordered = true;
+        // Keep the user's order even if another picture arrives after this move.
+        for file in &mut self.files {
+            file.picked = None;
+        }
         self.selected = Some(to);
         self.announcement = Some(
             strings
@@ -568,6 +582,32 @@ impl Viewer {
         page.sort_sent(before);
         self.record(json!({"event": "combine-files", "skipped": 0}));
         cx.notify();
+    }
+
+    pub(crate) fn combine_pictures(
+        &mut self,
+        group: u64,
+        files: Vec<(u64, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.controls.combine_page.as_mut() else {
+            return;
+        };
+        let before = page.files.len();
+        let mut added = Vec::new();
+        for (id, path) in files {
+            let row = page.append(path.clone(), None);
+            added.push((row.id, path));
+            row.is_image = true;
+            row.picked = Some((group, id));
+        }
+        let member = |file: &CombineFile| file.picked.is_some_and(|(g, _)| g == group);
+        if page.files[..before].iter().any(member) {
+            page.sort_rows(member, |a, b| a.picked.cmp(&b.picked));
+        }
+        self.record(json!({"event": "combine-files", "skipped": 0}));
+        cx.notify();
+        self.read_combine_sizes(added, 0, cx);
     }
 
     /// Files from outside the app: `CombinePage::add_sent`.
