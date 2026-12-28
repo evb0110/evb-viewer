@@ -694,7 +694,7 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     assert!(text.request(1, 1).is_none());
     text.read_notes = true;
     let first = json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0});
-    assert_eq!(text.request(1, 1), Some(first.clone()));
+    assert_eq!(text.request(1, 1), Some(first));
     assert!(text.request(1, 1).is_none());
     let batch = || {
         layer::PageData::decode(json!({
@@ -706,7 +706,10 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     // An answer to another request is not this one's.
     text.receive(7, batch());
     assert_eq!(text.bytes(), text_bytes);
-    assert_eq!(text.request(1, 1), Some(first));
+    assert!(
+        text.request(8, 1).is_none(),
+        "the original read is still owed"
+    );
     text.receive(1, batch());
     assert!(text.bytes() > text_bytes);
     assert_eq!(text.request(2, 1).unwrap()["startIndex"], 2);
@@ -3012,4 +3015,25 @@ fn stored_ocr_marks_keep_old_and_new_quotations() {
         assert_eq!(text.words_in(&rects), selection.text);
         assert_eq!(text.words_under(page, &marks), selection.text);
     }
+}
+
+#[test]
+fn late_text_for_the_same_page_does_not_take_its_new_read() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.request(41, 1), Some(text_query(1)));
+    text.place(std::iter::empty());
+    text.cancelled(41);
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.request(42, 1), Some(text_query(1)));
+    text.cancelled(41);
+    assert_eq!(
+        text.receive(41, Some(layer::PageData::Text(inventory_empty()))),
+        None
+    );
+    assert_eq!(
+        text.receive(42, Some(layer::PageData::Text(inventory_partial()))),
+        Some(1)
+    );
+    assert_eq!(text.status(1), layer::TextStatus::Partial);
 }
