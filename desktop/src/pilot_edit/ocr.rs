@@ -136,7 +136,7 @@ impl OcrBasis {
 
     /// Compare outside the directory lock. Only paths and cancellation cross
     /// into the watched read, so a late answer cannot change the store.
-    fn proof(&self) -> Option<(String, String)> {
+    fn proof(&self) -> Option<(String, String, Option<String>)> {
         let admitted = self.admitted.clone()?;
         let path = self.input.clone();
         let stop = self.stop.clone();
@@ -145,9 +145,13 @@ impl OcrBasis {
             .get()
             .map(|p| (p.copy.path.clone(), p.lasting.clone()));
         let known = self.opened.content.get().cloned();
+        let opening_proved = known.is_some() || pin.is_some() || self.opened.trusted(&admitted);
         reach::while_it_delivers(&self.input, reach::patience_for(&self.input), move || {
             reach::still_wanted().ok()?;
-            let approval = witness::approval(&path).ok()??;
+            let seen = witness::Seen::at_path(&path).ok()??;
+            let approval = seen.approval().to_owned();
+            // Only an initial lasting observation of the verified bytes can authorize a later read.
+            let lasting = seen.lasting().filter(|_| opening_proved);
             let (length, _) = witness::size_and_mtime(witness::approved_fact(&approval)?)?;
             let digest = match pin {
                 Some((copy, lasting)) if lasting.as_ref() != Some(&approval) => {
@@ -171,7 +175,7 @@ impl OcrBasis {
                 None => return None,
             };
             (known.is_none_or(|opened| opened == digest) && !stop.stopped())
-                .then_some((approval, digest))
+                .then_some((approval, digest, lasting))
         })?
     }
 
@@ -237,7 +241,7 @@ impl PilotEdit {
         current == basis.revision()
             && !basis.stop.stopped()
             && (basis.file_revision.is_none()
-                || proof.is_some_and(|(approval, _)| {
+                || proof.is_some_and(|(approval, _, _)| {
                     witness::approval(path).ok().flatten() == Some(approval)
                 }))
     }
@@ -331,7 +335,7 @@ impl PilotEdit {
         let written = during.write_anew();
         let mut matches = true;
         if written
-            && let Some((_, digest)) = &proof
+            && let Some((_, digest, _)) = &proof
             && let Some(lease) = document.lease_current()
         {
             let path = lease.path.clone();
@@ -378,14 +382,14 @@ impl PilotEdit {
             }
             #[cfg(test)]
             store::drill::point("ocr-before-source-check")?;
-            if let Some((approval, _)) = &proof {
+            if let Some((approval, _, _)) = &proof {
                 let destination = now.destination.as_deref().ok_or_else(file_changed)?;
                 let present = witness::approval(Path::new(destination)).ok().flatten();
                 if document.is_away() || present.as_ref() != Some(approval) {
                     return Err(file_changed());
                 }
             }
-            if let Some((approval, digest)) = &proof
+            if let Some((approval, digest, lasting)) = &proof
                 && self.document.recovery_file != super::RecoveryFile::Changed
             {
                 let fact = witness::approved_fact(approval).ok_or_else(file_changed)?;
@@ -403,8 +407,19 @@ impl PilotEdit {
                         .describe_opened(digest, None, None)
                         .map_err(store_error)?;
                 }
-                if !witness::same(document.snapshot().baseline.as_deref(), Some(fact)) {
-                    document.rebaseline(fact.to_owned()).map_err(store_error)?;
+                let manifest = document.snapshot();
+                let lasting = lasting.clone().or_else(|| {
+                    manifest
+                        .baseline_approval()
+                        .filter(|before| *before == approval.as_str())
+                        .map(str::to_owned)
+                });
+                if !witness::same(manifest.baseline.as_deref(), Some(fact))
+                    || manifest.baseline_approval() != lasting.as_deref()
+                {
+                    document
+                        .rebaseline_seen(fact.to_owned(), lasting)
+                        .map_err(store_error)?;
                 }
             }
             let expected = state.current.as_ref().map(|current| current.id);
