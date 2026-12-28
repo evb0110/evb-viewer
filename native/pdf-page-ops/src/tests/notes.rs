@@ -1743,6 +1743,8 @@ fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
         &NativeMutationsFile {
             updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
@@ -1824,6 +1826,8 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
         &NativeMutationsFile {
             updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
@@ -1931,6 +1935,8 @@ fn canonical_notes_input_also_writes_a_text_annotation() {
         &output_path,
         &NativeMutationsFile {
             notes: vec![TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "canonical-note".to_string(),
@@ -3170,6 +3176,8 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
         &pdf_path,
         &NativeMutationsFile {
             free_text_notes: vec![FreeTextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
@@ -3310,6 +3318,8 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
         &NativeMutationsFile {
             updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
@@ -3337,6 +3347,8 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
         &NativeMutationsFile {
             updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
@@ -3412,6 +3424,8 @@ fn same_page_free_text_batch_indexes_initial_annots_once_and_preserves_order() {
 
     let notes: Vec<FreeTextNote> = (0..28)
         .map(|index| FreeTextNote {
+            create_only: false,
+            written_name: Default::default(),
             recovery_data: None,
             page_index: 0,
             stable_key: format!("existing-{index}"),
@@ -3466,6 +3480,8 @@ fn incremental_same_batch_duplicate_note_reuses_the_indexed_annotation() {
     let notes: Vec<FreeTextNote> = ["first", "second"]
         .into_iter()
         .map(|text| FreeTextNote {
+            create_only: false,
+            written_name: Default::default(),
             recovery_data: None,
             page_index: 0,
             stable_key: "same-batch".to_string(),
@@ -4669,6 +4685,8 @@ fn pdf_2_0_new_notes_write_note_icon_appearance_for_header_and_catalog_version()
             let (mut doc, page_id) = create_versioned_note_test_doc(header, catalog_ver);
             let base_bytes = saved_bytes(&mut doc);
             let note = TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "pdf2-note".to_string(),
@@ -4769,6 +4787,8 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
     assert_eq!(classic_base.len(), 452);
     let classic_mutations = NativeMutationsFile {
         notes: vec![TextNote {
+            create_only: false,
+            written_name: Default::default(),
             recovery_data: None,
             page_index: 0,
             stable_key: "pdf2-note".to_string(),
@@ -4813,6 +4833,8 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
         let base_count = non_xref_object_count(&Document::load_mem(&base_bytes).unwrap());
         let mutations = NativeMutationsFile {
             notes: vec![TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "pdf17-note".to_string(),
@@ -5094,6 +5116,8 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
         append_native_mutations_to_bytes(&after_geom.data, &delete, modified).unwrap();
     let restore = NativeMutationsFile {
         notes: vec![TextNote {
+            create_only: false,
+            written_name: Default::default(),
             recovery_data: saved_note.recovery_data,
             page_index: 0,
             stable_key: "imported-ap-note".to_string(),
@@ -5214,6 +5238,8 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
         let upsert_base = saved_bytes(&mut upsert_doc);
         let upsert = NativeMutationsFile {
             notes: vec![TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "stable-marker".to_string(),
@@ -5297,6 +5323,8 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
         let after_del = append_native_mutations_to_bytes(&rec_base, &del_legacy, modified).unwrap();
         let restore_legacy = NativeMutationsFile {
             notes: vec![TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: saved_legacy.recovery_data,
                 page_index: 0,
                 stable_key: "rec-marker".to_string(),
@@ -5693,6 +5721,8 @@ fn zero_width_space_and_inner_bom_round_trip_in_notes_and_text_boxes() {
                 modified_at: None,
             }],
             notes: vec![TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: "zwsp-note".into(),
