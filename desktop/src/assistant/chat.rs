@@ -1240,7 +1240,12 @@ impl Chats {
             }) => {
                 let turn = conversation.turn.unwrap_or(0);
                 for item in conversation.work_items.iter_mut().rev() {
-                    if item.turn == turn && call.is_some() && item.call == call {
+                    #[cfg(all(test, unix))]
+                    tests::TOOL_VISITS.set(tests::TOOL_VISITS.get() + 1);
+                    if call.is_none() || item.turn != turn {
+                        break;
+                    }
+                    if item.call == call {
                         item.action = action.or(item.action.take());
                         item.target = target.or(item.target.take());
                         item.dry_run |= dry_run;

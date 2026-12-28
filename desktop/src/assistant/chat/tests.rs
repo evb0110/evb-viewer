@@ -2041,6 +2041,43 @@ fn a_retry_shows_until_the_provider_goes_on() {
     }
 }
 
+thread_local! {
+    pub(super) static TOOL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn a_new_tool_start_costs_the_same_after_a_long_history() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let report = |chats: &mut Chats, event| {
+        assert!(chats.apply_event(Tagged {
+            key: key.clone(),
+            generation: 0,
+            event: Ok(event)
+        }));
+    };
+    for turn in 1..=128 {
+        rig.chats.open(&key, Driver::Claude).turn = Some(turn);
+        TOOL_VISITS.set(0);
+        report(
+            &mut rig.chats,
+            Event::Tool {
+                call: Some("reused".into()),
+                name: "evb_read_action".into(),
+                action: None,
+                target: None,
+                dry_run: false,
+            },
+        );
+        assert!(
+            TOOL_VISITS.get() <= 1,
+            "scanned earlier turns on turn {turn}"
+        );
+        report(&mut rig.chats, Event::Done);
+    }
+    assert_eq!(rig.chats.get(&key).unwrap().work_items.len(), 128);
+}
+
 #[test]
 fn turn_outcomes_and_verified_actions_survive_retries_and_two_phase_tool_events() {
     let mut rig = rig("");
