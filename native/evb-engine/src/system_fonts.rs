@@ -64,11 +64,40 @@ const fn family(
     }
 }
 
-const fn mono(names: &'static [&'static str], faces: &'static [Face]) -> Family {
-    Family {
-        mono: true,
-        ..family(Alphabetic, false, names, faces)
-    }
+// The suffixes for regular, bold, italic and bold italic differ between
+// packages. Some Windows families also ship under a longer name on macOS.
+macro_rules! latin {
+    ($style:ident, $names:expr => $base:literal, $reg:literal, $bold:literal, $italic:literal, $both:literal $(, $mac:literal)?) => {
+        Family {
+            mono: matches!(LatinStyle::$style, LatinStyle::Mono),
+            ..family(Alphabetic, matches!(LatinStyle::$style, LatinStyle::Serif), $names, &[
+                (concat!($base, $reg, ".ttf"), "", 0),
+                (concat!($base, $bold, ".ttf"), "", BOLD),
+                (concat!($base, $italic, ".ttf"), "", ITALIC),
+                (concat!($base, $both, ".ttf"), "", BOLD | ITALIC),
+                $((concat!($mac, ".ttf"), "", 0),
+                  (concat!($mac, " bold.ttf"), "", BOLD),
+                  (concat!($mac, " italic.ttf"), "", ITALIC),
+                  (concat!($mac, " bold italic.ttf"), "", BOLD | ITALIC),)?
+            ])
+        }
+    };
+}
+
+enum LatinStyle {
+    Serif,
+    Sans,
+    Mono,
+}
+
+// Single-face files need no PostScript selector.
+macro_rules! files {
+    ($script:ident, $serif:literal, $names:expr => [$($regular:literal),+] $(bold [$($bold:literal),+])?) => {
+        family($script, $serif, $names, &[
+            $(($regular, "", 0),)+
+            $($(($bold, "", BOLD),)+)?
+        ])
+    };
 }
 
 // Noto packages the same regional faces as individual files, collections
@@ -118,46 +147,10 @@ macro_rules! noto_cjk {
 
 /// In the order of preference within one script and style.
 const FAMILIES: &[Family] = &[
-    family(
-        Alphabetic,
-        true,
-        &["timesnewroman", "times"],
-        &[
-            ("times.ttf", "", 0),
-            ("timesbd.ttf", "", BOLD),
-            ("timesi.ttf", "", ITALIC),
-            ("timesbi.ttf", "", BOLD | ITALIC),
-            ("times new roman.ttf", "", 0),
-            ("times new roman bold.ttf", "", BOLD),
-            ("times new roman italic.ttf", "", ITALIC),
-            ("times new roman bold italic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        true,
-        &["liberationserif"],
-        &[
-            ("liberationserif-regular.ttf", "", 0),
-            ("liberationserif-bold.ttf", "", BOLD),
-            ("liberationserif-italic.ttf", "", ITALIC),
-            ("liberationserif-bolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        true,
-        &["georgia"],
-        &[
-            ("georgia.ttf", "", 0),
-            ("georgiab.ttf", "", BOLD),
-            ("georgiai.ttf", "", ITALIC),
-            ("georgiaz.ttf", "", BOLD | ITALIC),
-            ("georgia bold.ttf", "", BOLD),
-            ("georgia italic.ttf", "", ITALIC),
-            ("georgia bold italic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
+    latin!(Serif, &["timesnewroman", "times"] => "times", "", "bd", "i", "bi", "times new roman"),
+    latin!(Serif, &["liberationserif"] =>
+        "liberationserif", "-regular", "-bold", "-italic", "-bolditalic"),
+    latin!(Serif, &["georgia"] => "georgia", "", "b", "i", "z", "georgia"),
     family(
         Alphabetic,
         true,
@@ -169,89 +162,14 @@ const FAMILIES: &[Family] = &[
             ("cambriaz.ttf", "", BOLD | ITALIC),
         ],
     ),
-    family(
-        Alphabetic,
-        true,
-        &["notoserif"],
-        &[
-            ("notoserif-regular.ttf", "", 0),
-            ("notoserif-bold.ttf", "", BOLD),
-            ("notoserif-italic.ttf", "", ITALIC),
-            ("notoserif-bolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        true,
-        &["dejavuserif"],
-        &[
-            ("dejavuserif.ttf", "", 0),
-            ("dejavuserif-bold.ttf", "", BOLD),
-            ("dejavuserif-italic.ttf", "", ITALIC),
-            ("dejavuserif-bolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        true,
-        &["freeserif"],
-        &[
-            ("freeserif.ttf", "", 0),
-            ("freeserifbold.ttf", "", BOLD),
-            ("freeserifitalic.ttf", "", ITALIC),
-            ("freeserifbolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        false,
-        &["arial", "helvetica"],
-        &[
-            ("arial.ttf", "", 0),
-            ("arialbd.ttf", "", BOLD),
-            ("ariali.ttf", "", ITALIC),
-            ("arialbi.ttf", "", BOLD | ITALIC),
-            ("arial bold.ttf", "", BOLD),
-            ("arial italic.ttf", "", ITALIC),
-            ("arial bold italic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        false,
-        &["liberationsans"],
-        &[
-            ("liberationsans-regular.ttf", "", 0),
-            ("liberationsans-bold.ttf", "", BOLD),
-            ("liberationsans-italic.ttf", "", ITALIC),
-            ("liberationsans-bolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        false,
-        &["calibri"],
-        &[
-            ("calibri.ttf", "", 0),
-            ("calibrib.ttf", "", BOLD),
-            ("calibrii.ttf", "", ITALIC),
-            ("calibriz.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        false,
-        &["verdana"],
-        &[
-            ("verdana.ttf", "", 0),
-            ("verdanab.ttf", "", BOLD),
-            ("verdanai.ttf", "", ITALIC),
-            ("verdanaz.ttf", "", BOLD | ITALIC),
-            ("verdana bold.ttf", "", BOLD),
-            ("verdana italic.ttf", "", ITALIC),
-            ("verdana bold italic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
+    latin!(Serif, &["notoserif"] => "notoserif", "-regular", "-bold", "-italic", "-bolditalic"),
+    latin!(Serif, &["dejavuserif"] => "dejavuserif", "", "-bold", "-italic", "-bolditalic"),
+    latin!(Serif, &["freeserif"] => "freeserif", "", "bold", "italic", "bolditalic"),
+    latin!(Sans, &["arial", "helvetica"] => "arial", "", "bd", "i", "bi", "arial"),
+    latin!(Sans, &["liberationsans"] =>
+        "liberationsans", "-regular", "-bold", "-italic", "-bolditalic"),
+    latin!(Sans, &["calibri"] => "calibri", "", "b", "i", "z"),
+    latin!(Sans, &["verdana"] => "verdana", "", "b", "i", "z", "verdana"),
     family(
         Alphabetic,
         false,
@@ -262,91 +180,17 @@ const FAMILIES: &[Family] = &[
             ("tahoma bold.ttf", "", BOLD),
         ],
     ),
-    family(
-        Alphabetic,
-        false,
-        &["notosans"],
-        &[
-            ("notosans-regular.ttf", "", 0),
-            ("notosans-bold.ttf", "", BOLD),
-            ("notosans-italic.ttf", "", ITALIC),
-            ("notosans-bolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        false,
-        &["dejavusans"],
-        &[
-            ("dejavusans.ttf", "", 0),
-            ("dejavusans-bold.ttf", "", BOLD),
-            ("dejavusans-oblique.ttf", "", ITALIC),
-            ("dejavusans-boldoblique.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Alphabetic,
-        false,
-        &["freesans"],
-        &[
-            ("freesans.ttf", "", 0),
-            ("freesansbold.ttf", "", BOLD),
-            ("freesansoblique.ttf", "", ITALIC),
-            ("freesansboldoblique.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    mono(
-        &["couriernew", "courier"],
-        &[
-            ("cour.ttf", "", 0),
-            ("courbd.ttf", "", BOLD),
-            ("couri.ttf", "", ITALIC),
-            ("courbi.ttf", "", BOLD | ITALIC),
-            ("courier new.ttf", "", 0),
-            ("courier new bold.ttf", "", BOLD),
-            ("courier new italic.ttf", "", ITALIC),
-            ("courier new bold italic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    mono(
-        &["liberationmono"],
-        &[
-            ("liberationmono-regular.ttf", "", 0),
-            ("liberationmono-bold.ttf", "", BOLD),
-            ("liberationmono-italic.ttf", "", ITALIC),
-            ("liberationmono-bolditalic.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    mono(
-        &["dejavusansmono"],
-        &[
-            ("dejavusansmono.ttf", "", 0),
-            ("dejavusansmono-bold.ttf", "", BOLD),
-            ("dejavusansmono-oblique.ttf", "", ITALIC),
-            ("dejavusansmono-boldoblique.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    mono(
-        &["freemono"],
-        &[
-            ("freemono.ttf", "", 0),
-            ("freemonobold.ttf", "", BOLD),
-            ("freemonooblique.ttf", "", ITALIC),
-            ("freemonoboldoblique.ttf", "", BOLD | ITALIC),
-        ],
-    ),
-    family(
-        Japanese,
-        true,
-        &["msmincho", "mspmincho", "heiseimin", "kozmin", "ryumin"],
-        &[("msmincho.ttc", "", 0)],
-    ),
-    family(
-        Japanese,
-        true,
-        &["yumin"],
-        &[("yumin.ttf", "", 0), ("yumindb.ttf", "", BOLD)],
-    ),
+    latin!(Sans, &["notosans"] => "notosans", "-regular", "-bold", "-italic", "-bolditalic"),
+    latin!(Sans, &["dejavusans"] => "dejavusans", "", "-bold", "-oblique", "-boldoblique"),
+    latin!(Sans, &["freesans"] => "freesans", "", "bold", "oblique", "boldoblique"),
+    latin!(Mono, &["couriernew", "courier"] => "cour", "", "bd", "i", "bi", "courier new"),
+    latin!(Mono, &["liberationmono"] =>
+        "liberationmono", "-regular", "-bold", "-italic", "-bolditalic"),
+    latin!(Mono, &["dejavusansmono"] => "dejavusansmono", "", "-bold", "-oblique", "-boldoblique"),
+    latin!(Mono, &["freemono"] => "freemono", "", "bold", "oblique", "boldoblique"),
+    files!(Japanese, true, &["msmincho", "mspmincho", "heiseimin", "kozmin", "ryumin"] =>
+        ["msmincho.ttc"]),
+    files!(Japanese, true, &["yumin"] => ["yumin.ttf"] bold ["yumindb.ttf"]),
     family(
         Japanese,
         true,
@@ -357,74 +201,20 @@ const FAMILIES: &[Family] = &[
         ],
     ),
     noto_cjk!(Japanese, true, "serif", "Serif", "jp", "jp"),
-    family(
-        Japanese,
-        true,
-        &["ipamincho", "ipaexmincho", "takaomincho"],
-        &[
-            ("ipaexm.ttf", "", 0),
-            ("ipam.ttf", "", 0),
-            ("takaomincho.ttf", "", 0),
-            ("fonts-japanese-mincho.ttf", "", 0),
-        ],
-    ),
-    family(
-        Japanese,
-        false,
-        &[
-            "msgothic",
-            "mspgothic",
-            "msuigothic",
-            "heiseikaku",
-            "kozgo",
-            "gothicbbb",
-        ],
-        &[("msgothic.ttc", "", 0)],
-    ),
-    family(
-        Japanese,
-        false,
-        &["yugothic", "yugo"],
-        &[
-            ("yugothr.ttc", "", 0),
-            ("yugothm.ttc", "", 0),
-            ("yugothb.ttc", "", BOLD),
-        ],
-    ),
-    family(
-        Japanese,
-        false,
-        &["meiryo"],
-        &[("meiryo.ttc", "", 0), ("meiryob.ttc", "", BOLD)],
-    ),
-    family(
-        Japanese,
-        false,
-        &["hirakaku", "hiraginosans", "hiraginokaku"],
-        &[
-            ("ヒラギノ角ゴシック w3.ttc", "", 0),
-            ("ヒラギノ角ゴシック w6.ttc", "", BOLD),
-        ],
-    ),
+    files!(Japanese, true, &["ipamincho", "ipaexmincho", "takaomincho"] =>
+        ["ipaexm.ttf", "ipam.ttf", "takaomincho.ttf", "fonts-japanese-mincho.ttf"]),
+    files!(Japanese, false, &["msgothic", "mspgothic", "msuigothic", "heiseikaku", "kozgo", "gothicbbb"] =>
+        ["msgothic.ttc"]),
+    files!(Japanese, false, &["yugothic", "yugo"] =>
+        ["yugothr.ttc", "yugothm.ttc"] bold ["yugothb.ttc"]),
+    files!(Japanese, false, &["meiryo"] => ["meiryo.ttc"] bold ["meiryob.ttc"]),
+    files!(Japanese, false, &["hirakaku", "hiraginosans", "hiraginokaku"] =>
+        ["ヒラギノ角ゴシック w3.ttc"] bold ["ヒラギノ角ゴシック w6.ttc"]),
     noto_cjk!(Japanese, false, "sans", "Sans", "jp", "jp"),
-    family(
-        Japanese,
-        false,
-        &["ipagothic", "ipaexgothic", "takaogothic", "vlgothic"],
-        &[
-            ("ipaexg.ttf", "", 0),
-            ("ipag.ttf", "", 0),
-            ("takaogothic.ttf", "", 0),
-            ("vl-gothic-regular.ttf", "", 0),
-            ("fonts-japanese-gothic.ttf", "", 0),
-        ],
-    ),
-    family(
-        SimplifiedChinese,
-        true,
-        &["simsun", "nsimsun", "stsong", "fangsong", "stfangsong"],
-        &[("simsun.ttc", "", 0)],
-    ),
+    files!(Japanese, false, &["ipagothic", "ipaexgothic", "takaogothic", "vlgothic"] =>
+        ["ipaexg.ttf", "ipag.ttf", "takaogothic.ttf", "vl-gothic-regular.ttf", "fonts-japanese-gothic.ttf"]),
+    files!(SimplifiedChinese, true, &["simsun", "nsimsun", "stsong", "fangsong", "stfangsong"] =>
+        ["simsun.ttc"]),
     family(
         SimplifiedChinese,
         true,
@@ -435,18 +225,8 @@ const FAMILIES: &[Family] = &[
         ],
     ),
     noto_cjk!(SimplifiedChinese, true, "serif", "Serif", "sc", "sc"),
-    family(
-        SimplifiedChinese,
-        true,
-        &["umingcn", "arplumingcn"],
-        &[("uming.ttc", "", 0)],
-    ),
-    family(
-        SimplifiedChinese,
-        false,
-        &["simhei"],
-        &[("simhei.ttf", "", 0)],
-    ),
+    files!(SimplifiedChinese, true, &["umingcn", "arplumingcn"] => ["uming.ttc"]),
+    files!(SimplifiedChinese, false, &["simhei"] => ["simhei.ttf"]),
     family(
         SimplifiedChinese,
         false,
@@ -456,12 +236,8 @@ const FAMILIES: &[Family] = &[
             ("stheiti medium.ttc", "STHeitiSC", BOLD),
         ],
     ),
-    family(
-        SimplifiedChinese,
-        false,
-        &["microsoftyahei", "msyh"],
-        &[("msyh.ttc", "", 0), ("msyhbd.ttc", "", BOLD)],
-    ),
+    files!(SimplifiedChinese, false, &["microsoftyahei", "msyh"] =>
+        ["msyh.ttc"] bold ["msyhbd.ttc"]),
     family(
         SimplifiedChinese,
         false,
@@ -472,18 +248,9 @@ const FAMILIES: &[Family] = &[
         ],
     ),
     noto_cjk!(SimplifiedChinese, false, "sans", "Sans", "sc", "sc"),
-    family(
-        SimplifiedChinese,
-        false,
-        &["wenquanyi"],
-        &[("wqy-microhei.ttc", "", 0), ("wqy-zenhei.ttc", "", 0)],
-    ),
-    family(
-        TraditionalChinese,
-        true,
-        &["mingliu", "pmingliu", "lisong", "msung"],
-        &[("mingliu.ttc", "", 0)],
-    ),
+    files!(SimplifiedChinese, false, &["wenquanyi"] => ["wqy-microhei.ttc", "wqy-zenhei.ttc"]),
+    files!(TraditionalChinese, true, &["mingliu", "pmingliu", "lisong", "msung"] =>
+        ["mingliu.ttc"]),
     family(
         TraditionalChinese,
         true,
@@ -495,12 +262,8 @@ const FAMILIES: &[Family] = &[
     ),
     noto_cjk!(TraditionalChinese, true, "serif", "Serif", "tc", "tc"),
     noto_cjk!(TraditionalChinese, true, "serif", "Serif", "hk", "hc"),
-    family(
-        TraditionalChinese,
-        false,
-        &["microsoftjhenghei", "msjh", "mhei"],
-        &[("msjh.ttc", "", 0), ("msjhbd.ttc", "", BOLD)],
-    ),
+    files!(TraditionalChinese, false, &["microsoftjhenghei", "msjh", "mhei"] =>
+        ["msjh.ttc"] bold ["msjhbd.ttc"]),
     family(
         TraditionalChinese,
         false,
@@ -512,23 +275,8 @@ const FAMILIES: &[Family] = &[
     ),
     noto_cjk!(TraditionalChinese, false, "sans", "Sans", "tc", "tc"),
     noto_cjk!(TraditionalChinese, false, "sans", "Sans", "hk", "hc"),
-    family(
-        Korean,
-        true,
-        &[
-            "batang",
-            "gungsuh",
-            "applemyungjo",
-            "hysmyeongjo",
-            "nanummyeongjo",
-        ],
-        &[
-            ("batang.ttc", "", 0),
-            ("applemyungjo.ttf", "", 0),
-            ("nanummyeongjo.ttf", "", 0),
-            ("nanummyeongjobold.ttf", "", BOLD),
-        ],
-    ),
+    files!(Korean, true, &["batang", "gungsuh", "applemyungjo", "hysmyeongjo", "nanummyeongjo"] =>
+        ["batang.ttc", "applemyungjo.ttf", "nanummyeongjo.ttf"] bold ["nanummyeongjobold.ttf"]),
     noto_cjk!(Korean, true, "serif", "Serif", "kr", "k"),
     family(
         Korean,
@@ -574,11 +322,32 @@ const FAMILIES: &[Family] = &[
     family(Any, false, &[], &[("droidsansfallbackfull.ttf", "", 0)]),
 ];
 
-/// The first font in the order of `ranked` that has the character.
+/// A run of glyphs in one Adobe collection has a single family order.
+/// Retain only the last order per worker. Each character still needs coverage.
 fn find(query: &SystemFontQuery) -> Option<SystemFont> {
-    ranked(query).into_iter().find_map(|family| {
+    let covering = |family: &&Family| {
         let font = open(family, query)?;
         font.has(query.character).then_some(font)
+    };
+    if query.collection.is_none() {
+        return ranked(query).iter().find_map(covering);
+    }
+    type Order = (SystemFontQuery, Vec<&'static Family>);
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<Order>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((previous, order)) = last.as_ref() {
+            if previous.name == query.name
+                && previous.collection == query.collection
+                && previous.fixed_pitch == query.fixed_pitch
+                && previous.serif == query.serif
+            {
+                return order.iter().find_map(covering);
+            }
+        }
+        let (_, order) = last.insert((query.clone(), ranked(query)));
+        order.iter().find_map(covering)
     })
 }
 
@@ -694,28 +463,20 @@ fn scripts(query: &SystemFontQuery, name: &str, region: Option<Script>) -> [Scri
             _ => Alphabetic,
         }),
     };
-    let mut scripts = [
-        first,
+    let mut order = [
         SimplifiedChinese,
         Japanese,
         TraditionalChinese,
         Korean,
+        Alphabetic,
         Any,
     ];
     if first == Alphabetic {
-        scripts = [
-            first,
-            Any,
-            SimplifiedChinese,
-            Japanese,
-            TraditionalChinese,
-            Korean,
-        ];
-    } else if let Some(double) = (1..5).find(|index| scripts[*index] == first) {
-        scripts[double] = Alphabetic;
-        scripts[double..5].rotate_left(1);
+        order.rotate_right(2);
+    } else if let Some(index) = order.iter().position(|script| *script == first) {
+        order[..=index].rotate_right(1);
     }
-    scripts
+    order
 }
 
 /// Opened fonts by face and by whether a variable font was set to bold.
