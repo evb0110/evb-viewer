@@ -30,12 +30,12 @@ use super::{
 };
 use crate::store::installed::next::Notice as NextNotice;
 use crate::{
-    application::grant::Grant,
+    application::{PictureSelection, grant::Grant},
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     jobs::{Stop, files},
     pilot_edit::{
-        PilotEdit, Unrecovered, combine,
+        PilotEdit, Unrecovered,
         combine_progress::{self, Progress, Ran},
         recovery, store_error,
     },
@@ -362,7 +362,10 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
+pub(super) mod finished;
+
 pub struct Session {
+    finished: finished::Results,
     writer: Option<Writer>,
     pub store: Option<Store>,
     profile: Option<PathBuf>,
@@ -404,7 +407,7 @@ pub struct Session {
     /// A tab keeps its id in another window.
     combining: Option<(String, Instant)>,
     /// Files for the Combine list of a tab that is moving, until one window owns the tab.
-    held: Vec<(String, Vec<PathBuf>)>,
+    held: Vec<(String, CombineInput)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     /// Monotonic identity for each Scan Cleanup preferences write and detached failure notice.
@@ -484,6 +487,7 @@ pub fn install(
     let install_about_close_hook = !cx.has_global::<Session>();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
+        finished: Default::default(),
         writer,
         store,
         recent,
@@ -1519,14 +1523,30 @@ const COMBINE_PAUSE: Duration = Duration::from_secs(10);
 /// Adds files to the Combine list of the front window. A single file is a part of what Explorer sends
 /// one by one, so it follows the last single one. Several at once are complete by themselves.
 pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
+    combine_input(CombineInput::Sent(paths), cx);
+}
+
+pub(crate) enum CombineInput {
+    Sent(Vec<PathBuf>),
+    /// One picker selection, in request order even when a drive answers late.
+    Picked(Rc<PictureSelection>, Vec<(u64, PathBuf)>),
+}
+
+pub(crate) fn combine_input(input: CombineInput, cx: &mut App) {
     with_front_window(cx, move |cx| {
         let now = cx.background_executor().now();
-        let part = paths.len() == 1;
-        let receiving = part
-            .then(|| cx.global_mut::<Session>().combining.take())
-            .flatten()
-            .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
-            .and_then(|(tab, _)| Some((combine_list(&tab, cx)?.0, tab)));
+        let part = matches!(&input, CombineInput::Sent(paths) if paths.len() == 1);
+        let receiving = match &input {
+            CombineInput::Picked(group, _) => group.tab.borrow().clone(),
+            CombineInput::Sent(_) if part => cx
+                .global_mut::<Session>()
+                .combining
+                .take()
+                .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
+                .map(|(tab, _)| tab),
+            _ => None,
+        }
+        .and_then(|tab| Some((combine_list(&tab, cx)?.0, tab)));
         let tab = if let Some((handle, tab)) = receiving {
             // The user may have gone to another tab or window of ours meanwhile.
             if cx.active_window().is_none() {
@@ -1550,7 +1570,10 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         if part {
             cx.global_mut::<Session>().combining = Some((tab.clone(), now));
         }
-        add_to_combine(tab, paths, cx);
+        if let CombineInput::Picked(group, _) = &input {
+            group.tab.replace(Some(tab.clone()));
+        }
+        add_to_combine(tab, input, cx);
     });
 }
 
@@ -1593,18 +1616,21 @@ fn combine_list(tab: &str, cx: &App) -> Option<(WorkspaceHandle, Entity<crate::v
 }
 
 /// A moving tab is in two windows and only one of them stays, so its files wait for the outcome.
-fn add_to_combine(tab: String, paths: Vec<PathBuf>, cx: &mut App) {
+fn add_to_combine(tab: String, input: CombineInput, cx: &mut App) {
     let moving = workspaces(cx).into_iter().any(|handle| {
         handle
             .read(cx)
             .is_ok_and(|workspace| workspace.moving(&tab))
     });
     if moving {
-        cx.global_mut::<Session>().held.push((tab, paths));
+        cx.global_mut::<Session>().held.push((tab, input));
     } else if let Some((_, list)) = combine_list(&tab, cx) {
-        list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+        list.update(cx, |viewer, cx| match input {
+            CombineInput::Sent(paths) => viewer.combine_add_sent(paths, cx),
+            CombineInput::Picked(group, files) => viewer.combine_pictures(group.first, files, cx),
+        });
     } else {
-        combine(paths, cx);
+        combine_input(input, cx);
     }
 }
 
@@ -1926,8 +1952,7 @@ pub(crate) fn open_prepared_in(
     }
 }
 
-/// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
-/// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
+/// View a single picture through a private PDF. Only edits make it unsaved.
 pub fn open_image(path: PathBuf, cx: &mut App) {
     open_image_in(path, None, false, cx);
 }
@@ -1938,34 +1963,82 @@ pub(crate) fn open_image_in(
     external: bool,
     cx: &mut App,
 ) {
+    let _ = convert_image(path, target, external, None, cx);
+}
+
+pub(crate) type ImageResult = Result<(PilotEdit, PathBuf), Option<Error>>;
+pub(crate) type ImageRestore = Box<dyn FnOnce(ImageResult, &mut App)>;
+
+pub(crate) fn convert_image(
+    path: PathBuf,
+    target: Option<crate::application::OpenTarget>,
+    external: bool,
+    restore: Option<ImageRestore>,
+    cx: &mut App,
+) -> Option<PictureOpen> {
     let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
-        return;
+        if let Some(restore) = restore {
+            cx.defer(move |cx| restore(Err(Some(Error::new("store", "No document store"))), cx));
+        } else {
+            show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
+        }
+        return None;
     };
+    #[cfg(test)]
+    if let Some(mut replies) = PICTURE_REPLIES.take() {
+        replies.push(restore.unwrap());
+        PICTURE_REPLIES.set(Some(replies));
+        return None;
+    }
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
     let stop = Stop::default();
     let (image, stopped) = (path.clone(), stop.clone());
-    files::run_detached(path.clone(), cx.background_executor(), move || {
-        let made = || {
-            let sources = std::slice::from_ref(&image);
-            let (_scratch, pdf, _) =
-                combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
-                    reporter.progress(progress)
-                })?;
-            let name = combine::combined_name(sources);
-            let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
-            Ok((edits, name))
-        };
-        let made = made();
+    let worker = files::run(path.clone(), cx.background_executor(), move || {
+        let made =
+            PilotEdit::convert_picture(&store, &image, &stopped, &mut |at| reporter.progress(at));
         reporter.done(made);
     });
-    follow_image(path, target, external, stop, events, cx);
+    let (cancel, work) = worker.cancellable();
+    cx.background_executor().spawn(work).detach();
+    let pending = restore.as_ref().map(|_| PictureOpen(stop.clone(), cancel));
+    follow_image(path, target, external, stop, events, restore, cx);
+    pending
+}
+
+pub(crate) struct PictureOpen(Stop, files::Cancel);
+
+type PictureReply = Result<Entity<SharedDocument>, Option<Error>>;
+
+#[derive(Default)]
+pub(crate) struct PictureGroup {
+    pub work: std::cell::RefCell<std::cell::OnceCell<Option<PictureOpen>>>,
+    pub tabs: std::cell::RefCell<Vec<WeakEntity<Viewer>>>,
+    pub result: std::cell::RefCell<Option<PictureReply>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PICTURE_REPLIES: std::cell::Cell<Option<Vec<ImageRestore>>> = const { std::cell::Cell::new(None) };
+}
+
+impl Drop for PictureOpen {
+    fn drop(&mut self) {
+        self.0.stop();
+        self.1.cancel();
+    }
+}
+
+pub(crate) fn discard_picture(edits: PilotEdit, cx: &App) {
+    let work = files::run_apart(cx.background_executor(), move || {
+        let _ = edits.retire(true);
+    });
+    cx.background_executor().spawn(work).detach();
 }
 
 /// An image that is still being read after this long says so.
 const IMAGE_NOTICE: Duration = Duration::from_millis(400);
 
-type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
+type ImageRan = Ran<ImageResult>;
 
 /// Shows where the conversion of `path` is, with Cancel, and opens what it made.
 fn follow_image(
@@ -1974,6 +2047,7 @@ fn follow_image(
     external: bool,
     stop: Stop,
     events: impl Stream<Item = ImageRan> + Unpin + 'static,
+    restore: Option<ImageRestore>,
     cx: &mut App,
 ) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1996,7 +2070,7 @@ fn follow_image(
                 },
                 _ = wait => {
                     due = true;
-                    if cx.update(|cx| target_window(target.as_ref(), cx).0.is_none()) {
+                    if restore.is_none() && cx.update(|cx| target_window(target.as_ref(), cx).0.is_none()) {
                         let (ready, opened) = oneshot::channel();
                         cx.update(|cx| {
                             let options = cx.global::<Session>().options.clone();
@@ -2036,10 +2110,19 @@ fn follow_image(
             if let Some(toasts) = shown.and_then(|window| toasts_of(window, cx)) {
                 toasts.update(cx, |host, cx| host.remove(&id, cx));
             }
+            if let Some(restore) = restore {
+                if stop.stopped() {
+                    if let Ok((edits, _)) = made { discard_picture(edits, cx); }
+                    restore(Err(None), cx);
+                } else {
+                    restore(made, cx);
+                }
+                return;
+            }
             match made {
                 // A Cancel that came while the result was being kept still wins: nothing opens.
                 Ok((edits, _)) if stop.stopped() => {
-                    let _ = edits.retire(true);
+                    discard_picture(edits, cx);
                 }
                 Ok((edits, name)) => {
                     log(
@@ -2047,6 +2130,7 @@ fn follow_image(
                         cx,
                     );
                     let document = super::document::recovered(name, edits, Default::default(), cx);
+                    opened_file(&path, cx);
                     open_shared_in(document, &path, target, cx);
                     if let Some((window, tab)) = blank {
                         let _ = window.update(cx, |workspace, window, cx| {
@@ -3242,7 +3326,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
 }
 
 /// A document directory to reopen, and the tab that shows it.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Reopen {
     directory: String,
     tab: String,
@@ -3403,18 +3487,26 @@ pub async fn start(
             .as_ref()
             .map(|writer| writer.ledger.checkpoints.clone())
     });
+    let mut pending = vec![];
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            let Brought { kept, waiting } = profile
-                .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
+            let (kept, waiting, pending) = profile
+                .map(|profile| {
+                    let Brought { kept, mut waiting } =
+                        crate::scan::completed::bring_in(&profile, &checkpoints);
+                    let pending = finished::reserve(&profile, &checkpoints.store, &mut waiting);
+                    (kept, waiting, pending)
+                })
                 .unwrap_or_default();
-            (kept, claim_with(&checkpoints, &waiting), checkpoints)
+            let claim = claim_with(&checkpoints, &waiting);
+            (kept, claim, checkpoints, pending)
         });
-        let (brought_kept, claimed, checkpoints) = task.await;
+        let (brought_kept, claimed, checkpoints, adoptions) = task.await;
+        pending = adoptions;
         match claimed {
             Ok(mut restore) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -3742,6 +3834,7 @@ pub async fn start(
     }
     finish_stable_import(cx);
     cx.update(finish_next_import);
+    cx.update(|cx| finished::run(pending, cx));
     empty_start
 }
 
@@ -4156,12 +4249,20 @@ fn restore_windows(
         });
     }
     let mut ids = Vec::with_capacity(claim.windows.len());
+    let mut pictures = BTreeMap::<_, Rc<PictureGroup>>::new();
     for mut stored in claim.windows {
         // The restored window takes its tabs over from the claimed file, which may stay behind.
         for tab in &mut stored.workspace.tabs {
             tab.holders += 1;
         }
-        let seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
+        let mut seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
+        for (seed, tab) in seeds.iter_mut().zip(&stored.workspace.tabs) {
+            if tab.picture && seed.tab.shared.is_none() {
+                let lost = seed.tab.lost_work.as_ref();
+                let id = lost.map_or(&tab.tab_id, |lost| &lost.directory);
+                seed.tab.picture_open = Some(pictures.entry(id.clone()).or_default().clone());
+            }
+        }
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),

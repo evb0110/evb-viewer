@@ -630,6 +630,9 @@ fn a_session_lost_after_any_output_sends_nothing_twice() {
     let tool = || Event::Tool {
         call: None,
         name: "evb_workspace_snapshot".into(),
+        action: None,
+        target: None,
+        dry_run: false,
     };
     for (first, sends) in [(None, 1), (Some(text()), 0), (Some(tool()), 0)] {
         let mut rig = rig("");
@@ -1599,7 +1602,10 @@ fn second_assistant_message_does_not_overwrite_first_item() {
         generation: 1,
         event: Ok(Event::Tool {
             call: None,
-            name: "evb_workspace_snapshot".into()
+            name: "evb_workspace_snapshot".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         }),
     }));
     assert!(chats.apply(Tagged {
@@ -1624,7 +1630,10 @@ fn second_assistant_message_does_not_overwrite_first_item() {
         generation: 1,
         event: Ok(Event::Tool {
             call: None,
-            name: "evb_list_capabilities".into()
+            name: "evb_list_capabilities".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         }),
     }));
     assert!(chats.apply(Tagged {
@@ -1672,6 +1681,9 @@ fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
         Event::Tool {
             call: None,
             name: "evb_earlier".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         },
     );
     assert!(rig.chats.get(&key).unwrap().tool.is_some());
@@ -1679,7 +1691,7 @@ fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
         &mut rig.chats,
         Event::ToolDone {
             call: None,
-            failed: None,
+            outcome: providers::ToolOutcome::Unconfirmed,
         },
     );
     assert_eq!(rig.chats.get(&key).unwrap().tool, None);
@@ -1784,14 +1796,20 @@ fn an_unidentified_completion_does_not_choose_between_overlapping_tools() {
         Event::Tool {
             call: None,
             name: "read".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         },
         Event::Tool {
             call: None,
             name: "search".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         },
         Event::ToolDone {
             call: None,
-            failed: None,
+            outcome: providers::ToolOutcome::Unconfirmed,
         },
     ] {
         assert!(rig.chats.apply_event(Tagged {
@@ -1830,15 +1848,18 @@ fn identified_tool_results_settle_only_the_matching_call() {
         report(Event::Tool {
             call: Some(id.into()),
             name: "read".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         });
     }
     report(Event::ToolDone {
         call: Some("b".into()),
-        failed: Some(true),
+        outcome: providers::ToolOutcome::Failed,
     });
     report(Event::ToolDone {
         call: Some("a".into()),
-        failed: Some(false),
+        outcome: providers::ToolOutcome::Completed,
     });
     report(Event::Done);
     let conversation = rig.chats.get(&key).unwrap();
@@ -1912,4 +1933,160 @@ fn a_retry_shows_until_the_provider_goes_on() {
             assert_eq!(rig.chats.get(&key).unwrap().retry.as_ref(), shown);
         }
     }
+}
+
+#[test]
+fn turn_outcomes_and_verified_actions_survive_retries_and_two_phase_tool_events() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let report = |chats: &mut Chats, event: Event| {
+        assert!(chats.apply_event(Tagged {
+            key: key.clone(),
+            generation: 0,
+            event: Ok(event),
+        }));
+    };
+
+    // Turn 1: failed read, then successful retry, then Done -> Completed outcome; failed row stays Failed.
+    rig.chats.open(&key, Driver::Claude).turn = Some(1);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("r1".into()),
+            name: "evb_read_document_pages".into(),
+            action: None,
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("r1".into()),
+            outcome: providers::ToolOutcome::Failed,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("r2".into()),
+            name: "evb_read_document_pages".into(),
+            action: None,
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("r2".into()),
+            outcome: providers::ToolOutcome::Completed,
+        },
+    );
+    report(&mut rig.chats, Event::Done);
+
+    // Turn 2: Claude sends content_block_start (action=None) then assistant (action=Some("file.save"));
+    // deduplicated into one WorkItem, fails, followed by successful bookmarks.apply_plan, then Done.
+    rig.chats.open(&key, Driver::Claude).turn = Some(2);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w1".into()),
+            name: "evb_run_action".into(),
+            action: None,
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w1".into()),
+            name: "evb_run_action".into(),
+            action: Some("file.save".into()),
+            target: Some("|tab-a||".into()),
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("w1".into()),
+            outcome: providers::ToolOutcome::Failed,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w2".into()),
+            name: "evb_run_action".into(),
+            action: Some("bookmarks.apply_plan".into()),
+            target: Some("|tab-a||".into()),
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("w2".into()),
+            outcome: providers::ToolOutcome::Completed,
+        },
+    );
+    report(&mut rig.chats, Event::Done);
+
+    // Turn 3: unconfirmed Save (turn ends before ToolDone) -> Unconfirmed Save + Interrupted outcome.
+    rig.chats.open(&key, Driver::Claude).turn = Some(3);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w3".into()),
+            name: "evb_run_action".into(),
+            action: Some("file.save".into()),
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(&mut rig.chats, Event::Interrupted);
+
+    // Turn 4: stopped OCR run -> Interrupted row even when turn ends Done.
+    rig.chats.open(&key, Driver::Claude).turn = Some(4);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("o1".into()),
+            name: "evb_run_action".into(),
+            action: Some("ocr.start".into()),
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("o1".into()),
+            outcome: providers::ToolOutcome::Interrupted,
+        },
+    );
+    report(&mut rig.chats, Event::Done);
+
+    let c = rig.chats.get(&key).unwrap();
+    assert_eq!(c.turn_outcomes.get(&1), Some(&WorkItemStatus::Completed));
+    assert_eq!(c.turn_outcomes.get(&2), Some(&WorkItemStatus::Completed));
+    assert_eq!(c.turn_outcomes.get(&3), Some(&WorkItemStatus::Interrupted));
+    assert_eq!(c.turn_outcomes.get(&4), Some(&WorkItemStatus::Completed));
+    let turn2: Vec<_> = c.work_items.iter().filter(|i| i.turn == 2).collect();
+    assert_eq!(turn2.len(), 2, "two-phase tool_use must not duplicate rows");
+    assert_eq!(turn2[0].action.as_deref(), Some("file.save"));
+    assert_eq!(turn2[0].target.as_deref(), Some("|tab-a||"));
+    assert_eq!(turn2[0].status, WorkItemStatus::Failed);
+    assert_eq!(turn2[1].action.as_deref(), Some("bookmarks.apply_plan"));
+    assert_eq!(turn2[1].status, WorkItemStatus::Completed);
+    let turn3: Vec<_> = c.work_items.iter().filter(|i| i.turn == 3).collect();
+    assert_eq!(turn3.len(), 1);
+    assert_eq!(turn3[0].action.as_deref(), Some("file.save"));
+    assert_eq!(turn3[0].status, WorkItemStatus::Unconfirmed);
+    let turn4: Vec<_> = c.work_items.iter().filter(|i| i.turn == 4).collect();
+    assert_eq!(turn4.len(), 1);
+    assert_eq!(turn4[0].action.as_deref(), Some("ocr.start"));
+    assert_eq!(turn4[0].status, WorkItemStatus::Interrupted);
 }

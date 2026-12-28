@@ -745,6 +745,7 @@ impl OcrOffer {
 
 #[derive(Default)]
 pub struct Review {
+    checkpoint: std::cell::OnceCell<String>,
     pub options: Options,
     /// Monotonic counter bumped whenever choices, detection records, detection end state, or
     /// size warnings change so top-row UI summaries stay O(1) across repeated frames.
@@ -841,7 +842,40 @@ impl Review {
         }
     }
 
+    pub fn clear_page_choices(&mut self) {
+        self.checkpoint.take();
+        self.forget_history();
+        self.left.clear();
+        self.gone.clear();
+        self.load_state = LoadState::Unloaded;
+        self.choices_due = None;
+        self.carried_from = None;
+        if let Some(d) = self.on_disk.take() {
+            self.on_disk = Some(OnDisk::new(d.generation, d.file));
+        }
+    }
+
+    pub fn checkpoint(&self) -> Option<String> {
+        let o = &self.options;
+        if o.page_overrides.is_empty() && o.page_override_defaults.is_default() {
+            return None;
+        }
+        Some(
+            self.checkpoint
+                .get_or_init(|| Self::encode_pages(o))
+                .clone(),
+        )
+    }
+
+    pub fn encode_pages(o: &Options) -> String {
+        serde_json::json!({
+            "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
+        })
+        .to_string()
+    }
+
     fn note_prefs_change(&mut self, before: &Options) {
+        self.checkpoint.take();
         let patch = preferences::GeneralPatch::diff(before, &self.options);
         let own = preferences::document_choices_differ(before, &self.options);
         self.document_dirty |= own;
@@ -940,7 +974,6 @@ impl Review {
     }
 
     /// Clears in-memory undo/redo history while keeping the current choices.
-    #[cfg(test)]
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -954,6 +987,7 @@ impl Review {
     /// Moves the choices and their history to the pages after a change. Returns what choices that arrive
     /// later need to follow it; empty once they have arrived.
     pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) -> Carried {
+        self.checkpoint.take();
         let became = map.invert();
         let mut carry = Carry::new(map);
         if let Some(key) = checkpoint {
@@ -1062,6 +1096,7 @@ impl Review {
     /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
     /// defaults. `gone` is what they have for the pages that are gone.
     pub fn apply_loaded(&mut self, base: &Options, loaded: Options, gone: &Gone) {
+        self.checkpoint.take();
         self.options = preferences::merge_edits(base, &loaded, &self.options);
         for (id, choice) in &mut self.gone {
             merge_gone(base, gone, *id, choice);
@@ -1563,18 +1598,12 @@ impl Review {
         true
     }
 
-    /// Cleanup `serial` ended; only the one running settles. A stop requested before the
-    /// UI accepted the completion wins over an `Opened` outcome.
+    /// The engine's completed result survives a late Stop.
     pub fn end_run(&mut self, serial: u64, end: RunEnd) -> bool {
         if self.run.as_ref().is_none_or(|run| run.serial != serial) {
             return false;
         }
-        let run = self.run.take().expect("checked above");
-        let end = if run.stop.stopped() && matches!(end, RunEnd::Opened(_)) {
-            RunEnd::Stopped
-        } else {
-            end
-        };
+        self.run = None;
         if matches!(end, RunEnd::Opened(_)) {
             self.filled.finished = 1.0;
         } else {
@@ -1939,7 +1968,7 @@ mod tests {
         review.stop_run();
         assert!(!review.run_progress(old, &converted(3, 3, 4)));
         assert!(review.end_run(old, RunEnd::Opened(Summary::default())));
-        assert_eq!(review.ran, Some(RunEnd::Stopped));
+        assert!(matches!(review.ran, Some(RunEnd::Opened(_))));
         let new = review.begin_run(vec![1], Options::default()).serial;
         assert!(!review.run_progress(old, &converted(1, 1, 1)));
         assert!(review.run_progress(

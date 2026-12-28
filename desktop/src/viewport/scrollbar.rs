@@ -240,15 +240,14 @@ impl Viewer {
         }
     }
 
-    /// Floating localized page label and vertical position while dragging the
-    /// scrollbar thumb (D44 item 1). Resolves the live page directly from
-    /// `self.scroll` so the readout stays zero-frame-lag during fast drags.
+    pub(super) fn thumb_owns_page(&self) -> bool {
+        matches!(self.drag, Some(Drag::Thumb(Axis::Vertical, _)))
+    }
+
+    /// Localized label beside the thumb while the central strip is not shown.
     pub(super) fn scrollbar_bubble(&self, cx: &App) -> Option<(String, f32)> {
         // A fast drag shows the number once, in the middle of the pages.
-        if !matches!(self.drag, Some(Drag::Thumb(Axis::Vertical, _)))
-            || self.capture.active()
-            || self.quiet.on
-        {
+        if !self.thumb_owns_page() || self.capture.active() || self.quiet.on {
             return None;
         }
         let bar = self.scrollbar(Axis::Vertical)?;
@@ -256,21 +255,11 @@ impl Viewer {
         if total == 0 {
             return None;
         }
-        let page = match &self.geometry {
-            Some(geometry) if self.continuous => self.indicated_page(geometry, self.scroll),
-            _ => self.page,
-        }
-        .clamp(1, total);
-        let page_text = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.labels.label(page))
-            .unwrap_or_else(|| page.to_string());
         let active = &cx.global::<Settings>().active;
         let label = active
             .strings
             .text("scanCleanup.preview.page")
-            .replace("{page}", &page_text)
+            .replace("{page}", &self.page_text())
             .replace("{total}", &total.to_string());
         let scale = active.scale();
         let top = bar.bubble_top(f64::from(BUBBLE_HEIGHT * scale)) as f32;

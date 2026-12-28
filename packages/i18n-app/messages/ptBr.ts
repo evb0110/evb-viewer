@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
             resizeHandle: 'Redimensionar a zona ({direction})',
+            added: 'Zona adicionada. Use as setas para movê-la.',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -534,6 +535,7 @@ export default {
             failed: 'Não foi possível salvar estas configurações. Elas valem até você fechar o documento.',
         },
         notSavedYet: 'Ainda não foi salvo.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Salvar como não está mais disponível nesta notificação. Use Salvar como na aba do PDF limpo ou reabra o PDF.',
@@ -920,6 +922,7 @@ export default {
         copyMessageCopied: 'Copiado',
         working: 'Trabalhando',
         toolPhaseFailed: 'Falhou',
+        toolPhaseUnconfirmed: 'Não confirmado',
         turnRetry: 'Tentar novamente',
         changeModel: 'Trocar modelo',
         work: {
@@ -991,6 +994,7 @@ export default {
         openPdf: 'Abrir arquivo',
         save: 'Salvar',
         saveAs: 'Salvar como…',
+        saveAsPdf: 'Salvar como PDF…',
         saveOptions: 'Opções de salvamento',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir Página Atual',
@@ -1102,6 +1106,7 @@ export default {
         singlePage: 'Página única',
         facingPages: 'Páginas opostas',
         facingWithFirstSingle: 'Opostas (primeira página única)',
+        rightToLeftPages: 'Páginas da direita para a esquerda',
         continuousScroll: 'Rolagem contínua',
         handTool: 'Ferramenta de mão',
         textSelect: 'Selecionar texto',
@@ -1570,6 +1575,9 @@ export default {
             compact: 'Compacto',
             quarterResolution: 'Um quarto da resolução',
             sourceDetailCompact: 'Compacto com detalhes de origem',
+            adaptiveSmall: 'Ajusta a qualidade da imagem em cada página para reduzir o PDF.',
+            adaptiveText: 'Mantém o texto pesquisável quando possível e adapta as imagens a cada página.',
+            jpegHint: 'Dimensões fixas em pixels com compressão JPEG.',
             sourceDetailCompactDescription:
                 'Preserva os detalhes das imagens em um PDF pequeno. O texto original é omitido; execute OCR após a exportação para tornar o PDF pesquisável.',
             sourceDetailCompactSizeNote: 'O tamanho final depende do documento.',
@@ -1604,6 +1612,22 @@ export default {
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
     print: {
+        previewFailed: 'Não foi possível carregar a prévia.',
+        djvuNote: 'A conversão pode causar perda de texto ou favoritos.',
+        exportPdf: 'Exportar PDF…',
+        printLayout: 'Imprimir este layout…',
+        ownSize: 'Tamanho original',
+        size: 'Tamanho da página',
+        editable: 'Manter editável',
+        planFailed: 'Não foi possível criar o PDF porque a preparação das páginas selecionadas falhou.',
+        missing: 'Não é possível mostrar um campo ou uma marca na página {page}. Mantenha o PDF editável ou escolha outras páginas.',
+        marks: 'Anotações e campos',
+        printable: 'Aparências imprimíveis',
+        composedNote:
+            'Marcas não imprimíveis, comentários e respostas, links, marcadores, anexos, campos interativos e assinaturas são omitidos. Camadas ocultas podem permanecer.',
+        sourcePages: 'Páginas {left} e {right}',
+        sheet: 'Folha {page} de {total}',
+        tryPreview: 'Tentar novamente',
         title: 'Imprimir',
         dialogDescription: 'Escolha quais páginas e layout imprimir antes de abrir a caixa de diálogo do sistema.',
         action: 'Imprimir...',
@@ -2385,6 +2409,7 @@ export default {
             other: 'Excluir {count} marcadores selecionados',
         }),
         defaultPageTitle: 'Página {page}',
+        moved: 'Marcadores movidos',
         removed: 'Marcador removido',
         removedMany: plural({
             one: '{count} marcador removido',
@@ -2682,6 +2707,7 @@ export default {
         channel: 'Canal de atualizações',
         stable: 'Estável',
         nightly: 'Nightly',
+        getNightly: 'Receber versões Nightly',
         channelHelp: 'As versões Nightly incluem as últimas alterações, mas podem ser menos confiáveis.',
         androidChannelHelp:
             'Mudar de canal mantém seus arquivos e configurações. O canal Nightly inclui mudanças que ainda estão em teste.',
@@ -2853,11 +2879,11 @@ export default {
             failed: 'Não foi possível copiar a captura de tela. Tente novamente.',
         },
         copy: {
-            partial: 'O restante do texto foi copiado. Páginas selecionadas que não puderam ser lidas: {count}.',
-            unreadable: 'Páginas selecionadas cujo texto não pôde ser lido: {count}.',
+            partial: 'Pode faltar parte do texto. Páginas afetadas ({count}): {pages}.',
+            unreadable: 'Não foi possível copiar o texto. Páginas afetadas ({count}): {pages}.',
             notLoaded: 'Algumas páginas selecionadas não foram carregadas, por isso não foi possível copiar o texto delas.',
             truncated: 'A seleção excedeu o limite de tamanho da área de transferência. Apenas a primeira parte foi copiada.',
-            partialTotal: 'O restante do texto foi copiado. Páginas selecionadas que não puderam ser lidas: {count} de {total}.',
+            partialTotal: 'Pode faltar parte do texto. Páginas afetadas ({count} de {total}): {pages}.',
             failed: 'Não foi possível copiar o texto. Tente novamente.',
         },
         recent: {

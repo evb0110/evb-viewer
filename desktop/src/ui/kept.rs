@@ -15,6 +15,8 @@ use std::time::Duration;
 pub enum Stage<P, T> {
     /// Spawn the background read closure with `P`.
     Read(P),
+    /// Read a user file in its folder's worker lane.
+    File(std::path::PathBuf, P),
     /// Skip the background read and land `T` immediately.
     Ready(T),
     /// Skip the background read and clear `wanted`, keeping `shown` untouched.
@@ -356,7 +358,8 @@ impl<K, T> Kept<K, T> {
                     return None;
                 }
                 match prepare(owner, &expected, cx) {
-                    Stage::Read(input) => Some(input),
+                    Stage::Read(input) => Some((None, input)),
+                    Stage::File(path, input) => Some((Some(path), input)),
                     Stage::Ready(value) => {
                         if let Some(kept) = slot(owner)
                             && kept.finish_expected(expected.clone(), Some(value))
@@ -375,13 +378,14 @@ impl<K, T> Kept<K, T> {
                     }
                 }
             });
-            let Ok(Some(input)) = prepared else {
+            let Ok(Some((file, input))) = prepared else {
                 return;
             };
-            let raw = cx
-                .background_executor()
-                .spawn(async move { read(input) })
-                .await;
+            let executor = cx.background_executor();
+            let raw = match file {
+                Some(path) => crate::jobs::files::run(path, executor, move || read(input)).await,
+                None => executor.spawn(async move { read(input) }).await,
+            };
             let _ = owner.update(cx, |owner, cx| {
                 if slot(owner).is_none_or(|kept| kept.wanted.as_ref() != Some(&expected)) {
                     return;
