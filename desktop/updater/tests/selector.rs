@@ -102,6 +102,7 @@ fn tag(text: &str) -> ReleaseTag {
 fn check(running: &ReleaseTag) -> CheckRequest<'_> {
     CheckRequest {
         running,
+        native_nightly: None,
         channel: Channel::Nightly,
         cohort: None,
     }
@@ -1722,6 +1723,56 @@ const VIEWER_APPLE: PublisherPolicy = PublisherPolicy::MacDeveloperId {
     team_id: "TEST000001",
     bundle_id: "com.evb.viewer",
 };
+
+#[test]
+fn native_nightly_choice_survives_stable_without_allowing_a_downgrade() {
+    let nightly = Release::for_product(MAC, "v0.2.2-nightly.20261226.1", true);
+    let release = Release::on(nightly.server, MAC, "v0.2.1", false);
+    landing(&release.server, NATIVE_MAC, &nightly.tag);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1");
+    let request = CheckRequest {
+        native_nightly: Some(true),
+        ..stable(&running)
+    };
+    assert_eq!(
+        available(&updater, &request).tag,
+        tag("v0.2.2-nightly.20261226.1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    assert_eq!(
+        updater
+            .recheck(&request, dir.path(), &Signer("TEST000001"))
+            .unwrap()
+            .tag(),
+        &tag("v0.2.2-nightly.20261226.1")
+    );
+    let newer = tag("v0.2.2");
+    assert!(matches!(
+        updater.check(&CheckRequest {
+            running: &newer,
+            ..request
+        }),
+        Ok(Selection::UpToDate { .. })
+    ));
+    let installed = tag("v0.2.2-nightly.20261226.1");
+    let off = CheckRequest {
+        running: &installed,
+        native_nightly: Some(false),
+        ..request
+    };
+    assert!(matches!(
+        updater.check(&off),
+        Ok(Selection::UpToDate { .. })
+    ));
+    assert!(!off.accepts(&tag("v0.2.3-nightly.20261226.1")));
+    let later = Release::on(release.server, MAC, "v0.2.2", false);
+    assert_eq!(
+        available(&later.updater(MAC, VIEWER_APPLE), &off).tag,
+        newer
+    );
+}
 
 #[test]
 fn native_nightly_still_updates_when_stable_is_down() {
