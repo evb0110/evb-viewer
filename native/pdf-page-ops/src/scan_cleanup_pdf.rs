@@ -2642,6 +2642,15 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     request_json: &[u8],
     output: &mut impl Write,
 ) -> Result<RenderScanCleanupRasterFileReport> {
+    render_scan_cleanup_raster_session_with(session, request_json, output, |_, _| Ok(1 << 20))
+}
+
+fn render_scan_cleanup_raster_session_with<S: ByteSource, W: Write>(
+    session: &mut ScanCleanupSourceSession<S>,
+    request_json: &[u8],
+    output: &mut W,
+    buffer_capacity: impl FnOnce(&mut W, u64) -> Result<usize>,
+) -> Result<RenderScanCleanupRasterFileReport> {
     use scan_primitives::source_raster::{Raster, SourceRasterError};
 
     let request: ScanRasterRequest =
@@ -2710,7 +2719,8 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
         .and_then(|pixels| pixels.checked_mul(3))
         .and_then(|rgb| rgb.checked_add(header.len() as u64))
         .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "P6 output length overflow"))?;
-    let mut writer = std::io::BufWriter::with_capacity(1 << 20, output);
+    let capacity = buffer_capacity(output, byte_length)?;
+    let mut writer = std::io::BufWriter::with_capacity(capacity, output);
     writer
         .write_all(header.as_bytes())
         .map_err(crate::io_domain_error)?;
@@ -6728,6 +6738,51 @@ mod tests {
     }
 
     #[test]
+    fn scan_source_native_vec_matches_buffered_rows() {
+        let samples = (0..700 * 600).map(|i| (i % 251) as u8).collect();
+        let (mut doc, page_id) = single_image_document(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 700,
+                "Height" => 600, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            samples,
+            b"q 700 0 0 600 0 0 cm /Scan Do Q",
+            Dictionary::new(),
+        );
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("MediaBox", vec![0.into(), 0.into(), 700.into(), 600.into()]);
+        let mut input = Vec::new();
+        doc.save_to(&mut input).unwrap();
+        for (dpi, max_pixels) in [(72.0, 700 * 600), (36.0, 350 * 300)] {
+            let request = serde_json::json!({
+                "pageNumber": 1, "dpi": dpi, "renderBox": "cropBox",
+                "preferNativeSamples": true, "maxPixels": max_pixels,
+                "maxSourceImagePixels": 160000000,
+            });
+            let mut buffered = Vec::new();
+            let report = render_scan_cleanup_raster_source(
+                input.as_slice(),
+                input.len() as u64,
+                &serde_json::to_vec(&request).unwrap(),
+                &mut buffered,
+            )
+            .unwrap();
+            assert!(matches!(
+                report,
+                RenderScanCleanupRasterFileReport::Rendered { byte_length, .. }
+                    if byte_length == buffered.len() as u64
+            ));
+            let direct = ScanSource::open(&input)
+                .unwrap()
+                .raster(1, dpi, false, max_pixels)
+                .unwrap()
+                .unwrap();
+            assert_eq!(direct, buffered);
+        }
+    }
+
+    #[test]
     fn cleanup_never_copies_an_image_under_a_visible_overlay() {
         let (doc, _) = single_image_document(
             dictionary! {
@@ -10280,10 +10335,23 @@ impl<'a> ScanSource<'a> {
         let request = serde_json::json!({"pageNumber":page,"dpi":dpi,"renderBox":if media{"mediaBox"}else{"cropBox"},"preferNativeSamples":true,"maxPixels":max_pixels,"maxSourceImagePixels":160000000});
         let mut bytes = Vec::new();
         Ok(
-            match render_scan_cleanup_raster_session(
+            match render_scan_cleanup_raster_session_with(
                 &mut self.session,
                 &serde_json::to_vec(&request)?,
                 &mut bytes,
+                |bytes, len| {
+                    let len = usize::try_from(len).map_err(|_| {
+                        domain_error(
+                            NativeErrorCode::TooLarge,
+                            "Scan raster length exceeds address space",
+                        )
+                    })?;
+                    bytes.try_reserve_exact(len).map_err(|_| {
+                        domain_error(NativeErrorCode::TooLarge, "Cannot allocate scan raster")
+                    })?;
+                    // A Vec needs no staging buffer: its writes already append.
+                    Ok(0)
+                },
             )? {
                 RenderScanCleanupRasterFileReport::Rendered { .. } => Some(bytes),
                 RenderScanCleanupRasterFileReport::Unsupported { .. } => None,
