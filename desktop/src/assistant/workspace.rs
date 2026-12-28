@@ -553,10 +553,10 @@ pub mod double {
                 } => {
                     let writes = !dry_run && Fake::WRITES.contains(&id.as_str());
                     if writes
-                        && matches!(
+                        && (matches!(
                             id.as_str(),
                             "bookmarks.delete_batch" | "bookmarks.set_style"
-                        )
+                        ) || (id == "bookmarks.update" && input.get("items").is_some()))
                     {
                         use crate::assistant::mcp::bookmarks::{Outline, write};
                         let mut items = self.bookmarks.lock().unwrap();

@@ -647,15 +647,17 @@ impl Viewer {
         {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
-        let drafts: Vec<_> = self
+        let drafts: HashMap<_, _> = self
             .editor
             .snapshots(cx)
-            .filter(|d| d.sticky_note() && edits.get(d.id()).is_none())
+            .filter(|d| d.sticky_note())
+            .map(|d| (d.id().to_owned(), d))
             .collect();
         let words = sidebar.marked_words.shown();
         let mut total = 0usize;
         let mut rows: Vec<Row> = edits
             .live()
+            .filter(|entity| !drafts.contains_key(&entity.identity.id))
             .map(|entity| {
                 let mut row = row(entity, strings);
                 if let Some(words) = words.and_then(|words| words.get_for(entity, base)) {
@@ -663,8 +665,9 @@ impl Viewer {
                 }
                 row
             })
-            .chain(drafts.iter().map(|d| {
-                let mut item = row(d.annotation(), strings);
+            .chain(drafts.values().map(|d| {
+                let entity = edits.get(d.id()).unwrap_or_else(|| d.annotation());
+                let mut item = row(entity, strings);
                 item.text = d.text.trim().to_owned();
                 item
             }))
@@ -688,7 +691,7 @@ impl Viewer {
             Some(list) => {
                 list.focuses
                     .borrow_mut()
-                    .retain(|id, _| edits.get(id).is_some() || drafts.iter().any(|d| d.id() == id));
+                    .retain(|id, _| edits.get(id).is_some() || drafts.contains_key(id));
                 list.focuses.clone()
             }
             None => Rc::new(RefCell::new(HashMap::new())),
@@ -3815,6 +3818,60 @@ mod tests {
             );
         });
         assert!(removed_toast(cx).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_current_open_note_once_and_filter_on_its_live_text(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("export-open-note", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let saved = entity(
+                    "r1",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": "Version",
+                        "position": {"left":0.2,"top":0.2,"width":0.05,"height":0.05}
+                    }),
+                );
+                edits.import(vec![saved], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.annotations_to_take_out(cx)[0].note, "Version");
+                viewer.activate_note_row("r1".into(), true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let editor = &view.read(cx).editor;
+            assert_eq!(editor.sticky_draft().unwrap().id(), "r1");
+            assert!(editor.draft_focus(cx).unwrap().is_focused(window));
+        });
+        assert!(cx.debug_bounds("note-window").is_some());
+        cx.simulate_input(" corrected");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(
+                    viewer.editor.note_draft(cx).unwrap().text,
+                    "Version corrected"
+                );
+                viewer.take_out_annotations(TakeOut::Copy, cx);
+                let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+                assert_eq!(copied, "Version corrected\np. 1");
+                assert_eq!(viewer.note_rows("corrected", cx).unwrap().0.len(), 1);
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

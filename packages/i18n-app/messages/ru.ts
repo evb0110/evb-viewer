@@ -520,6 +520,7 @@ export default {
     annotations: {
         externalLink: 'Ссылка на {url}',
         internalLink: 'Ссылка на другое место в этом документе',
+        noClipboardImage: 'В буфере обмена нет изображения поддерживаемого формата.',
         clipboardImageReadBlocked: 'Браузер запретил чтение буфера обмена. Нажмите Ctrl+V (⌘V на Mac), чтобы вставить изображение.',
         toolDefaults: 'Параметры инструмента',
         selectedProperties: 'Свойства выбранных аннотаций',
@@ -2489,6 +2490,7 @@ export default {
             other: 'Удалить {count} выбранные закладки',
         }),
         defaultPageTitle: 'Страница {page}',
+        moved: 'Закладки перемещены',
         removed: 'Закладка удалена',
         removedMany: plural({
             one: '{count} закладка удалена',
@@ -2554,6 +2556,7 @@ export default {
         scriptDisabled: 'Некоторые сценарии документа отключены.',
         visibilityDisabled: 'Некоторые действия показа и скрытия полей отключены.',
         keystrokeDisabled: 'Некоторые фильтры ввода отключены.',
+        fieldDetached: 'Некоторые поля формы больше нельзя редактировать.',
         importDisabled: 'Импорт данных формы отключён.',
         deletePages: 'Удалить страницы',
         extractPages: 'Извлечь в новый PDF',

@@ -9,7 +9,7 @@
 //! an override the engine applies over the measured box, so a later detection can never replace it.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Maximum scan-cleanup margin in millimetres (`native/scan-job` converts mm directly).
 pub const MARGIN_MAX_MM: f64 = 100.0;
@@ -153,7 +153,7 @@ impl Margins {
 }
 
 /// A rectangle in normalized coordinates of the page as turned by `rotation_degrees`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Rect {
     pub rotation_degrees: u16,
@@ -285,7 +285,7 @@ impl ManualZones {
 }
 
 /// Per-half values (`manualContentBoxes`, `placementOverrides`): absent halves are omitted.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PerHalf<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<T>,
@@ -293,16 +293,6 @@ pub struct PerHalf<T> {
     pub left: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<T>,
-}
-
-impl<T> Default for PerHalf<T> {
-    fn default() -> Self {
-        Self {
-            full: None,
-            left: None,
-            right: None,
-        }
-    }
 }
 
 impl<T> PerHalf<T> {
@@ -327,11 +317,97 @@ impl<T> PerHalf<T> {
     }
 }
 
+/// A turned half has coordinates relative to its own edge, measured in whole-sheet units.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Spread {
+    pub(super) kept: PageLayout,
+    pub(super) split: Option<Split>,
+    pub(super) seam: Option<f64>,
+    pub(super) boxes: [Option<Rect>; 2],
+    pub(super) placement: [Option<Alignment>; 2],
+}
+
+impl Spread {
+    fn flipped(&self, degrees: u16) -> Self {
+        let seam = self.split.map(|s| s.x_normalized).or(self.seam);
+        // A checkpoint from before measured seams cannot locate a half crop on the opposite turn.
+        let boxes = seam
+            .map(|x| {
+                [
+                    self.boxes[1].map(|r| r.turned(degrees, 1.0 - x)),
+                    self.boxes[0].map(|r| r.turned(degrees, x)),
+                ]
+            })
+            .unwrap_or_default();
+        Self {
+            kept: match self.kept {
+                PageLayout::KeepLeft => PageLayout::KeepRight,
+                PageLayout::KeepRight => PageLayout::KeepLeft,
+                _ => PageLayout::Auto,
+            },
+            split: self.split.map(|split| Split {
+                x_normalized: 1.0 - split.x_normalized,
+                rotation_degrees: degrees,
+            }),
+            seam: self.seam.map(|x| 1.0 - x),
+            boxes,
+            placement: [self.placement[1], self.placement[0]],
+        }
+    }
+}
+
+/// Original coordinates avoid roundoff. Only parked spreads need separate checkpoint storage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Turns {
+    full: Option<Rect>,
+    zones: ManualZones,
+    pub(super) spreads: [Spread; 4],
+}
+
+impl Rect {
+    fn turned(mut self, degrees: u16, width: f64) -> Self {
+        let turn = (degrees + 360 - self.rotation_degrees) % 360;
+        if matches!(turn, 180 | 270) {
+            self.x_normalized = (width - self.x_normalized - self.width_normalized).max(0.);
+        }
+        if matches!(turn, 90 | 180) {
+            self.y_normalized = (1. - self.y_normalized - self.height_normalized).max(0.);
+        }
+        if matches!(turn, 90 | 270) {
+            std::mem::swap(&mut self.x_normalized, &mut self.y_normalized);
+            std::mem::swap(&mut self.width_normalized, &mut self.height_normalized);
+        }
+        self.rotation_degrees = degrees;
+        self
+    }
+}
+
+impl ManualZones {
+    fn turned(&self, degrees: u16) -> Self {
+        let mut zones = self.clone();
+        let pictures = zones.picture.iter_mut().map(|z| &mut z.polygon);
+        for poly in pictures.chain(&mut zones.fill) {
+            let steps = (degrees + 360 - poly.rotation_degrees) % 360 / 90;
+            for p in &mut poly.points {
+                for _ in 0..steps {
+                    (p.x_normalized, p.y_normalized) = (1.0 - p.y_normalized, p.x_normalized);
+                }
+            }
+            poly.rotation_degrees = degrees;
+        }
+        zones
+    }
+}
+
 /// One page's own choices (`IScanCleanupPageOverride` as `createScanCleanupPageOverride` normalizes it:
 /// empty collections omitted).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageOverride {
+    #[serde(skip)]
+    pub turns: Option<Arc<Turns>>,
+    #[serde(skip)]
+    pub box_seam: Option<f64>,
     pub rotation_degrees: u16,
     pub layout_override: PageLayout,
     pub excluded: bool,
@@ -350,38 +426,110 @@ pub struct PageOverride {
     pub placement_overrides: PerHalf<Alignment>,
 }
 
-impl Default for PageOverride {
-    /// `DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE`.
-    fn default() -> Self {
-        Self {
-            rotation_degrees: 0,
-            layout_override: PageLayout::Auto,
-            excluded: false,
-            manual_split: None,
-            manual_skew_degrees: None,
-            output_mode_override: None,
-            manual_content_boxes: PerHalf::default(),
-            manual_zones: ManualZones::default(),
-            margins_mm: None,
-            placement_overrides: PerHalf::default(),
-        }
-    }
-}
-
 impl PageOverride {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    /// Turns the page; geometry measured on the old turn no longer applies and is dropped, as the
-    /// codecs refuse a box, cut, or zone whose rotation differs from the page's.
+    pub fn choose_layout(&mut self, layout: PageLayout) {
+        self.layout_override = layout;
+        if let Some(turns) = &mut self.turns {
+            let turns = Arc::make_mut(turns);
+            for spread in &mut turns.spreads {
+                spread.kept = PageLayout::Auto;
+            }
+            if *turns == Turns::default() {
+                self.turns = None;
+            }
+        }
+    }
+
+    /// Only the opposite angle has a crop to apply now. The other axis stays parked.
+    pub(super) fn turned_crop(&self) -> Option<[Option<Rect>; 2]> {
+        let source = &self.turns.as_ref()?.spreads[usize::from(self.rotation_degrees / 90) ^ 2];
+        let boxes = &self.manual_content_boxes;
+        let pending = source.split.is_none() && source.seam.is_none();
+        (source.boxes.iter().any(Option::is_some)
+            && (pending || boxes.left.is_some() || boxes.right.is_some()))
+        .then_some(source.boxes)
+    }
+
+    pub(super) fn waiting_for_fold(&self) -> bool {
+        let boxes = &self.manual_content_boxes;
+        boxes.left.is_none() && boxes.right.is_none() && self.turned_crop().is_some()
+    }
+
+    pub(super) fn measured_fold(&mut self, seam: f64) {
+        if self.waiting_for_fold()
+            && let Some(turns) = &mut self.turns
+        {
+            let index = usize::from(self.rotation_degrees / 90) ^ 2;
+            let source = &mut Arc::make_mut(turns).spreads[index];
+            source.seam = Some(1.0 - seam);
+            let boxes = &mut self.manual_content_boxes;
+            [boxes.left, boxes.right] = source.flipped(self.rotation_degrees).boxes;
+        }
+        let boxes = &self.manual_content_boxes;
+        if self.manual_split.is_none() && (boxes.left.is_some() || boxes.right.is_some()) {
+            self.box_seam = Some(seam);
+        }
+    }
+
     pub fn rotate_to(&mut self, degrees: u16) {
         let degrees = degrees % 360;
-        if degrees == self.rotation_degrees {
+        let old = self.rotation_degrees;
+        if old == degrees {
             return;
         }
+        let mut source = self.turns.as_deref().cloned().unwrap_or_default();
+        let boxes = &mut self.manual_content_boxes;
+        let placement = &mut self.placement_overrides;
+        if source.full.map(|r| r.turned(old, 1.0)) != boxes.full {
+            source.full = boxes.full;
+        }
+        if source.zones.turned(old) != self.manual_zones {
+            source.zones = std::mem::take(&mut self.manual_zones);
+        }
+        // Only the opposite turn (index ^ 2) can supply a vertical cut on this axis.
+        let from = usize::from(old / 90);
+        let to = usize::from(degrees / 90);
+        let active = Spread {
+            kept: match self.layout_override {
+                PageLayout::KeepLeft | PageLayout::KeepRight => {
+                    std::mem::take(&mut self.layout_override)
+                }
+                _ => PageLayout::Auto,
+            },
+            split: self.manual_split,
+            seam: self.box_seam,
+            boxes: [boxes.left, boxes.right],
+            placement: [placement.left, placement.right],
+        };
+        if source.spreads[from ^ 2].flipped(old) != active {
+            source.spreads[from ^ 2] = Spread::default();
+            source.spreads[from] = active;
+        }
+        let mut next = std::mem::take(&mut source.spreads[to]);
+        if next == Spread::default() {
+            next = source.spreads[to ^ 2].flipped(degrees);
+        }
+        if next.kept != PageLayout::Auto {
+            self.layout_override = next.kept;
+        }
+        self.manual_split = next.split;
+        self.box_seam = next.seam;
+        [boxes.left, boxes.right] = next.boxes;
+        [placement.left, placement.right] = next.placement;
+        boxes.full = source.full.map(|r| r.turned(degrees, 1.0));
+        self.manual_zones = source.zones.turned(degrees);
         self.rotation_degrees = degrees;
-        self.take_geometry(Self::default());
+        if source.full == boxes.full {
+            source.full = None;
+        }
+        if source.zones == self.manual_zones {
+            source.zones = ManualZones::default();
+        }
+        self.turns = (source != Turns::default()).then(|| Arc::new(source));
     }
 
     /// Takes what `other` places on the page by coordinates, or nothing if it turns the page
@@ -392,6 +540,8 @@ impl PageOverride {
         } else {
             Self::default()
         };
+        self.turns = other.turns;
+        self.box_seam = other.box_seam;
         self.manual_split = other.manual_split;
         self.manual_skew_degrees = other.manual_skew_degrees;
         self.manual_content_boxes = other.manual_content_boxes;
@@ -401,6 +551,8 @@ impl PageOverride {
     /// Whether both turn the page alike and place the same things on it by coordinates.
     pub fn same_geometry(&self, other: &Self) -> bool {
         self.rotation_degrees == other.rotation_degrees
+            && self.turns == other.turns
+            && self.box_seam == other.box_seam
             && self.manual_split == other.manual_split
             && self.manual_skew_degrees == other.manual_skew_degrees
             && self.manual_content_boxes == other.manual_content_boxes
@@ -533,7 +685,14 @@ impl Options {
 
     pub fn edit_page(&mut self, page: u32, edit: impl FnOnce(&mut PageOverride)) {
         let mut value = self.page(page);
+        let old = self.page_ref(page);
         edit(&mut value);
+        if old.manual_split.is_some()
+            && value.manual_split.is_none()
+            && old.rotation_degrees == value.rotation_degrees
+        {
+            value.box_seam = None;
+        }
         self.set_page(page, value);
     }
 
@@ -574,6 +733,13 @@ impl Options {
         scope: CopyScope,
     ) {
         let mut source = self.page(leader);
+        // A measured fold belongs to one sheet, even when its crop is copied.
+        source.box_seam = None;
+        if let Some(turns) = &mut source.turns {
+            for spread in &mut Arc::make_mut(turns).spreads {
+                spread.seam = None;
+            }
+        }
         if source.margins_mm == Some(self.margins_mm) {
             source.margins_mm = None;
         }
@@ -615,7 +781,7 @@ impl Options {
         };
         self.edit_all_pages(|page| {
             if page.layout_override == inherited || page.layout_override == matching {
-                page.layout_override = PageLayout::Auto;
+                page.choose_layout(PageLayout::Auto);
             }
         });
     }
@@ -816,7 +982,26 @@ mod tests {
     }
 
     #[test]
-    fn turning_a_page_drops_geometry_measured_on_the_old_turn() {
+    fn turn_restore_keeps_the_physical_leaf() {
+        for (side, opposite) in [
+            (PageLayout::KeepLeft, PageLayout::KeepRight),
+            (PageLayout::KeepRight, PageLayout::KeepLeft),
+        ] {
+            let mut page = PageOverride {
+                layout_override: side,
+                ..Default::default()
+            };
+            page.rotate_to(180);
+            assert_eq!(page.layout_override, opposite);
+            page.rotate_to(90);
+            assert_eq!(page.layout_override, PageLayout::Auto);
+            page.rotate_to(0);
+            assert_eq!(page.layout_override, side);
+        }
+    }
+
+    #[test]
+    fn turning_a_page_preserves_each_axis_and_exact_coordinates() {
         let mut page = PageOverride {
             manual_split: Some(Split {
                 x_normalized: 0.4,
@@ -827,18 +1012,104 @@ mod tests {
         };
         page.manual_content_boxes.left = Some(Rect {
             rotation_degrees: 0,
-            x_normalized: 0.0,
-            y_normalized: 0.0,
-            width_normalized: 0.5,
-            height_normalized: 1.0,
+            x_normalized: 0.07,
+            y_normalized: 0.13,
+            width_normalized: 0.2,
+            height_normalized: 0.6,
         });
+        page.placement_overrides.left = Some(Alignment::Center);
+        let original = page.clone();
         page.rotate_to(180);
-        assert_eq!(page.rotation_degrees, 180);
-        assert!(
-            page.manual_split.is_none()
-                && page.manual_skew_degrees.is_none()
-                && page.manual_content_boxes.is_empty()
-        );
+        assert_eq!(page.manual_skew_degrees, Some(2.5));
+        assert_eq!(page.manual_split.unwrap().x_normalized, 0.6);
+        let right = page.manual_content_boxes.right.unwrap();
+        assert_eq!(right.rotation_degrees, 180);
+        assert!((right.x_normalized - 0.13).abs() < 1e-12);
+        assert!((right.y_normalized - 0.27).abs() < 1e-12);
+        assert_eq!(page.placement_overrides.right, Some(Alignment::Center));
+        page.rotate_to(90);
+        assert!(page.manual_split.is_none() && page.manual_content_boxes.is_empty());
+        assert!(page.placement_overrides.is_empty());
+        let wire = json!(page);
+        assert!(wire["manualSplit"].is_null());
+        assert!(wire.get("turns").is_none() && wire.get("boxSeam").is_none());
+        page.rotate_to(0);
+        assert_eq!(page, original);
+        page.rotate_to(90);
+        let cut = Split {
+            x_normalized: 0.31,
+            rotation_degrees: 90,
+        };
+        page.manual_split = Some(cut);
+        page.rotate_to(0);
+        assert_eq!(page.manual_split, original.manual_split);
+        assert_eq!(page.manual_content_boxes, original.manual_content_boxes);
+        page.rotate_to(270);
+        assert_eq!(page.manual_split.unwrap().x_normalized, 0.69);
+        page.rotate_to(90);
+        assert_eq!(page.manual_split, Some(cut));
+
+        let mut automatic = original;
+        automatic.manual_split = None;
+        automatic.box_seam = Some(0.39);
+        let mut turned = automatic.clone();
+        turned.rotate_to(180);
+        let x = turned.manual_content_boxes.right.unwrap().x_normalized;
+        assert!((x - 0.12).abs() < 1e-12);
+        turned.rotate_to(0);
+        assert_eq!(turned, automatic);
+    }
+
+    #[test]
+    fn document_turn_keeps_default_and_individual_full_boxes() {
+        let mut options = Options::default();
+        let rect = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.11,
+            y_normalized: 0.12,
+            width_normalized: 0.43,
+            height_normalized: 0.37,
+        };
+        options.edit_all_pages(|p| p.manual_content_boxes.full = Some(rect));
+        options.edit_page(2, |p| {
+            p.manual_content_boxes.full.as_mut().unwrap().x_normalized = 0.17
+        });
+        let original = options.clone();
+        options.edit_all_pages(|p| p.rotate_to(90));
+        for n in [1, 2] {
+            let r = options.page(n).manual_content_boxes.full.unwrap();
+            assert_eq!(r.rotation_degrees, 90);
+            assert_eq!((r.width_normalized, r.height_normalized), (0.37, 0.43));
+            assert!((r.x_normalized - 0.51).abs() < 1e-12);
+            assert_eq!(r.y_normalized, if n == 1 { 0.11 } else { 0.17 });
+        }
+        for angle in [180, 270, 0] {
+            options.edit_all_pages(|p| p.rotate_to(angle));
+        }
+        assert_eq!(options, original);
+    }
+
+    #[test]
+    fn turn_restore_copied_half_uses_each_pages_automatic_fold() {
+        let mut options = Options::default();
+        options.edit_page(1, |p| {
+            p.box_seam = Some(0.60);
+            p.manual_content_boxes.left = Some(Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.05,
+                y_normalized: 0.1,
+                width_normalized: 0.2,
+                height_normalized: 0.8,
+            });
+        });
+        options.copy_page_to_scope(1, 2, &[], CopyScope::All);
+        options.edit_all_pages(|p| p.rotate_to(180));
+        for (number, fold) in [(1, 0.40), (2, 0.55)] {
+            options.edit_page(number, |p| p.measured_fold(fold));
+            let crop = options.page(number).manual_content_boxes.right.unwrap();
+            let x = fold + crop.x_normalized;
+            assert!((x - 0.75).abs() < 1e-12, "page {number} started at {x}");
+        }
     }
 
     #[test]
@@ -894,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_zones_serialize_wire_format_invalidate_detection_and_drop_on_rotation() {
+    fn manual_zones_serialize_invalidate_detection_and_turn_with_the_page() {
         let mut options = Options::default();
         let default_sig = options.detection_signature();
         let zone = PictureZone {
@@ -927,6 +1198,24 @@ mod tests {
 
         let mut page = options.page(2);
         page.rotate_to(90);
-        assert!(page.manual_zones.is_empty());
+        let picture = &page.manual_zones.picture[0];
+        assert_eq!(picture.layer, zone.layer);
+        assert_eq!(picture.polygon.rotation_degrees, 90);
+        assert_eq!(
+            picture.polygon.points[0],
+            ZonePoint {
+                x_normalized: 0.7,
+                y_normalized: 0.2
+            }
+        );
+        assert_eq!(
+            page.manual_zones.fill[0].points[0],
+            ZonePoint {
+                x_normalized: 0.95,
+                y_normalized: 0.05
+            }
+        );
+        page.rotate_to(0);
+        assert_eq!(page, options.page(2));
     }
 }

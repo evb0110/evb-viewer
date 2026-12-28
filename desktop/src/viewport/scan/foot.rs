@@ -577,11 +577,13 @@ impl Viewer {
                 }
             }
             if has_flag_sources
-                && findings::is_page_flagged(
+                && !findings::for_page(
+                    options,
+                    page,
                     record,
-                    own,
                     size_warnings.and_then(|w| w.entry_for(page)),
                 )
+                .is_empty()
             {
                 flagged_pages.push(page);
             }
@@ -1072,7 +1074,7 @@ impl Viewer {
             TopBarState::Failed(failure, detail)
         } else if let Some((done, total)) = checking {
             TopBarState::Checking { done, total }
-        } else if summary.check_failed {
+        } else if summary.check_failed || document.scan_verification_failed() {
             TopBarState::CheckFailed
         } else if summary.has_current_records {
             TopBarState::Ready {
@@ -2229,7 +2231,11 @@ impl Viewer {
                 .when(!compact_action, |el| el.child(stop_label.clone()))
                 .into_any_element()
         } else {
-            let ready = scope.pages > 0 && !loading;
+            let ready = scope.pages > 0
+                && !loading
+                && !self
+                    .shared()
+                    .is_some_and(|d| d.read(cx).scan_verification_failed());
             let hover = theme.primary.opacity(0.90);
             let copy_hint = strings.text("scanCleanup.start.copy").to_owned();
             let displayed = displayed_scope;

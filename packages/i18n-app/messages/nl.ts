@@ -1155,6 +1155,7 @@ export default {
     annotations: {
         externalLink: 'Link naar {url}',
         internalLink: 'Link naar een andere plek in dit document',
+        noClipboardImage: 'Het klembord bevat geen ondersteunde afbeelding.',
         clipboardImageReadBlocked:
             'De browser heeft het lezen van het klembord geblokkeerd. Druk op Ctrl+V (⌘V op een Mac) om de afbeelding te plakken.',
         toolDefaults: 'Gereedschapsinstellingen',
@@ -2419,6 +2420,7 @@ export default {
             other: '{count} geselecteerde bladwijzers verwijderen',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Bladwijzers verplaatst',
         removed: 'Bladwijzer verwijderd',
         removedMany: plural({
             one: '{count} bladwijzer verwijderd',
@@ -2476,6 +2478,7 @@ export default {
         scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',
         visibilityDisabled: 'Sommige acties voor veldzichtbaarheid zijn uitgeschakeld.',
         keystrokeDisabled: 'Sommige invoerfilters zijn uitgeschakeld.',
+        fieldDetached: 'Sommige formuliervelden kunnen niet meer worden bewerkt.',
         importDisabled: 'Het importeren van formuliergegevens is uitgeschakeld.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',

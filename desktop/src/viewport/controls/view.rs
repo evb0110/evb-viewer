@@ -5192,7 +5192,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+    fn back_returns_to_the_start_of_the_sheet_when_the_indicator_advances(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::workspace::navigation;
@@ -5239,7 +5239,18 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
                 let back = Action::Reader(Command::NavigateBack);
-                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+                assert!(back.state(viewer.focus_state(window, cx)).enabled);
+            });
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("Back to page \u{2068}2\u{2069}"));
+            let back = cx.debug_bounds("navigate-back").unwrap();
+            cx.simulate_click(back.center(), gpui::Modifiers::default());
+            settle(cx);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 2);
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                assert!(viewer.scroll.top <= rect.top + 1.);
             });
             if earlier {
                 let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
@@ -5249,7 +5260,12 @@ mod tests {
                 cx.run_until_parked();
                 assert_eq!(cx.read(|cx| view.read(cx).page), 1);
             } else {
-                assert!(cx.debug_bounds("navigate-back").is_none());
+                // Forward is possible now, so both buttons stay and Back is only disabled.
+                cx.update(|window, cx| {
+                    let back = Action::Reader(Command::NavigateBack);
+                    let focus = view.read(cx).focus_state(window, cx);
+                    assert!(!back.state(focus).enabled);
+                });
             }
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -7632,6 +7648,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn refusals(
+        view: &gpui::Entity<Viewer>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> std::rc::Rc<std::cell::RefCell<Vec<&'static str>>> {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = seen.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::CommandRefused(key) = event {
+                    events.borrow_mut().push(*key);
+                }
+            })
+            .detach()
+        });
+        seen
+    }
+
+    #[gpui::test]
+    fn paste_image_menu_answers_a_text_clipboard(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("paste-image-empty", cx);
+        let seen = refusals(&view, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("just text".into()));
+        let button = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-annotate")
+                .unwrap()
+                .1
+                .center()
+        });
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
+        assert_eq!(&*seen.borrow(), &["annotations.noClipboardImage"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zoom_buttons_offer_only_steps_that_change_scale(cx: &mut gpui::TestAppContext) {
+        use crate::layout::{ZOOM_MAX, ZOOM_MIN};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-limits", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        for scale in [ZOOM_MIN, 1., ZOOM_MAX] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.zoom = crate::viewport::Zoom::Manual(scale);
+                    cx.notify();
+                });
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let nodes = crate::ui::a11y_nodes(window);
+                for (action, enabled) in [
+                    (Action::ZoomOut, scale > ZOOM_MIN),
+                    (Action::Reader(Command::Zoom), scale < ZOOM_MAX),
+                ] {
+                    let label = text(cx, action.descriptor().1);
+                    let button = nodes
+                        .values()
+                        .find(|n| n["aria"]["label"] == label)
+                        .expect("zoom button");
+                    assert_eq!(
+                        button["aria"]["on_action"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v == "Click")),
+                        enabled,
+                        "{scale} {button}"
+                    );
+                }
+                let focus = view.read(cx).focus_state(window, cx);
+                for command in [Command::ActualSize, Command::FitWidth, Command::FitHeight] {
+                    assert!(Action::Reader(command).state(focus).enabled);
+                }
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn short_and_long_save_never_blink_toolbar_or_drop_history_groups(
         cx: &mut gpui::TestAppContext,
@@ -7798,6 +7897,11 @@ mod tests {
                     .enabled,
             "non-conflicting reading actions must stay enabled during a save"
         );
+
+        let seen = refusals(&view, cx);
+        cx.simulate_click(bounds_100ms["print"].center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(&*seen.borrow(), &["errors.annotation.historyBusy"]);
 
         // 2. Save held for 1 second (>= 300 ms): Undo/Redo and Back/Forward stay mounted at exact
         //    bounds, and ONLY conflicting controls turn disabled while reading controls stay enabled.

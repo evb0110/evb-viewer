@@ -1398,11 +1398,21 @@ impl Viewer {
             height_normalized: area.h,
         }
         .clamped();
+        let seam = match half {
+            Half::Left => Some(output.region.w),
+            Half::Right => Some(output.region.x),
+            Half::Full => None,
+        };
         let page = self.scan.page;
         self.record(json!({"event": "scan-crop", "page": page, "half": half.id(),
             "box": [rect.x_normalized, rect.y_normalized, rect.width_normalized, rect.height_normalized]}));
         self.scan_edit(
-            |options| options.edit_page(page, |p| p.manual_content_boxes.set(half, Some(rect))),
+            |options| {
+                options.edit_page(page, |p| {
+                    p.box_seam = seam.or(p.box_seam);
+                    p.manual_content_boxes.set(half, Some(rect));
+                })
+            },
             cx,
         );
     }
@@ -1770,8 +1780,7 @@ impl Viewer {
         };
         // A press inside the box is mostly just a click.
         let travel = event.position - drag.start;
-        if drag.grip == Grip::Move
-            && drag.now == drag.from
+        if drag.now == drag.from
             && f32::from(travel.x).hypot(f32::from(travel.y)) < PLACEMENT_DRAG_THRESHOLD
         {
             return;

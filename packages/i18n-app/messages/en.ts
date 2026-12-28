@@ -510,6 +510,7 @@ export default {
     annotations: {
         externalLink: 'Link to {url}',
         internalLink: 'Link to another place in this document',
+        noClipboardImage: 'The clipboard contains no supported image.',
         clipboardImageReadBlocked: 'The browser blocked reading the clipboard. Press Ctrl+V (⌘V on a Mac) to paste the image.',
         toolDefaults: 'Tool defaults',
         selectedProperties: 'Selected annotation properties',
@@ -2387,6 +2388,7 @@ export default {
             other: 'Delete {count} selected bookmarks',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Bookmarks moved',
         removed: 'Bookmark removed',
         removedMany: plural({
             one: '{count} bookmark removed',
@@ -2444,6 +2446,7 @@ export default {
         scriptDisabled: 'Some document scripts were disabled.',
         visibilityDisabled: 'Some field visibility actions were disabled.',
         keystrokeDisabled: 'Some input filters were disabled.',
+        fieldDetached: 'Some form fields can no longer be edited.',
         importDisabled: 'Form data import was disabled.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',

@@ -1153,6 +1153,7 @@ export default {
     annotations: {
         externalLink: 'Link para {url}',
         internalLink: 'Link para outro ponto deste documento',
+        noClipboardImage: 'A área de transferência não contém nenhuma imagem compatível.',
         clipboardImageReadBlocked:
             'O navegador bloqueou a leitura da área de transferência. Pressione Ctrl+V (⌘V no Mac) para colar a imagem.',
         toolDefaults: 'Padrões da ferramenta',
@@ -2410,6 +2411,7 @@ export default {
             other: 'Excluir {count} marcadores selecionados',
         }),
         defaultPageTitle: 'Página {page}',
+        moved: 'Marcadores movidos',
         removed: 'Marcador removido',
         removedMany: plural({
             one: '{count} marcador removido',
@@ -2467,6 +2469,7 @@ export default {
         scriptDisabled: 'Alguns scripts do documento foram desativados.',
         visibilityDisabled: 'Algumas ações de visibilidade de campos foram desativadas.',
         keystrokeDisabled: 'Alguns filtros de entrada foram desativados.',
+        fieldDetached: 'Alguns campos do formulário não podem mais ser editados.',
         importDisabled: 'A importação de dados de formulário foi desativada.',
         deletePages: 'Excluir páginas',
         extractPages: 'Extrair para um novo PDF',

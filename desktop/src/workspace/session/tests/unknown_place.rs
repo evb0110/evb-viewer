@@ -126,6 +126,7 @@ impl Folder {
     /// The record of a window with one tab that shows the file, and `id` as its private copy.
     fn window(&self, id: Option<&str>) {
         let stored = Stored {
+            partial: false,
             directories: id
                 .map(|id| ("tab".to_owned(), id.to_owned()))
                 .into_iter()
