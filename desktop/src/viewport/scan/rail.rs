@@ -910,7 +910,7 @@ impl Viewer {
                     {
                         run_state = PageRunState::Detecting;
                     }
-                    let page_findings = findings::page_findings(record, own, size_review);
+                    let page_findings = findings::for_page(options, page, record, size_review);
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
                     let is_selected = viewer.scan.selected.contains(&page);

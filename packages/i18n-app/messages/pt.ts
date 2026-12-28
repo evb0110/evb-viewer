@@ -1155,6 +1155,7 @@ export default {
     annotations: {
         externalLink: 'Ligação para {url}',
         internalLink: 'Ligação para outro ponto deste documento',
+        noClipboardImage: 'A área de transferência não contém nenhuma imagem compatível.',
         clipboardImageReadBlocked:
             'O navegador bloqueou a leitura da área de transferência. Prima Ctrl+V (⌘V num Mac) para colar a imagem.',
         toolDefaults: 'Predefinições da ferramenta',
@@ -2472,6 +2473,7 @@ export default {
         scriptDisabled: 'Alguns scripts do documento foram desativados.',
         visibilityDisabled: 'Algumas ações de visibilidade de campos foram desativadas.',
         keystrokeDisabled: 'Alguns filtros de introdução de dados foram desativados.',
+        fieldDetached: 'Alguns campos do formulário já não podem ser editados.',
         importDisabled: 'A importação de dados de formulário foi desativada.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extrair para um novo PDF',

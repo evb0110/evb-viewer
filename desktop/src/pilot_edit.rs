@@ -1944,28 +1944,48 @@ impl PilotEdit {
         }
     }
 
+    /// On the opening worker, read the held bytes. A recent local change time
+    /// cannot prove the opening later, so even a large book needs a whole witness.
+    pub fn remember_opening(&self, limit: u64) {
+        let slot = &self.document;
+        if let Some(before) = &slot.approval
+            && let Some(opened) = &slot.opened
+            && let Ok(mut file) = opened.bytes()
+            && let Ok(meta) = file.metadata()
+        {
+            let sample = meta.len() > limit && !before.recent_local(&file);
+            self.remember(&mut file, sample);
+        }
+    }
+
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {
-        self.remember(limit, false);
+        if let Ok(mut file) = File::open(&self.source)
+            && file.metadata().is_ok_and(|m| m.len() <= limit)
+        {
+            self.remember(&mut file, false);
+        }
     }
 
+    #[cfg(test)]
     pub fn remember_sample(&self, limit: u64) {
-        self.remember(limit, true);
+        if let Ok(mut file) = File::open(&self.source)
+            && file.metadata().is_ok_and(|m| m.len() > limit)
+        {
+            self.remember(&mut file, true);
+        }
     }
 
-    fn remember(&self, limit: u64, sample: bool) {
+    fn remember(&self, file: &mut File, sample: bool) {
         let slot = &self.document;
         let Some(before) = &slot.approval else { return };
         let cell = if sample { &slot.sample } else { &slot.content };
         let read = if sample { sample_file } else { content };
-        if slot.fact.is_some()
-            && cell.get().is_none()
-            && let Ok(mut file) = File::open(&self.source)
-            && file.metadata().is_ok_and(|m| (m.len() > limit) == sample)
-            && before.admits(&file)
-            && let Ok(read) = read(&mut file)
-            && before.admits(&file)
+        if cell.get().is_none()
+            && before.admits(file)
+            && let Ok(read) = read(file)
+            && before.admits(file)
         {
             let _ = cell.set(read);
         }
@@ -4148,7 +4168,7 @@ impl SaveTicket {
                 Some(earlier) if during.write_anew() => earlier.remove(),
                 Some(_) => Ok(()),
                 None => {
-                    during.write();
+                    let _ = during.write();
                     Ok(())
                 }
             };
@@ -4609,8 +4629,11 @@ fn publish(
     let drafts = match &output {
         Some(_) => {
             let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok((drafts, outgrown)) => {
+            match during.settle(
+                during_save::Change::Save(Box::new(pending.clone()), bindings.clone()),
+                next,
+            ) {
+                Ok((drafts, outgrown, _)) => {
                     keep_outgrown(slot, document, &outgrown);
                     DraftsAfter::Replace(drafts)
                 }

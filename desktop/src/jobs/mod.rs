@@ -144,15 +144,19 @@ impl Drop for Output {
     }
 }
 
-#[cfg(test)]
 impl Output {
-    pub fn for_test(root: &Path) -> Self {
-        let holder = OwnedScratch::create(root).expect("test scratch");
-        let path = holder.path().join("output");
-        Self {
-            path,
+    /// A private file whose cleanup may be requested from the window thread.
+    pub(crate) fn scratch(root: &Path, name: &str) -> io::Result<Self> {
+        let holder = OwnedScratch::create(root)?;
+        Ok(Self {
+            path: holder.path().join(name),
             holder: Some(Workspace::Scratch(holder, None)),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn for_test(root: &Path) -> Self {
+        Self::scratch(root, "output").expect("test scratch")
     }
 }
 

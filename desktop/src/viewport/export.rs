@@ -753,6 +753,7 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
         Lost::Script => strings.text("pageOps.scriptDisabled").to_owned(),
         Lost::Visibility => strings.text("pageOps.visibilityDisabled").to_owned(),
         Lost::Keystroke => strings.text("pageOps.keystrokeDisabled").to_owned(),
+        Lost::Field => strings.text("pageOps.fieldDetached").to_owned(),
         Lost::Import => strings.text("pageOps.importDisabled").to_owned(),
     };
     let mut lines = Vec::new();

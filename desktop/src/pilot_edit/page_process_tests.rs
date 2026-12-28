@@ -5505,7 +5505,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
 fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
     let _ = during.update(edits.clone(), notes.clone());
-    during.write();
+    let _ = during.write();
 }
 
 /// The Save has settled which revision it makes, and the reader types on. The app dies when the disk has the
@@ -7703,4 +7703,53 @@ fn reply_free_namesakes_survive_undo_and_external_renumbering() {
         assert!(saved.iter().any(|m| m.fields["contents"] == wanted));
         doc.edits.retire(true).unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn undo_insert_restores_the_original_outline_and_form() {
+    let book = |path: &Path, name: &str| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /Outlines 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            format!("<< /Type /Annot /Subtype 7 0 R /FT /Tx /P 3 0 R /Rect [20 20 80 40] /T ({name}) /V ({name}) >>"),
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".into(),
+            format!("<< /Title ({name}) /Parent 5 0 R /Dest [3 0 R /Fit] >>"),
+            "/Widget".into(),
+        ]);
+    };
+    let mut doc = check_pdf("insert-outline-form", |path| book(path, "Original"));
+    reread(&mut doc);
+    let chapter = doc.source.with_file_name("chapter-form.pdf");
+    book(&chapter, "Chapter");
+    let inspect = |doc: &Check, expected: &[&str]| {
+        let path = current(doc);
+        let read = catalog(&path);
+        let bookmarks = read["bookmarks"].as_array().unwrap();
+        assert_eq!(bookmarks.len(), expected.len());
+        let pdf = qpdf_pages_and_objects(&path);
+        let objects = &pdf["objects"];
+        let root = &objects[objects["trailer"]["/Root"].as_str().unwrap()];
+        let fields = root["/AcroForm"]["/Fields"].as_array().unwrap();
+        assert_eq!(fields.len(), expected.len());
+        for (i, &name) in expected.iter().enumerate() {
+            assert_eq!(bookmarks[i]["title"], name);
+            assert_eq!(bookmarks[i]["pageIndex"], i);
+            assert_eq!(objects[fields[i].as_str().unwrap()]["/V"], name);
+        }
+    };
+    inspect(&doc, &["Original"]);
+    run(
+        &mut doc,
+        PageOp::Insert {
+            after: 1,
+            sources: vec![chapter],
+        },
+    )
+    .unwrap();
+    inspect(&doc, &["Original", "Chapter"]);
+    undo(&mut doc);
+    inspect(&doc, &["Original"]);
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
 }
