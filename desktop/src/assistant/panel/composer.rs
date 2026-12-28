@@ -10,7 +10,7 @@ use crate::{
     application::update,
     assistant::{
         attachments,
-        chat::{DocumentTab, Outgoing, Status},
+        chat::{DocumentTab, Key, Outgoing, Status},
         mcp,
         runtime::{self, Assistant, Catalog, DraftSnapshot, Panel, PendingSend},
     },
@@ -128,9 +128,6 @@ pub(super) fn deliver_in_window(
     if !update::accepting(cx) {
         return false;
     }
-    let Some((key, guard)) = key_of(target, cx) else {
-        return false;
-    };
     let Some(instance) = selected_instance(&target.owner, cx).filter(|i| {
         i.enabled
             && sign_in_needed(i, cx).is_none()
@@ -142,7 +139,12 @@ pub(super) fn deliver_in_window(
     }) else {
         return false;
     };
-    let live = runtime::live_target(&target.owner, Some((window_id, guard)), cx);
+    let fallback = key_of(target, cx).map(|(_, guard)| (window_id, guard));
+    let live = runtime::live_target(&target.owner, fallback, cx);
+    let key = Key {
+        instance: instance.id.clone(),
+        owner: target.owner.clone(),
+    };
     let strings = cx.global::<Settings>().active.strings.clone();
     let Some(chats) = runtime::chats(cx) else {
         return false;

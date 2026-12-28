@@ -1769,39 +1769,33 @@ pub(super) fn live_target(
     cx: &App,
 ) -> Option<(u64, super::workspace::Guard)> {
     let workspaces = crate::workspace::session::workspaces(cx);
-    if !workspaces.is_empty() {
-        let mut borrowed = false;
-        for handle in workspaces {
-            let wid = handle.window_id().as_u64();
-            match handle.read(cx) {
-                Ok(ws) => {
-                    for (tab, _, _, viewer) in ws.agent_tabs().1 {
-                        let s = viewer.read(cx).agent_tab(cx);
-                        if *tab == owner.tab && s.instance == owner.document {
-                            return s.path.as_ref().map(|_| {
-                                (
-                                    wid,
-                                    super::workspace::Guard {
-                                        tab_id: tab.clone(),
-                                        instance: s.instance,
-                                        content: s.content,
-                                    },
-                                )
-                            });
-                        }
-                    }
-                }
-                Err(_) if fallback.as_ref().is_some_and(|(w, _)| *w == wid) => borrowed = true,
-                Err(_) => {}
+    if workspaces.is_empty() {
+        return fallback.filter(|(w, _)| cx.windows().iter().any(|x| x.window_id().as_u64() == *w));
+    }
+    let mut borrowed = false;
+    for handle in workspaces {
+        let wid = handle.window_id().as_u64();
+        let Ok(ws) = handle.read(cx) else {
+            borrowed |= fallback.as_ref().is_some_and(|(w, _)| *w == wid);
+            continue;
+        };
+        for (tab, _, _, viewer) in ws.agent_tabs().1 {
+            let s = viewer.read(cx).agent_tab(cx);
+            if *tab == owner.tab && s.instance == owner.document {
+                return s.path.as_ref().map(|_| {
+                    (
+                        wid,
+                        super::workspace::Guard {
+                            tab_id: tab.clone(),
+                            instance: s.instance,
+                            content: s.content,
+                        },
+                    )
+                });
             }
         }
-        return borrowed.then_some(fallback).flatten();
     }
-    let (wid, guard) = fallback?;
-    cx.windows()
-        .iter()
-        .any(|w| w.window_id().as_u64() == wid)
-        .then_some((wid, guard))
+    borrowed.then_some(fallback).flatten()
 }
 
 /// The instance's models: what it reported, its custom models, less hidden ones.
