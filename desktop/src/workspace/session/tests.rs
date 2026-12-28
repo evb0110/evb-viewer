@@ -14576,7 +14576,11 @@ fn opening_changed_file_into_other_pane_reloads_and_receives_the_new_owner(
     show(&pane_b, 1, &mut view);
     let viewer_b = view.read(|cx| {
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
-        tabs.iter().find(|tab| tab.1 == pane_b).unwrap().3.clone()
+        tabs.iter()
+            .find(|tab| tab.1.as_str() == pane_b.as_str())
+            .unwrap()
+            .3
+            .clone()
     });
     view.update(|_, cx| {
         viewer_b.update(cx, |v, cx| v.commit_open_for_test(cx));
