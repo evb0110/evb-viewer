@@ -3795,7 +3795,15 @@ mod tests {
             window.activate_window();
             view.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let saved = entity("r1", 0, Kind::Note, json!({"contents": "Version"}));
+                let saved = entity(
+                    "r1",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": "Version",
+                        "position": {"left":0.2,"top":0.2,"width":0.05,"height":0.05}
+                    }),
+                );
                 edits.import(vec![saved], "rev-1").unwrap();
                 viewer.commit_edits(edits, cx);
                 viewer.toggle_sidebar(window, cx);
@@ -3808,9 +3816,15 @@ mod tests {
                 assert_eq!(viewer.annotations_to_take_out(cx)[0].note, "Version");
                 viewer.activate_note_row("r1".into(), true, window, cx);
             });
-            window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let editor = &view.read(cx).editor;
+            assert_eq!(editor.sticky_draft().unwrap().id(), "r1");
+            assert!(editor.draft_focus(cx).unwrap().is_focused(window));
+        });
+        assert!(cx.debug_bounds("note-window").is_some());
         cx.simulate_input(" corrected");
         cx.run_until_parked();
         cx.update(|_, cx| {
