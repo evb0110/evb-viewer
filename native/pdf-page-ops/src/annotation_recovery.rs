@@ -254,7 +254,8 @@ pub(crate) fn hydrate_text_box_original_appearances_from_source<'a, S: ByteSourc
     Ok(())
 }
 
-const TEXT_BOX_LIVE_FIELDS: &[&[u8]] = &[b"A", b"AA", b"AF"];
+// Kept in undo snapshots for recreation, replaced only on a live annotation.
+const TEXT_BOX_LIVE_FIELDS: &[&[u8]] = &[b"A", b"AA", b"AF", b"OC"];
 
 pub(crate) fn original_text_box_graph(
     original: &TextBoxOriginalAppearance,
@@ -271,7 +272,6 @@ pub(crate) fn original_text_box_graph(
 // Appearance restoration owns the original painting/geometry wrapper and text
 // encoding. The live annotation owns its layer, structure, identity and thread links.
 pub(crate) const TEXT_BOX_METADATA_FIELDS: &[&[u8]] = &[
-    b"OC",
     b"StructParent",
     b"NM",
     b"T",
