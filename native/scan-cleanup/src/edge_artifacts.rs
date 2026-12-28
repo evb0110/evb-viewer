@@ -264,7 +264,14 @@ fn horizontal_rails(
             .components()
             .iter()
             .filter(|component| piece(component))
-            .filter(|component| allow_grouping || single_rail(component))
+            // Inside both side margins an isolated rule can be printed.
+            // Only a strip reaching the frame can justify losing a leaf.
+            .filter(|c| {
+                allow_grouping
+                    || (single_rail(c)
+                        && (c.left <= RASTER_EDGE_SLIVER_PX
+                            || c.right + 1 + RASTER_EDGE_SLIVER_PX >= width))
+            })
             .filter(|c| !corner_connected_rule(components, c, height))
             .filter(|component| {
                 let columns = component.left.saturating_sub(clearance)

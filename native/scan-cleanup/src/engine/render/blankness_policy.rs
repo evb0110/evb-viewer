@@ -177,7 +177,7 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
 pub(super) struct BlanknessPolicyInput<'a> {
     pub canonical_leaf_source: &'a GrayImage,
     pub canonical_routing_dpi: f64,
-    pub force_clean_blank: bool,
+    pub kind: LeafKind,
     pub content_present: bool,
     pub leaf_manual_override: bool,
     pub options: &'a CleanupOptions,
@@ -185,7 +185,6 @@ pub(super) struct BlanknessPolicyInput<'a> {
     pub rendered_picture_mask: Option<BinaryImage>,
     pub rendered_text_mask: Option<BinaryImage>,
     pub rendered_trusted_foreground_mask: Option<BinaryImage>,
-    pub preserve_confirmed_photo_tones: bool,
     pub half: PageHalf,
 }
 
@@ -196,7 +195,6 @@ pub(super) struct BlanknessPolicyOutput {
     pub ink_ownership_mask: Option<BinaryImage>,
     pub pale_tonal_structure: bool,
     pub effectively_blank: bool,
-    pub fail_closed_blank: bool,
     pub fold_edge_blank_leaf: bool,
     pub unowned_fold_edge_blank_leaf: bool,
     pub suppress_bilevel_collapse: bool,
@@ -208,7 +206,7 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
     let BlanknessPolicyInput {
         canonical_leaf_source,
         canonical_routing_dpi,
-        force_clean_blank,
+        kind,
         content_present,
         leaf_manual_override,
         options,
@@ -216,7 +214,6 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         rendered_picture_mask,
         rendered_text_mask,
         rendered_trusted_foreground_mask,
-        preserve_confirmed_photo_tones,
         half,
     } = input;
     let manual_content_declared =
@@ -233,61 +230,15 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         && rendered_text_mask
             .as_ref()
             .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()));
-    // "Probably blank" only chooses the quick path; before any branch can emit
-    // pure white, drop the leaf, or claim a blank fold corridor, any
-    // unexplained mark on the source leaf vetoes the blank verdict.
-    let blank_candidate = !manual_content_declared
-        && (force_clean_blank
-            || (!content_present && raw_effectively_blank)
-            || raw_fold_edge_blank
-            || (!content_present
-                && unowned_ink
-                && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi)));
-    let unexplained_mark =
-        blank_candidate && unexplained_mark_on_leaf(canonical_leaf_source, canonical_routing_dpi);
-    let force_clean_blank = force_clean_blank && !manual_content_declared && !unexplained_mark;
-    let pale_tonal_structure = !force_clean_blank && raw_pale_tonal_structure;
-    let effectively_blank = force_clean_blank
-        || (!manual_content_declared
-            && !pale_tonal_structure
-            && !content_present
-            && !unexplained_mark
-            && raw_effectively_blank);
-    // A verso whose only survivor is the fold shadow along the leaf edge is a
-    // blank page, and publishing the streak serves nobody. The leaf has to own
-    // no text or picture ink and its inset interior must independently remain
-    // blank. A pale plate therefore survives even when an edge shadow is also
-    // present; only edge-confined unowned residue earns the white page.
-    let unowned_edge_residue = !manual_content_declared
-        && !pale_tonal_structure
-        && !effectively_blank
+    // The source decision already reconciled both witnesses. Rendered
+    // masks can guide local cleanup, never turn a kept leaf into white.
+    let effectively_blank = matches!(kind, LeafKind::Blank);
+    let pale_tonal_structure = !effectively_blank && raw_pale_tonal_structure;
+    let unexplained_mark = !effectively_blank
         && !content_present
-        && !unexplained_mark
-        && unowned_ink
-        && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi);
-    // A pale reverse-side bleed-through can establish page-scale tonal
-    // structure even when the leaf itself has no authored content. Treat that
-    // combination as blank only when both ownership masks are below the same
-    // minimum, the transformed interior is independently blank, and no
-    // unexplained source mark is present.
-    let pale_blank_leaf = !manual_content_declared
-        && !unexplained_mark
-        && pale_tonal_structure
-        && !preserve_confirmed_photo_tones
-        && half != PageHalf::Full
-        && !content_present
-        && unowned_ink
-        && rendered_picture_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()))
-        && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi);
-    let fail_closed_blank = force_clean_blank
-        || (!manual_content_declared
-            && !pale_tonal_structure
-            && !content_present
-            && !unexplained_mark
-            && (effectively_blank || unowned_edge_residue))
-        || pale_blank_leaf;
+        && !manual_content_declared
+        && (raw_fold_edge_blank || (unowned_ink && raw_effectively_blank))
+        && unexplained_mark_on_leaf(canonical_leaf_source, canonical_routing_dpi);
     // A sparse false-positive picture mask is common on a blank verso beside
     // a fold shadow. Strict text evidence and the unexplained-mark veto guard
     // blank-leaf corner rail admission.
@@ -319,7 +270,6 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         ink_ownership_mask,
         pale_tonal_structure,
         effectively_blank,
-        fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
@@ -328,14 +278,9 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
     }
 }
 
-/// Conservative necessary condition for [`resolve_blankness_policy`]'s
-/// `fail_closed_blank` decision on a full, unrotated leaf with no manual
-/// content or zone overrides. Any page that could fail closed via
-/// `force_clean_blank` (150-DPI `is_blank_scan_candidate`), whole-leaf
-/// `is_effectively_blank`, or `leaf_interior_is_blank` (`unowned_edge_residue`
-/// / `pale_blank_leaf`) returns `true`. Passing `None` for RGB into
-/// `is_blank_scan_candidate` is a strict superset because chroma only vetoes
-/// blankness.
+/// Conservative preflight for the single-leaf fast path. RGB evidence
+/// can veto blankness but cannot establish it. Keep the cheap histogram
+/// shortcut to avoid an extra analysis pass on a blank interior.
 pub(crate) fn may_fail_closed_blank(gray: &GrayImage, dpi: f64) -> bool {
     whole_or_interior_is_blank(gray, dpi)
         || is_blank_scan_candidate(
@@ -705,7 +650,7 @@ mod tests {
             let policy = resolve_blankness_policy(BlanknessPolicyInput {
                 canonical_leaf_source: &gray,
                 canonical_routing_dpi: dpi,
-                force_clean_blank,
+                kind: leaf_kind(&gray, dpi, force_clean_blank),
                 content_present: !expect_may_fail_closed,
                 leaf_manual_override: false,
                 options: &options,
@@ -713,11 +658,10 @@ mod tests {
                 rendered_picture_mask: None,
                 rendered_text_mask: None,
                 rendered_trusted_foreground_mask: None,
-                preserve_confirmed_photo_tones: false,
                 half,
             });
             let may_blank = may_fail_closed_blank(&gray, dpi);
-            if policy.fail_closed_blank {
+            if policy.effectively_blank {
                 assert!(
                     may_blank,
                     "fail_closed_blank => may_fail_closed_blank violated for {label}"
@@ -730,12 +674,12 @@ mod tests {
             if label == "uniform-110" {
                 assert!(!is_effectively_blank(&gray, dpi));
                 assert!(force_clean_blank);
-                assert!(policy.fail_closed_blank);
+                assert!(policy.effectively_blank);
             }
             if label == "left-edge-40-black-cols" {
                 assert!(!is_effectively_blank(&gray, dpi));
                 assert!(leaf_interior_is_blank(&gray, dpi));
-                assert!(policy.fail_closed_blank);
+                assert!(policy.effectively_blank);
             }
         }
     }

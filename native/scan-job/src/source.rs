@@ -1098,7 +1098,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
         && evidence["rotationDegrees"].as_i64() == Some(rotation);
     let compatible_evidence = evidence_compatible.then_some(evidence);
-    let (split_paper, halves) = produced_shares_and_halves(p, record, compatible_evidence);
+    let (split_paper, mut halves) = produced_shares_and_halves(p, record, compatible_evidence);
     let sheet_width = x;
     if split_paper {
         x /= 2.;
@@ -1107,7 +1107,17 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         return None;
     }
     let key = cell((x, y));
-    let produced_count = halves.len().max(1);
+    // Exclude skipped leaves before either tally. Missing evidence cannot
+    // drop a page, and an explicit crop takes precedence over an old verdict.
+    if p.options.skip_blank_pages && !p.options.experimental.auto_dewarp {
+        if let Some(ev) = compatible_evidence {
+            halves.retain(|&half| {
+                ev["outputs"][half.key()]["blankVerdict"] != "blank"
+                    || content_box_for_half(p, half, Some(ev)).is_some()
+            });
+        }
+    }
+    let produced_count = halves.len();
     let mut crop_vote_weight = 0;
     let mut outputs = Vec::new();
     if p.options.crop_content {
@@ -1136,9 +1146,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 // towards its paper cohort. Legacy evidence abstains.
                 let verdict = compatible_evidence
                     .and_then(|ev| ev["outputs"][half.key()]["blankVerdict"].as_str());
-                if verdict == Some("kept")
-                    || (verdict == Some("blank") && !p.options.skip_blank_pages)
-                {
+                if matches!(verdict, Some("kept" | "blank")) {
                     crop_vote_weight += 1;
                 }
             }
@@ -1357,6 +1365,9 @@ impl CanvasAccumulator {
         let Some(page) = classify_page(p, record, self.detection_open) else {
             return;
         };
+        if page.produced_count == 0 {
+            return;
+        }
         self.votes.add(page.key, page.size, page.produced_count);
         let full = &record["pagePlanEvidence"]["outputs"]["full"];
         if compatible_sheet(p, record, settings) {
@@ -1916,6 +1927,30 @@ mod tests {
             let classified = classify_page(&page, &record, false).unwrap();
             assert_eq!(classified.crop_vote_weight, weight);
             assert!(classified.outputs.is_empty());
+        }
+    }
+
+    #[test]
+    fn skipped_half_cannot_outvote_the_books_paper() {
+        for skip in [true, false] {
+            for blank in ["left", "right"] {
+                let mut acc = CanvasAccumulator::new(false);
+                for i in 0..3 {
+                    let page = synthetic_page(i, (400., 600.), None, None);
+                    acc.add(&page, &V::Null, &V::Null);
+                }
+                let mut spread = synthetic_page(3, (1100., 750.), None, None);
+                spread.options.layout = evb_scan_cleanup::LayoutMode::TwoPage;
+                spread.options.skip_blank_pages = skip;
+                let mut record = json!({"pagePlanEvidence":{"pageNumber":4,"rotationDegrees":0,
+                    "outputs":{"left":{"blankVerdict":"kept"},"right":{"blankVerdict":"kept"}}}});
+                record["pagePlanEvidence"]["outputs"][blank]["blankVerdict"] = json!("blank");
+                acc.add(&spread, &record, &V::Null);
+                // Three of four votes establish a dominant format. Three of five do not.
+                assert_eq!(acc.cropped_votes.total, if skip { 1 } else { 2 });
+                let canvas = acc.finish_with_review(true).0.unwrap().canvas;
+                assert_eq!(canvas.width_points, if skip { 400. } else { 550. });
+            }
         }
     }
 

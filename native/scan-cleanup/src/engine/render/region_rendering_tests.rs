@@ -108,7 +108,7 @@ fn blank_single_region_has_pinned_raster_and_blankness() {
         spread_plan_at_dpi: &|_| None,
         region: Rect::new(0.0, 0.0, source.width() as f64, source.height() as f64),
         half: PageHalf::Full,
-        source_effectively_blank: true,
+        kind: blankness_policy::LeafKind::Blank,
         create_mixed_layers: false,
         create_mixed_composite: false,
         render_policy: PageRenderPolicy::COMPLETE,
@@ -141,7 +141,7 @@ fn mixed_region_processes_an_explicit_empty_picture_mask() {
         canonical_routing_sample: &source,
         canonical_leaf_source: &source,
         canonical_routing_dpi: options.dpi,
-        source_effectively_blank: false,
+        kind: blankness_policy::LeafKind::Ordinary,
         calibration: PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default()),
         color_source: None,
         acquisition_edge_mask: None,
@@ -516,7 +516,7 @@ fn ocr_polarity_only_bw_preserves_source_pixels_independent_of_normalized_plane(
         spread_plan_at_dpi: &|_| None,
         region: Rect::new(0.0, 0.0, source.width() as f64, source.height() as f64),
         half: PageHalf::Full,
-        source_effectively_blank: false,
+        kind: blankness_policy::LeafKind::Ordinary,
         create_mixed_layers: false,
         create_mixed_composite: false,
         render_policy: PageRenderPolicy::COMPLETE,
@@ -587,7 +587,7 @@ fn blankness_policy_fails_closed_for_a_forced_blank_leaf() {
     let output = resolve_blankness_policy(BlanknessPolicyInput {
         canonical_leaf_source: &source,
         canonical_routing_dpi: 300.0,
-        force_clean_blank: true,
+        kind: blankness_policy::LeafKind::Blank,
         content_present: false,
         leaf_manual_override: false,
         options: &options,
@@ -595,12 +595,10 @@ fn blankness_policy_fails_closed_for_a_forced_blank_leaf() {
         rendered_picture_mask: None,
         rendered_text_mask: None,
         rendered_trusted_foreground_mask: None,
-        preserve_confirmed_photo_tones: false,
         half: PageHalf::Full,
     });
 
     assert!(output.effectively_blank);
-    assert!(output.fail_closed_blank);
     assert!(output.fold_edge_blank_leaf);
     assert!(output.unowned_fold_edge_blank_leaf);
     assert!(output.ink_ownership_mask.is_none());
@@ -884,6 +882,40 @@ fn spread_with_a_folio_leaf(folio_gray: Option<u8>) -> GrayImage {
     spread
 }
 
+#[test]
+fn inset_rules_near_either_end_are_not_a_scanner_strip() {
+    for (scale, bottom, paper, thickness, gap) in [(1, true, 240, 8, 16), (2, false, 250, 10, 24)] {
+        let side = 600 * scale;
+        let mut source = GrayImage::new(side, side, paper);
+        let length = 8 * thickness;
+        for i in 0..4 {
+            let x = (100 + i * (length + gap)) * scale;
+            for row in scale..(thickness + 1) * scale {
+                let y = if bottom { side - row - 1 } else { row };
+                source.row_mut(y)[x..x + length * scale].fill(25);
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 150. * scale as f64,
+            layout: crate::LayoutMode::Single,
+            output_mode: OutputMode::Grayscale,
+            manual_skew_degrees: Some(0.),
+            skip_blank_pages: true,
+            crop_content: false,
+            match_page_size: false,
+            normalize_illumination: false,
+            ..CleanupOptions::default()
+        };
+        let result = clean_page(&source, &options, 0).unwrap();
+        assert_eq!(result.outputs.len(), 1);
+        let gray = result.outputs[0].image.to_gray();
+        assert_eq!(
+            gray.data().iter().filter(|&&v| v < 128).count(),
+            4 * length * thickness * scale * scale
+        );
+    }
+}
+
 fn assert_skip_blank_pages_keeps_faint_folio_leaf(output_mode: OutputMode) {
     let options = CleanupOptions {
         dpi: 150.0,
@@ -917,10 +949,39 @@ fn assert_skip_blank_pages_keeps_faint_folio_leaf(output_mode: OutputMode) {
     let printed = spread_with_a_folio_leaf(Some(35));
     let analysis = analyze_page(&printed, &options).unwrap();
     assert!(analysis.outputs[1].content_box.is_some());
-    let skipped = clean_page(&spread_with_a_folio_leaf(None), &options, 0).unwrap();
+    let spread = spread_with_a_folio_leaf(None);
+    let plan = analyze_page(&spread, &options).unwrap();
+    assert!(matches!(plan.outputs[0].blank_verdict, BlankVerdict::Kept));
+    assert!(matches!(plan.outputs[1].blank_verdict, BlankVerdict::Blank));
+    assert!(plan.outputs[1].content_box.is_none());
+    let skipped = clean_page(&spread, &options, 0).unwrap();
     assert_eq!(skipped.outputs.len(), 1, "{output_mode:?}");
     assert_eq!(skipped.outputs[0].metadata.half, PageHalf::Left);
     assert_eq!(skipped.blank_outputs_skipped, 1, "{output_mode:?}");
+
+    let mut reversed = spread;
+    for y in 0..reversed.height() {
+        reversed.row_mut(y).reverse();
+    }
+    let mut options = CleanupOptions {
+        skip_blank_pages: false,
+        ..options
+    };
+    // An operator's crop on the text must not keep the facing blank leaf.
+    options.manual_content_boxes.right = Some(crate::NormalizedRect {
+        x: 0.56,
+        y: 0.08,
+        width: 0.4,
+        height: 0.84,
+        rotation: OrthogonalRotation::None,
+    });
+    let plan = analyze_page(&reversed, &options).unwrap();
+    assert!(matches!(plan.outputs[0].blank_verdict, BlankVerdict::Blank));
+    assert!(matches!(plan.outputs[1].blank_verdict, BlankVerdict::Kept));
+    let kept = clean_page(&reversed, &options, 0).unwrap();
+    assert_eq!(kept.outputs.len(), 2);
+    assert!(kept.outputs[0].effectively_blank);
+    assert!(!kept.outputs[1].effectively_blank);
 }
 
 #[test]
@@ -1080,7 +1141,6 @@ fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
             accepted: false,
         },
         effective_dewarp: false,
-        fail_closed_blank: true,
         fold_edge_blank_leaf: false,
         unowned_fold_edge_blank_leaf: false,
         suppress_bilevel_collapse: false,
@@ -1883,7 +1943,7 @@ fn tiny_2x5_sign_and_very_faint_pencil_folio_veto_blank_erasure_and_pale_blank()
     let policy = resolve_blankness_policy(BlanknessPolicyInput {
         canonical_leaf_source: &pale_half,
         canonical_routing_dpi: 150.0,
-        force_clean_blank: false,
+        kind: blankness_policy::leaf_kind(&pale_half, 150., false),
         content_present: false,
         leaf_manual_override: false,
         options: &CleanupOptions::default(),
@@ -1891,11 +1951,10 @@ fn tiny_2x5_sign_and_very_faint_pencil_folio_veto_blank_erasure_and_pale_blank()
         rendered_picture_mask: None,
         rendered_text_mask: None,
         rendered_trusted_foreground_mask: None,
-        preserve_confirmed_photo_tones: false,
         half: PageHalf::Left,
     });
     assert!(
-        !policy.fail_closed_blank && !policy.effectively_blank,
+        !policy.effectively_blank,
         "unexplained 2x5 mark on pale spread half must veto pale_blank_leaf erasure"
     );
 }

@@ -498,7 +498,7 @@ pub(crate) fn render_page(
         text_vicinity_mask,
         trusted_foreground_mask,
         split,
-        source_effectively_blank,
+        leaf_kinds,
         output_mode_recommendation,
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
@@ -803,7 +803,7 @@ pub(crate) fn render_page(
             spread_plan_at_dpi: &spread_plan_at_dpi,
             region,
             half,
-            source_effectively_blank,
+            kind: leaf_kinds[usize::from(leaf_kinds.len() == 2 && half == PageHalf::Right)],
             create_mixed_layers: render_policy.create_mixed_layers,
             create_mixed_composite: render_policy.create_mixed_composite,
             render_policy,
@@ -1168,7 +1168,6 @@ struct OutputProcessingInput<'a> {
     canonical_routing_dpi: f64,
     content_present: bool,
     kind: blankness_policy::LeafKind,
-    force_clean_blank: bool,
     normalized_width: usize,
     normalized_height: usize,
     base_dpi: f64,
@@ -1204,7 +1203,6 @@ struct OutputModeProcessingInput<'a> {
     source_content_box: Option<Rect>,
     deskew: DeskewResult,
     effective_dewarp: bool,
-    fail_closed_blank: bool,
     fold_edge_blank_leaf: bool,
     unowned_fold_edge_blank_leaf: bool,
     suppress_bilevel_collapse: bool,
@@ -1266,7 +1264,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         source_content_box,
         deskew,
         effective_dewarp,
-        fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
@@ -1312,7 +1309,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         }
         emitted_output_mode = OutputMode::Grayscale;
         (CleanupRaster::Gray(gray), None, None, None, false, None)
-    } else if fail_closed_blank {
+    } else if effectively_blank {
         let emit_bilevel_blank = matches!(
             resolved_output_mode,
             ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed
@@ -1560,7 +1557,6 @@ fn process_region_output(
         canonical_leaf_source,
         canonical_routing_dpi,
         content_present,
-        force_clean_blank,
         normalized_width,
         normalized_height,
         base_dpi,
@@ -1575,7 +1571,6 @@ fn process_region_output(
         ink_ownership_mask,
         pale_tonal_structure,
         effectively_blank,
-        fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
@@ -1584,7 +1579,7 @@ fn process_region_output(
     } = resolve_blankness_policy(BlanknessPolicyInput {
         canonical_leaf_source,
         canonical_routing_dpi,
-        force_clean_blank,
+        kind,
         content_present,
         // Continuous-tone detail already carries the finished base tones,
         // including white on blank leaves. A crop cannot vote again.
@@ -1604,7 +1599,6 @@ fn process_region_output(
         rendered_picture_mask,
         rendered_text_mask,
         rendered_trusted_foreground_mask,
-        preserve_confirmed_photo_tones,
         half,
     });
     let rendered_picture_mask = policy_picture_mask;
@@ -1650,7 +1644,6 @@ fn process_region_output(
         source_content_box,
         deskew,
         effective_dewarp: effective_dewarp.is_some(),
-        fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
@@ -2059,9 +2052,8 @@ fn detect_region_content(
     // 150-DPI preview white while a source-DPI final render promoted the same
     // paper texture into false content. Manual content/picture/fill zones have
     // already vetoed this verdict in prepare_analysis_page.
-    let force_clean_blank = source_effectively_blank;
     let page_size = (normalized.width(), normalized.height());
-    let detected = if force_clean_blank {
+    let detected = if source_effectively_blank {
         CachedContentDetection {
             detected_content: None,
             source_content_box: None,
@@ -2213,7 +2205,7 @@ pub(crate) struct Input<'a, 'p> {
     pub spread_plan_at_dpi: &'a (dyn Fn(f64) -> Option<SpreadBinarizationPlan> + Sync),
     pub region: Rect,
     pub half: PageHalf,
-    pub source_effectively_blank: bool,
+    pub(super) kind: blankness_policy::LeafKind,
     pub create_mixed_layers: bool,
     pub create_mixed_composite: bool,
     pub render_policy: PageRenderPolicy<'p>,
@@ -5586,7 +5578,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         spread_plan_at_dpi,
         region,
         half,
-        source_effectively_blank,
+        kind,
         create_mixed_layers,
         create_mixed_composite,
         render_policy,
@@ -5656,22 +5648,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
     })?;
     render_policy.check_canceled()?;
     use blankness_policy::LeafKind;
-    let kind = if options.has_leaf_manual_override(
-        half,
-        region,
-        (normalized.width(), normalized.height()),
-    ) || preserve_confirmed_photo_tones
-        || !render_policy.analyze_layout
-        || options.ocr_mode
-    {
-        LeafKind::Ordinary
-    } else {
-        blankness_policy::leaf_kind(
-            canonical_leaf_source,
-            canonical_routing_dpi,
-            source_effectively_blank,
-        )
-    };
+    let source_effectively_blank = matches!(kind, LeafKind::Blank);
     let mut detected = detect_region_content(ContentDetectionInput {
         content_analysis: &content_analysis,
         content_acquisition_mask: content_acquisition_mask.as_ref(),
@@ -5755,7 +5732,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
             spread_plan_at_dpi,
             region,
             half,
-            source_effectively_blank,
             create_mixed_layers,
             create_mixed_composite,
             render_policy,
@@ -5816,7 +5792,6 @@ struct LeafRenderInput<'a, 'p> {
     spread_plan_at_dpi: &'a (dyn Fn(f64) -> Option<SpreadBinarizationPlan> + Sync),
     region: Rect,
     half: PageHalf,
-    source_effectively_blank: bool,
     create_mixed_layers: bool,
     create_mixed_composite: bool,
     render_policy: PageRenderPolicy<'p>,
@@ -5873,7 +5848,6 @@ fn render_leaf_output(
         spread_plan_at_dpi,
         region,
         half,
-        source_effectively_blank,
         create_mixed_layers,
         create_mixed_composite,
         render_policy,
@@ -6141,7 +6115,6 @@ fn render_leaf_output(
         use_soft_alpha_foreground,
         canonical_leaf_source,
         canonical_routing_dpi,
-        force_clean_blank: source_effectively_blank,
         normalized_width: normalized.width(),
         normalized_height: normalized.height(),
         base_dpi,

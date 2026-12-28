@@ -133,7 +133,8 @@ pub(crate) fn analyze_page(
         options.layout,
     )
     .into_iter()
-    .map(|(region, half)| {
+    .zip(&prepared.leaf_kinds)
+    .map(|((region, half), &kind)| {
         let analysis_region = scale_analysis_region(
             region,
             prepared.scale_x,
@@ -180,20 +181,6 @@ pub(crate) fn analyze_page(
             .as_ref()
             .map(|mask| crop_binary(mask, analysis_region));
         use blankness_policy::LeafKind;
-        let kind = if options.has_leaf_manual_override(
-            half,
-            region,
-            (prepared.full_width, prepared.full_height),
-        ) || prepared.preserve_confirmed_photo_tones
-        {
-            LeafKind::Ordinary
-        } else {
-            blankness_policy::leaf_kind(
-                &crop_gray_cow(&prepared.canonical_routing_source, region),
-                prepared.canonical_routing_dpi,
-                prepared.source_effectively_blank,
-            )
-        };
         let blank_verdict = match kind {
             LeafKind::Blank => BlankVerdict::Blank,
             LeafKind::Sparse(_) | LeafKind::Ordinary => BlankVerdict::Kept,
@@ -573,7 +560,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         tone_preservation_alpha: analysis.tone_preservation_alpha.clone(),
         text_mask: analysis.text_mask.clone(),
         text_vicinity_mask: analysis.text_vicinity_mask.clone(),
-        source_effectively_blank: analysis.source_effectively_blank,
+        leaf_kinds: analysis.leaf_kinds.clone(),
         output_mode_recommendation: analysis.output_mode_recommendation,
         preserve_confirmed_photo_tones: analysis.preserve_confirmed_photo_tones,
         use_soft_alpha_foreground: analysis.use_soft_alpha_foreground,
@@ -906,7 +893,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         options,
         timings,
     } = input;
-    let blank_scan_candidate = options.manual_content_boxes.is_empty()
+    let blank_scan_candidate = !blankness_policy::manual_content_declared(options, half, None)
         && options.manual_zones.picture.is_empty()
         && options.manual_zones.fill.is_empty()
         && options.annotation_rects.is_empty()
@@ -2876,6 +2863,34 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         with_bands
     };
     let output_picture = mode(|mode| mode.output_picture_mask.as_ref());
+    // Decide once on the canonical leaf. A neighboring page's text or
+    // photograph has no say in this leaf's crop, size vote or publication.
+    let leaf_kinds = leaf_regions
+        .iter()
+        .zip(&leaves)
+        .zip(&modes)
+        .map(|((&(region, half), leaf), mode)| {
+            if !prepare_quality_raster
+                || !render_policy.analyze_layout
+                || mode.preserve_confirmed_photo_tones
+                || options.has_leaf_manual_override(half, region, (full_width, full_height))
+            {
+                blankness_policy::LeafKind::Ordinary
+            } else {
+                let kind = blankness_policy::leaf_kind(
+                    &crop_gray_cow(&canonical_routing_source, region),
+                    options.dpi,
+                    leaf.source_effectively_blank,
+                );
+                // OCR preserves its own tone and polarity on kept pages.
+                if options.ocr_mode && matches!(kind, blankness_policy::LeafKind::Sparse(_)) {
+                    blankness_policy::LeafKind::Ordinary
+                } else {
+                    kind
+                }
+            }
+        })
+        .collect();
     let artifact = Arc::new(AnalysisArtifact {
         normalized,
         #[cfg(test)]
@@ -2905,7 +2920,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         content_picture_mask: leaf(|leaf| leaf.content_picture_mask.as_ref()),
         faint_stroke_masks,
         faint_core,
-        source_effectively_blank: leaves.iter().all(|leaf| leaf.source_effectively_blank),
+        leaf_kinds,
         output_mode_recommendation,
         preserve_confirmed_photo_tones: modes
             .iter()
