@@ -170,8 +170,8 @@ class EngineService : Service() {
                         if (state.optString("id") == id) {
                             when (state.optString("phase")) {
                                 "complete" -> postAlert(if (state.getString("kind") == "scan-detect")
-                                    R.string.engine_review else R.string.engine_finished)
-                                "failed" -> postAlert(R.string.engine_failed)
+                                    R.string.engine_review else R.string.engine_finished, resultId = id)
+                                "failed" -> postAlert(R.string.engine_failed, resultId = id)
                             }
                         }
                         changed()

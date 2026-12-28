@@ -218,7 +218,7 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onStop() {
-        JobAlerts.stopped()
+        JobAlerts.stopped(this)
         super.onStop()
     }
 

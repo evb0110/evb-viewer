@@ -478,6 +478,13 @@ class EngineServiceTest {
 
                 awaitCleared(notifications)
                 assertQuiet(notifications)
+                if (!runInBackground) {
+                    // Finished while visible, but the workspace has not consumed the output.
+                    scenario.moveToState(Lifecycle.State.CREATED)
+                    awaitAlertNotification(notifications)
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                    awaitCleared(notifications)
+                }
                 assertEquals(state.toString(), id, state.optString("id"))
                 assertEquals(state.toString(), "complete", state.optString("phase"))
 
@@ -498,6 +505,8 @@ class EngineServiceTest {
                 acknowledged = true
                 assertEquals("{}", requireNotNull(bound).engine.status())
                 assertFalse(app.jobRoot.jobDirectory(id).exists())
+                scenario.moveToState(Lifecycle.State.CREATED)
+                assertQuiet(notifications)
                 if (expectOutput) {
                     val after = requireNotNull(
                         EngineRoutes.intercept(app, EngineTestFixtures.engineRouteRequest("/_evb/engine/out/$id/output")),
