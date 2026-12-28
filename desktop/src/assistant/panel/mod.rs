@@ -373,6 +373,7 @@ pub(super) fn secret_control(
     let key_act = act.clone();
     div()
         .id(id)
+        .debug_selector(move || format!("{}-{}", id.0, id.1))
         .role(A11y::Button)
         .aria_label(SharedString::from(label))
         .tab_index(0)
@@ -551,7 +552,7 @@ fn mount_with_state(
         .flatten()
         .enumerate()
         .map(|(index, (name, secret))| {
-            header::secret_row(&instance_id, index, name, secret, theme, cx)
+            header::secret_row(&owner, &instance_id, index, name, secret, theme, cx)
         })
         .collect();
     let buttons = panel.buttons.clone();

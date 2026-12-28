@@ -1208,6 +1208,119 @@ mod tests {
         (dir, view, cx)
     }
 
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn deleting_a_sheet_retires_its_card_even_if_the_next_note_has_the_same_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::pilot_edit::{NoteDraft, PilotEdit, page_process_tests::write_pdf};
+        use crate::shell::commands::Origin;
+        use crate::viewport::tab::tests::{install, test_options};
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+        install(cx, Some(dir.path().to_owned()), Some(store));
+        cx.update(crate::field::install);
+        let path = dir.path().join("notes.pdf");
+        write_pdf(&path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [5 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [30 500 50 520] /NM (N) /Contents (Alpha) >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 4 0 R /Rect [30 500 50 520] /NM (N) /Contents (Beta) >>".into(),
+        ]);
+        let (view, cx) = cx
+            .add_window_view(|window, cx| Viewer::new(test_options(), "notes".into(), window, cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| v.open_path(path.clone(), cx));
+        });
+        let settle = |cx: &mut gpui::VisualTestContext, pages: usize| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                if cx.read(|cx| {
+                    let v = view.read(cx);
+                    v.pages().len() == pages
+                        && v.editable()
+                        // Start stays, and Save with it off, until the first page is painted.
+                        && !v.keeping_start_while_opening(cx)
+                        && !v.reopening()
+                        && v.shared().is_some_and(|s| {
+                            let doc = s.read(cx);
+                            !doc.saving
+                                && doc.generation == v.shown_generation()
+                                && doc.pages_blocked().is_none()
+                        })
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "waiting for {pages} pages");
+                std::thread::yield_now();
+            }
+        };
+        let open = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let (_, edits) = v.edit_snapshot().unwrap();
+                    let note = NoteDraft::editing(edits.get("N").unwrap()).unwrap();
+                    assert_eq!(note.text, expected);
+                    v.edit_draft(note, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let save = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.run_action(Action::Reader(Reader::Save), Origin::Keyboard, window, cx);
+                })
+            });
+        };
+        settle(cx, 2);
+        open(cx, "Alpha");
+        cx.simulate_input("!");
+        save(cx);
+        settle(cx, 2);
+        assert_eq!(
+            PilotEdit::read_annotations(&path).unwrap()[0].fields["contents"],
+            "Alpha!"
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).open_note_texts(cx)), ["Alpha!"]);
+        let _receipt = cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.rail.selection.toggle(1);
+                v.agent_action("page_ops.delete_selected", &Map::new(), false, window, cx)
+                    .unwrap()
+            })
+        });
+        settle(cx, 1);
+        assert!(cx.read(|cx| view.read(cx).open_note_texts(cx)).is_empty());
+        open(cx, "Beta");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        });
+        assert_eq!(cx.read(|cx| view.read(cx).open_note_texts(cx)), ["Beta"]);
+
+        for (redo, pages, expected) in [(false, 2, "Alpha!"), (true, 1, "Beta")] {
+            cx.update(|_, cx| view.update(cx, |v, cx| v.history(redo, cx)));
+            settle(cx, pages);
+            assert!(cx.read(|cx| view.read(cx).open_note_texts(cx)).is_empty());
+            open(cx, expected);
+        }
+        save(cx);
+        settle(cx, 1);
+        let notes = PilotEdit::read_annotations(&path).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].fields["contents"], "Beta");
+    }
+
     /// Starts the assistant's Save As and returns its pending answer.
     fn start_save_as(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Wait {
         cx.update(|window, cx| {

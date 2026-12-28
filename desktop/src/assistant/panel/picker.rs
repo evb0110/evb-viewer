@@ -917,10 +917,13 @@ fn provider_rail_tooltip(
     }
     let catalog = assistant.catalogs.get(&instance.id);
     let signed_out = sign_in_needed(instance, cx);
+    let strings = &cx.global::<Settings>().active.strings;
     let (state_key, detail) = match catalog {
         Some(Catalog::Checking) => ("assistant.stateChecking", None),
-        _ if signed_out.is_some() => ("assistant.statusNotAuthenticated", signed_out.as_deref()),
-        Some(Catalog::Failed(why)) => ("assistant.stateError", Some(why.as_str())),
+        _ if signed_out.is_some() => ("assistant.statusNotAuthenticated", signed_out),
+        Some(c @ (Catalog::Blocked(_) | Catalog::Failed(_))) => {
+            ("assistant.stateError", c.reason(instance, strings))
+        }
         Some(Catalog::Ready(_)) => ("assistant.stateReady", None),
         None => ("assistant.stateChecking", None),
     };
@@ -1563,10 +1566,14 @@ fn render_picker_content(
                         .child(text(cx, "assistant.statusChecking")),
                 );
             }
-            Some(Catalog::Failed(why))
+            Some(catalog @ (Catalog::Blocked(_) | Catalog::Failed(_)))
                 if !snapshot.is_searching && snapshot.tab != FAVORITES_TAB =>
             {
                 let retry_inst = active_tab_inst.cloned();
+                let why = retry_inst
+                    .as_ref()
+                    .and_then(|inst| catalog.reason(inst, &cx.global::<Settings>().active.strings))
+                    .unwrap_or_default();
                 let retry_label = text(cx, "assistant.turnRetry");
                 list_box = list_box.child(
                     div()

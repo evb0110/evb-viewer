@@ -2097,24 +2097,41 @@ impl Viewer {
                 _ => y = Some(v),
             }
         }
-        let mut anchor = y.map_or_else(
-            || crate::layout::Anchor::page_start(number),
-            |v| self.destination_anchor(number, v, 0.),
-        );
+        let zoom = dest
+            .magnification(page, self.rotation, self.viewport)
+            .map(|scale| {
+                let (id, generation) = self.layout_identity();
+                let mut cache = self.layout_cache.borrow_mut();
+                // Manual zoom can normalize page widths even when leaving Fit Height.
+                cache.prepare_metrics(
+                    id,
+                    generation,
+                    self.pages(),
+                    self.rotation,
+                    self.equalize_widths,
+                    self.continuous && !self.equalize_widths,
+                    self.view_mode,
+                );
+                super::Zoom::Manual(crate::layout::clamp_manual_zoom(
+                    scale / cache.page_scale(number),
+                ))
+            });
+        let mut anchor = crate::layout::Anchor::page_start(number);
         if let Some(x) = x {
             anchor.page_x_fraction = x;
             anchor.viewport_x_fraction = if dest.centred() { 0.5 } else { 0. };
         }
-        if keep[1]
-            && let Some(y) = y
+        if let Some(y) = y
+            && (zoom.is_some() || keep[1] || !self.fits_height(number))
         {
             anchor.page_y_fraction = y;
             anchor.affinity = crate::layout::Affinity::Center;
         }
         Some(super::NavigationTarget {
+            zoom,
             page: number,
             anchor,
-            keep: keep.map(|axis| same && axis),
+            keep: keep.map(|axis| same && axis && zoom.is_none()),
         })
     }
 
@@ -7332,6 +7349,55 @@ mod tests {
             assert_eq!(viewer.page, 2);
             let [left, top] = viewer.reading_point(2, false).unwrap();
             assert!((left - x).abs() < 0.1 && (top - 400.).abs() < 0.1);
+        });
+    }
+
+    #[gpui::test]
+    fn destination_zoom_fits_a_rotated_cropped_bookmark(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::Zoom;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.zoom = Zoom::FitHeight;
+            let doc = viewer.document.as_mut().unwrap();
+            let page = &mut doc.pages[1];
+            page.view_box = [50., 100., 650., 900.];
+            page.rotation = 90;
+            page.user_unit = 2.;
+            doc.pages_generation += 1;
+            viewer.jump(1);
+            let entry = json!({"title":"Detail","pageIndex":1,"items":[],
+                "originalDestination":{"kind":"FitR","coordinates":[150,240,250,440]}});
+            viewer.go_to_bookmark(&rows(&[entry], &BTreeSet::new())[0], cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(1.5));
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let rect = geometry.page_rects[1];
+            // Turned PDF y spans the viewport width, x fits inside its height.
+            let left = rect.left + 140. * 3. - viewer.scroll.left;
+            let top = rect.top + 100. * 3. - geometry.physical_scroll_origin - viewer.scroll.top;
+            assert!(
+                left.abs() < 0.01 && (-0.01..=100.01).contains(&top),
+                "{left}, {top}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn destination_zoom_back_and_forward_restore_the_view(cx: &mut gpui::TestAppContext) {
+        use crate::{viewport::Zoom, workspace::navigation::Step};
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.zoom = Zoom::Manual(2.);
+            viewer.jump(1);
+            viewer.scroll_by(90., 120.);
+            let before = viewer.reading_point(1, false).unwrap();
+            let entry = json!({"title":"Detail","pageIndex":2,"items":[],
+                "originalDestination":{"kind":"XYZ","coordinates":[75,650,4]}});
+            viewer.go_to_bookmark(&rows(&[entry], &BTreeSet::new())[0], cx);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!((viewer.page, viewer.zoom), (1, Zoom::Manual(2.)));
+            assert_eq!(viewer.reading_point(1, false).unwrap(), before);
+            viewer.navigate(Step::Forward, cx);
+            assert_eq!((viewer.page, viewer.zoom), (3, Zoom::Manual(4.)));
         });
     }
 

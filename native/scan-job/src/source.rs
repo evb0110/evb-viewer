@@ -347,8 +347,9 @@ impl Sheet {
         &self,
         host: &impl Host,
         source: &mut ScanSource<'_>,
-        page: &Page,
-        media: bool,
+        index: usize,
+        settings: &V,
+        record: &V,
         angle: f64,
     ) -> Result<bool> {
         let budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
@@ -356,9 +357,13 @@ impl Sheet {
         if !self.complete || self.annotated || self.turn_pixels.is_none_or(|p| p > max_pixels) {
             return Ok(false);
         }
+        let media = record["alternateView"] == true;
         let v = self.view(media);
-        let dpi = page.options.dpi.max(self.dpi);
-        let (w, h) = dimensions(physical(v), dpi.ceil() as u32);
+        let choice = override_for(settings, index + 1);
+        let size = physical(v);
+        let (output_dpi, _, _) = self.resolution(size, settings, record, &choice, false);
+        let dpi = f64::from(output_dpi).max(self.dpi);
+        let (w, h) = dimensions(size, dpi.ceil() as u32);
         if w > EDGE || h > EDGE || w * h > limit("bw") {
             return Ok(false);
         }
@@ -373,7 +378,7 @@ impl Sheet {
         let cancel = host.cancel_flag().unwrap_or_default();
         let stop = move || cancel.load(std::sync::atomic::Ordering::Relaxed);
         let cap = MAX_PDF_BYTES.min((budget / 2) as usize);
-        let slice = source.slice_view(page.index as u32 + 1, media, cap)?;
+        let slice = source.slice_view(index as u32 + 1, media, cap)?;
         if !slice.complete {
             return Ok(false);
         }
@@ -468,23 +473,14 @@ impl Sheet {
             .filter(|[left, top, right, bottom]| right > left && bottom > top)
             .collect()
     }
-    pub fn page(&self, index: usize, settings: &V, record: &V, detect: bool) -> Result<Page> {
-        let mut p = override_for(settings, index + 1);
-        if detect {
-            // Measure every sheet automatically during detection so clearing a
-            // manual crop or re-including an excluded page never replays manual
-            // or excluded evidence; both overrides apply afterwards in
-            // calibration, preview, and conversion.
-            p["excluded"] = json!(false);
-            p["manualContentBoxes"] = json!({});
-        }
-        let evidence = &record["pagePlanEvidence"];
-        let replay = evidence["rotationDegrees"] == p["rotationDegrees"]
-            && evidence["pageNumber"] == index + 1
-            && evidence["layoutClassification"] == record["classification"];
-        let view = self.view(record["alternateView"] == true);
-        let size = physical(view);
-        let a = analysis(size, self.dpi);
+    fn resolution<'a>(
+        &self,
+        size: Size,
+        settings: &'a V,
+        record: &'a V,
+        p: &'a V,
+        detect: bool,
+    ) -> (u32, f64, &'a str) {
         let mode = p["outputModeOverride"]
             .as_str()
             .or(settings["outputMode"].as_str())
@@ -501,11 +497,32 @@ impl Sheet {
             self.detected,
         );
         let dpi = if detect || lossless {
-            a
+            analysis(size, self.dpi)
         } else {
             bounded(size, req, limit(resolved))
         };
-        let mut input = json!({"options":settings,"facingPairGeometry":self.facing,"pageOverride":p,"dpi":dpi,"requestedRenderDpi":if detect{a as f64}else{req},"sourceDpi":self.dpi,"sourceHasBilevelLayer":self.binary,"sourceBackgroundDpi":self.background,"qualityPath":if lossless{"lossless"}else{"raster"},"experimental":{"autoDewarp":settings["autoDewarp"]==true},"placementAnchors":record["placementAnchors"]});
+        (dpi, if detect { f64::from(dpi) } else { req }, resolved)
+    }
+
+    pub fn page(&self, index: usize, settings: &V, record: &V, detect: bool) -> Result<Page> {
+        let mut p = override_for(settings, index + 1);
+        if detect {
+            // Measure every sheet automatically during detection so clearing a
+            // manual crop or re-including an excluded page never replays manual
+            // or excluded evidence; both overrides apply afterwards in
+            // calibration, preview, and conversion.
+            p["excluded"] = json!(false);
+            p["manualContentBoxes"] = json!({});
+        }
+        let evidence = &record["pagePlanEvidence"];
+        let replay = evidence["rotationDegrees"] == p["rotationDegrees"]
+            && evidence["pageNumber"] == index + 1
+            && evidence["layoutClassification"] == record["classification"];
+        let view = self.view(record["alternateView"] == true);
+        let size = physical(view);
+        let (dpi, req, resolved) = self.resolution(size, settings, record, &p, detect);
+        let lossless = settings["preserveOriginalQuality"] == true;
+        let mut input = json!({"facingPairGeometry":self.facing,"pageOverride":p,"dpi":dpi,"requestedRenderDpi":req,"sourceDpi":self.dpi,"sourceHasBilevelLayer":self.binary,"sourceBackgroundDpi":self.background,"qualityPath":if lossless{"lossless"}else{"raster"},"experimental":{"autoDewarp":settings["autoDewarp"]==true},"placementAnchors":record["placementAnchors"]});
         if let Some(depth) = settings.get("autoDewarpDepth") {
             input["experimental"]["autoDewarpDepth"] = depth.clone();
         }
@@ -540,7 +557,7 @@ impl Sheet {
             }
         }
         let mut options: evb_scan_cleanup::CleanupOptions =
-            serde_json::from_value(effective(&input))?;
+            serde_json::from_value(effective_for(settings, &input))?;
         options.measure_paper = detect;
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
@@ -1899,6 +1916,44 @@ impl SliceRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheets_resolution_and_options_ignore_other_pages_overrides() {
+        let sheet = Sheet::new(
+            &json!({"widthPoints":612,"heightPoints":792,
+            "mediaWidthPoints":1224,"mediaHeightPoints":1584}),
+            true,
+        )
+        .unwrap();
+        for (mode, lossless, media) in [
+            ("auto", false, true),
+            ("bw", false, false),
+            ("grayscale", true, true),
+            ("color", false, false),
+        ] {
+            let record = json!({"recommendedOutputMode":"grayscale","alternateView":media});
+            let mut settings = json!({"outputMode":"auto","preserveOriginalQuality":lossless,
+                "pageOverrides":{"1":{"outputModeOverride":mode},"2":{"outputModeOverride":"bw"}}});
+            let first = sheet.page(0, &settings, &record, false).unwrap();
+            for n in 3..=301 {
+                settings["pageOverrides"][n.to_string()] = json!({"outputModeOverride":"color"});
+            }
+            let page = sheet.page(0, &settings, &record, false).unwrap();
+            let choice = override_for(&settings, 1);
+            let (dpi, _, _) = sheet.resolution(
+                physical(sheet.view(media)),
+                &settings,
+                &record,
+                &choice,
+                false,
+            );
+            assert_eq!(f64::from(dpi), page.options.dpi);
+            assert_eq!(
+                serde_json::to_value(first.options).unwrap(),
+                serde_json::to_value(page.options).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn review_emits_width_and_height_drivers_without_outliers() {

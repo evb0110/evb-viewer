@@ -16,13 +16,54 @@ pub mod runtime;
 pub mod scope;
 pub mod secrets;
 pub mod server;
-mod shell_environment;
+pub(crate) mod shell_environment;
 pub mod token;
 pub mod usage;
 pub mod workspace;
 
-/// Provider text for display: anything shaped like a token or key is cut,
-/// and the result is bounded (12.1: no token in diagnostics).
+/// Owned only by one launch and its outstanding readers. Secret arguments may
+/// be split or normalized by the CLI, so their diagnostics cannot be quoted.
+#[derive(Clone, Default)]
+pub(crate) struct Diagnostics {
+    values: std::sync::Arc<[String]>,
+    private: bool,
+}
+
+impl Diagnostics {
+    fn new(mut values: Vec<String>, secret_args: bool) -> Self {
+        if secret_args
+            || values
+                .iter()
+                .any(|v| v.trim().len() < 4 || v.contains(['\n', '\r']))
+        {
+            return Self {
+                private: true,
+                ..Self::default()
+            };
+        }
+        values = values.into_iter().map(|v| v.trim().to_owned()).collect();
+        values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        values.dedup();
+        Self {
+            values: values.into(),
+            private: false,
+        }
+    }
+
+    /// An empty result selects the existing localized failure explanation.
+    fn filter(&self, text: &str) -> String {
+        if self.private {
+            return String::new();
+        }
+        let mut clean = text.to_owned();
+        for secret in self.values.iter() {
+            clean = clean.replace(secret.as_str(), "[redacted]");
+        }
+        sanitize(&clean)
+    }
+}
+
+/// Strip token-shaped words and bound the displayed diagnostic.
 pub fn sanitize(text: &str) -> String {
     let mut out = String::new();
     for word in text.split_inclusive(char::is_whitespace) {

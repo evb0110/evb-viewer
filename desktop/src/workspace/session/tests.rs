@@ -20024,3 +20024,340 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
     );
     delete_profile(&root, cx);
 }
+
+#[gpui::test]
+fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::{
+        chat::{DocumentTab, Key, Outgoing},
+        panel,
+        providers::{
+            Driver, Instance,
+            account::{Auth, Status as AccountStatus},
+        },
+        runtime::{self, Assistant, Catalog, DraftSnapshot, PendingSend},
+        workspace::Guard,
+    };
+    use crate::shell::settings::PreferenceEdit;
+    use gpui::EntityInputHandler;
+
+    let root = crate::store::testing::scratch("b4-live-target");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let win1_id = handle.window_id().as_u64();
+
+    let mut codex = Instance::slot(Driver::Codex, "test-codex");
+    codex.binary_path = Some(root.join("missing-codex-cli"));
+    codex.customized = true;
+
+    let (owner, guard1, shared1) = handle
+        .update(cx, |workspace, window, cx| {
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            runtime::install_with(Some(root.clone()), true, Vec::new(), cx);
+            let (_, all_tabs) = workspace.agent_tabs();
+            let viewer = all_tabs
+                .into_iter()
+                .find(|(id, _, _, _)| id.as_str() == tabs[1])
+                .map(|(_, _, _, v)| v.clone())
+                .expect("tab[1] viewer");
+            let path = viewer.read(cx).agent_tab(cx).path.expect("tab[1] path");
+            let shared = viewer.read(cx).shared().cloned().expect("shared document");
+            shared.update(cx, |doc, _| {
+                if doc.edits.is_none() {
+                    doc.edits = Some(PilotEdit::new(path, None));
+                }
+            });
+            let state = viewer.read(cx).agent_tab(cx);
+            let owner = DocumentTab {
+                tab: tabs[1].clone(),
+                document: state.instance,
+            };
+            let guard = Guard {
+                tab_id: owner.tab.clone(),
+                instance: state.instance,
+                content: state.content,
+            };
+            panel::toggle(Some(tabs[1].clone()), Some(viewer.clone()), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(vec![codex.clone()]);
+            assistant.selected = Some("test-codex".into());
+            assistant
+                .catalogs
+                .insert("test-codex".into(), Catalog::Checking);
+            let panel = assistant.panels.get_mut(&owner).expect("panel opened");
+            let field = panel.field.clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "check moved tab", window, cx);
+            });
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .pending_send = Some(PendingSend {
+                instance: Some("test-codex".into()),
+                guard: guard.clone(),
+                window_id: win1_id,
+                outgoing: Outgoing {
+                    shown: "check moved tab".into(),
+                    text: "check moved tab".into(),
+                    ..Outgoing::default()
+                },
+                draft: Some(DraftSnapshot("check moved tab".into(), Vec::new())),
+            });
+            (owner, guard, shared)
+        })
+        .unwrap();
+
+    // Change the document's page order before moving the tab: content revision advances,
+    // but PendingSend and queued steers must keep the content guard captured at submission.
+    cx.update(|cx| {
+        shared1.update(cx, |doc, _| {
+            doc.edits.as_mut().unwrap().apply_pages_for_test(
+                crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
+                Vec::new(),
+            );
+        });
+    });
+
+    // Move tabs[1] to a new Window 2, then close Window 1 so win1_id is dead.
+    handle
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[1], None, window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), "up enter");
+    cx.run_until_parked();
+    let destination = cx
+        .read(workspaces)
+        .into_iter()
+        .find(|w| *w != handle)
+        .expect("tab moved to second window");
+    let win2_id = destination.window_id().as_u64();
+    assert_ne!(win1_id, win2_id);
+    let live_content_after_reorder = destination
+        .update(cx, |w, _, cx| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(id, _, _, _)| id.as_str() == tabs[1])
+                .map(|(_, _, _, v)| v.read(cx).agent_tab(cx).content)
+                .expect("moved tab in Window 2")
+        })
+        .unwrap();
+    assert_ne!(
+        live_content_after_reorder, guard1.content,
+        "page reorder must advance the live content revision"
+    );
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    let key = Key {
+        instance: "test-codex".into(),
+        owner: owner.clone(),
+    };
+    let ready_status = AccountStatus {
+        version: None,
+        auth: Auth::SignedIn(None),
+        email: None,
+        program: None,
+        home: None,
+        checked: std::time::Instant::now(),
+    };
+
+    // 1) PendingSend created in Window 1 must dispatch once to live Window 2 with the old guard.
+    cx.update(|cx| {
+        runtime::finish_probe(
+            "test-codex",
+            ready_status.clone(),
+            Catalog::Ready(Vec::new()),
+            cx,
+        );
+        let chats = runtime::chats(cx).expect("chats");
+        let conv = chats.get(&key).expect("conversation created");
+        assert_eq!(conv.dispatch_count, 1, "PendingSend must dispatch once");
+        assert_eq!(
+            conv.last_dispatched_window,
+            Some(win2_id),
+            "PendingSend must rebind live Window 2 instead of closed Window 1"
+        );
+        assert_eq!(
+            conv.last_dispatched_guard,
+            Some(guard1.clone()),
+            "PendingSend must preserve the content guard captured at submission"
+        );
+    });
+    cx.run_until_parked();
+
+    // 2) Queued steer carrying stale win1_id and old guard after another page reorder:
+    //    sent once, to live Window 2, preserving the old content guard.
+    cx.update(|cx| {
+        shared1.update(cx, |doc, _| {
+            doc.edits.as_mut().unwrap().apply_pages_for_test(
+                crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
+                Vec::new(),
+            );
+        });
+        let chats = runtime::chats(cx).expect("chats");
+        let conv = chats.open_for_test(&key, Driver::Codex);
+        conv.last_dispatched_window = None;
+        conv.last_dispatched_guard = None;
+        conv.dispatch_count = 0;
+        chats.queue_followup_for_test(
+            &key,
+            codex.clone(),
+            win1_id,
+            guard1.clone(),
+            "steer",
+            Vec::new(),
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let conv = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap();
+        assert_eq!(conv.dispatch_count, 1, "queued steer must dispatch once");
+        assert_eq!(
+            conv.last_dispatched_window,
+            Some(win2_id),
+            "queued steer must dispatch on live Window 2, not stale Window 1"
+        );
+        assert_eq!(
+            conv.last_dispatched_guard,
+            Some(guard1.clone()),
+            "queued steer must keep the old content guard, not adopt the reordered revision"
+        );
+    });
+
+    // 3a) Closing the tab refuses PendingSend if probe finishes before retirement, preserving draft.
+    let saved_panel = destination
+        .update(cx, |w, window, cx| {
+            let field = cx.global::<Assistant>().panels[&owner].field.clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "keep my draft", window, cx);
+            });
+            let assistant = cx.global_mut::<Assistant>();
+            assistant
+                .catalogs
+                .insert("test-codex".into(), Catalog::Checking);
+            let mut panel = assistant.panels.remove(&owner).unwrap();
+            panel.error = None;
+            panel.pending_send = Some(PendingSend {
+                instance: Some("test-codex".into()),
+                guard: guard1.clone(),
+                window_id: win2_id,
+                outgoing: Outgoing {
+                    shown: "keep my draft".into(),
+                    text: "keep my draft".into(),
+                    ..Outgoing::default()
+                },
+                draft: Some(DraftSnapshot("keep my draft".into(), Vec::new())),
+            });
+            shared1.update(cx, |doc, _| doc.edits = None);
+            w.close_tab(&tabs[1], window, cx);
+            assert!(
+                w.agent_tabs()
+                    .1
+                    .iter()
+                    .all(|(id, _, _, _)| id.as_str() != tabs[1]),
+                "tab[1] must close before testing closed-tab refusals"
+            );
+            panel
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.panels.insert(owner.clone(), saved_panel);
+        let chats = assistant.chats.as_mut().unwrap();
+        let conv = chats.open_for_test(&key, Driver::Codex);
+        conv.last_dispatched_window = None;
+        conv.dispatch_count = 0;
+        runtime::finish_probe(
+            "test-codex",
+            ready_status.clone(),
+            Catalog::Ready(Vec::new()),
+            cx,
+        );
+    });
+    cx.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        let conv = assistant.chats.as_ref().unwrap().get(&key).unwrap();
+        assert_eq!(
+            conv.last_dispatched_window, None,
+            "closed tab must not dispatch PendingSend"
+        );
+        assert_eq!(conv.dispatch_count, 0);
+        let panel = &assistant.panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "keep my draft");
+        let err = panel
+            .error
+            .as_deref()
+            .expect("panel.error set on closed tab");
+        assert!(
+            err.contains("Open a document tab"),
+            "expected localized noDocumentTab notice, got: {err}"
+        );
+    });
+
+    // 3b) Queued steer for the closed tab is refused with noDocumentTab notice,
+    //     preserving its user lines and attachment names in the transcript as Stop does.
+    cx.update(|cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.panels.get_mut(&owner).unwrap().error = None;
+        let chats = assistant.chats.as_mut().unwrap();
+        let conv = chats.open_for_test(&key, Driver::Codex);
+        conv.last_dispatched_window = None;
+        conv.dispatch_count = 0;
+        chats.queue_followup_for_test(
+            &key,
+            codex,
+            win2_id,
+            guard1,
+            "steer after close",
+            vec!["shot.png".into()],
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        let conv = assistant.chats.as_ref().unwrap().get(&key).unwrap();
+        assert_eq!(
+            conv.last_dispatched_window, None,
+            "closed tab must not dispatch queued steer"
+        );
+        assert_eq!(conv.dispatch_count, 0);
+        let len = conv.messages.len();
+        assert!(len >= 2, "expected preserved user line and notice");
+        let preserved = &conv.messages[len - 2];
+        assert_eq!(preserved.role, crate::assistant::chat::Role::User);
+        assert_eq!(preserved.text, "steer after close");
+        assert_eq!(preserved.images, vec!["shot.png".to_owned()]);
+        assert!(
+            matches!(
+                conv.messages[len - 1].notice,
+                Some(crate::assistant::chat::Notice::Localized {
+                    key: "dialogs.agentAssistant.noDocumentTab",
+                    ..
+                })
+            ),
+            "queued steer for closed tab must record noDocumentTab notice after user line"
+        );
+        assert!(
+            assistant.panels[&owner]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Open a document tab")),
+            "queued steer for closed tab must set panel.error"
+        );
+    });
+
+    cx.update(runtime::shutdown);
+    std::fs::remove_dir_all(root).unwrap();
+}

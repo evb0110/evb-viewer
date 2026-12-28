@@ -4,8 +4,8 @@
 //! applied to the OCR layer as one undoable change. Unapplied work stays in the document draft.
 //!
 //! Its tools are reachable by pointer and keyboard (Left/Right across the header tools when the
-//! panel owns focus, Tab/Shift+Tab between paragraphs, Escape clearing active paragraph or returning
-//! focus to the page). Copy and Apply feedback routes to the workspace toast stack without shifting
+//! panel owns focus, Tab/Shift+Tab between paragraphs, F6 to Direction and Escape back to the
+//! paragraph). Copy and Apply feedback routes to the workspace toast stack without shifting
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
@@ -137,6 +137,7 @@ pub(super) struct Review {
     laid_out: (f32, f32),
     /// Background-loaded page text, keyed by `(page, document generation, view path)`.
     content: ui::Kept<ReviewKey, Content>,
+    previous: Option<(std::sync::Weak<Draft>, SharedString)>,
     focus: Option<FocusHandle>,
     tool: usize,
     active: Option<usize>,
@@ -162,6 +163,7 @@ impl Default for Review {
             width: None,
             laid_out: (0.0, 0.0),
             content: ui::Kept::new(),
+            previous: None,
             focus: None,
             tool: 0,
             active: None,
@@ -178,6 +180,16 @@ impl Default for Review {
             _changes: Vec::new(),
         }
     }
+}
+
+fn paragraph_label(cx: &App, index: usize) -> String {
+    crate::ocr::session::fill(
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("textReview.paragraph"),
+        &[("number", (index + 1).to_string())],
+    )
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -781,6 +793,19 @@ impl Viewer {
         if self.review.direction_sync == Some(key) {
             return;
         }
+        if self
+            .review
+            .direction_sync
+            .is_some_and(|(lang, _, _)| lang != language)
+            && let Some(Content::Ready { fields, .. }) = self.review.content.shown()
+        {
+            for (index, field) in fields.iter().enumerate() {
+                field.update(cx, |field, cx| {
+                    field.set_accessible_label(paragraph_label(cx, index));
+                    cx.notify();
+                });
+            }
+        }
         let options_changed = self
             .review
             .direction_sync
@@ -909,7 +934,9 @@ impl Viewer {
         let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out = (effective, scale);
-        let locked = self.review_correction_pending(cx) || self.review_view_stale(cx);
+        let locked = self.review_correction_pending(cx)
+            || self.review_view_stale(cx)
+            || self.review_conflict(page, cx).is_some();
         self.review._changes.clear();
         if let Some(shared) = self.shared().cloned() {
             self.review
@@ -926,16 +953,12 @@ impl Viewer {
                 },
             ));
         }
-        let strings = cx.global::<Settings>().active.strings.clone();
         draft
             .paragraphs
             .iter()
             .enumerate()
             .map(|(idx, paragraph)| {
-                let label = crate::ocr::session::fill(
-                    strings.text("textReview.paragraph"),
-                    &[("number", (paragraph.id + 1).to_string())],
-                );
+                let label = paragraph_label(cx, paragraph.id);
                 let text = paragraph.text.clone();
                 let width = widths.get(idx).copied().unwrap_or(effective - 40.0);
                 let (font_size, line_height) = review_paragraph_typography(paragraph.kind, scale);
@@ -1054,8 +1077,13 @@ impl Viewer {
                 .is_some_and(|shared| shared.read(cx).correcting)
     }
 
+    fn review_conflict(&self, page: &Page, cx: &App) -> Option<Arc<Draft>> {
+        self.shared()?.read(cx).review.conflict(page).cloned()
+    }
+
     fn review_read_only(&self, cx: &App) -> bool {
-        self.review_correction_pending(cx)
+        matches!(self.review.content.current(), Some(Content::Ready {page, ..}) if self.review_conflict(page, cx).is_some())
+            || self.review_correction_pending(cx)
             || self.review.content.is_waiting()
             || self.review_view_stale(cx)
     }
@@ -1082,6 +1110,7 @@ impl Viewer {
             for field in fields {
                 field.update(cx, |field, cx| field.set_read_only(read_only, cx));
             }
+            cx.notify();
         }
     }
 
@@ -1590,21 +1619,40 @@ impl Viewer {
         let in_field = fields
             .iter()
             .position(|f| f.focus_handle(cx).is_focused(window));
-        let in_select = self
-            .review
-            .direction_select
-            .as_ref()
-            .is_some_and(|s| s.focus_handle(cx).is_focused(window));
-        if in_select {
-            return false;
-        }
-        let tools = self.review_tools(cx);
         let focus = self
             .review
             .focus
             .clone()
             .expect("an open panel has a focus");
+        // A real button owns Enter and Space. The panel itself still handles
+        // arrow navigation on pages with no paragraph to focus.
+        if in_field.is_none() && !focus.is_focused(window) {
+            match key {
+                "escape" => {
+                    let Some(field) = self.review.active.and_then(|i| fields.get(i)) else {
+                        return false;
+                    };
+                    window.focus(&field.focus_handle(cx), cx);
+                }
+                "tab" if shift => window.focus_prev(cx),
+                "left" => window.focus_prev(cx),
+                "tab" | "right" => window.focus_next(cx),
+                _ => return false,
+            }
+            return true;
+        }
+        let tools = self.review_tools(cx);
         match (key, in_field) {
+            ("f6", Some(i))
+                if event.keystroke.modifiers == gpui::Modifiers::none()
+                    && !fields[i].read(cx).is_composing()
+                    && !self.review_read_only(cx) =>
+            {
+                self.review.active = Some(i);
+                let select = self.ensure_direction_select(cx);
+                self.sync_direction_select(cx);
+                window.focus(&select.focus_handle(cx), cx);
+            }
             ("tab", Some(i)) => {
                 let next = if shift {
                     i.checked_sub(1)
@@ -1660,6 +1708,91 @@ impl Viewer {
         }
         cx.notify();
         true
+    }
+
+    fn retained_correction(&self, cx: &App) -> Option<(usize, u64, bool, Arc<Draft>)> {
+        let ((number, generation, _), content) = self.review.content.current_entry()?;
+        if self.review_view_stale(cx)
+            || (*number, *generation) != (self.page, self.shown_generation())
+        {
+            return None;
+        }
+        let current = match content {
+            Content::Ready { page, .. } => Some(page.as_ref()),
+            Content::Empty | Content::Unavailable => None,
+        };
+        let draft = self
+            .shared()?
+            .read(cx)
+            .review
+            .retained(*number as u32, current)?;
+        Some((
+            *number,
+            *generation,
+            matches!(content, Content::Unavailable),
+            draft.clone(),
+        ))
+    }
+
+    fn previous_correction(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (number, generation, unavailable, expected) = self.retained_correction(cx)?;
+        let cache = &mut self.review.previous;
+        let key = Arc::downgrade(&expected);
+        if cache.as_ref().is_some_and(|(old, _)| !old.ptr_eq(&key)) {
+            *cache = None;
+        }
+        let (_, earlier_text) = cache.get_or_insert_with(|| {
+            (
+                key,
+                expected
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+                    .into(),
+            )
+        });
+        let earlier_text = earlier_text.clone();
+        let copied = earlier_text.clone();
+        let copy = ui::IconButton::new("previous-copy", "ph:copy", text(cx, "menu.copy")).on_click(
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
+                viewer.push_review_toast("errors.runtime.copied", false);
+                cx.notify();
+            }),
+        );
+        let discard = ui::IconButton::new(
+            "previous-discard",
+            "ph:trash",
+            text(cx, "tabs.discardChanges"),
+        )
+        .disabled(unavailable || self.review_locked(cx))
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+            let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
+                return;
+            };
+            if viewer.review_locked(cx) || (page, version) != (number, generation) {
+                return;
+            }
+            if let Some(shared) = viewer.shared() {
+                shared.update(cx, |doc, cx| {
+                    doc.discard_previous_review(number as u32, &expected, cx)
+                });
+            }
+            cx.notify();
+        }));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(tokens::SPACE_SM))
+                .children((!unavailable).then(|| text(cx, "textReview.previousCorrection")))
+                .child(div().flex().child(copy).child(discard))
+                .child(earlier_text)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn review_element(
@@ -2297,9 +2430,10 @@ impl Viewer {
 
         let waiting_shown = self.review.content.waiting_shown();
         let content_width = (panel_width - 2.0 * REVIEW_BODY_PADDING_X).max(120.0);
+        let previous = self.previous_correction(cx);
         let body = match (self.review.content.shown(), &draft) {
             (Some(Content::Ready { fields, .. }), Some((_, draft)))
-                if !draft.paragraphs.is_empty() =>
+                if !draft.paragraphs.is_empty() || previous.is_some() =>
             {
                 let mut list = div()
                     .id("review-paragraphs")
@@ -2309,7 +2443,8 @@ impl Viewer {
                     .gap(px(tokens::SPACE_3XL))
                     .flex_1()
                     .min_h_0()
-                    .p(px(REVIEW_BODY_PADDING_X));
+                    .p(px(REVIEW_BODY_PADDING_X))
+                    .children(previous);
                 for (index, region) in draft.regions.iter().enumerate() {
                     let is_muted_region = matches!(
                         region.kind,
@@ -2428,7 +2563,11 @@ impl Viewer {
                     .p(px(tokens::SPACE_9XL))
                     .text_size(px(tokens::FONT_SIZE_SM))
                     .text_color(theme.muted)
+                    .flex()
+                    .flex_col()
                     .children(key.map(|k| text(cx, k)))
+                    .children(previous)
+                    .overflow_y_scrollbar()
                     .into_any_element()
             }
         };
@@ -3638,6 +3777,158 @@ pub(super) mod tests {
                 "Shared edit"
             );
         });
+    }
+
+    #[gpui::test]
+    fn review_keyboard_middle_paragraph_round_trip(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-middle", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                ready_review_page(
+                    viewer,
+                    seeded_paragraphs_page(&["One", "Two", "Three"]),
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab tab home right");
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[1].clone());
+        let caret = cx.update(|window, cx| {
+            assert!(field.focus_handle(cx).is_focused(window));
+            field.read(cx).caret()
+        });
+        cx.simulate_keystrokes("f6");
+        cx.update(|window, cx| {
+            let review = &view.read(cx).review;
+            assert_eq!(review.active, Some(1));
+            assert!(
+                review
+                    .direction_select
+                    .as_ref()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_keystrokes("enter end enter");
+        view.read_with(cx, |viewer, cx| {
+            let page = seeded_paragraphs_page(&["One", "Two", "Three"]);
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].direction, Choice::Auto);
+            assert_eq!(draft.paragraphs[1].direction, Choice::Rtl);
+            assert_eq!(draft.paragraphs[2].direction, Choice::Auto);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert_eq!(field.read(cx).caret(), caret);
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn review_keyboard_language_change_keeps_composition(cx: &mut TestAppContext) {
+        use crate::shell::catalog::{Strings, language};
+        use gpui::EntityInputHandler;
+        let (dir, view, cx) = tab::tests::editable_tab("review-language", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("en"));
+            view.update(cx, |viewer, cx| {
+                ready_review_page(
+                    viewer,
+                    seeded_paragraphs_page(&["One", "Two", "Three"]),
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab tab");
+        cx.update(|window, cx| {
+            let field = paragraph_fields(view.read(cx))[1].clone();
+            assert!(field.focus_handle(cx).is_focused(window));
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx)
+            });
+            window.draw(cx).clear(cx);
+            assert!(
+                ui::a11y_nodes(window)
+                    .values()
+                    .any(|n| n["aria"]["label"] == "Paragraph 2")
+            );
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert!(field.read(cx).is_composing());
+            for i in 1..=3 {
+                assert!(
+                    ui::a11y_nodes(window)
+                        .values()
+                        .any(|n| n["aria"]["label"] == format!("Absatz {i}"))
+                );
+            }
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn both_panes_explain_and_lock_a_replaced_layer_until_page_discard(cx: &mut TestAppContext) {
+        let (pair, cx) = tab::tests::linked(cx, "review-previous");
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        let original = seeded_paragraphs_page(&["Earlier text"]);
+        let new = seeded_paragraphs_page(&["Recognized again"]);
+        let shared = left.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
+        shared.update(cx, |doc, cx| {
+            doc.edit_review_shared(
+                &Arc::new(original.clone()),
+                &Arc::new(Draft::new(&original)),
+                |draft| {
+                    draft.edit(0, "Kept text".into(), Choice::Auto);
+                },
+                cx,
+            );
+        });
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, new.clone(), cx);
+                assert!(paragraph_fields(viewer)[0].read(cx).is_read_only());
+                assert!(viewer.previous_correction(cx).is_some());
+                let mut incomplete = new.clone();
+                incomplete.incomplete = true;
+                for read in [Read::Unavailable, Read::Empty, Read::Page(incomplete)] {
+                    let unavailable = matches!(read, Read::Unavailable);
+                    viewer.review_read(Ok(read), cx);
+                    assert_eq!(viewer.retained_correction(cx).unwrap().2, unavailable);
+                    assert!(viewer.previous_correction(cx).is_some());
+                    assert_eq!(
+                        viewer.review.previous.as_ref().unwrap().1.to_string(),
+                        "Kept text"
+                    );
+                }
+                viewer.review_read(Ok(Read::Page(original.clone())), cx);
+                assert!(viewer.previous_correction(cx).is_none());
+                viewer.review_read(Ok(Read::Page(new.clone())), cx);
+            });
+        }
+        shared.update(cx, |doc, cx| {
+            let expected = doc.review.conflict(&new).unwrap().clone();
+            assert_eq!(expected.paragraphs[0].text, "Kept text");
+            assert!(doc.discard_previous_review(new.number, &expected, cx));
+        });
+        cx.run_until_parked();
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                assert!(!paragraph_fields(viewer)[0].read(cx).is_read_only());
+                assert!(viewer.previous_correction(cx).is_none());
+            });
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

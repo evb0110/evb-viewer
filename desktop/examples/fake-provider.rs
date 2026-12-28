@@ -542,7 +542,7 @@ fn claude(args: &[String]) {
                 tools.push("Bash".into());
             }
             out(
-                json!({"type": "system", "subtype": "init", "session_id": session, "tools": tools,
+                json!({"type": "system", "subtype": "init", "session_id": (!behavior("no-session-id")).then_some(&session), "tools": tools,
                 "mcp_servers": [{"name": "evb", "status": "connected"}]}),
             );
             announced = true;
@@ -670,6 +670,12 @@ fn pi() {
                     })
                     .collect();
                 note_value(json!({"method": "prompt", "text": digest(&text), "images": images}));
+                if text.contains("[network-failure]") {
+                    out(json!({"type":"message_end","message":{"role":"assistant",
+                        "stopReason":"error","errorMessage":"Network unavailable."}}));
+                    out(json!({"type":"agent_settled","aborted":false}));
+                    continue;
+                }
                 let (url, token, stop) = (url.clone(), token.clone(), stop.clone());
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {

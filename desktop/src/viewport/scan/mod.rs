@@ -974,17 +974,18 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
+    fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) -> bool {
         let Some(shared) = self.shared().cloned() else {
-            return;
+            return false;
         };
         self.scan_consume_auto_switch();
         let pages = self.pages().len() as u32;
-        shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
+        let edited = shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
             self.scan.compare_original_held = false;
         }
         cx.notify();
+        edited
     }
 
     fn scan_page_count(&self) -> u32 {
@@ -2090,7 +2091,8 @@ mod tests {
         page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
         let raw = image_of(page.clone(), 0);
         let build = |degrees: u16| {
-            let turned = preview::resolve_turned_original(&[], Some(&raw), degrees).unwrap();
+            let turned =
+                preview::resolve_turned_original(&mut Vec::new(), Some(&raw), degrees).unwrap();
             Rendered::from_turned_parts(
                 key.clone(),
                 turned,
@@ -6479,16 +6481,17 @@ mod tests {
             let expected = preview::image_of(page.clone(), degrees);
             let mut variants = Vec::new();
             for variant in 0..10 {
-                let (cached_raw, cached_turned) = ws.raw_candidates(&raw_key);
+                let (cached_raw, mut cached_turned) = ws.raw_candidates(&raw_key);
                 let (source_raw, turned) = match preview::resolve_turned_original(
-                    &cached_turned,
+                    &mut cached_turned,
                     cached_raw.as_ref(),
                     degrees,
                 ) {
                     Some(turned) => (cached_raw, turned),
                     None => {
-                        let turned = preview::resolve_turned_original(&[], Some(&raw), degrees)
-                            .expect("rotated from raw");
+                        let turned =
+                            preview::resolve_turned_original(&mut Vec::new(), Some(&raw), degrees)
+                                .expect("rotated from raw");
                         (Some(raw.clone()), turned)
                     }
                 };
@@ -6528,11 +6531,26 @@ mod tests {
             assert_eq!(unique_bytes, preview::image_bytes(&expected));
         }
 
+        // Both frames of a cold request must fit one rotated image even
+        // before the window can offer a cache hit to the next request.
+        let mut turns = Vec::new();
+        let mut frame =
+            |degrees| preview::resolve_turned_original(&mut turns, Some(&raw), degrees).unwrap();
+        let early = frame(90);
+        let finished = frame(90);
+        assert_eq!(early.id, finished.id);
+        let corrected = frame(270);
+        assert_ne!(early.id, corrected.id);
+        assert_eq!(
+            corrected.as_bytes(0),
+            preview::image_of(page.clone(), 270).as_bytes(0)
+        );
+
         // Bounded eviction: when a single page's turned original exceeds half the byte limit,
         // inserting the turned variant evicts the older unturned entry rather than growing past limit.
         let mut bounded = Workspace::default();
         let entry_bytes = preview::image_bytes(&raw);
-        let turned90 = preview::resolve_turned_original(&[], Some(&raw), 90).unwrap();
+        let turned90 = preview::resolve_turned_original(&mut Vec::new(), Some(&raw), 90).unwrap();
         bounded.cache_original(
             raw_key.clone(),
             Some(raw.clone()),
@@ -6543,9 +6561,9 @@ mod tests {
         assert_eq!(bounded.raw_cache.entries.len(), 1);
         assert_eq!(bounded.raw_cache.entries[0].0.1, 90);
         // Next settings variant at 90° still hits the cached turned original without needing raw.
-        let (cached_raw, cached_turned) = bounded.raw_candidates(&raw_key);
+        let (cached_raw, mut cached_turned) = bounded.raw_candidates(&raw_key);
         assert!(cached_raw.is_none());
-        let reused = preview::resolve_turned_original(&cached_turned, None, 90).unwrap();
+        let reused = preview::resolve_turned_original(&mut cached_turned, None, 90).unwrap();
         assert!(Arc::ptr_eq(&reused, &turned90));
     }
 

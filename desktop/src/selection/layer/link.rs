@@ -79,6 +79,7 @@ pub(crate) fn address(url: &url::Url) -> String {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Destination {
     pub(crate) xyz: bool,
+    zoom: Option<f64>,
     left: Option<f64>,
     top: Option<f64>,
     /// FitR's opposite corner: right, bottom.
@@ -100,6 +101,7 @@ impl Destination {
         match kind {
             Some("XYZ") => {
                 dest.xyz = true;
+                dest.zoom = number(2);
                 dest.left = number(0);
                 dest.top = number(1);
             }
@@ -113,6 +115,26 @@ impl Destination {
             _ => {}
         }
         dest
+    }
+
+    pub fn magnification(self, page: PageBox, rotation: u16, viewport: (f64, f64)) -> Option<f64> {
+        let scale = if self.xyz {
+            self.zoom?
+        } else {
+            let [right, bottom] = self.far?;
+            let (left, top) = (self.left?, self.top?);
+            if right <= left || top <= bottom {
+                return None;
+            }
+            let (_, width, height) = page_transform(
+                [left, bottom, right, top],
+                page.user_unit,
+                1.,
+                (page.rotation + rotation) % 360,
+            );
+            (viewport.0 / width).min(viewport.1 / height)
+        };
+        (scale.is_finite() && scale > 0.).then_some(scale)
     }
 
     pub fn centred(self) -> bool {

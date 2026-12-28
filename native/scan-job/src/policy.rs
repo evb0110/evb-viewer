@@ -86,8 +86,13 @@ pub fn override_for(settings: &V, page: usize) -> V {
     }
     value
 }
-pub fn effective(input: &V) -> V {
-    let o = &input["options"];
+#[cfg(test)]
+fn effective(input: &V) -> V {
+    effective_for(&input["options"], input)
+}
+
+// Borrow the book separately. Serializing it into each page copies every override.
+pub fn effective_for(o: &V, input: &V) -> V {
     let p = &input["pageOverride"];
     let lossless = input["qualityPath"] == "lossless";
     let configured = match p["layoutOverride"].as_str() {
@@ -96,8 +101,7 @@ pub fn effective(input: &V) -> V {
         Some(side @ ("keep-left" | "keep-right")) => side,
         _ => o["layoutMode"].as_str().unwrap_or("auto"),
     };
-    let hand_cut = !p["manualSplit"].is_null();
-    let replay = configured == "auto" && !hand_cut;
+    let replay = configured == "auto" && p["manualSplit"].is_null();
     let split = &input["automaticSplit"];
     let layout = if replay {
         match input["observedLayout"].as_str() {
@@ -188,16 +192,6 @@ pub fn effective(input: &V) -> V {
                 result[key] = input[key].clone()
             }
         }
-    } else if matches!(configured, "keep-left" | "keep-right")
-        && !hand_cut
-        && !split.is_null()
-        && split["rotationDegrees"] == p["rotationDegrees"]
-    {
-        result["automaticSplit"] = split.clone();
-    }
-    // Scanner marks belong to the upright sheet. Only the certified leaf
-    // boundaries and crops depend on where the divider was placed.
-    if replay || (hand_cut && configured != "force-single") {
         let g = &input["sourceCleanupGeometry"];
         let boundaries = &g["leafBoundaries"];
         let encloses = boundaries.is_null()
@@ -205,7 +199,7 @@ pub fn effective(input: &V) -> V {
                 num(&boundaries["leftEndXNormalized"]) <= x + 1e-6
                     && num(&boundaries["rightStartXNormalized"]) >= x - 1e-6
             });
-        if g.is_object()
+        if !g.is_null()
             && g["rotationDegrees"] == p["rotationDegrees"]
             && (split.is_null() || split["rotationDegrees"] == p["rotationDegrees"])
             && p["manualContentBoxes"]
@@ -213,11 +207,14 @@ pub fn effective(input: &V) -> V {
                 .is_none_or(|m| m.is_empty())
             && encloses
         {
-            result["sourceCleanupGeometry"] = g.clone();
-            if hand_cut {
-                result["sourceCleanupGeometry"]["leafBoundaries"] = V::Null;
-            }
+            result["sourceCleanupGeometry"] = g.clone()
         }
+    } else if matches!(configured, "keep-left" | "keep-right")
+        && p["manualSplit"].is_null()
+        && !split.is_null()
+        && split["rotationDegrees"] == p["rotationDegrees"]
+    {
+        result["automaticSplit"] = split.clone();
     }
     result
 }
@@ -451,5 +448,56 @@ fn odd_page_sizes_keep_layout_detail_within_source_and_analysis_limits() {
     }
 }
 
-#[cfg(test)]
-mod hand_cut_tests;
+#[test]
+fn a_broken_spine_and_loose_specks_do_not_widen_the_automatic_title_crop() {
+    use evb_scan_cleanup::{
+        engine::render::{analyze_page, clean_page},
+        io::raster::decode_gray_bytes,
+        CleanupOptions,
+    };
+    let (w, h, dpi, fold) = (1000usize, 700usize, 100usize, 536usize);
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    ppm.resize(ppm.len() + 3 * w * h, 248);
+    let mut base = decode_gray_bytes(&ppm, 2_000_000, 2000).unwrap();
+    for origin in [110, 660] {
+        for y in [110, 135, 380, 510] {
+            for x in (origin..origin + 235).step_by(11) {
+                for row in y..y + 12 {
+                    base.row_mut(row)[x..x + 5].fill(15);
+                }
+            }
+        }
+    }
+    for x in 710usize..790 {
+        for y in 215usize..295 {
+            if (36 * 36..40 * 40).contains(&(x.abs_diff(750).pow(2) + y.abs_diff(255).pow(2))) {
+                base.set(x, y, 15);
+            }
+        }
+    }
+    // A broken spine, with shorter dashes between longer runs and
+    // detached specks on the otherwise empty side of the title.
+    for y in 0..h {
+        if y % 20 < 8 || y % 4 < 2 {
+            base.set(fold, y, 35);
+        }
+        if y % 71 < 2 {
+            base.row_mut(y)[fold + 6..fold + 8].fill(60);
+        }
+    }
+    let mut input = json!({
+        "dpi": dpi,
+        "options":{"layoutMode":"auto","outputMode":"bw","crop":true,"matchPageSize":false},
+        "pageOverride":{"rotationDegrees":0,"manualSkewDegrees":0.0}
+    });
+    let options = |i: &V| serde_json::from_value::<CleanupOptions>(effective(i)).unwrap();
+    let plan = analyze_page(&base, &options(&input)).unwrap();
+    let x = plan.cutter_x.expect("automatic spread");
+    input["observedLayout"] = json!("two-page-spread");
+    input["automaticSplit"] = json!({"xNormalized":x/w as f64,"rotationDegrees":0});
+    input["sourceCleanupGeometry"] = json!(plan.source_cleanup_geometry);
+    let page = clean_page(&base, &options(&input), 0).unwrap();
+    let right = &page.outputs[1].metadata;
+    let start = right.source_region.x + right.crop_rect.x;
+    assert_eq!((start, right.crop_rect.width), (660.0, 236.0));
+}

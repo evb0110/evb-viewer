@@ -81,10 +81,19 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
+    content_of_file_checked(file, length, &|| Ok(()))
+}
+
+pub(crate) fn content_of_file_checked(
+    file: &mut File,
+    length: u64,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<String> {
     let mut hasher = ContentHasher::default();
+    check()?;
     read_first(file, length, |bytes| {
         hasher.update(bytes);
-        Ok(())
+        check()
     })?;
     Ok(hasher.finish())
 }
@@ -552,7 +561,7 @@ impl Seen {
             .ok()
             .flatten();
         #[cfg(test)]
-        let changed = changed.map(super::drill::testing::clock);
+        let changed = changed.map(|time| super::drill::testing::clock(time, stat));
         let is_past = changed.is_some_and(|changed| {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             #[cfg(test)]

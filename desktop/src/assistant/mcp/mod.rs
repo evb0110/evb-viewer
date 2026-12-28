@@ -14,7 +14,7 @@ mod schema;
 
 use super::{
     http::Cancel,
-    scope::{Binding, Scopes, Turn},
+    scope::{Binding, Turn},
     workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
 };
 use flate2::read::GzDecoder;
@@ -368,25 +368,23 @@ impl Identity {
 #[derive(Clone)]
 pub enum Caller {
     External,
-    Internal { scopes: Scopes, session: String },
+    Internal(Turn),
 }
+
+const NO_TURN: &str = "No active assistant turn is bound to the internal EVB MCP session.";
 
 impl Caller {
     fn kind(&self) -> &'static str {
         match self {
             Self::External => "external",
-            Self::Internal { .. } => "internal",
+            Self::Internal(_) => "internal",
         }
     }
 
     fn binding(&self) -> Result<Option<Binding>, String> {
         match self {
             Self::External => Ok(None),
-            Self::Internal { scopes, session } => {
-                scopes.current(session).map(Some).ok_or_else(|| {
-                    "No active assistant turn is bound to the internal EVB MCP session.".into()
-                })
-            }
+            Self::Internal(turn) => turn.binding().map(Some).ok_or_else(|| NO_TURN.into()),
         }
     }
 }
@@ -440,11 +438,11 @@ fn tool_error(message: &str, params: &Value) -> Value {
 }
 
 fn window_of(params: &Value) -> Option<u64> {
-    params
-        .get("windowId")
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| n as u64)
+    let value = params.get("windowId")?;
+    value.as_u64().or_else(|| {
+        let n = value.as_f64()?;
+        ((0.0..u64::MAX as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
+    })
 }
 
 fn tab_of(params: &Value) -> Option<String> {
@@ -456,18 +454,23 @@ fn tab_of(params: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn cancelled(cancel: &Cancel) -> Result<(), String> {
-    if cancel.is_cancelled() {
-        Err("MCP HTTP request was aborted.".into())
-    } else {
+impl Context<'_> {
+    /// Check both ways a request can end while the workspace is reading.
+    pub(super) fn check_live(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("MCP HTTP request was aborted.".into());
+        }
+        if let Caller::Internal(turn) = &self.caller
+            && turn.over()
+        {
+            return Err(NO_TURN.into());
+        }
         Ok(())
     }
-}
 
-impl Context<'_> {
     /// The window as this caller may see it.
     fn view(&self, window: Option<u64>) -> Result<WorkspaceView, String> {
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let result = match self.caller.binding()? {
             None => self.workspace.view(window, self.cancel)?,
             Some(binding) => {
@@ -477,7 +480,7 @@ impl Context<'_> {
                 view.project(&binding.guard.tab_id)
             }
         };
-        cancelled(self.cancel)?;
+        self.check_live()?;
         Ok(result)
     }
 
@@ -522,21 +525,21 @@ impl Context<'_> {
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
         let edits = command.edits();
-        let turn = match (&binding, &self.caller) {
-            (Some(binding), Caller::Internal { scopes, .. }) => Turn::of(scopes, binding),
-            _ => Turn::default(),
+        let external = Turn::default();
+        let turn = match &self.caller {
+            Caller::Internal(turn) => turn,
+            Caller::External => &external,
         };
         let outcome =
             self.workspace
-                .run(Some(view.window), command, Some(guard), &turn, self.cancel);
-        if edits && let (Some(binding), Caller::Internal { scopes, .. }) = (&binding, &self.caller)
-        {
+                .run(Some(view.window), command, Some(guard), turn, self.cancel);
+        if edits && let Some(binding) = &binding {
             let successor = match &outcome {
                 Ok(outcome) => &outcome.successor,
                 Err(failure) => &failure.successor,
             };
             if let Some(successor) = successor {
-                scopes.adopt(binding, successor);
+                turn.adopt(binding, successor);
             }
         }
         let mut result = outcome.map_err(|failure| failure.message)?.result;
@@ -545,7 +548,7 @@ impl Context<'_> {
         {
             result["activeTabId"] = binding.guard.tab_id.clone().into();
         }
-        cancelled(self.cancel)?;
+        self.check_live()?;
         Ok(result)
     }
 
@@ -565,7 +568,7 @@ impl Context<'_> {
                 id: id.into(),
                 input,
                 dry_run,
-                scoped: matches!(self.caller, Caller::Internal { .. }),
+                scoped: matches!(self.caller, Caller::Internal(_)),
                 edits: !template(id)
                     .is_some_and(|t| matches!(t["risk"].as_str(), Some("read" | "navigate"))),
             },
@@ -612,7 +615,7 @@ impl Context<'_> {
             index..occurrence,
             self.cancel,
         )?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let missing =
             || format!("{id} could not find occurrence {occurrence} of \"{text}\" on page {page}.");
         let hit = results
@@ -621,7 +624,7 @@ impl Context<'_> {
             .filter(|hit| u64::from(hit.page_number) == page && hit.page_match_index == index)
             .ok_or_else(missing)?;
         let data = self.workspace.read_page_data(&tab, page, self.cancel)?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let found = markup::place(data, hit)?.ok_or_else(missing)?;
         input["page"] = page.into();
         input["occurrence"] = occurrence.into();
@@ -654,7 +657,7 @@ impl Context<'_> {
                     with_text += 1;
                 }
             }
-            cancelled(self.cancel)?;
+            self.check_live()?;
         }
         let status = match (total, with_text) {
             (0, _) => "unknown",
@@ -662,7 +665,6 @@ impl Context<'_> {
             (t, w) if t == w && !any_incomplete => "complete",
             _ => "partial",
         };
-        let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let recommendations = match status {
             "none" | "partial" => vec![json!({"id": "ocr_all_pages", "title": "OCR all pages",
                 "reason": if !unavailable.is_empty() || any_incomplete {
@@ -691,12 +693,13 @@ impl Context<'_> {
             text_status["unavailableTextPageSample"] =
                 json!(unavailable.iter().take(80).copied().collect::<Vec<_>>());
         }
-        Ok(json!({
-            "tabId": tab.tab_id, "fileName": tab.file_name, "originalPath": path,
-            "requestedPath": path, "resolvedPdfPath": path,
+        let mut response = json!({
+            "tabId": tab.tab_id, "fileName": tab.file_name,
             "textStatus": text_status,
             "recommendations": recommendations,
-        }))
+        });
+        add_read_paths(&tab, &mut response);
+        Ok(response)
     }
 
     fn page_labels(&self, params: &Value) -> Result<Value, String> {
@@ -707,7 +710,7 @@ impl Context<'_> {
             return Err(format!("Page labels are not ready for tab {}.", tab.tab_id));
         };
         let snapshot = labels.agent_snapshot(total as usize);
-        cancelled(self.cancel)?;
+        self.check_live()?;
         Ok(snapshot)
     }
 
@@ -730,7 +733,7 @@ impl Context<'_> {
             .filter(|n| n.is_finite() && *n >= 0.0)
             .map_or(0, |n| n.trunc() as usize);
         let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let text_status = requested_pages_text_status(&texts, &plan.pages);
         let mut result = Map::new();
         result.insert("tabId".into(), tab.tab_id.clone().into());
@@ -821,7 +824,7 @@ impl Context<'_> {
             result_offset..result_offset.saturating_add(limit),
             self.cancel,
         )?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let tool_truncated = window.results.len() > limit;
         let results: Vec<Value> = window
             .results
@@ -848,7 +851,6 @@ impl Context<'_> {
                 result
             })
             .collect();
-        let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let mut options = json!({
             "matchCase": match_case,
             "wholeWord": whole_word,
@@ -860,9 +862,6 @@ impl Context<'_> {
         let mut response = json!({
             "tabId": tab.tab_id,
             "fileName": tab.file_name,
-            "originalPath": path,
-            "requestedPath": path,
-            "resolvedPdfPath": path,
             "query": query,
             "options": options,
             "results": results,
@@ -874,10 +873,20 @@ impl Context<'_> {
             "searchTruncated": window.truncated,
             "toolTruncated": tool_truncated,
         });
+        add_read_paths(&tab, &mut response);
         if let Some(coverage) = &window.coverage {
             response["textStatus"] = search_text_status(coverage);
         }
         Ok(response)
+    }
+}
+
+fn add_read_paths(tab: &TabView, response: &mut Value) {
+    let path = json!(tab.path.as_ref().map(|p| p.to_string_lossy()));
+    response["originalPath"] = path.clone();
+    response["requestedPath"] = path.clone();
+    if !tab.picture_source {
+        response["resolvedPdfPath"] = path;
     }
 }
 
@@ -1368,7 +1377,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
             let target = target_id.as_deref().and_then(|id| view.tab(id));
             let mut result = json!({"activeTabId": view.active_tab,
                 "targetTabId": target.map(|t| t.tab_id.clone()),
-                "example": action_example(id),
+                "example": action_example(id, target_id.as_deref(), window),
                 "capability": descriptor(template, target, true)});
             if id.starts_with("bookmarks.") {
                 result["exampleNote"] = "Example revisions and paths are invented. Use the latest bookmarks.read result.".into();
@@ -1410,8 +1419,12 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
     Ok(tool_result(data))
 }
 
-fn action_example(id: &str) -> Value {
+fn action_example(id: &str, tab: Option<&str>, window: Option<u64>) -> Value {
     let input = match id {
+        "view.activate_tab" => json!({"tabId":tab.unwrap_or("<tabId>")}),
+        "annotation.create_note_at_point" => json!({"pageX":0.5,"pageY":0.5}),
+        "page_labels.apply_range" => json!({"startPage":1,"style":"D"}),
+        "page_labels.set_labels" => json!({"labels":["i"]}),
         "document.set_opening_page" => json!({"page": 1}),
         "page_labels.preview" | "page_labels.apply_plan" => {
             json!({"ranges":[{"startPage":1,"style":"D"}]})
@@ -1446,7 +1459,14 @@ fn action_example(id: &str) -> Value {
         "page_ops.remove_crop" => json!({"pages": [1]}),
         _ => json!({}),
     };
-    json!({"id": id, "input": input})
+    let mut example = json!({"id": id, "input": input});
+    if let Some(tab) = tab {
+        example["tabId"] = tab.into();
+    }
+    if let Some(window) = window {
+        example["windowId"] = window.into();
+    }
+    example
 }
 
 // Only argument refusals need a corrected call. A runtime failure may have
@@ -1455,11 +1475,20 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     if !matches!(name, "evb_run_action" | "evb_read_action") {
         return error;
     }
+    // An alias left after normalization is ambiguous or malformed. Its target is unknown.
+    if INPUT_ALIASES
+        .iter()
+        .any(|key| arguments.get(*key).is_some())
+    {
+        return format!("{error} Supply one input object and a valid tabId first.");
+    }
+    let tab = tab_of(arguments).or_else(|| tab_of(&arguments["input"]));
+    let window = window_of(arguments).or_else(|| window_of(&arguments["input"]));
     let id = alias(arguments["id"].as_str().unwrap_or_default().trim());
     let Some(cap) = template(id) else {
         return format!(
             "{error}\nUse evb_list_capabilities to choose an id. Example: {}",
-            action_example("workspace.snapshot")
+            action_example("workspace.snapshot", tab.as_deref(), window)
         );
     };
     if name == "evb_read_action" && cap["risk"] != "read" {
@@ -1473,7 +1502,7 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     format!(
         "{error}\n{}{note}\nExample: {}",
         advertise::line(cap),
-        action_example(id)
+        action_example(id, tab.as_deref(), window)
     )
 }
 
@@ -1487,18 +1516,63 @@ fn merge_alias(input: &mut Map<String, Value>, key: &str, other: &str) -> Result
     Ok(())
 }
 
+const INPUT_ALIASES: [&str; 3] = ["params", "args", "arguments"];
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
+    let mut arguments = arguments.clone();
+    if arguments.is_null() {
+        arguments = json!({});
+    }
+    if matches!(name, "evb_run_action" | "evb_read_action")
+        && let Some(fields) = arguments.as_object_mut()
+        && !fields.contains_key("input")
+    {
+        // Rename only an unambiguous object. Leave every other key for strict validation.
+        let mut aliases = INPUT_ALIASES
+            .into_iter()
+            .filter(|key| fields.contains_key(*key));
+        if let Some(key) = aliases.next()
+            && aliases.next().is_none()
+            && fields[key].is_object()
+        {
+            let input = fields.remove(key).unwrap();
+            fields.insert("input".into(), input);
+        }
+    }
+    // Reject an explicit target before a missing value can default to the active tab.
+    let input = &arguments["input"];
+    for key in ["tabId", "windowId"] {
+        if let (Some(outer), Some(inner)) = (arguments.get(key), input.get(key))
+            && outer != inner
+        {
+            return Err(format!(
+                "input.{key} conflicts with {key}. Supply a valid tabId and matching windowId first."
+            ));
+        }
+    }
+    for target in [&arguments, input] {
+        if (target.get("tabId").is_some() && tab_of(target).is_none())
+            || (target.get("windowId").is_some() && window_of(target).is_none())
+        {
+            return Err(
+                "Supply a valid tabId and, if specified, a nonnegative integer windowId first."
+                    .into(),
+            );
+        }
+    }
+    validate_normalized(name, &mut arguments)
+        .map_err(|error| action_hint(name, &arguments, error))?;
+    Ok(arguments)
+}
+
+fn validate_normalized(name: &str, arguments: &mut Value) -> Result<(), String> {
     let tool = contract()
         .tools
         .iter()
         .find(|t| t["name"] == name)
         .ok_or_else(|| format!("Unknown tool: {name}"))?;
-    let mut arguments = arguments.clone();
-    if arguments.is_null() {
-        arguments = json!({});
-    }
     if name == "evb_go_to_page" {
-        normalize_position(&mut arguments, "page")?;
+        normalize_position(arguments, "page")?;
     }
     let label = format!("{name} arguments");
     if matches!(name, "evb_run_action" | "evb_read_action") {
@@ -1507,19 +1581,6 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 "{label} did not match its advertised schema: / Expected object"
             ));
         };
-        // Rename only an unambiguous object. Leave every other key for strict validation.
-        if !fields.contains_key("input") {
-            let mut aliases = ["params", "args", "arguments"]
-                .into_iter()
-                .filter(|key| fields.contains_key(*key));
-            if let Some(key) = aliases.next()
-                && aliases.next().is_none()
-                && fields[key].is_object()
-            {
-                let input = fields.remove(key).unwrap();
-                fields.insert("input".into(), input);
-            }
-        }
         let requested = fields.get("id").and_then(Value::as_str).map(str::trim)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| format!("{label} did not match its advertised schema: /id Expected a capability id string"))?;
@@ -1529,13 +1590,6 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             ));
         };
         let id = capability["id"].as_str().unwrap();
-        if let (Some(outer), Some(inner)) = (
-            fields.get("tabId"),
-            fields.get("input").and_then(|i| i.get("tabId")),
-        ) && outer != inner
-        {
-            return Err("input.tabId conflicts with tabId.".into());
-        }
         if let Some(input) = fields.get_mut("input") {
             if matches!(
                 id,
@@ -1598,10 +1652,9 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 ));
             }
         }
-        return Ok(arguments);
+        return Ok(());
     }
-    schema::validate(&label, &arguments, &tool["inputSchema"])?;
-    Ok(arguments)
+    schema::validate(&label, arguments, &tool["inputSchema"])
 }
 
 fn tools_for(caller: &Caller) -> Vec<Value> {
@@ -1614,7 +1667,7 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
                 c.internal_overrides
                     .get(tool["name"].as_str().unwrap_or_default()),
             ) {
-                (Caller::Internal { .. }, Some(over)) => {
+                (Caller::Internal(_), Some(over)) => {
                     let mut tool = tool.clone();
                     tool["annotations"] = over["annotations"].clone();
                     tool
@@ -1669,7 +1722,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 // Embedded providers already receive the role prompt, including the safety rules.
                 "instructions": match cx.caller {
                     Caller::External => c.instructions.as_str(),
-                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                    Caller::Internal(_) => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
                 },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
@@ -1689,7 +1742,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
             // An embedded provider is limited to the assistant tools even if
             // its CLI ignored the restriction it was launched with.
-            if matches!(cx.caller, Caller::Internal { .. })
+            if matches!(cx.caller, Caller::Internal(_))
                 && !c.assistant_tools.iter().any(|t| t == name)
             {
                 return Some(result_response(
@@ -1700,9 +1753,8 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                     ),
                 ));
             }
-            let outcome = validate_tool(name, &arguments)
-                .map_err(|error| action_hint(name, &arguments, error))
-                .and_then(|args| call_tool(name, &args, cx));
+            let outcome =
+                validate_tool(name, &arguments).and_then(|args| call_tool(name, &args, cx));
             Ok(outcome.unwrap_or_else(|error| tool_error(&error, &arguments)))
         }
         "resources/list" => list_resources(cx),
