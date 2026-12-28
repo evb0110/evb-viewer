@@ -11,7 +11,7 @@ import {
     normalizePageMetrics,
 } from '@app/modules/document-viewer/public';
 import { describe, expect, it } from 'vitest';
-import edges from '../../../../fixtures/page-indicator-edges.json';
+import edges from '../../../../../desktop/tests/fixtures/page-indicator-edges.json';
 import {
     getViewportVisibilityFromLayout,
     getViewportVisibilityFromDom,
