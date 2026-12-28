@@ -3015,6 +3015,7 @@ export default {
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
+            completionUnconfirmed: 'The files were written, but their completion could not be confirmed on this drive.',
             restoredOnNextStart:
                 'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
             unfinishedFile: 'An interrupted export left a hidden file at {path}. It may be incomplete. Check it before deleting it.',

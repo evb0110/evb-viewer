@@ -686,6 +686,17 @@ impl publication::Failure {
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
+            Unconfirmed(error, pending) => {
+                return OutputNotice::diagnostic(
+                    format!(
+                        "{} {} {}",
+                        strings.text("errors.export.completionUnconfirmed"),
+                        strings.text("errors.export.restoredOnNextStart"),
+                        pending.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+                    ),
+                    error,
+                );
+            }
             Recovery(error, pending) => (
                 error,
                 format!(

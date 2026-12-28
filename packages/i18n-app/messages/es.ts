@@ -3058,6 +3058,7 @@ export default {
             diskFull: 'El disco está lleno. Libera espacio o exporta a otro disco.',
             writeFailed: 'No se pudieron escribir los archivos. Comprueba la carpeta y el espacio libre, y vuelve a exportar.',
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
+            completionUnconfirmed: 'Los archivos se escribieron, pero no se pudo confirmar que la escritura se completara en esta unidad.',
             restoredOnNextStart:
                 'EVB Viewer no pudo terminar de comprobar los archivos de una exportación incompleta. Asegúrate de que se puede acceder a su carpeta y reinicia EVB Viewer. Hasta entonces, conserva las copias que haya dejado junto a tus archivos.',
             unfinishedFile:

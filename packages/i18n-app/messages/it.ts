@@ -3065,6 +3065,7 @@ export default {
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
             originalKept:
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
+            completionUnconfirmed: 'I file sono stati scritti, ma non è stato possibile confermare il completamento della scrittura su questa unità.',
             restoredOnNextStart:
                 'EVB Viewer non ha potuto finire di controllare i file di un’esportazione incompleta. Assicurati che la loro cartella sia raggiungibile, poi riavvia EVB Viewer. Fino ad allora conserva le copie lasciate accanto ai tuoi file.',
             unfinishedFile:

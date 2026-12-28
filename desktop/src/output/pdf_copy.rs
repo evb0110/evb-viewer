@@ -103,7 +103,7 @@ impl PdfCopy {
         self.publish(stop, output).map_err(|failure| match failure {
             Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
             Failure::Failed(_) => Error::new("destination", failure.notice(strings)),
-            Failure::Kept(..) | Failure::Recovery(..) => {
+            Failure::Kept(..) | Failure::Recovery(..) | Failure::Unconfirmed(..) => {
                 Error::new("destination", failure.notice(strings))
                     .with_reason(UserReason::PublicationUncertain)
             }

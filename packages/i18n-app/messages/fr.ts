@@ -3087,6 +3087,7 @@ export default {
             writeFailed: 'Les fichiers n’ont pas pu être écrits. Vérifiez le dossier et l’espace libre, puis relancez l’export.',
             originalKept:
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
+            completionUnconfirmed: 'Les fichiers ont été écrits, mais la fin de l’écriture n’a pas pu être confirmée sur ce lecteur.',
             restoredOnNextStart:
                 'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
             unfinishedFile:
