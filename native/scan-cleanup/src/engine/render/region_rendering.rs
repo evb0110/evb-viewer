@@ -1167,6 +1167,7 @@ struct OutputProcessingInput<'a> {
     canonical_leaf_source: &'a GrayImage,
     canonical_routing_dpi: f64,
     content_present: bool,
+    kind: blankness_policy::LeafKind,
     force_clean_blank: bool,
     normalized_width: usize,
     normalized_height: usize,
@@ -1176,6 +1177,7 @@ struct OutputProcessingInput<'a> {
 }
 
 struct OutputModeProcessingInput<'a> {
+    kind: blankness_policy::LeafKind,
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
     spread_source: &'a GrayImage,
@@ -1237,6 +1239,7 @@ struct OutputModeProcessingOutput {
 
 fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProcessingOutput {
     let OutputModeProcessingInput {
+        kind,
         rendered_gray,
         rendered_source_gray,
         spread_source,
@@ -1292,7 +1295,24 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         binarization_diagnostics,
         despeckle_fallback,
         mixed_layers,
-    ) = if fail_closed_blank {
+    ) = if let (
+        blankness_policy::LeafKind::Sparse(paper),
+        ResolvedOutputMode::Bw | ResolvedOutputMode::Grayscale,
+    ) = (kind, resolved_output_mode)
+    {
+        let mut gray = rendered_source_gray.unwrap_or(rendered_gray);
+        if let Some(level) = paper {
+            for value in gray.data_mut() {
+                // Lift the paper most. Keep a little more density on pencil
+                // edges, with a continuous ramp and no foreground cutoff.
+                let depth = level.saturating_sub(*value);
+                let lift = (255 - level).saturating_sub((depth / 4).min(4));
+                *value = value.saturating_add(lift);
+            }
+        }
+        emitted_output_mode = OutputMode::Grayscale;
+        (CleanupRaster::Gray(gray), None, None, None, false, None)
+    } else if fail_closed_blank {
         let emit_bilevel_blank = matches!(
             resolved_output_mode,
             ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed
@@ -1444,7 +1464,10 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                         &mut rendered_gray,
                         rendered_picture_mask.as_ref(),
                         rendered_faint_writing.as_ref(),
-                        rendered_manual_picture_mask.as_ref(),
+                        [
+                            rendered_manual_picture_mask.as_ref(),
+                            rendered_manual_protected_mask.as_ref(),
+                        ],
                         rendered_acquisition_edge_mask.as_ref(),
                         calibration,
                         options.dpi,
@@ -1485,6 +1508,7 @@ fn process_region_output(
     input: OutputProcessingInput<'_>,
 ) -> Result<RegionSemanticOutput, super::AnalysisError> {
     let OutputProcessingInput {
+        kind,
         faint_strokes,
         rendered_faint_writing,
         rendered_gray,
@@ -1562,11 +1586,19 @@ fn process_region_output(
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
-        leaf_manual_override: options.has_leaf_manual_override(
-            half,
-            region,
-            (normalized_width, normalized_height),
-        ),
+        // Continuous-tone detail already carries the finished base tones,
+        // including white on blank leaves. A crop cannot vote again.
+        leaf_manual_override: (!analyze_layout
+            && matches!(
+                resolved_output_mode,
+                ResolvedOutputMode::Grayscale | ResolvedOutputMode::Color
+            ))
+            || matches!(kind, blankness_policy::LeafKind::Sparse(_))
+            || options.has_leaf_manual_override(
+                half,
+                region,
+                (normalized_width, normalized_height),
+            ),
         options,
         manual_protected_mask: rendered_manual_protected_mask.as_ref(),
         rendered_picture_mask,
@@ -1590,6 +1622,7 @@ fn process_region_output(
         ink_consistency_diagnostics,
         conservation_warnings,
     } = process_output_mode(OutputModeProcessingInput {
+        kind,
         rendered_source_ownership,
         rendered_gray,
         rendered_source_gray,
@@ -5283,10 +5316,11 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             ));
         }
         let conservative = ink_ownership_mask.is_some().then(|| binary.clone());
+        let protected = rendered_manual_protected_mask.map(|mask| picture_mask.or(mask));
         let (binary, removed_edge_bands) = suppress_scanner_edge_bands(
             &binary,
-            &rendered_gray,
-            picture_mask,
+            &rendered_source_gray,
+            protected.as_ref().unwrap_or(picture_mask),
             rendered_text_mask.as_ref(),
             options.dpi,
         );
@@ -5621,7 +5655,24 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
-    let detected = detect_region_content(ContentDetectionInput {
+    use blankness_policy::LeafKind;
+    let kind = if options.has_leaf_manual_override(
+        half,
+        region,
+        (normalized.width(), normalized.height()),
+    ) || preserve_confirmed_photo_tones
+        || !render_policy.analyze_layout
+        || options.ocr_mode
+    {
+        LeafKind::Ordinary
+    } else {
+        blankness_policy::leaf_kind(
+            canonical_leaf_source,
+            canonical_routing_dpi,
+            source_effectively_blank,
+        )
+    };
+    let mut detected = detect_region_content(ContentDetectionInput {
         content_analysis: &content_analysis,
         content_acquisition_mask: content_acquisition_mask.as_ref(),
         source_acquisition_mask: acquisition_edge_mask,
@@ -5647,7 +5698,13 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
+    // Preserve the measured source bounds for diagnostics. They must
+    // neither crop a sparse leaf nor establish a matched content size.
+    if matches!(kind, LeafKind::Sparse(_)) {
+        detected.detected_content = None;
+    }
     let enlarge_bilevel = render_policy.enlarge_bilevel
+        && !matches!(kind, LeafKind::Sparse(_))
         && resolved_output_mode == ResolvedOutputMode::Bw
         && dewarp_model.is_none()
         && !options.ocr_polarity_only
@@ -5664,6 +5721,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         && (source_effectively_blank || !has_pale_tonal_structure(canonical_leaf_source));
     let mut render_leaf = |enlarge_bilevel: bool| {
         render_leaf_output(LeafRenderInput {
+            kind,
             detected: detected.clone(),
             source,
             routing_source,
@@ -5724,6 +5782,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
 }
 
 struct LeafRenderInput<'a, 'p> {
+    kind: blankness_policy::LeafKind,
     detected: CachedContentDetection,
     source: &'a GrayImage,
     routing_source: &'a GrayImage,
@@ -5780,6 +5839,7 @@ fn render_leaf_output(
     input: LeafRenderInput<'_, '_>,
 ) -> Result<(RegionSemanticOutput, bool), super::AnalysisError> {
     let LeafRenderInput {
+        kind,
         detected,
         source,
         routing_source,
@@ -5893,7 +5953,13 @@ fn render_leaf_output(
         inverse_transform,
         dewarp_mapping,
     } = prepare_render_planes(RasterPlaneInput {
-        normalized,
+        normalized: if matches!(kind, blankness_policy::LeafKind::Sparse(None))
+            && resolved_output_mode == ResolvedOutputMode::Grayscale
+        {
+            routing_source
+        } else {
+            normalized
+        },
         routing_source,
         routing_paper_reference,
         color_source,
@@ -6022,6 +6088,7 @@ fn render_leaf_output(
         .flatten()
         .filter(|mask| mask.count_black() > 0);
     let output = process_region_output(OutputProcessingInput {
+        kind,
         rendered_source_ownership: rendered_source_ownership.as_ref(),
         content_present: content.content.is_some(),
         faint_strokes,

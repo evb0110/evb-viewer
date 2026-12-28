@@ -16,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+/// RGB bytes retained by the engine's DjVu tile cache (view/djvu.rs).
+pub(crate) const RETAIN_BUDGET: u64 = 128 << 20;
+
 /// Whether the name indicates DjVu. The open document uses the grant’s detected format.
 pub fn is_djvu(path: &Path) -> bool {
     matches!(crate::application::ending(path), Some("djvu" | "djv"))

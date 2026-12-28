@@ -466,6 +466,7 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::SignedOriginal
                     | crate::engine::UserReason::ChangeUncertain
             )
         );
@@ -753,7 +754,12 @@ impl Viewer {
             cx.notify();
             return false;
         }
-        // What the view shows changes: the next settled frame is a new rest.
+        // What the view shows changes: end any held zoom picture unless a live drag anchors it.
+        if self.page_turn_hold.as_ref().is_some_and(|h| h.pressed) {
+            self.last_complete_frame = None;
+        } else {
+            self.clear_page_turn_hold();
+        }
         self.rested = false;
         if let Some(document) = &mut self.document {
             document.set_edits(edits);
@@ -2125,9 +2131,8 @@ impl Viewer {
             "revision" => "errors.save.documentChanged",
             "io" => "errors.save.writeFailed",
             "publication" => "errors.save.publicationNotWritten",
-            "native-failure" | "protocol" | "save" | "free-text" | "shape" | "image" | "markup" => {
-                "errors.save.nativeFailure"
-            }
+            "native-failure" | "protocol" | "exited" | "save" | "free-text" | "shape" | "image"
+            | "markup" => "errors.save.nativeFailure",
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
             "name-taken" => "errors.save.nameTaken",
@@ -2777,6 +2782,11 @@ impl Viewer {
                     Err(error) => {
                         if repick {
                             viewer.pick_save_as(None, receipt.take(), cx);
+                            if error.user_reason.is_some() {
+                                viewer
+                                    .editor
+                                    .feedback_error("errors.save.chooseName", &error);
+                            }
                         } else {
                             viewer.show_save_failure(&error, failed, cx);
                         }

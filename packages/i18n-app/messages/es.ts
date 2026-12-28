@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
+            areas: 'Áreas de imagen',
+            drawArea: 'Dibuja un rectángulo alrededor de la imagen o del área que quieras rellenar.',
+            switchPage: 'Cambiar esta página a texto en blanco y negro con imágenes en color',
             controlsLabel: 'Herramientas de zonas manuales',
             editorLabel:
                 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona o pulsa Intro para añadir una en el centro.',
@@ -374,6 +377,7 @@ export default {
             comparisonHint: 'Comparar el original y la página limpiada (mantén pulsada C)',
             original: 'Original',
             cleaned: 'Limpia',
+            cropLegend: 'Se recorta la zona gris',
             zoomControls: 'Zoom de la vista previa',
             zoomIn: 'Acercar',
             zoomOut: 'Alejar',
@@ -778,6 +782,14 @@ export default {
         noModelsFound: 'No se encontraron modelos',
         showMore: 'Mostrar más',
         showLess: 'Mostrar menos',
+        effortNone: 'Ninguno',
+        effortOff: 'Desactivado',
+        effortMinimal: 'Mínimo',
+        effortLow: 'Bajo',
+        effortMedium: 'Medio',
+        effortHigh: 'Alto',
+        effortExtraHigh: 'Muy alto',
+        effortMax: 'Máximo',
         effortDefault: 'Predeterminado',
         noEffortLevels: 'Sin niveles de razonamiento',
         selectInstance: 'Seleccionar instancia',
@@ -1102,6 +1114,7 @@ export default {
         singleShort: 'Única',
         facingShort: 'Doble',
         facingFirstShort: '1ª',
+        memoryLimited: 'No hay suficiente memoria para este nivel de zoom. Se mantiene la vista actual.',
     },
     textReview: {
         title: 'Revisión de texto',
@@ -1422,6 +1435,11 @@ export default {
             makePrimaryAria: 'Hacer principal: {language}',
             multiLanguageNote:
                 'El idioma principal guía la distribución y el orden de lectura. Cada sistema de escritura adicional requiere una pasada de reconocimiento extra.',
+            suggested: '{language} · sugerido',
+            looksLike: 'Parece {language}.',
+            useLanguage: 'Usar {language}',
+            suggestionDetail: 'Sugerido a partir del texto de 2 páginas',
+            uncertain: '{language} · compruébalo',
             inventoryLoading: 'Comprobando…',
             inventoryUnavailable: 'No se pudo comprobar qué datos de idioma están disponibles. Inténtalo de nuevo antes de iniciar el OCR.',
             downloadAndStart: 'Descargar e iniciar OCR',
@@ -1583,6 +1601,7 @@ export default {
         pdfPage: 'Página {page} del PDF',
         pageRenderFailed: 'No se pudo mostrar esta página',
         pageImageIncomplete: 'Una imagen de esta página está dañada. Solo se muestra una parte.',
+        selectionUnavailable: 'No se pudo seleccionar ese texto.',
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
     print: {
@@ -2419,6 +2438,7 @@ export default {
         submitDisabled: 'Se desactivaron algunas acciones de envío del formulario.',
         resetDisabled: 'Se desactivaron algunas acciones de restablecimiento del formulario.',
         buttonDisabled: 'Se desactivaron algunas acciones de los botones del formulario.',
+        rewrittenSignatures: 'Las firmas digitales del original no se aplican a este nuevo PDF.',
         signatureRemoved: 'Se quitaron las firmas digitales. Verifica los originales.',
         xfaRemoved: 'Se quitó XFA. Revisa los campos restantes del formulario.',
         scriptDisabled: 'Se desactivaron algunos scripts del documento.',
@@ -2431,6 +2451,7 @@ export default {
         rotateCcw: 'Girar en sentido antihorario',
         insertBefore: 'Insertar páginas antes',
         insertAfter: 'Insertar páginas después',
+        insertBlankPage: 'Insertar página en blanco',
         setOpeningPage: 'Establecer como página inicial',
         resetOpeningPage: 'Restablecer página inicial',
         selectAll: 'Seleccionar todo',
@@ -2457,6 +2478,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'No se pudieron comprobar los adjuntos ni los metadatos. Elige qué omitir.',
         extractPageItems: 'Los elementos propios de cada página se conservan.',
+        omittedAnswers: 'No se pueden eliminar ni extraer estas páginas. El PDF podría conservar respuestas de las páginas excluidas.',
         extractShared: 'Una página u otro elemento aún usa los datos que se iban a omitir. No se creó el PDF.',
         extractIncludesBoth:
             'Los archivos adjuntos de todo el documento y los metadatos del documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
@@ -2466,6 +2488,18 @@ export default {
         extractOmitAttachments: 'Omitir los archivos adjuntos de todo el documento',
         extractOmitMetadata: 'Omitir los metadatos del documento',
         extractAction: 'Extraer…',
+        deletedDone: plural({
+            one: '{count} página eliminada',
+            other: '{count} páginas eliminadas',
+        }),
+        movedDone: plural({
+            one: '{count} página movida',
+            other: '{count} páginas movidas',
+        }),
+        rotatedDone: plural({
+            one: '{count} página girada',
+            other: '{count} páginas giradas',
+        }),
     },
     activity: {
         regionLabel: 'Tareas en curso',
@@ -2786,8 +2820,14 @@ export default {
         restartingStatus: 'Reiniciando para actualizar...',
         retryStatus: 'Reintentar actualización',
         restartHeldTitle: 'Reinicio pospuesto',
-        restartHeldDescription:
-            'EVB Viewer sigue abierto porque no se pudo guardar parte de tu trabajo. Guarda tus documentos y reinicia para actualizar.',
+        restartHeldDescription: 'Había otras tareas en curso. Cuando terminen, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftPending:
+            'Quedó un mensaje sin enviar en EVB Assistant. Envíalo o bórralo, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftOff:
+            'EVB Assistant está desactivado, pero quedó un mensaje sin enviar. Actívalo para enviar o borrar el mensaje, cierra este aviso y vuelve a reiniciar la aplicación.',
+        combinePending:
+            'Quedaban archivos en la lista para combinar. Combínalos o vacía la lista, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftNotKept: 'No se pudieron guardar algunos cambios. Guarda el documento, cierra este aviso y vuelve a reiniciar la aplicación.',
         appliedTitle: 'Actualizado a {version}',
         appliedDescription: 'La actualización se instaló.',
     },
@@ -3075,6 +3115,8 @@ export default {
         annotation: {
             gone: 'Esa anotación ya no está disponible.',
             lockedNote: 'Este comentario está bloqueado en el archivo. Aquí se puede leer, pero no modificar.',
+            unmatchedNote: 'Ya no se pudo identificar esta nota, por lo que no se eliminó.',
+            keptThread: 'Al recuperar los cambios, se conservó un comentario porque una respuesta impide eliminarlo.',
             lockedReply: 'Este comentario tiene una respuesta bloqueada en el archivo, por lo que no se puede eliminar.',
             readOnlyLabel: 'Aquí no se puede editar el estilo del borde de este cuadro de texto. Se conserva su aspecto original.',
             enterText: 'Introduce texto en este cuadro de texto.',
@@ -3300,6 +3342,9 @@ export default {
         scopeSelectedPage: 'Página seleccionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Quitar recorte',
+        mirrorMargins: 'Reflejar los márgenes izquierdo y derecho en páginas pares e impares',
+        previewEven: 'Pares',
+        previewOdd: 'Impares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar el tamaño de las páginas',

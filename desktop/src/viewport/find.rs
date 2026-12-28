@@ -15,7 +15,6 @@ use super::{Source, Viewer, results::Row};
 use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
-    layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::{Mark, Phrase},
     shell::{
@@ -2232,6 +2231,8 @@ pub(super) struct Found {
     pub(super) excerpt_lines: Vec<u8>,
     /// First visible row, its content position and the scroll offset at layout.
     pub(super) top_row: Cell<Option<(Row, f32, f32)>>,
+    /// Offset requested by a match jump, until the destination has been measured.
+    pub(super) match_offset: Cell<Option<f32>>,
     /// The texts that are painted cut short: hovering one shows it whole.
     pub(super) cut: std::collections::HashSet<String>,
     /// Known once a non-provisional window reaches the end. Keep the count
@@ -2701,6 +2702,7 @@ impl Viewer {
             coverage: None,
             excerpt_lines: Vec::new(),
             top_row: Cell::default(),
+            match_offset: Cell::default(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -2817,6 +2819,7 @@ impl Viewer {
                 found.coverage = window.coverage;
                 found.excerpt_lines.clear();
                 found.top_row.set(None);
+                found.match_offset.set(None);
                 found.results = window.results;
                 found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
@@ -2929,7 +2932,6 @@ impl Viewer {
         found.header = None;
         found.wrapped = None;
         found.folded.set(hit_page, false);
-        self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
         self.reveal_rows(|row, _| row == Row::Hit(index));
@@ -2937,9 +2939,7 @@ impl Viewer {
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
         );
-        if page != self.page || !self.continuous {
-            self.jump_from_sidebar(page, crate::workspace::navigation::History::search_jump, cx);
-        }
+        self.search_jump(page, cx);
         cx.notify();
     }
 
@@ -3051,6 +3051,7 @@ impl Viewer {
             coverage: None,
             excerpt_lines: Vec::new(),
             top_row: Cell::default(),
+            match_offset: Cell::default(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -3142,38 +3143,7 @@ impl Viewer {
         {
             return false;
         }
-        let mut moved = false;
-        if let Some((fraction, [x0, top, x1, bottom])) = located {
-            let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
-            let number = self.geometry_page(page);
-            let geometry = self.layout(self.viewport, self.scale_factor);
-            let mut scroll = self.scroll;
-            if top < area_top || bottom > area_top + self.viewport.1 {
-                let anchor = Anchor {
-                    page: number,
-                    page_x_fraction: 0.5,
-                    page_y_fraction: fraction,
-                    viewport_x_fraction: 0.5,
-                    viewport_y_fraction: 0.4,
-                    affinity: Affinity::Center,
-                    row_gap_fraction: None,
-                    pointer_y: None,
-                };
-                scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
-                scroll.slack.y = 0.0;
-            }
-            // The match's place in the content, which scrolling leaves alone.
-            let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
-            scroll = geometry.reveal_across(scroll, number, across);
-            if scroll != self.scroll {
-                moved = true;
-                self.clear_quiet();
-                self.hold_for_jump(page);
-                self.scroll = scroll;
-                self.geometry = Some(geometry);
-                self.rested = false;
-            }
-        }
+        let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
         self.record(json!({"event": "search-revealed", "page": page,
             "located": located.is_some()}));
         if let Some(found) = self.found_mut() {

@@ -25,14 +25,7 @@ impl Batch {
     pub(crate) fn new(paths: &[PathBuf], combine: bool) -> Self {
         Self {
             id: fsio::random_hex(16),
-            urls: paths
-                .iter()
-                .map(|path| {
-                    url::Url::from_file_path(path)
-                        .map(String::from)
-                        .unwrap_or_default()
-                })
-                .collect(),
+            paths: paths.to_vec(),
             combine,
         }
     }

@@ -72,14 +72,35 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         let Some(half) = out["half"].as_str() else {
             continue;
         };
-        for key in ["textToneDiagnostics", "printLandmarks"] {
+        let region = &out["sourceRegion"];
+        let annotated = annotations.iter().any(|&[l, t, r, b]| {
+            let x = num(&region["xPx"]);
+            let y = num(&region["yPx"]);
+            l * w < x + num(&region["widthPx"])
+                && r * w > x
+                && t * h < y + num(&region["heightPx"])
+                && b * h > y
+        });
+        let verdict = if annotated {
+            "kept"
+        } else if !boxes {
+            "unknown"
+        } else {
+            out["blankVerdict"].as_str().unwrap_or("unknown")
+        };
+        plan["outputs"][half]["blankVerdict"] = json!(verdict);
+        for key in [
+            "textToneDiagnostics",
+            "printLandmarks",
+            "paperTurn",
+            "trimMarginSpecks",
+        ] {
             if !out[key].is_null() {
                 plan["outputs"][half][key] = out[key].clone();
             }
         }
         if boxes && !out["contentBox"].is_null() && w > 0. && h > 0. {
             let rect = &out["contentBox"];
-            let region = &out["sourceRegion"];
             let edges = |origin: &str, length: &str, span: f64| {
                 let start = num(&rect[origin]);
                 let max = num(&region[length]);
@@ -249,12 +270,22 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             let len = if let Some(existing_len) = preserved_record_len(host, index)? {
                 existing_len
             } else {
-                let record = project(
+                let mut record = project(
                     m,
                     &chunk[i],
                     index + 1,
                     options.settings["autoDewarp"] != true,
                 );
+                let media = record["alternateView"] == true;
+                let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
+                if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
+                    let page = chunk[i].page(index, &options.settings, &record, false)?;
+                    let check = chunk[i].plain_perimeter(host, &mut source, &page, media, a);
+                    if !check.unwrap_or(false) {
+                        record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
+                    }
+                    host.progress((base + chunk.len()) as u32, count)?;
+                }
                 let data = serde_json::to_vec(&record)?;
                 host.checkpoint(&format!("record-{index}"), &data)?;
                 data.len() as u64
@@ -262,18 +293,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             offsets.push(offsets.last().ok_or("Missing index")? + len);
         }
     }
-    let mut file = host.create("output")?;
-    for offset in offsets {
-        file.write_all(&offset.to_le_bytes())?;
-    }
-    for i in 0..count {
-        file.write_all(
-            &host
-                .scratch(&format!("record-{i}"))?
-                .ok_or("Missing record")?,
-        )?;
-    }
-    file.flush()?;
+    let mut spreads = Vec::new();
     // Calibration may visit the records twice. Tally each sheet once.
     let mut collect_sizes = options.settings["matchPageSize"] == true;
     let mut canvas_acc = CanvasAccumulator::new(false);
@@ -283,16 +303,59 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
+            if spreads.last().is_none_or(|(n, _)| *n < i + 1)
+                && record["classification"] == "two-page-spread"
+                && record["sourcePageMetadata"]["rotation"] == 0
+                && record["pagePlanEvidence"]["rotationDegrees"] == 0
+            {
+                let page = &record["sourcePageMetadata"];
+                spreads.push((
+                    i + 1,
+                    [
+                        num(&page["xPoints"]),
+                        num(&page["yPoints"]),
+                        num(&page["widthPoints"]),
+                        num(&page["heightPoints"]),
+                    ],
+                ));
+            }
             if collect_sizes {
                 let page =
                     sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
-                canvas_acc.add(&page, &record);
+                canvas_acc.add(&page, &record, &options.settings);
             }
             visit(i + 1, &record, None)?;
         }
         collect_sizes = false;
         Ok(())
     })?;
+    // Record zero is the book header. Keep the resumable per-sheet checkpoints unchanged.
+    let order = crate::order::detect(&mut source, &spreads);
+    let mut first = None;
+    if let Some(order) = order {
+        let bytes = host.scratch("record-0")?.ok_or("Missing first record")?;
+        let mut record: V = serde_json::from_slice(&bytes)?;
+        record["bookReadingOrder"] = json!(order);
+        let data = serde_json::to_vec(&record)?;
+        for offset in offsets.iter_mut().skip(1) {
+            *offset = *offset - bytes.len() as u64 + data.len() as u64;
+        }
+        first = Some(data);
+    }
+    let mut file = host.create("output")?;
+    for offset in offsets {
+        file.write_all(&offset.to_le_bytes())?;
+    }
+    for i in 0..count {
+        let data = match first.take() {
+            Some(data) => data,
+            None => host
+                .scratch(&format!("record-{i}"))?
+                .ok_or("Missing record")?,
+        };
+        file.write_all(&data)?;
+    }
+    file.flush()?;
     let (_, matched_size_review) = canvas_acc.finish_with_review(true);
     Ok(Report {
         page_count: count,
@@ -333,4 +396,36 @@ pub fn read(host: &impl Host, count: u32, index: usize) -> Result<V> {
         return Err("Scan record page mismatch".into());
     }
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_keep_only_the_annotated_half_even_without_a_content_box() {
+        let sheet = Sheet {
+            view: json!({"widthPoints":600,"heightPoints":800}),
+            media: None,
+            inspected: true,
+            annotated: true,
+            annotations: vec![[400., 300., 430., 320.]],
+            complete: true,
+            turn_pixels: Some(0),
+            binary: false,
+            facing: false,
+            background: None,
+            detected: true,
+            dpi: 150.,
+        };
+        let leaf = |half: &str, x: u32| {
+            json!({"half":half,"inputWidthPx":600,"inputHeightPx":800,
+            "sourceRegion":{"xPx":x,"yPx":0,"widthPx":300,"heightPx":800},"blankVerdict":"blank"})
+        };
+        let m = json!({"rotationDegrees":0,"outputs":[leaf("left",0),leaf("right",300)]});
+        let record = project(&m, &sheet, 2, true);
+        let plan = &record["pagePlanEvidence"]["outputs"];
+        assert_eq!(plan["left"]["blankVerdict"], "blank");
+        assert_eq!(plan["right"]["blankVerdict"], "kept");
+    }
 }

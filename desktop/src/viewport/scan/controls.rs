@@ -2,9 +2,7 @@
 //! findings cards, and mixed-scope edits.
 
 use super::super::{Viewer, unit::Unit};
-use super::{
-    EditScope, PreviewViewMode, SettingsTab, Side, ZoneToolMode, overlays::FIXED_ALIGNMENTS, text,
-};
+use super::{EditScope, PreviewViewMode, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
@@ -121,6 +119,7 @@ impl DocOutputChoice {
 
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
+    pub(super) page_number: Entity<NumberField>,
     scroll: ScrollHandle,
     // Document controls
     pub(super) doc_output: Entity<Select<DocOutputChoice>>,
@@ -591,6 +590,14 @@ enum Place {
     AdvancedImages,
 }
 
+fn order_label(order: ReadingOrder) -> &'static str {
+    match order {
+        ReadingOrder::Auto => "scanCleanup.settings.automatic",
+        ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
+        ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
+    }
+}
+
 /// Every document setting that differs from its default, as the reader sees it
 /// (`resolveScanCleanupNonDefaultSettings`), and its place.
 fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)> {
@@ -662,10 +669,7 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             options.reading_order != defaults.reading_order,
             item(
                 "scanCleanup.layout.readingOrder",
-                strings.text(match options.reading_order {
-                    ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
-                    ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
-                }),
+                strings.text(order_label(options.reading_order)),
             ),
         ),
         (
@@ -1901,35 +1905,20 @@ impl Viewer {
                 &doc_output,
                 |viewer, _, SelectChanged(choice): &SelectChanged<DocOutputChoice>, cx| {
                     let choice = *choice;
-                    let opts = viewer.scan_options(cx);
-                    match choice {
-                        DocOutputChoice::Original => {
-                            if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                                ui.synced_doc_output = Some(DocOutputChoice::Original);
-                            }
-                            if !opts.preserve_original_quality {
-                                viewer.scan_edit(|o| o.preserve_original_quality = true, cx);
-                            }
-                        }
-                        other => {
-                            let Some(mode) = other.output_mode() else {
-                                return;
-                            };
-                            if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                                ui.synced_doc_output = Some(choice);
-                                ui.synced_doc_output_mode = mode;
-                            }
-                            if opts.preserve_original_quality || opts.output_mode != mode {
-                                viewer.scan_edit(
-                                    |o| {
-                                        o.preserve_original_quality = false;
-                                        o.output_mode = mode;
-                                    },
-                                    cx,
-                                );
-                            }
+                    let mode = choice.output_mode();
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_output = Some(choice);
+                        if let Some(mode) = mode {
+                            ui.synced_doc_output_mode = mode;
                         }
                     }
+                    viewer.scan_edit(
+                        |o| match mode {
+                            Some(mode) => o.set_document_output(mode),
+                            None => o.preserve_original_quality = true,
+                        },
+                        cx,
+                    );
                 },
             ));
             subs.push(cx.subscribe(
@@ -2058,7 +2047,22 @@ impl Viewer {
             ] {
                 subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
             }
+            let page_number = NumberField::new(
+                NumberFieldConfig::range(1., self.scan_page_count().into(), 1.),
+                Some(self.scan.page.into()),
+                strings.text("scanCleanup.pages.title"),
+                cx,
+            );
+            subs.push(cx.subscribe(
+                &page_number,
+                |viewer, _, NumberCommitted(value): &NumberCommitted, cx| {
+                    if let Some(page) = value {
+                        viewer.scan_page_to(*page as u32, cx);
+                    }
+                },
+            ));
             let ui = ScanControlsUi {
+                page_number,
                 scroll: ScrollHandle::new(),
                 doc_output,
                 doc_layout,
@@ -2133,10 +2137,21 @@ impl Viewer {
             }
         }
 
+        let total = self.scan_page_count();
         let Some(ui) = self.scan.controls_ui.as_mut() else {
             unreachable!("controls_ui initialized above");
         };
 
+        if ui.page_number.read(cx).config().max != Some(total.into()) {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_config(NumberFieldConfig::range(1., total.into(), 1.), None, cx)
+            });
+        }
+        if ui.synced_page_key.0 != self.scan.page {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_value(Some(self.scan.page.into()), None, cx)
+            });
+        }
         let lang_changed = ui.synced_language != lang;
         let next_doc_output = DocOutputChoice::from_options(&options);
         let doc_output_changed = ui.synced_doc_output != next_doc_output;
@@ -2614,10 +2629,7 @@ impl Viewer {
                 // The box is shown and changed on the source page.
                 self.scan_consume_auto_switch();
                 self.scan.preview_view_mode = PreviewViewMode::Original;
-                self.scan.zone_editing = false;
-                self.scan.zone_mode = ZoneToolMode::Off;
-                self.scan.zone_drag = None;
-                self.scan.selected_zone = None;
+                self.scan_close_zones();
                 self.scan.compare_original_held = false;
                 self.scan.crop_focus = Some(half);
                 if let Some(focus) = self.scan.focus.clone() {
@@ -2702,8 +2714,9 @@ impl Viewer {
         let viewer_tab = cx.entity();
         let column = self.settings_column(scale);
         let tab_bar = column
-            .element()
+            .toolbar(theme)
             .id("scan-settings-tab-bar")
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
             .debug_selector(|| "scan-settings-tab-bar".into())
             .flex()
             .flex_none()
@@ -3027,6 +3040,14 @@ impl Viewer {
         let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
+        let direction = self
+            .scan_preview_records(cx)
+            .filter(|_| options.reading_order == ReadingOrder::Auto)
+            .map(|r| t(order_label(r.book_order.unwrap_or(ReadingOrder::Ltr))));
+        let orders = ReadingOrder::ALL
+            .iter()
+            .map(|&order| SegmentOption::new(order, t(order_label(order))))
+            .collect();
         let viewer_ro = cx.entity();
         let viewer_blank = cx.entity();
         let doc_rotation_options = [0u16, 90, 180, 270]
@@ -3111,25 +3132,24 @@ impl Viewer {
                             SegmentedControl::new(
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
-                                vec![
-                                    SegmentOption::new(
-                                        ReadingOrder::Ltr,
-                                        t("scanCleanup.layout.leftToRight"),
-                                    ),
-                                    SegmentOption::new(
-                                        ReadingOrder::Rtl,
-                                        t("scanCleanup.layout.rightToLeft"),
-                                    ),
-                                ],
+                                orders,
                                 options.reading_order,
                             )
-                            // Long names wrap to a row of their own in a narrow panel.
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
                                 });
                             }),
-                        )),
+                        ))
+                        .child(
+                            div()
+                                .id("scan-doc-auto-direction")
+                                .h(s(tokens::CONTROL_HEIGHT_SM))
+                                .flex_none()
+                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                .text_color(theme.muted)
+                                .children(direction),
+                        ),
                 )
             });
 
@@ -5240,7 +5260,8 @@ mod tests {
         };
 
         // End + Enter must not reset page 1's override behind the Document tab.
-        assert!(!press("end", cx));
+        assert!(press("end", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 4));
         assert!(!press("enter", cx));
         cx.read(|cx| {
             let opts = view.read(cx).scan_options(cx);
@@ -5249,9 +5270,14 @@ mod tests {
         });
 
         // Home + Enter must not invoke a hidden Back action.
-        assert!(!press("home", cx));
+        assert!(press("home", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 1));
         assert!(!press("enter", cx));
-        cx.read(|cx| assert!(view.read(cx).scan_open()));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open());
+            assert_eq!(viewer.scan_options(cx).page(1).rotation_degrees, 90);
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5343,86 +5369,93 @@ mod tests {
     }
 
     #[gpui::test]
-    fn document_layout_and_margins_take_effect_after_copy_to_all(cx: &mut gpui::TestAppContext) {
+    fn document_choices_reach_inherited_fields_after_copy_to_all(cx: &mut gpui::TestAppContext) {
+        use crate::scan::preferences::{DocumentWrite, FileId, load, write_document};
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-copy-all-doc-reconcile", cx);
-        cx.update(|window, cx| {
+        let (layout, margin, output) = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                let _ = viewer.ensure_scan_controls_ui(cx);
-                // Set Page 1 to Spread + 15 mm margins + 90 deg rotation, then Copy to All.
+                let ui = viewer.ensure_scan_controls_ui(cx);
                 viewer.scan_edit(
                     |o| {
                         o.edit_page(1, |p| {
-                            p.layout_override = PageLayout::Spread;
-                            p.margins_mm = Some(Margins::all(15.0));
+                            p.layout_override = PageLayout::KeepLeft;
+                            p.margins_mm = Some(Margins::all(15.));
+                            p.output_mode_override = Some(OutputMode::Bw);
                             p.rotate_to(90);
-                        });
+                        })
                     },
                     cx,
                 );
                 viewer.scan_copy_page_to_scope(CopyScope::All, cx);
-                // Give page 3 an explicit distinct exception that must survive document changes.
                 viewer.scan_edit(
                     |o| {
+                        o.edit_page(2, |p| p.manual_skew_degrees = Some(2.));
                         o.edit_page(3, |p| {
-                            p.layout_override = PageLayout::KeepLeft;
-                            p.margins_mm = Some(Margins::all(20.0));
+                            p.layout_override = PageLayout::KeepRight;
+                            p.margins_mm = Some(Margins::all(20.));
+                            p.output_mode_override = Some(OutputMode::Grayscale);
                         });
                     },
                     cx,
                 );
-            });
+                (ui.doc_layout, ui.doc_margin_linked, ui.doc_output)
+            })
         });
 
-        // Change Document layout to ForceSingle and Document margins to 8 mm through the controls.
+        let before = cx.read(|cx| view.read(cx).scan_options(cx));
+        assert_eq!(before.page(2).layout_override, PageLayout::KeepLeft);
+        assert_eq!(before.page(2).output_mode_override, Some(OutputMode::Bw));
         cx.update(|_, cx| {
-            let (doc_layout, doc_margin_linked) = {
-                let ui = view.read(cx).scan.controls_ui.as_ref().unwrap();
-                (ui.doc_layout.clone(), ui.doc_margin_linked.clone())
-            };
-            doc_layout.update(cx, |_, cx| {
-                cx.emit(SelectChanged(LayoutMode::ForceSingle));
-            });
-            doc_margin_linked.update(cx, |_, cx| {
-                cx.emit(NumberCommitted(Some(8.0)));
-            });
+            layout.update(cx, |_, cx| cx.emit(SelectChanged(LayoutMode::ForceSingle)))
         });
-
-        cx.read(|cx| {
-            let opts = view.read(cx).scan_options(cx);
-            assert_eq!(opts.layout_mode, LayoutMode::ForceSingle);
-            assert_eq!(opts.margins_mm, Margins::all(8.0));
-            // Inherited defaults for layout and margins are cleared, while inherited rotation stays.
+        let single = cx.read(|cx| view.read(cx).scan_options(cx));
+        cx.update(|_, cx| margin.update(cx, |_, cx| cx.emit(NumberCommitted(Some(8.)))));
+        let resized = cx.read(|cx| view.read(cx).scan_options(cx));
+        cx.update(|_, cx| {
+            output.update(cx, |_, cx| cx.emit(SelectChanged(DocOutputChoice::Color)))
+        });
+        let after = cx.read(|cx| view.read(cx).scan_options(cx));
+        assert_eq!(after.layout_mode, LayoutMode::ForceSingle);
+        assert_eq!(after.margins_mm, Margins::all(8.));
+        assert_eq!(after.output_mode, OutputMode::Color);
+        assert!(!after.preserve_original_quality);
+        for page in [2, 1] {
+            let p = after.page(page);
             assert_eq!(
-                opts.page_override_defaults.layout_override,
-                PageLayout::Auto
+                (p.layout_override, p.margins_mm, p.output_mode_override),
+                (PageLayout::Auto, None, None),
+                "page {page}"
             );
-            assert_eq!(opts.page_override_defaults.margins_mm, None);
-            assert_eq!(opts.page_override_defaults.rotation_degrees, 90);
-            // Pages 1 and 2 now resolve to Document's ForceSingle / 8 mm.
-            for page in [1, 2] {
-                let p = opts.page(page);
-                assert_eq!(p.layout_override, PageLayout::Auto);
-                assert_eq!(p.margins_mm, None);
-                assert_eq!(p.rotation_degrees, 90);
+            assert_eq!(p.rotation_degrees, 90);
+        }
+        assert_eq!(after.page(2).manual_skew_degrees, Some(2.));
+        assert_eq!(after.page(3), before.page(3));
+
+        for (redo, states) in [
+            (false, [&resized, &single, &before]),
+            (true, [&single, &resized, &after]),
+        ] {
+            for expected in states {
+                cx.update(|_, cx| view.update(cx, |v, cx| v.scan_step(redo, cx)));
+                assert_eq!(&cx.read(|cx| view.read(cx).scan_options(cx)), expected);
             }
-            // Explicit distinct exception on page 3 survives.
-            let p3 = opts.page(3);
-            assert_eq!(p3.layout_override, PageLayout::KeepLeft);
-            assert_eq!(p3.margins_mm, Some(Margins::all(20.0)));
-        });
-
-        // Undo of document margins restores the inherited 15 mm default in one step.
-        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_step(false, cx)));
-        cx.read(|cx| {
-            let opts = view.read(cx).scan_options(cx);
-            assert_eq!(
-                opts.page_override_defaults.margins_mm,
-                Some(Margins::all(15.0))
-            );
-        });
-
+        }
+        let path = dir.join("sample.pdf");
+        let document = DocumentWrite {
+            file: FileId::of(&path).unwrap(),
+            path,
+            sha256: None,
+            content: None,
+            options: after.clone(),
+            base: None,
+        };
+        let stored = write_document(&dir, &document, 1.).unwrap().unwrap();
+        assert_eq!(
+            load(&dir, 2.).unwrap().document_options(&stored.sha256),
+            Some(after)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5752,6 +5785,7 @@ mod tests {
                             reference_height_points: Some(700.0),
                             width_driver: None,
                             height_driver: None,
+                            original_papers: Default::default(),
                             cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {
@@ -6435,7 +6469,7 @@ mod tests {
                     SettingsTab::Document
                 );
                 click(cx, "scan-settings-tabs-0");
-                click(cx, "scan-doc-reading-order-1");
+                click(cx, "scan-doc-reading-order-2");
                 assert_eq!(
                     cx.read(|cx| view.read(cx).scan_options(cx).reading_order),
                     ReadingOrder::Rtl

@@ -187,6 +187,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             file_name: state.file_name,
             path: state.path,
             kind,
+            undo: state.undo,
             dirty: state.dirty,
             saving: state.saving,
             opening: state.opening,
@@ -281,6 +282,9 @@ fn run(
     if let Some(guard) = &guard {
         guard.check(Some(&tab), &command)?;
     }
+    if turn.over() {
+        return Err("The turn has ended. Nothing was saved or changed.".into());
+    }
     if tab.reopening || (tab.saving && command.edits()) {
         return Ok(None);
     }
@@ -300,9 +304,6 @@ fn run(
         .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
     let active = view.active_tab.as_deref() == Some(id.as_str());
     if command.saves_over() {
-        if turn.over() {
-            return Err("The turn has ended. Nothing was saved.".into());
-        }
         let writes = tab.dirty || !matches!(command, Command::Save { .. });
         if writes && viewer.read(cx).ocr_reading(cx) {
             return Err(format!(
@@ -418,7 +419,7 @@ fn run(
         Command::GoToPage { page, .. } => {
             let moved = viewer.update(cx, |v, cx| v.agent_go_to_page(page, cx));
             if !moved {
-                return Err(format!("Page {page} is not in tab {id}.").into());
+                return Err(format!("Cannot show page {page} in tab {id}. Check the page number and close Scan Cleanup.").into());
             }
             Ok((
                 Outcome {

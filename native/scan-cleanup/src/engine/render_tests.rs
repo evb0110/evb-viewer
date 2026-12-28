@@ -11,6 +11,239 @@ mod tests {
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
+    fn measured_paper_preserves_a_printed_grey_footer_at_the_edge() {
+        let mut scan = rotated_text_page(0.);
+        for y in 274..280 {
+            for x in 0..360 {
+                scan.set(x, y, 136);
+            }
+        }
+        for crop_content in [false, true] {
+            let options = CleanupOptions {
+                dpi: 150.,
+                crop_content,
+                // Explicitly retain the footer while trimming the blank top.
+                manual_content_boxes: crate::ManualContentBoxes {
+                    full: crop_content.then_some(crate::NormalizedRect {
+                        x: 0.,
+                        y: 0.1,
+                        width: 1.,
+                        height: 0.9,
+                        rotation: OrthogonalRotation::None,
+                    }),
+                    ..Default::default()
+                },
+                match_page_size: false,
+                manual_skew_degrees: Some(0.),
+                layout: crate::LayoutMode::Single,
+                margins_mm: None,
+                margins_pixels: Some([0.; 4]),
+                output_mode: OutputMode::Grayscale,
+                ..Default::default()
+            };
+            let output = clean_page(&scan, &options, 0).unwrap().outputs.remove(0);
+            let image = output.image.to_gray();
+            for x in [10., 180., 350.] {
+                let p = output
+                    .metadata
+                    .forward_transform
+                    .unwrap()
+                    .apply(Point::new(x, 277.));
+                assert!(
+                    p.x >= 0.
+                        && p.y >= 0.
+                        && p.x < image.width() as f64
+                        && p.y < image.height() as f64
+                        && image.get(p.x as usize, p.y as usize) < 200,
+                    "crop={crop_content}, {p:?}, {}x{}",
+                    image.width(),
+                    image.height()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn measured_paper_keeps_a_digit_and_rule_touching_a_horizontal_bar_without_crop() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            crop_content: false,
+            match_page_size: false,
+            manual_skew_degrees: Some(0.),
+            layout: crate::LayoutMode::Single,
+            margins_mm: None,
+            margins_pixels: Some([0.; 4]),
+            output_mode: OutputMode::Bw,
+            ..Default::default()
+        };
+        for bottom in [false, true] {
+            let mut scan = rotated_text_page(0.);
+            let row = |i| if bottom { 279 - i } else { i };
+            for i in 0..6 {
+                for x in 0..360 {
+                    scan.set(x, row(i), 136);
+                }
+            }
+            for i in 6..24 {
+                scan.set(90, row(i), 0);
+                scan.set(210, row(i), 0);
+                scan.set(211, row(i), 0);
+            }
+            for x in 86..96 {
+                scan.set(x, row(23), 0);
+            }
+            let output = clean_page(&scan, &options, 0).unwrap().outputs.remove(0);
+            let image = output.image.to_gray();
+            let scale = image.width() / 360;
+            assert_eq!((image.width(), image.height()), (360 * scale, 280 * scale));
+            let pixel =
+                |x: usize, y: usize| image.get(x * scale + scale / 2, y * scale + scale / 2);
+            for i in 9..23 {
+                assert!(pixel(90, row(i)) < 128, "digit {bottom} {i}");
+                assert!(pixel(210, row(i)) < 128, "rule {bottom} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn measured_paper_distinguishes_a_scanner_edge_from_cut_print() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let intact = |image: &GrayImage| {
+            analyze_page(image, &options).unwrap().outputs[0]
+                .paper_turn
+                .is_some()
+        };
+        let mut page = GrayImage::new(720, 960, 255);
+        for y in (115..840).step_by(32) {
+            for x in (87..630).step_by(13) {
+                for i in 0..12 {
+                    for j in 0..7 {
+                        if !(2..=9).contains(&i) || j < 2 {
+                            page.set(x + j, y + i, 24);
+                        }
+                    }
+                }
+            }
+        }
+        for right in [false, true] {
+            let mut scan = page.clone();
+            for i in 0..9 {
+                for y in 0..960 {
+                    scan.set(if right { 719 - i } else { i }, y, 136);
+                }
+            }
+            assert!(intact(&scan), "right={right}");
+        }
+        for y in (115..840).step_by(32) {
+            for i in 0..11 {
+                page.set(i, y, 24);
+                page.set(i, y + 1, 24);
+                page.set(i, y + 10, 24);
+                page.set(9, y + i, 24);
+            }
+        }
+        assert!(!intact(&page));
+    }
+
+    #[test]
+    fn measured_paper_leaves_a_real_turn_to_the_full_frame_renderer() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        for angle in [0.0, 2.0] {
+            let page = rotated_text_page(angle);
+            let analysis = analyze_page(&page, &options).unwrap();
+            let leaf = &analysis.outputs[0];
+            assert!(leaf.paper_turn.is_some(), "{angle}");
+            assert_eq!(
+                leaf.paper_turn == Some(PaperTurn::Angle(0.)),
+                angle == 0.,
+                "{angle}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_edge_rules_keep_both_attached_digits() {
+        check_short_edge_rules(false);
+    }
+
+    #[test]
+    fn short_edge_rules_prevent_blank_skipping() {
+        check_short_edge_rules(true);
+    }
+
+    fn check_short_edge_rules(skip_blank_pages: bool) {
+        let mut band = GrayImage::new(600, 600, 255);
+        for y in 597..600 {
+            for x in 0..600 {
+                band.set(x, y, 0);
+            }
+        }
+        let mut page = band.clone();
+        for a in [272, 302] {
+            for x in a..a + 24 {
+                page.set(x, 1, 0);
+            }
+            for y in 2..=10 {
+                page.set(a + 7, y, 0);
+                page.set(a + 16, y, 0);
+            }
+            for x in a + 7..=a + 16 {
+                page.set(x, 10, 0);
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 150.,
+            source_dpi: Some(150.),
+            manual_skew_degrees: Some(0.),
+            layout: crate::LayoutMode::Single,
+            output_mode: OutputMode::Grayscale,
+            crop_content: false,
+            match_page_size: false,
+            skip_blank_pages,
+            ..CleanupOptions::default()
+        };
+        let blank = clean_page(&band, &options, 1).unwrap();
+        assert_eq!(blank.outputs.len() + blank.blank_outputs_skipped, 1);
+        assert!(skip_blank_pages || !blank.outputs.is_empty());
+        if let Some(output) = blank.outputs.first() {
+            let CleanupRaster::Gray(gray) = &output.image else {
+                panic!("expected grayscale")
+            };
+            assert!(gray.data().iter().all(|&v| v == 255));
+        }
+        let result = clean_page(&page, &options, 1).unwrap();
+        assert_eq!(result.outputs.len(), 1);
+        let CleanupRaster::Gray(gray) = &result.outputs[0].image else {
+            panic!("expected grayscale")
+        };
+        for a in [272, 302] {
+            for y in 2..=10 {
+                for x in a + 7..=a + 16 {
+                    assert_eq!(
+                        gray.get(x, y) < 128,
+                        page.get(x, y) == 0,
+                        "({x},{y}), skip={skip_blank_pages}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn canceled_render_policy_returns_a_typed_error_before_rendering() {
         let canceled = AtomicBool::new(true);
         let source = GrayImage::new(12, 10, 220);
@@ -55,6 +288,313 @@ mod tests {
         let decoded = decoder.decode().unwrap();
         assert_eq!(decoded.len(), source.width() * source.height());
         GrayImage::from_vec(source.width(), source.height(), source.width(), decoded).unwrap()
+    }
+
+    #[test]
+    fn auto_preserves_a_dark_full_bleed_side_photo_on_grainy_paper() {
+        for paper in [225., 240., 250.] {
+            let mut raw = GrayImage::new(320, 400, 0);
+            let mut state = 28731u64;
+            for y in 0..400 {
+                for x in 0..320 {
+                    // Approximate normal grain before JPEG compression.
+                    let mut grain = -6.;
+                    for _ in 0..12 {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        grain += (state >> 32) as f64 / 4294967296.;
+                    }
+                    let tone = if x < 64 {
+                        68. + 29. * (x as f64 / 22.).sin()
+                            + 17. * (y as f64 / 14.).cos()
+                            + 10. * ((x + y) as f64 / 5.).sin()
+                    } else if (280..305).contains(&x) && y % 27 < 4 {
+                        23.
+                    } else {
+                        paper - 5. + 10. * x as f64 / 319.
+                    };
+                    raw.set(x, y, (tone + grain * 4.).round().clamp(0., 255.) as u8);
+                }
+            }
+            let source = jpeg_luma_roundtrip(&raw, 90);
+            let output = clean_page_on_own_grid(
+                &source,
+                &CleanupOptions {
+                    dpi: 150.,
+                    output_mode: OutputMode::Auto,
+                    layout: crate::LayoutMode::Single,
+                    normalize_illumination: false,
+                    crop_content: false,
+                    match_page_size: false,
+                    ..Default::default()
+                },
+            );
+            let image = output.image.to_gray();
+            for y in 0..400 {
+                assert_eq!(
+                    &image.row(y)[..64],
+                    &source.row(y)[..64],
+                    "paper {paper}, row {y}"
+                );
+            }
+        }
+    }
+
+    fn grainy_sheet(width: usize, height: usize, paper: u8) -> GrayImage {
+        let mut sheet = GrayImage::new(width, height, paper);
+        let mut seed = 724u32;
+        for pixel in sheet.data_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *pixel = paper - 4 + ((seed >> 16) % 9) as u8;
+        }
+        sheet
+    }
+
+    fn render_grayscale_crop(page: &GrayImage) -> CleanupResult {
+        clean_page_on_own_grid(
+            page,
+            &CleanupOptions {
+                dpi: 150.,
+                layout: crate::LayoutMode::Single,
+                output_mode: OutputMode::Grayscale,
+                crop_content: true,
+                manual_skew_degrees: Some(0.),
+                match_page_size: false,
+                margins_mm: None,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn distant_bed_grain_does_not_crop_a_thin_folio() {
+        for paper in [225, 240, 250] {
+            let mut page = grainy_sheet(1240, 1650, paper);
+            for y in 0..40 {
+                page.row_mut(y).fill(0);
+            }
+            // Dither below the scanner bed, joined only at the corner.
+            for x in (0..900).step_by(3) {
+                page.set(x, 40, 0);
+                for y in 41..49 {
+                    page.set(x + 1, y, 0);
+                }
+            }
+            for y in (100..1500).step_by(29) {
+                for column in [120, 660] {
+                    for i in 0..29 {
+                        let x = column + i * 16;
+                        for j in y..y + 14 {
+                            page.row_mut(j)[x..x + 3].fill(0);
+                            page.row_mut(j)[x + 9..x + 12].fill(0);
+                        }
+                        for j in y..y + 3 {
+                            page.row_mut(j)[x..x + 12].fill(0);
+                        }
+                    }
+                }
+            }
+            // A straight black hair, a slanted hair and a pale hooked hair.
+            for i in 0..9 {
+                page.set(620, 200 + i, 0);
+                page.set(620 + i / 3, 500 + i, 0);
+                page.set(620 + usize::from(i > 0), 800 + i, 135);
+            }
+            let bare = render_grayscale_crop(&page);
+            for y in [200., 500., 800.] {
+                assert_eq!(
+                    dark_pixels_in_source_rect(&bare, Rect::new(620., y, 3., 9.)),
+                    0,
+                    "hair at {y} on paper {paper}"
+                );
+            }
+            assert!(bare.metadata.crop_rect.y >= 99., "bed on paper {paper}");
+            page.set(1179, 40, 0);
+            for y in 41..49 {
+                page.set(1180, y, 0);
+            }
+            let output = render_grayscale_crop(&page);
+            assert_eq!(
+                dark_pixels_in_source_rect(&output, Rect::new(1180., 41., 1., 8.)),
+                8,
+                "folio on paper {paper}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagonal_corner_contact_does_not_crop_an_inset_rule() {
+        for paper in [225, 240, 250] {
+            let mut page = grainy_sheet(1200, 2000, paper);
+            for y in (200..1700).step_by(30) {
+                for x in (150..1050).step_by(16) {
+                    for j in y..y + 14 {
+                        page.set(x, j, 0);
+                        page.set(x + 8, j, 0);
+                    }
+                    page.row_mut(y)[x..x + 9].fill(0);
+                }
+            }
+            page.set(2, 2, 0);
+            page.set(3, 3, 0);
+            for y in 4..10 {
+                page.row_mut(y)[4..904].fill(0);
+            }
+            let output = render_grayscale_crop(&page);
+            assert_eq!(
+                dark_pixels_in_source_rect(&output, Rect::new(4., 4., 900., 6.)),
+                5400,
+                "rule on paper {paper}"
+            );
+        }
+    }
+
+    #[test]
+    fn grayscale_preview_preserves_a_small_colon_and_removes_the_rail() {
+        for paper in [225, 240, 250] {
+            for rail in [0, 135] {
+                let mut page = grainy_sheet(900, 1200, paper);
+                for y in (130..1070).step_by(35) {
+                    for x in (100..780).step_by(14) {
+                        for row in y..y + 14 {
+                            page.row_mut(row)[x..x + 2].fill(0);
+                            page.row_mut(row)[x + 8..x + 10].fill(0);
+                        }
+                        for row in y..y + 2 {
+                            page.row_mut(row)[x..x + 9].fill(0);
+                        }
+                    }
+                }
+                for row in 0..1200 {
+                    page.row_mut(row)[890..].fill(rail);
+                }
+                // A 9 pt colon at preview scale, isolated dust and two
+                // offset grains of the same size.
+                for (x, y) in [(883, 5), (883, 13), (500, 40), (600, 40), (608, 48)] {
+                    for j in y..y + 2 {
+                        page.row_mut(j)[x..x + 2].fill(20);
+                    }
+                }
+                let output = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi: 150.,
+                        source_dpi: Some(600.),
+                        layout: crate::LayoutMode::Single,
+                        output_mode: OutputMode::Grayscale,
+                        crop_content: false,
+                        manual_skew_degrees: Some(0.),
+                        ..Default::default()
+                    },
+                );
+                let image = output.image.to_gray();
+                for y in [5, 13] {
+                    assert!(
+                        image.get(883, y) < 128 && image.get(884, y) < 128,
+                        "paper {paper}, rail {rail}, y {y}"
+                    );
+                }
+                for (x, y) in [(898, 40), (500, 40), (600, 40), (608, 48)] {
+                    assert_eq!(
+                        image.get(x, y),
+                        255,
+                        "paper {paper}, rail {rail}, ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_marks_keep_their_tone_and_whole_leaf_on_white_paper() {
+        for scale in [1usize, 2, 4] {
+            let dpi = (150 * scale) as f64;
+            let options = CleanupOptions {
+                dpi,
+                source_dpi: Some(dpi),
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                match_page_size: true,
+                skip_blank_pages: true,
+                manual_skew_degrees: Some(0.),
+                ..CleanupOptions::default()
+            };
+            for quality in [60, 90] {
+                for shape in 0..6 {
+                    let (w, h) = (300 * scale, 400 * scale);
+                    let mut paper = GrayImage::new(w, h, 230);
+                    let mut points = Vec::new();
+                    let mut spot = |x: usize, y: usize, tone| {
+                        let (x, y) = (x * scale, y * scale);
+                        points.push((x, y));
+                        for row in y..y + 2 * scale {
+                            paper.row_mut(row)[x..x + 2 * scale].fill(tone);
+                        }
+                    };
+                    match shape {
+                        0 | 5 => {
+                            for (x, y) in [(29, 61), (190, 52), (233, 319), (74, 239)] {
+                                spot(x, y, 168);
+                            }
+                        }
+                        1 => spot(210, 315, 48),
+                        2 => {
+                            for x in (70..210).step_by(14) {
+                                spot(x, 178, 111);
+                            }
+                        }
+                        3 => {
+                            for y in 341..352 {
+                                spot(153, y, 174);
+                            }
+                        }
+                        _ => {
+                            for x in 0usize..10 {
+                                spot(91 + x, 130 + x.abs_diff(3), 185);
+                            }
+                        }
+                    }
+                    let raw = jpeg_luma_roundtrip(&paper, quality);
+                    let analysis = analyze_page(&raw, &options).unwrap();
+                    assert!(
+                        analysis.outputs[0].content_box.is_none(),
+                        "{dpi} {quality} {shape}"
+                    );
+                    let result = clean_page(&raw, &options, 0).unwrap();
+                    let out = &result.outputs[0];
+                    let gray = out.image.to_gray();
+                    assert_eq!((gray.width(), gray.height()), (w, h));
+                    let background = crate::mode_select::grayscale_percentile(&gray, 0.5);
+                    assert!(
+                        background >= 253,
+                        "paper {background}, {dpi} {quality} {shape}"
+                    );
+                    for (x, y) in points {
+                        let darkest = |image: &GrayImage| {
+                            (y..y + 2 * scale)
+                                .map(|r| *image.row(r)[x..x + 2 * scale].iter().min().unwrap())
+                                .min()
+                                .unwrap()
+                        };
+                        let before = 230u8.saturating_sub(darkest(&raw));
+                        let after = background.saturating_sub(darkest(&gray));
+                        assert!(
+                            after > 0 && before.abs_diff(after) <= 5,
+                            "contrast {before} -> {after}, {dpi} {quality} {shape}"
+                        );
+                    }
+                    if shape == 5 {
+                        let mut print = paper.clone();
+                        for y in (25..350).step_by(12) {
+                            print.row_mut(y * scale).fill(10);
+                        }
+                        clean_page(&print, &options, 1023).unwrap();
+                        let again = clean_page(&raw, &options, 1024).unwrap();
+                        assert_eq!(again.outputs[0].image.to_gray().data(), gray.data());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3277,6 +3817,288 @@ mod tests {
     }
 
     #[test]
+    fn sparse_light_pencil_keeps_its_contrast_on_tinted_paper() {
+        let mut source = GrayImage::new(300, 400, 230);
+        for y in 80..100 {
+            source.row_mut(y)[40..43].fill(240);
+        }
+        for dark_dot in [true, false] {
+            source.row_mut(260)[120..123].fill(if dark_dot { 140 } else { 230 });
+            let result = clean_page(
+                &source,
+                &CleanupOptions {
+                    dpi: 150.0,
+                    output_mode: OutputMode::Bw,
+                    layout: crate::LayoutMode::Single,
+                    crop_content: true,
+                    skip_blank_pages: true,
+                    ..CleanupOptions::default()
+                },
+                0,
+            )
+            .unwrap();
+            assert_eq!(result.outputs.len(), 1);
+            let gray = result.outputs[0].image.to_gray();
+            assert_eq!((gray.get(41, 90), gray.get(50, 90)), (240, 230));
+        }
+    }
+
+    #[test]
+    fn soft_scanner_light_on_dusty_paper_stays_white() {
+        let mut failures = Vec::new();
+        for dpi in [150., 300., 600.] {
+            for case in ["corner", "jpeg", "band", "strong band"] {
+                let mut page = GrayImage::new(300, 400, 230);
+                for y in 0..400 {
+                    for x in 0..300 {
+                        let distance = if case.ends_with("band") {
+                            let mm = if case == "strong band" { 3. } else { 5.4 };
+                            x as f64 / (mm * dpi / 25.4)
+                        } else {
+                            ((x as f64).hypot(y as f64) - 100.).max(0.) / 32.
+                        };
+                        let gain = if case == "strong band" { 10. } else { 8. };
+                        page.set(x, y, 230 + (gain * (1. - distance)).round() as u8);
+                    }
+                }
+                for (x, y) in [(150, 200), (240, 310)] {
+                    for dy in 0..3 {
+                        page.row_mut(y + dy)[x..x + 3].fill(224);
+                    }
+                }
+                if case == "jpeg" {
+                    page = jpeg_luma_roundtrip(&page, 60);
+                }
+                let out = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi,
+                        output_mode: OutputMode::Bw,
+                        layout: crate::LayoutMode::Single,
+                        crop_content: false,
+                        match_page_size: false,
+                        ..CleanupOptions::default()
+                    },
+                );
+                let gray = out.image.to_gray();
+                let nonwhite = gray.data().iter().filter(|&&v| v != 255).count();
+                if nonwhite != 0 {
+                    failures.push((dpi, case, nonwhite, gray.get(0, 0), gray.get(150, 200)));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn pale_strokes_keep_physical_width_across_resolutions() {
+        let mut failures = Vec::new();
+        for dpi in [150., 300., 600.] {
+            for mm in [0.3, 0.6, 1.0] {
+                let width = (mm * dpi / 25.4_f64).round() as usize;
+                for tone in [240, 237] {
+                    let mut page = GrayImage::new(600, 800, 230);
+                    for y in 200..280 {
+                        // Soft ends prevent a sharp corner from appearing as a
+                        // short diagonal stroke across a wide vertical mark.
+                        let fade = 200usize.abs_diff(y).min(279 - y).min(10) as u8;
+                        page.row_mut(y)[60..60 + width].fill(230 + (tone - 230) * fade / 10);
+                    }
+                    page.row_mut(450)[200..203].fill(90);
+                    let out = clean_page_on_own_grid(
+                        &page,
+                        &CleanupOptions {
+                            dpi,
+                            output_mode: OutputMode::Bw,
+                            layout: crate::LayoutMode::Single,
+                            crop_content: false,
+                            match_page_size: false,
+                            ..CleanupOptions::default()
+                        },
+                    );
+                    let gray = out.image.to_gray();
+                    if gray.row(240)[60..60 + width].iter().any(|&p| p != tone)
+                        || gray.get(100, 240) != 230
+                    {
+                        failures.push((dpi, mm, tone, gray.get(60, 240), gray.get(100, 240)));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn light_strokes_survive_large_coverage_and_nearby_dark_ink() {
+        for (length, tone) in [(300, 240), (5, 240), (20, 237)] {
+            let mut page = GrayImage::new(300, 400, 230);
+            for y in 60..60 + length {
+                page.row_mut(y)[10..13].fill(tone);
+            }
+            page.row_mut(62)[14..17].fill(90);
+            let options = CleanupOptions {
+                dpi: 150.,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                ..CleanupOptions::default()
+            };
+            let out = clean_page_on_own_grid(&page, &options);
+            let gray = out.image.to_gray();
+            assert_eq!(
+                (gray.get(11, 62), gray.get(24, 62)),
+                (tone, 230),
+                "{length}"
+            );
+        }
+    }
+
+    #[test]
+    fn detail_replays_retained_light_ink_and_blank_paper() {
+        for (blank, output_mode) in [
+            (true, OutputMode::Grayscale),
+            (false, OutputMode::Bw),
+            (false, OutputMode::Grayscale),
+        ] {
+            let mut source = GrayImage::new(300, 400, 230);
+            if !blank {
+                for y in 80..100 {
+                    source.row_mut(y)[40..43].fill(240);
+                }
+                source.row_mut(120)[74..77].fill(140);
+            }
+            let options = CleanupOptions {
+                dpi: 150.,
+                output_mode,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.),
+                ..CleanupOptions::default()
+            };
+            let base = clean_page_on_own_grid(&source, &options);
+            let gray = base.image.to_gray();
+            assert_eq!(base.effectively_blank, blank);
+            assert_eq!(gray.get(41, 90), if blank { 255 } else { 240 });
+            for size in [100, 180] {
+                let region = crate::protocol::manifest_v3::DetailPixelRect {
+                    x_px: 40.,
+                    y_px: 120.,
+                    width_px: size as f64,
+                    height_px: size as f64,
+                };
+                let mut crop = GrayImage::new(size, size, 230);
+                for y in 0..size {
+                    for x in 0..size {
+                        crop.set(x, y, source.get(20 + x / 2, 60 + y / 2));
+                    }
+                }
+                let tile = clean_detail_page_with_color(
+                    DetailRenderSources {
+                        source_crop: &crop,
+                        color_source_crop: None,
+                        base_source: &source,
+                        base_color_source: None,
+                        base_cleaned: Some((&gray, None)),
+                    },
+                    &CleanupOptions {
+                        dpi: 300.,
+                        output_mode: base.metadata.output_mode,
+                        ..options.clone()
+                    },
+                    0,
+                    &DetailRenderGeometry {
+                        source_crop: region.clone(),
+                        full_source_width_px: 600,
+                        full_source_height_px: 800,
+                        scale: 2.,
+                        render_region: region.clone(),
+                        sampled_region: region,
+                    },
+                    &base.metadata,
+                    &mut PageStageTimings::default(),
+                )
+                .unwrap();
+                let detail = tile.outputs[0].image.to_gray();
+                if blank {
+                    assert!(detail.data().iter().all(|&p| p == 255));
+                } else {
+                    assert_eq!(
+                        (detail.get(42, 60), detail.get(60, 60)),
+                        (240, 230),
+                        "{size}"
+                    );
+                    if size == 180 {
+                        assert_eq!(detail.get(110, 120), 140);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pale_plate_detail_replays_the_base_tones_once() {
+        let mut source = pale_photo_plate_fixture();
+        for y in 500..505 {
+            source.row_mut(y)[500..505].fill(170);
+        }
+        let options = CleanupOptions {
+            dpi: 150.0,
+            layout: crate::LayoutMode::Single,
+            output_mode: OutputMode::Bw,
+            normalize_illumination: true,
+            crop_content: false,
+            match_page_size: false,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        let base = clean_page_on_own_grid(&source, &options);
+        let gray = base.image.to_gray();
+        assert_eq!(gray.get(450, 450), 232);
+        let region = crate::protocol::manifest_v3::DetailPixelRect {
+            x_px: 800.,
+            y_px: 800.,
+            width_px: 400.,
+            height_px: 400.,
+        };
+        let mut crop = GrayImage::new(400, 400, 232);
+        for y in 200..210 {
+            crop.row_mut(y)[200..210].fill(170);
+        }
+        let detail = clean_detail_page_with_color(
+            DetailRenderSources {
+                source_crop: &crop,
+                color_source_crop: None,
+                base_source: &source,
+                base_color_source: None,
+                base_cleaned: Some((&gray, None)),
+            },
+            &CleanupOptions {
+                dpi: 300.,
+                output_mode: base.metadata.output_mode,
+                ..options
+            },
+            0,
+            &DetailRenderGeometry {
+                source_crop: region.clone(),
+                full_source_width_px: 2 * source.width(),
+                full_source_height_px: 2 * source.height(),
+                scale: 2.,
+                render_region: region.clone(),
+                sampled_region: region,
+            },
+            &base.metadata,
+            &mut PageStageTimings::default(),
+        )
+        .unwrap();
+        let tile = detail.outputs[0].image.to_gray();
+        for pos in [100, 204] {
+            assert_eq!(tile.get(pos, pos), gray.get(400 + pos / 2, 400 + pos / 2));
+        }
+    }
+
+    #[test]
     fn pale_photo_plate_emits_source_gray_when_bw_collapses() {
         let output = clean_page(
             &pale_photo_plate_fixture(),
@@ -5377,7 +6199,7 @@ mod tests {
     }
 
     #[test]
-    fn scanner_shadow_l_shape_is_removed_but_dark_printed_frame_survives() {
+    fn scanner_bed_stops_at_the_depth_limit_and_dark_frame_survives() {
         let mut shadow = BinaryImage::new(400, 600);
         for y in 0..460 {
             for x in 0..145 {
@@ -5398,7 +6220,9 @@ mod tests {
         let (cleaned_print, _) =
             suppress_scanner_edge_bands(&shadow, &dark_print, &picture_mask, None, 100.0);
 
-        assert_eq!(cleaned_shadow.count_black(), 0);
+        // The 145 px side exceeds 32 mm at 100 dpi. Only the 70 px top is eligible.
+        assert_eq!(cleaned_shadow.count_black(), 145 * (460 - 70));
+        assert!((0..70).all(|y| (0..400).all(|x| !cleaned_shadow.get(x, y))));
         assert_eq!(cleaned_print.count_black(), shadow.count_black());
     }
 

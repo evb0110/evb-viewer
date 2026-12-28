@@ -87,38 +87,27 @@ impl Viewer {
             cx.open_url(url.as_str());
             return;
         }
-        let Some((number, at)) = self.link_place(target) else {
+        let Some(anchor) = self.link_place(target) else {
             return;
         };
-        self.input("link", json!({"page":number, (source):true}));
-        self.follow_link(number, cx);
-        if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {
-            let anchor = Anchor {
-                affinity: layout::Affinity::Center,
-                page_y_fraction: fraction,
-                ..Anchor::page_start(self.geometry_page(number))
-            };
-            self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        }
+        self.input("link", json!({"page":anchor.page, (source):true}));
+        self.explicit_anchor(anchor, None, cx);
+        cx.notify();
     }
 
-    /// The page a link inside the document leads to, and the height on it.
-    fn link_place(&self, target: LinkTarget) -> Option<(usize, Option<f64>)> {
+    fn link_place(&self, target: LinkTarget) -> Option<NavigationTarget> {
         use LinkTarget::*;
-        let (number, at) = match target {
+        let number = match target {
             External(_) => return None,
-            Page(number, dest) => {
-                let page = self.pages().get(number - 1)?;
-                (number, dest.fraction(*page, self.rotation))
-            }
-            NextPage => (self.page + 1, None),
-            PrevPage => (self.page - 1, None),
-            FirstPage => (1, None),
-            LastPage => (self.pages().len(), None),
+            Page(number, dest) => return self.pdf_anchor(number, dest, None),
+            NextPage => self.page + 1,
+            PrevPage => self.page.checked_sub(1)?,
+            FirstPage => 1,
+            LastPage => self.pages().len(),
         };
         (1..=self.pages().len())
             .contains(&number)
-            .then_some((number, at))
+            .then(|| Anchor::page_start(number).into())
     }
 
     /// The release of a middle or Cmd/Ctrl click on a link inside the document: another tab
@@ -135,16 +124,13 @@ impl Viewer {
         if event.button != button || f32::from(moved.x).hypot(f32::from(moved.y)) > 8.0 {
             return false;
         }
-        let Some((number, at)) = self.link_place(target) else {
+        let Some(anchor) = self.link_place(target) else {
             return false;
         };
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
         let mut view = self.capture_view(false);
-        view.go_to(Anchor {
-            affinity: layout::Affinity::Center,
-            page_y_fraction: at.unwrap_or(0.),
-            ..Anchor::page_start(number)
-        });
+        let number = anchor.page;
+        view.go_to(anchor.anchor);
         self.input("link", json!({"page": number, "newTab": true}));
         cx.emit(super::TabEvent::OpenView {
             document: self.shared().cloned(),
@@ -160,14 +146,25 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // A zoom keeps its marks and text under the shown picture, so a press works on it.
-        if self.page_turn_hold.as_ref().is_none_or(|hold| hold.zoom)
-            || self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.text.pdf_point(event.position))
-                .is_none()
-        {
+        // A zoom or same-page jump keeps marks and text under the shown picture.
+        let Some(hold) = self
+            .page_turn_hold
+            .as_ref()
+            .filter(|hold| !hold.interactive())
+        else {
+            return false;
+        };
+        let on_held = self
+            .page_hitbox
+            .as_ref()
+            .is_some_and(|hit| hit.bounds.contains(&event.position))
+            && hold.frame.pages.iter().any(|b| b.contains(&event.position));
+        let on_target = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.pdf_point(event.position))
+            .is_some();
+        if !on_held && !on_target {
             return false;
         }
         self.clear_page_turn_hold();
@@ -182,7 +179,7 @@ impl Viewer {
         let mut area = area
             .capture_any_mouse_down(cx.listener(|viewer, _, _, _| {
                 if let Some(hold) = viewer.page_turn_hold.as_mut() {
-                    hold.pressed = hold.zoom;
+                    hold.pressed = hold.interactive();
                 }
             }))
             .capture_any_mouse_up(cx.listener(|viewer, _, _, cx| viewer.release_held_picture(cx)))
@@ -748,7 +745,7 @@ mod pointer_tests {
                 let doc = viewer.document.as_mut().unwrap();
                 let place = doc.text.placement(1).unwrap();
                 let annotations = if link {
-                    json!([{"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]}])
+                    json!([{"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1,{"name":"XYZ"},459,594,null]}])
                 } else {
                     json!([])
                 };
@@ -759,6 +756,68 @@ mod pointer_tests {
                 [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
             })
         })
+    }
+
+    #[gpui::test]
+    fn screen_reader_selection_releases_the_focused_link(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("accessible-link", cx);
+        let [point, _] = mount(&view, cx, true);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                let id = doc.id;
+                let key = doc.text.link_key(point).expect("placed link");
+                doc.text.focus_link(key);
+                let (run, data) =
+                    crate::selection::tests::first_character_action(accesskit::NodeId(1));
+                viewer.select_page_text(id, &[run], Some(&data), window, cx);
+                let text = &viewer.document.as_ref().unwrap().text;
+                assert!(!text.copy_text().is_empty());
+                assert_eq!(text.focused_link(), None);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn screen_reader_armed_markup_commits_the_selected_passage(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::Action::*;
+        let (dir, view, cx) = editable_tab("accessible-armed", cx);
+        for (action, subtype) in [
+            (Highlight, "Highlight"),
+            (Underline, "Underline"),
+            (StrikeOut, "StrikeOut"),
+            (Squiggly, "Squiggly"),
+        ] {
+            mount(&view, cx, false);
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let id = v.document.as_ref().unwrap().id;
+                    let (run, action_data) =
+                        crate::selection::tests::first_character_action(accesskit::NodeId(1));
+                    v.platform(action, window, cx);
+                    let mut caret = action_data.clone();
+                    if let accesskit::ActionData::SetTextSelection(range) = &mut caret {
+                        range.focus = range.anchor;
+                    }
+                    v.select_page_text(id, std::slice::from_ref(&run), Some(&caret), window, cx);
+                    assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+                    v.select_page_text(id, &[run], Some(&action_data), window, cx);
+                    let (_, edits) = v.edit_snapshot().unwrap();
+                    assert_eq!(
+                        edits
+                            .live()
+                            .next()
+                            .expect("armed selection writes markup")
+                            .fields["subtype"],
+                        subtype
+                    );
+                    assert!(!action.state(v.focus_state(window, cx)).selected);
+                    v.history(false, cx);
+                })
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1285,6 +1344,9 @@ mod pointer_tests {
             let opened = opened.clone();
             cx.subscribe(&view, move |_, event: &super::super::TabEvent, _| {
                 if let super::super::TabEvent::OpenView { view, .. } = event {
+                    let anchor = view.link_destination();
+                    assert_eq!(anchor.page_x_fraction, 0.75);
+                    assert_eq!(anchor.page_y_fraction, 0.25);
                     opened.borrow_mut().push(view.page());
                 }
             })
@@ -1471,6 +1533,106 @@ mod pointer_tests {
 mod link_tests {
     use super::*;
     use crate::selection::tests::linked_page;
+
+    #[gpui::test]
+    fn xyz_keeps_null_axes_and_back_replays_columns(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::navigation::Step;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.zoom = Zoom::Manual(5.);
+            let bounds = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(700.), px(400.)));
+            let go = |viewer: &mut Viewer, page, coords, cx: &mut Context<Viewer>| {
+                let item = json!({"kind":"XYZ","coordinates":coords});
+                let dest = crate::selection::layer::Destination::bookmark(&item);
+                viewer.activate_link(LinkTarget::Page(page, dest), "keyboard", cx);
+                viewer.prepare(bounds, 1., false, cx);
+            };
+            let check = |v: &Viewer, page: usize, x: f64, y: f64| {
+                assert_eq!(v.page, page);
+                let rect = v.geometry.as_ref().unwrap().page_rects[page - 1];
+                assert!((v.scroll.left - rect.left - x * 5.).abs() < 0.01);
+                assert!((v.scroll.top - rect.top - (792. - y) * 5.).abs() < 0.01);
+            };
+            for continuous in [true, false] {
+                viewer.continuous = continuous;
+                viewer.prepare(bounds, 1., false, cx);
+                viewer.jump(1);
+                go(viewer, 1, json!([40, 700, null]), cx);
+                go(viewer, 1, json!([230, null, null]), cx);
+                check(viewer, 1, 230., 700.);
+                go(viewer, 2, json!([null, 520, null]), cx);
+                check(viewer, 2, 230., 520.);
+                viewer.navigate(Step::Back, cx);
+                check(viewer, 1, 230., 700.);
+                viewer.navigate(Step::Back, cx);
+                check(viewer, 1, 40., 700.);
+                viewer.navigate(Step::Forward, cx);
+                check(viewer, 1, 230., 700.);
+                viewer.navigate(Step::Forward, cx);
+                check(viewer, 2, 230., 520.);
+            }
+            // The left leaf owns the top edge, but the right leaf is selected.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = [0., 0., 390., 480.];
+            doc.pages[3] = doc.pages[1];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(1.);
+            viewer.jump(2);
+            viewer.scroll_by(-220., 260.);
+            let before = viewer.scroll;
+            go(viewer, 2, json!([null, 220, null]), cx);
+            assert_eq!(viewer.scroll.left, before.left);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            assert!((viewer.scroll.top - before.top).abs() < 0.01);
+            assert!((viewer.scroll.left - before.left).abs() < 0.01);
+            go(viewer, 4, json!([null, 220, null]), cx);
+            assert_eq!(viewer.page, 4);
+            assert!((viewer.scroll.left - before.left).abs() < 0.01);
+
+            // Exchange the right leaves. Back must follow the reading edge on
+            // page one, even though the indicated leaf now belongs to row two.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages.swap(1, 3);
+            doc.pages_generation += 1;
+            let map = crate::history::pages::PageMap::reorder(&[0, 3, 2, 1]).unwrap();
+            viewer.tab.history.follow(&map);
+            viewer.jump(2);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 1);
+            assert!((viewer.scroll.top - before.top).abs() < 0.01);
+            assert!((viewer.scroll.left - before.left).abs() < 0.01);
+            viewer.jump(2);
+            viewer.zoom_to(Zoom::FitHeight, viewer.centre());
+            viewer.scroll_by(0., 75.);
+            let top = viewer.scroll.top;
+            go(viewer, 2, json!([50, null, null]), cx);
+            assert_eq!(viewer.scroll.top, top);
+
+            // Start above the short leaf in a middle spread so neither end of
+            // the document constrains the inherited vertical offset.
+            viewer.zoom = Zoom::Manual(1.);
+            for (rotation, coords) in [(0, json!([50, null, null])), (90, json!([null, 50, null]))]
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages[3].rotation = rotation;
+                let spread = [doc.pages[2], doc.pages[3]];
+                doc.pages.truncate(4);
+                doc.pages.extend(spread);
+                doc.pages_generation += 1;
+                viewer.jump(4);
+                viewer.scroll_by(0., -35.);
+                let offset =
+                    viewer.scroll.top - viewer.geometry.as_ref().unwrap().page_rects[3].top;
+                assert!(offset < -30.);
+                go(viewer, 6, coords, cx);
+                assert_eq!(viewer.page, 6);
+                let top = viewer.geometry.as_ref().unwrap().page_rects[5].top;
+                assert!((viewer.scroll.top - top - offset).abs() < 0.01);
+            }
+        });
+    }
 
     #[gpui::test]
     fn a_named_link_lands_at_the_pdf_coordinate_during_a_coast(cx: &mut gpui::TestAppContext) {

@@ -131,13 +131,16 @@ fn append(doc: &mut DocumentDirectory, bytes: &[u8]) -> manifest::Revision {
 }
 
 fn save(doc: &mut DocumentDirectory) -> SaveResult {
+    try_save(doc).unwrap()
+}
+
+fn try_save(doc: &mut DocumentDirectory) -> Result<SaveResult, StoreError> {
     let state = doc.state();
     doc.save(SaveOptions {
         expected: state.current.map(|current| current.id),
         byte_revision: Some(state.byte_revision),
         ..SaveOptions::default()
     })
-    .unwrap()
 }
 
 fn save_as(doc: &mut DocumentDirectory, target: &Path) -> Result<SaveResult, StoreError> {
@@ -167,6 +170,155 @@ fn assert_saved(result: &SaveResult) {
         ),
         "{result:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_failure_keeps_edits_and_original_until_confirmed() {
+    for code in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
+        let fixture = Fixture::new("failed-install");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(code))
+        });
+        for retry in [false, true] {
+            let failure = try_save(&mut doc).unwrap_err();
+            assert_eq!(
+                crate::pilot_edit::store_error(failure).user_reason,
+                Some(crate::engine::UserReason::PublicationUncertain)
+            );
+            assert!(doc.state().dirty && doc.snapshot().pending_publish.is_some());
+            assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+            if !retry {
+                assert_eq!(
+                    fs::read(&doc.take_kept_originals()[0].kept).unwrap(),
+                    ORIGINAL
+                );
+            }
+        }
+        drop(doc);
+        let mut doc = fixture.reopen();
+        assert!(doc.state().dirty && doc.snapshot().pending_publish.is_some());
+        append(&mut doc, EDIT_B);
+        hooks::clear();
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+        assert!(!doc.state().dirty && doc.snapshot().pending_publish.is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_failure_cannot_mask_a_proven_external_change() {
+    let fixture = Fixture::new("equal-length-writer");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(matches!(
+        try_save(&mut doc),
+        Err(StoreError::Publication(_))
+    ));
+    let ours = concat(&[ORIGINAL, EDIT_A]);
+    let mut theirs = ours.clone();
+    theirs[12] ^= 1;
+    fs::write(&book, &theirs).unwrap();
+    let result = try_save(&mut doc);
+    hooks::clear();
+    assert!(
+        matches!(result, Ok(SaveResult::Conflict { .. })),
+        "{result:?}"
+    );
+    assert!(doc.state().dirty && doc.snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(book).unwrap(), theirs);
+    assert_eq!(current_bytes(&doc), ours);
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_precedes_the_last_proof_and_skips_empty_reservations() {
+    for point in ["s3-reserved", "s4-replaced"] {
+        let (fixture, book) = drill("retry", "save", point);
+        let path = book.clone();
+        hooks::on("parent-dir-sync", move || fs::write(&path, EXTERNAL));
+        let doc = fixture.reopen();
+        hooks::clear();
+        assert!(doc.state().dirty);
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(
+            fs::read(book).unwrap(),
+            if point == "s3-reserved" {
+                ORIGINAL
+            } else {
+                EXTERNAL
+            }
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_of_cleanup_or_on_an_unsupported_folder_does_not_fail_save() {
+    for code in [libc::EINVAL, libc::ENOTSUP, libc::EACCES] {
+        let fixture = Fixture::new("cleanup");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let mut first = true;
+        hooks::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(
+                if std::mem::take(&mut first) {
+                    code
+                } else {
+                    libc::EIO
+                },
+            ))
+        });
+        assert_saved(&save(&mut doc));
+        hooks::clear();
+        assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_failure_allows_save_as_elsewhere() {
+    let fixture = Fixture::new("another-drive");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(try_save(&mut doc).is_err());
+    assert!(doc.state().dirty);
+    let mut first = true;
+    hooks::on("parent-dir-sync", move || {
+        if std::mem::take(&mut first) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
+    });
+    let copy = fixture.base.join("Elsewhere.pdf");
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    hooks::clear();
+    assert!(
+        !doc.state().dirty,
+        "the other drive still waits, the new file is saved"
+    );
+    assert!(!doc.snapshot().is_settled());
+    drop(doc);
+    let doc = fixture.reopen();
+    assert!(!doc.state().dirty);
+    assert_eq!(
+        doc.snapshot().destination.as_deref(),
+        Some(resolved(&copy).as_str())
+    );
+    assert_eq!(fs::read(copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
 /// Files of a document directory other than the manifest, sorted.
@@ -6652,4 +6804,162 @@ fn remove_on_drive_refuses_a_folder_while_remove_cleans_the_store() {
     fs::write(own.join("child"), EDIT_A).unwrap();
     fsio::remove(&own).unwrap();
     assert!(!own.exists());
+}
+
+#[test]
+fn failed_pre_commit_mutations_remove_own_drafts_file_and_retry_applies_once() {
+    let fixture = Fixture::new("pre-commit-drafts-cleanup");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let candidate = fixture.file("ocr-candidate.pdf", &concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+    let mut doc = fixture.open_from(&book);
+
+    let initial_draft = json!({"notes": [{"id": "n0", "text": "kept before retry"}]});
+    assert!(matches!(
+        doc.set_drafts(None, Some(initial_draft.clone()), DraftGuard::default())
+            .unwrap(),
+        DraftResult::Stored(_)
+    ));
+    assert!(doc.holds_unsaved_work());
+
+    let dir_inventory = || -> (Vec<String>, u64) {
+        let mut names = fsio::list(&fixture.doc_dir()).unwrap();
+        names.sort();
+        let bytes = names
+            .iter()
+            .map(|name| fs::metadata(fixture.doc_dir().join(name)).unwrap().len())
+            .sum();
+        (names, bytes)
+    };
+    let manifest_path = fixture.doc_dir().join("manifest.json");
+    let manifest_before = fs::read(&manifest_path).unwrap();
+    let (files_before, bytes_before) = dir_inventory();
+
+    let retry_draft = json!({
+        "notes": [{"id": "n1", "text": "large annotation and review draft"}],
+        "review": {"page": 1, "padding": "x".repeat(4096)},
+    });
+
+    // Each attempt writes its new drafts file first, then fails during revision creation
+    // (both before and after the revision file is created on disk).
+    for (label, point) in [
+        ("copy-new-checked", "copy-new-checked"),
+        ("revision-directory-sync", "revision-directory-sync"),
+    ] {
+        hooks::on(point, || Err(io::Error::from(io::ErrorKind::StorageFull)));
+        for attempt in 0..3 {
+            let err = doc
+                .mutate(
+                    None,
+                    Mutation {
+                        change: Change::Rewrite {
+                            source: Source::Path(&candidate),
+                            imported: false,
+                            open_only: false,
+                            destination: None,
+                        },
+                        drafts: DraftsAfter::Replace(retry_draft.clone()),
+                        inherit_text_identity: false,
+                    },
+                )
+                .expect_err("revision copy must fail with app disk full");
+            assert!(
+                matches!(err, StoreError::Io(ref io) if io.kind() == io::ErrorKind::StorageFull),
+                "{label} attempt {attempt}: expected StorageFull, got {err:?}"
+            );
+            let (files_now, bytes_now) = dir_inventory();
+            assert_eq!(
+                files_now, files_before,
+                "{label} attempt {attempt}: failed pre-commit mutation must not leave orphan drafts or revisions"
+            );
+            assert_eq!(
+                bytes_now, bytes_before,
+                "{label} attempt {attempt}: store size must stay flat across retries"
+            );
+            assert_eq!(
+                fs::read(&manifest_path).unwrap(),
+                manifest_before,
+                "{label} attempt {attempt}: manifest must remain unchanged"
+            );
+            assert!(
+                doc.holds_unsaved_work(),
+                "{label} attempt {attempt}: previous committed draft must remain proven"
+            );
+        }
+        hooks::clear();
+    }
+
+    // Once space returns, the next attempt commits once with the new draft intact.
+    let committed = doc
+        .mutate(
+            None,
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(&candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Replace(retry_draft.clone()),
+                inherit_text_identity: false,
+            },
+        )
+        .unwrap();
+    let MutationResult::Committed(revision) = committed else {
+        panic!("expected Committed after space returned, got {committed:?}");
+    };
+    let committed_id = revision.id;
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+    assert_eq!(doc.drafts().unwrap(), Some(retry_draft.clone()));
+    assert!(doc.holds_unsaved_work());
+
+    let reopened = fixture.reopen();
+    assert_eq!(reopened.state().current.unwrap().id, committed_id);
+    assert_eq!(
+        current_bytes(&reopened),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    assert_eq!(reopened.drafts().unwrap(), Some(retry_draft));
+    let draft_files: Vec<_> = dir_inventory()
+        .0
+        .into_iter()
+        .filter(|name| name.starts_with("drafts-"))
+        .collect();
+    assert_eq!(
+        draft_files.len(),
+        1,
+        "only the committed drafts file remains"
+    );
+
+    // A commit that already replaced the manifest before a directory-sync error keeps its drafts file.
+    let after_sync_draft = json!({"notes": [{"id": "n2", "text": "must survive sync error"}]});
+    let mut sync_hits = 0u32;
+    hooks::on("atomic-directory-sync", move || {
+        sync_hits += 1;
+        // Hit 1 is write_drafts(); hit 2 is manifest.json replacement in commit_with().
+        if sync_hits == 2 {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        } else {
+            Ok(())
+        }
+    });
+    let sync_commit = doc
+        .mutate(
+            Some(committed_id),
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(&candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Replace(after_sync_draft.clone()),
+                inherit_text_identity: false,
+            },
+        )
+        .unwrap();
+    hooks::clear();
+    assert!(matches!(sync_commit, MutationResult::Committed(_)));
+    assert_eq!(doc.drafts().unwrap(), Some(after_sync_draft.clone()));
+    let reopened = fixture.reopen();
+    assert_eq!(reopened.drafts().unwrap(), Some(after_sync_draft));
 }

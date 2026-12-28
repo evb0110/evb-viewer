@@ -770,10 +770,19 @@ fn annotations_outside_crop(
             let Some(rect) = overlap(*rect, view) else {
                 return false;
             };
-            let shown: f64 = (outputs.iter())
-                .map(|(leaf, page)| shown_share(leaf, rect, *page))
-                .sum();
-            shown < 0.95
+            let mut uncovered = vec![rect];
+            for (leaf, page) in outputs {
+                if let Some(shown) = shown_rect(leaf, rect, *page) {
+                    uncovered = uncovered
+                        .into_iter()
+                        .flat_map(|piece| subtract_rect(piece, shown))
+                        .collect();
+                    if uncovered.is_empty() {
+                        break;
+                    }
+                }
+            }
+            !uncovered.is_empty()
         });
         if outside {
             pages.push(index + 1);
@@ -783,33 +792,37 @@ fn annotations_outside_crop(
         .then(|| json!({"count":pages.len(),"pages":pages.iter().take(20).collect::<Vec<_>>()})))
 }
 
-/// How much of a source annotation `rect` one output shows on its `page`.
-fn shown_share(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> f64 {
+/// The source-space sub-rectangle of `rect` that one output shows on `page`.
+fn shown_rect(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> Option<[f64; 4]> {
     let overlay = &leaf["overlay"];
-    let mapped = |m: [f64; 6]| {
-        let corners = [(0, 1), (2, 1), (2, 3), (0, 3)].map(|(x, y)| {
-            let (x, y) = (rect[x], rect[y]);
-            (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
-        });
-        corners.iter().fold(
-            [
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ],
-            |b, &(x, y)| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)],
-        )
-    };
     let array_matrix = |matrix: &V| -> [f64; 6] { std::array::from_fn(|i| num(&matrix[i])) };
     let sized = |r: &V| {
         let [x, y, w, h] = ["x", "y", "width", "height"].map(|key| num(&r[key]));
         [x, y, x + w, y + h]
     };
-    let share = |rect: [f64; 4], within: [f64; 4]| {
-        let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
-        overlap(rect, within).map_or(0., |shared| area(shared) / area(rect))
-    };
+    let pad = |r: [f64; 4], p: f64| [r[0] - p, r[1] - p, r[2] + p, r[3] + p];
+    let mut cur = rect;
+    // Matched-size or padded lossless leaves clip paint and annotations to
+    // `sourceClipRect` even when `half == "full"`.
+    let clip = &leaf["split"]["outputs"][0]["sourceClipRect"];
+    if !clip.is_null() {
+        cur = overlap(cur, pad(sized(clip), 1.))?;
+    }
+    // A half shows only its own side of the cut: raster leaves store it in
+    // `overlay["sourceRegion"]`, while lossless kept-half leaves store it in
+    // `split["keptRegion"]` (which already applies source and cleanup rotation).
+    if leaf["half"] != "full" {
+        let region = if !overlay["sourceRegion"].is_null() {
+            &overlay["sourceRegion"]
+        } else {
+            &leaf["split"]["keptRegion"]
+        };
+        if !region.is_null() {
+            let rm = array_matrix(&region["matrix"]);
+            let scale = rm[0].hypot(rm[1]).max(rm[2].hypot(rm[3])).max(1.);
+            cur = clip_source_rect(cur, rm, pad(sized(&region["rect"]), scale))?;
+        }
+    }
     // Lossless split leaves keep unrotated PDF user space for MediaBox, CropBox,
     // sourceClipRect and annotation rects (applying page rotation via /Rotate),
     // and transform paint and annotations by split `contentTransform` (or
@@ -829,31 +842,59 @@ fn shown_share(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> f64 {
     } else {
         array_matrix(&overlay["matrix"])
     };
-    let mut shown = share(mapped(matrix), page);
-    // Matched-size or padded lossless leaves clip paint and annotations to
-    // `sourceClipRect` even when `half == "full"`.
-    let clip = &leaf["split"]["outputs"][0]["sourceClipRect"];
-    if !clip.is_null() {
-        shown = shown.min(share(rect, sized(clip)));
+    clip_source_rect(cur, matrix, page)
+}
+
+/// Source-space sub-rectangle of `cur` guaranteed to map inside `dst` under `m`.
+fn clip_source_rect(cur: [f64; 4], m: [f64; 6], dst: [f64; 4]) -> Option<[f64; 4]> {
+    let all_in = [(0, 1), (2, 1), (2, 3), (0, 3)]
+        .into_iter()
+        .all(|(ix, iy)| {
+            let (x, y) = (cur[ix], cur[iy]);
+            let (tx, ty) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+            (dst[0]..=dst[2]).contains(&tx) && (dst[1]..=dst[3]).contains(&ty)
+        });
+    if all_in {
+        return Some(cur);
     }
-    if leaf["half"] == "full" {
-        return shown;
-    }
-    // A half shows only its own side of the cut: raster leaves store it in
-    // `overlay["sourceRegion"]`, while lossless kept-half leaves store it in
-    // `split["keptRegion"]` (which already applies source and cleanup rotation).
-    let region = if !overlay["sourceRegion"].is_null() {
-        &overlay["sourceRegion"]
-    } else {
-        &leaf["split"]["keptRegion"]
+    let axis = |c: f64, k: f64, klo: f64, khi: f64, off: f64, lo: f64, hi: f64| {
+        let (a, b) = (k * klo, k * khi);
+        let (smin, smax) = (a.min(b), a.max(b));
+        if c > 1e-9 {
+            Some(((lo - off - smin) / c, (hi - off - smax) / c))
+        } else if c < -1e-9 {
+            Some(((hi - off - smax) / c, (lo - off - smin) / c))
+        } else {
+            None
+        }
     };
-    if !region.is_null() {
-        shown = shown.min(share(
-            mapped(array_matrix(&region["matrix"])),
-            sized(&region["rect"]),
-        ));
-    }
-    shown
+    let ((x1, x2), (y1, y2)) = if m[0].abs() >= m[1].abs() {
+        (
+            axis(m[0], m[2], cur[1], cur[3], m[4], dst[0], dst[2])?,
+            axis(m[3], m[1], cur[0], cur[2], m[5], dst[1], dst[3])?,
+        )
+    } else {
+        (
+            axis(m[1], m[3], cur[1], cur[3], m[5], dst[1], dst[3])?,
+            axis(m[2], m[0], cur[0], cur[2], m[4], dst[0], dst[2])?,
+        )
+    };
+    overlap(cur, [x1, y1, x2, y2])
+}
+
+fn subtract_rect(a: [f64; 4], b: [f64; 4]) -> Vec<[f64; 4]> {
+    let Some(k) = overlap(a, b) else {
+        return vec![a];
+    };
+    [
+        [a[0], a[1], k[0], a[3]],
+        [k[2], a[1], a[2], a[3]],
+        [k[0], a[1], k[2], k[1]],
+        [k[0], k[3], k[2], a[3]],
+    ]
+    .into_iter()
+    .filter(|r| r[2] - r[0] > 1e-3 && r[3] - r[1] > 1e-3)
+    .collect()
 }
 
 fn overlap(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
@@ -932,15 +973,24 @@ fn supplied_canvas(review: &V) -> Option<MatchedCanvas> {
     if review["layoutDetectionComplete"] != true {
         return None;
     }
-    Some(MatchedCanvas {
+    let plan = MatchedCanvas {
         canvas: DocumentCanvas {
             width_points: positive("widthPoints")?,
             height_points: positive("heightPoints")?,
             width_px: 0,
             height_px: 0,
         },
+        papers: match review["matchedPageSize"].get("originalPapers") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Default::default(),
+        },
         cropped_margin_scale: positive("croppedMarginScale"),
-    })
+    };
+    plan.papers
+        .iter()
+        .flatten()
+        .all(|&(_, (w, h))| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+        .then_some(plan)
 }
 
 fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
@@ -989,6 +1039,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     if options.calibrate == Some(true) {
         return calibrate_only(host, options);
     }
+    // Preview returns physical halves. The panel already has the stored decision
+    // and arranges them without fetching a different page's record.
+    let mut resolved;
+    let options = if options.preview.is_none()
+        && options.settings["readingOrder"] == "auto"
+        && options.detection == Some(true)
+    {
+        resolved = options.clone();
+        let count = detect::record_count(host)?;
+        let rtl = count > 0 && detect::read(host, count, 0)?["bookReadingOrder"] == "rtl";
+        resolved.settings["readingOrder"] = json!(if rtl { "rtl" } else { "ltr" });
+        &resolved
+    } else {
+        options
+    };
     let mut source = ScanSource::snapshot(host)?;
     let count = source.page_count();
     if options.pages.is_some() && options.range.is_some() {
@@ -1060,19 +1125,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let selected: BTreeSet<u32> = numbers.iter().copied().collect();
     let match_page_size = !own_page_only && options.settings["matchPageSize"] == true;
     // A preview need not measure the document again for a size its caller knows.
-    let supplied_canvas = (match_page_size && options.preview.is_some())
+    let mut supplied_canvas = (match_page_size && options.preview.is_some())
         .then(|| supplied_canvas(review))
         .flatten();
-    let measure_document = match_page_size && supplied_canvas.is_none();
+
     let mut records = vec![V::Null; count as usize];
     let mut pages = Vec::with_capacity(numbers.len());
     // Only a preview says detection is still running. A run always has
     // every sheet's layout.
     let detection_open = review["layoutDetectionComplete"] == false;
     let mut canvas_acc = CanvasAccumulator::new(detection_open);
-    for n in 1..=count {
+    // Try the supplied preview first. If it no longer fits, measure in book order.
+    let trial = supplied_canvas.and(options.preview);
+    for n in trial.into_iter().chain(1..=count) {
         let keep = selected.contains(&n);
-        if !keep && !measure_document {
+        if !keep && !match_page_size {
             continue;
         }
         let index = n as usize - 1;
@@ -1103,12 +1170,19 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         {
             return Err(format!("Page {n} has pictures that could not be read").into());
         }
+        if supplied_canvas.is_some_and(|plan| !plan.fits(&page, &record, &options.settings)) {
+            supplied_canvas = None;
+            continue;
+        }
         if !own_page_only && supplied_canvas.is_none() {
-            canvas_acc.add(&page, &record);
+            canvas_acc.add(&page, &record, &options.settings);
         }
         if keep {
             records[index] = record;
             pages.push(page);
+            if supplied_canvas.is_some() {
+                break;
+            }
         }
     }
     let is_detail_preview = options.preview.is_some() && !review["detail"].is_null();
@@ -1117,9 +1191,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         .unwrap_or(options.detection == Some(true));
     let (matched, matched_size_review) = canvas_acc.finish_with_review(review_settled);
     let matched = matched.or(supplied_canvas);
-    if let Some(scale) = matched.and_then(|m| m.cropped_margin_scale) {
+    if let Some(plan) = matched {
         for page in &mut pages {
-            page.options.cropped_margin_scale = Some(scale);
+            plan.place(page, &records[page.index], &options.settings);
         }
     }
     let mut canvas = matched.map(|m| m.canvas);
@@ -1147,6 +1221,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             _ => s.dpi.min(display * 2.).floor().max(display),
         };
         let detail = !review["detail"].is_null() && whole_page_detail(&page, &review["detail"]);
+        let preview_canvas = page.options.original_paper.as_mut().or(canvas.as_mut());
         let mut dpi = bounded(
             size,
             options.preview_dpi.map(f64::from).unwrap_or(desired),
@@ -1161,7 +1236,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             }
             w += (margins.left_mm + margins.right_mm) * 72. / 25.4;
             h += (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-            if let Some(c) = canvas {
+            if let Some(c) = preview_canvas.as_deref() {
                 w = w.max(c.width_points);
                 h = h.max(c.height_points);
             }
@@ -1169,7 +1244,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
         page.options.dpi = f64::from(dpi);
         page.options.requested_render_dpi = Some(page.options.dpi);
-        if let Some(c) = &mut canvas {
+        if let Some(c) = preview_canvas {
             let size = (c.width_points, c.height_points);
             let (w, h) = dimensions(
                 size,
@@ -1572,6 +1647,28 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_paper_rejects_invalid_supplied_formats() {
+        use serde_json::json;
+        let accepts = |size: &V| {
+            supplied_canvas(&json!({"layoutDetectionComplete":true,"matchedPageSize":size}))
+                .is_some()
+        };
+        let mut size = json!({"widthPoints":600,"heightPoints":840});
+        assert!(accepts(&size));
+        size["originalPapers"] = json!([[[642, 677], [595.2, 841.92]], null]);
+        assert!(accepts(&size));
+        for bad in [
+            json!([[595.2, 841.92], null]),
+            json!(null),
+            json!([[[642, 677], [0, 842]], null]),
+            json!([null, [[642, 677], [595, -1]]]),
+        ] {
+            size["originalPapers"] = bad;
+            assert!(!accepts(&size), "{size}");
+        }
+    }
 
     #[test]
     fn high_dpi_pages_overlap_within_budget_and_stay_serial_on_small_memory() {

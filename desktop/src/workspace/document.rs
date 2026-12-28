@@ -24,6 +24,7 @@ use crate::{
         preferences::FileId,
         review::{Carried, OnDisk, Review},
     },
+    shell::settings::Settings,
     store::lease::ReadLease,
 };
 use futures::StreamExt as _;
@@ -38,7 +39,7 @@ mod pages;
 mod protected;
 pub(crate) use pages::EXTRACTION_WAIT;
 pub use pages::Forgotten;
-pub use protected::{find_prepared, prepared};
+pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
@@ -201,7 +202,6 @@ pub struct SharedDocument {
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     pub(super) paging_work: Option<files::Cancel>,
-    keep_copy: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
@@ -252,6 +252,8 @@ struct Drafts {
     failure: Option<Error>,
     /// Tries a failed write again, so that protection comes back without another edit.
     retry: Option<gpui::Task<()>>,
+    /// One copy per draft generation. Reset drops its timer or queued file job.
+    copy: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
     /// The latest state on its way to the disk while a Save runs.
@@ -391,7 +393,6 @@ impl SharedDocument {
             scan_progress: Default::default(),
             paging: false,
             paging_work: None,
-            keep_copy: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -702,14 +703,19 @@ impl SharedDocument {
         let was_recovering = edits.recovering_drafts();
         let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
-            edits.import_with_pages(entities, &revision, &pages)?;
             edits.set_locked_reply_refs(locked_reply_refs);
-            edits.set_untitled(
-                cx.global::<crate::shell::settings::Settings>()
-                    .active
-                    .strings
-                    .text("bookmarks.untitled"),
-            );
+            let withdrawn = edits.import_with_pages(entities, &revision, &pages)?;
+            let strings = &cx.global::<Settings>().active.strings;
+            edits.set_untitled(strings.text("bookmarks.untitled"));
+            let unmatched = withdrawn
+                .unmatched
+                .then(|| strings.text("errors.annotation.unmatchedNote").to_owned());
+            let locked = withdrawn
+                .locked
+                .then(|| strings.text("errors.annotation.keptThread").to_owned());
+            for notice in [unmatched, locked].into_iter().flatten() {
+                session::add_lasting_notice(notice, cx);
+            }
             edits.import_metadata(metadata);
             let report = inventory.to_json();
             edits.set_inventory(inventory);
@@ -902,9 +908,7 @@ impl SharedDocument {
             self.cancel_correction(cx);
             self.cancel_paging(cx);
             self.stop_scan_run(cx);
-            if self.keep_copy.as_ref().is_some_and(files::Cancel::cancel) {
-                self.keep_copy = None;
-            }
+            self.drafts.copy = None;
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
@@ -972,6 +976,7 @@ impl SharedDocument {
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
+        self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
             offer.revised(edits.file_revision(), map);
@@ -1579,6 +1584,7 @@ impl SharedDocument {
             // The document moved to a working copy (for example after the opened file moved or
             // changed): every view must reopen it without discarding this settled draft receipt.
             self.generation += 1;
+            self.ocr.revised();
             self.scan.expire_queued_run(self.generation);
         }
         match result {
@@ -1587,21 +1593,26 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if self.keep_copy.is_none()
-                    && let Some(edits) = self.edits.clone()
-                {
-                    let (cancel, task) =
-                        files::run(self.destination(), cx.background_executor(), move || {
-                            edits.keep_copy()
-                        })
-                        .cancellable();
-                    self.keep_copy = Some(cancel);
-                    cx.spawn(async move |this, cx| {
-                        if task.await.is_some() {
-                            let _ = this.update(cx, |document, _| document.keep_copy = None);
+                if self.directory.is_some() && self.drafts.copy.is_none() {
+                    self.drafts.copy = Some(cx.spawn(async move |this, cx| {
+                        let lifetime = std::sync::Arc::new(());
+                        let mut progress = crate::pilot_edit::CopyProgress::default();
+                        progress.permits = Some([permit, std::sync::Arc::downgrade(&lifetime)]);
+                        while let Ok(Some((path, edits))) = this.read_with(cx, |doc, _| {
+                            doc.edits.clone().map(|edits| (doc.destination(), edits))
+                        }) {
+                            let (retry, next) =
+                                files::run(path, cx.background_executor(), move || {
+                                    (edits.keep_copy(&mut progress), progress)
+                                })
+                                .await;
+                            if !retry {
+                                break;
+                            }
+                            progress = next;
+                            cx.background_executor().timer(DRAFTS_RETRY).await;
                         }
-                    })
-                    .detach();
+                    }));
                 }
             }
             Err(error) => self.draft_refused(error, cx),

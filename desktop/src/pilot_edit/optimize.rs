@@ -362,6 +362,17 @@ pub fn render_pair(
         .pages
         .get(page.saturating_sub(1) as usize)
         .ok_or_else(|| Error::new("page", "No such page"))?;
+    let render = |path: &Path| render_preview(path, page, info, &|| false);
+    Ok((render(source)?, render(candidate)?))
+}
+
+/// Render one bounded PDF preview on a worker. Comparison pairs use the same source geometry.
+pub(crate) fn render_preview(
+    path: &Path,
+    page: u32,
+    info: &engine::PageSize,
+    stopped: &dyn Fn() -> bool,
+) -> Result<PreviewRaster, Error> {
     let view_box = [
         info.x_points,
         info.y_points,
@@ -374,26 +385,23 @@ pub fn render_pair(
     let (matrix, width, height) =
         crate::layout::page_transform(view_box, info.user_unit, scale, rotation);
     let (width, height) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-    let render = |path: &Path| -> Result<PreviewRaster, Error> {
-        let scratch = Scratch::create()?;
-        let job = json!({"kind": "pdf-operation", "options": {
-            "operation": "renderPageTile", "pages": [page],
-            "payload": {"width": width, "height": height, "matrix": matrix, "opaque": true,
-                "slice": {"intent": "none"}}
-        }});
-        let result = engine::run(&[path], &scratch, job)?;
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("protocol", "No preview raster"))?;
-        let bytes = fs::read(output)?;
-        let image = image::RgbaImage::from_raw(width, height, bytes)
-            .ok_or_else(|| Error::new("protocol", "A preview raster of the wrong size"))?;
-        Ok(PreviewRaster {
-            image,
-            partial: result.report["data"]["partial"] == true,
-        })
-    };
-    Ok((render(source)?, render(candidate)?))
+    let scratch = Scratch::create()?;
+    let job = json!({"kind": "pdf-operation", "options": {
+        "operation": "renderPageTile", "pages": [page],
+        "payload": {"width": width, "height": height, "matrix": matrix, "opaque": true,
+            "slice": {"intent": "none"}}
+    }});
+    let result = engine::run_cancellable(&[path], &scratch, job, stopped, |_, _| {})?;
+    let output = result
+        .output
+        .ok_or_else(|| Error::new("protocol", "No preview raster"))?;
+    let bytes = fs::read(output)?;
+    let image = image::RgbaImage::from_raw(width, height, bytes)
+        .ok_or_else(|| Error::new("protocol", "A preview raster of the wrong size"))?;
+    Ok(PreviewRaster {
+        image,
+        partial: result.report["data"]["partial"] == true,
+    })
 }
 
 /// The mean absolute difference of two rasters' colour channels, 0 to 255: 0 when every decoded pixel
@@ -589,7 +597,7 @@ impl Candidate {
 
 /// What a run found.
 pub enum Optimized {
-    Ready(Candidate),
+    Ready(Box<Candidate>),
     /// The copy would be `optimized` bytes, not smaller than `original`.
     NotSmaller {
         original: u64,
@@ -718,7 +726,7 @@ fn optimize_file(
                     optimized,
                 });
             }
-            Ok(Optimized::Ready(Candidate {
+            Ok(Optimized::Ready(Box::new(Candidate {
                 output: output.into(),
                 original,
                 optimized,
@@ -736,7 +744,7 @@ fn optimize_file(
                             .collect()
                     })
                     .unwrap_or_default(),
-            }))
+            })))
         }
         (Some("not-smaller"), _) => Ok(Optimized::NotSmaller {
             original,

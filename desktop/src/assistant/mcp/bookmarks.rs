@@ -1092,7 +1092,10 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             remove_paths(&items, &roots, &mut Vec::new())
         }
         "bookmarks.set_style" => {
-            check_revision(outline, input, id, false)?;
+            let by_path = ["path", "paths", "items", "bookmarks", "range"]
+                .iter()
+                .any(|key| has(input, key));
+            check_revision(outline, input, id, by_path)?;
             let targets = style_targets(&mut items, input, id)?;
             let (bold, italic, color) = style_update(input, id)?;
             let mut changed = 0;
@@ -1398,14 +1401,14 @@ mod tests {
         let unchanged = write(
             &o,
             "bookmarks.set_style",
-            &object(json!({"path": [0], "bold": false})),
+            &object(json!({"revision":revision(&items),"path": [0], "bold": false})),
         )
         .unwrap();
         assert!(unchanged.next.is_none());
         let bad = write(
             &o,
             "bookmarks.set_style",
-            &object(json!({"path": [0], "color": "red"})),
+            &object(json!({"revision":revision(&items),"path": [0], "color": "red"})),
         )
         .err();
         assert_eq!(
@@ -1416,21 +1419,21 @@ mod tests {
             write(
                 &o,
                 "bookmarks.set_style",
-                &object(json!({"path": [0], "color": "#+12345"})),
+                &object(json!({"revision":revision(&items),"path": [0], "color": "#+12345"})),
             )
             .is_err()
         );
         let short = write(
             &o,
             "bookmarks.set_style",
-            &object(json!({"path": [0], "color": " #aBc "})),
+            &object(json!({"revision":revision(&items),"path": [0], "color": " #aBc "})),
         )
         .unwrap();
         assert_eq!(short.next.unwrap()[0]["color"], "#aabbcc");
         let black = write(
             &o,
             "bookmarks.set_style",
-            &object(json!({"path": [0], "color": "#000"})),
+            &object(json!({"revision":revision(&items),"path": [0], "color": "#000"})),
         )
         .unwrap();
         assert!(black.next.is_none());

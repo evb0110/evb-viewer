@@ -3,6 +3,7 @@
 //! it has annotations. Desktop reads the same facts from its page-size
 //! sidecar, pdfimages and the annotation index.
 
+use evb_pdf_reader::pdf_source::viewer::slice::PageSlice;
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 use scan_primitives::source_raster::PageGrid;
 use serde::{Deserialize, Serialize};
@@ -9963,15 +9964,42 @@ impl<'a> ScanSource<'a> {
     pub fn allows_native_samples(&self) -> bool {
         !catalog_has_non_device_output_intent(&self.session.source().document)
     }
-    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
-        use evb_pdf_reader::pdf_source::{
-            viewer::{appearances::ReaderSliceOptions, slice::read_selected_page_slice},
-            ViewerSourceSession,
-        };
-        let session = match &mut self.slices {
+    fn viewer(
+        &mut self,
+    ) -> Result<&mut evb_pdf_reader::pdf_source::ViewerSourceSession<ScanInput<'a>>> {
+        Ok(match &mut self.slices {
             Some(session) => session,
-            slot => slot.insert(ViewerSourceSession::persistent(self.data, self.len)?),
+            slot => slot.insert(evb_pdf_reader::pdf_source::ViewerSourceSession::persistent(
+                self.data, self.len,
+            )?),
+        })
+    }
+    /// Read positioned text without annotations or rasterizing a second time.
+    pub fn text_items(&mut self, page_number: u32) -> Result<serde_json::Value> {
+        use evb_pdf_reader::{pdf_source::viewer::data::ReaderQuery, viewer_text::TextOptions};
+        let session = self.viewer()?;
+        let options = TextOptions {
+            include_annotation_text: false,
+            apply_actual_text: true,
+            omit_unmapped_text: true,
+            count_unmapped_glyphs: true,
+            ..Default::default()
         };
+        let raw = session.execute_reader_query(
+            ReaderQuery::Text {
+                page_number,
+                options,
+            },
+            None,
+        );
+        session.finish_request();
+        Ok(serde_json::from_slice::<serde_json::Value>(&raw?)?["content"].take())
+    }
+    pub fn slice(&mut self, page: u32, max: usize) -> Result<PageSlice> {
+        use evb_pdf_reader::pdf_source::viewer::{
+            appearances::ReaderSliceOptions, slice::read_selected_page_slice,
+        };
+        let session = self.viewer()?;
         let slice = read_selected_page_slice(
             &session.source,
             session.len,
@@ -9984,25 +10012,25 @@ impl<'a> ScanSource<'a> {
         session.finish_request();
         slice
     }
-    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
-        let mut bytes = self.slice(page, max)?;
+    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<PageSlice> {
+        let mut slice = self.slice(page, max)?;
         if media {
             let mut revision = Vec::new();
             crate::page_geometry::remove_crop_from_pages_to_source(
-                bytes.as_slice(),
-                bytes.len() as u64,
+                slice.bytes.as_slice(),
+                slice.bytes.len() as u64,
                 &[1],
                 |appended| {
                     revision.extend_from_slice(appended);
                     Ok(revision.clone())
                 },
             )?;
-            bytes.extend_from_slice(&revision);
-            if bytes.len() > max {
+            slice.bytes.extend_from_slice(&revision);
+            if slice.bytes.len() > max {
                 return Err("Uncropped page slice exceeds admission limit".into());
             }
         }
-        Ok(bytes)
+        Ok(slice)
     }
     pub fn raster(
         &mut self,

@@ -14,7 +14,8 @@ mod reading;
 pub(in crate::selection) mod structure;
 
 use link::Target;
-pub(crate) use link::{LinkTarget, address as link_address};
+pub(crate) use link::{Destination, LinkTarget, address as link_address};
+pub use reading::{PublishedRun, resolve_text_selection};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -519,10 +520,15 @@ impl Layer {
         self.pending.is_some()
     }
 
-    /// Whether the read in flight was sent with `generation`.
     #[cfg(test)]
-    pub fn awaits(&self, generation: u64) -> bool {
-        self.pending.is_some_and(|(sent, _, _)| sent == generation)
+    pub fn awaits(&self, request_id: u64) -> bool {
+        self.pending.is_some_and(|(sent, _, _)| sent == request_id)
+    }
+
+    /// Withdrawal leaves the cursor untouched. A later request considers only
+    /// pages still in view or needed by the selection.
+    pub fn cancelled(&mut self, request_id: u64) {
+        self.pending.take_if(|(sent, _, _)| *sent == request_id);
     }
 
     fn next_read(&self, page: &Page) -> Option<(Read, u8)> {
@@ -571,7 +577,7 @@ impl Layer {
             })
     }
 
-    pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
+    pub fn request(&mut self, request_id: u64, preferred: usize) -> Option<Value> {
         if self.reading() {
             return None;
         }
@@ -595,7 +601,7 @@ impl Layer {
             }),
             Read::Resolve(link) => self.pages[&number].links[link].target.query()?,
         };
-        self.pending = Some((generation, number, read));
+        self.pending = Some((request_id, number, read));
         Some(query)
     }
 
@@ -661,11 +667,8 @@ impl Layer {
     /// scrolled during this read: a page that still waits for it keeps the
     /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
-    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
-        let (sent, number, read) = self.pending.take()?;
-        if sent != generation {
-            return None;
-        }
+    pub fn receive(&mut self, request_id: u64, data: Option<PageData>) -> Option<usize> {
+        let (_, number, read) = self.pending.take_if(|(sent, _, _)| *sent == request_id)?;
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
             match data {
                 Some(PageData::Text(text)) => {
@@ -1651,6 +1654,33 @@ impl Layer {
         }
     }
 
+    pub fn select_accessible(&mut self, anchor: (usize, usize), focus: (usize, usize)) -> bool {
+        let endpoint = |(page, byte)| {
+            let offset = self.resident(page)?.utf16_at_byte(byte)?;
+            Some(End { page, offset })
+        };
+        let (Some(anchor_end), Some(focus_end)) = (endpoint(anchor), endpoint(focus)) else {
+            return false;
+        };
+        // A tagged scalar can fall inside an indivisible glyph or DjVu zone.
+        // Require the exact slice Copy and markup would use, without widening.
+        let (first, last) = (anchor_end.min(focus_end), anchor_end.max(focus_end));
+        let exact = |page| {
+            self.resident(page)
+                .and_then(|text| self.slice_page(text, page, first, last))
+                .is_some_and(|slice| {
+                    (page != first.page || slice.utf16.start == first.offset)
+                        && (page != last.page || slice.utf16.end == last.offset)
+                })
+        };
+        if !exact(first.page) || (first.page != last.page && !exact(last.page)) {
+            return false;
+        }
+        self.end();
+        self.set_focus(anchor_end, focus_end);
+        true
+    }
+
     /// As in M03, supply real descendants for the platform accessibility
     /// interfaces. Node IDs stay stable through zoom and view rotation.
     /// Each page's annotations follow its text.
@@ -1663,7 +1693,8 @@ impl Layer {
         strings: &crate::shell::catalog::Strings,
         labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
-    ) -> Vec<PageAction> {
+    ) -> (Vec<PageAction>, Vec<PublishedRun>) {
+        let mut runs = Vec::new();
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
@@ -1692,6 +1723,7 @@ impl Layer {
                             builder,
                             &mut selection,
                             &mut actions,
+                            &mut runs,
                             top,
                             |key| {
                                 let Target::Ready(target) = &page.links.get(key.index)?.target
@@ -1739,12 +1771,19 @@ impl Layer {
                             node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
                             previous = Some(id);
                         }
+                        let published = PublishedRun::from_untagged(
+                            number,
+                            id,
+                            start,
+                            node.character_lengths(),
+                        );
                         let mut mapped = selection;
                         if let Some(range) = &mut mapped {
                             range.run(number, id, start, node.character_lengths());
                         }
                         if builder.push_child(id, node) {
                             selection = mapped;
+                            runs.push(published);
                             if let Some(top) = &mut top_children {
                                 top.push(id);
                             }
@@ -1850,7 +1889,7 @@ impl Layer {
         #[cfg(test)]
         self.active_descendant
             .set(builder.parent_node().active_descendant());
-        actions
+        (actions, runs)
     }
 }
 

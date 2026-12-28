@@ -32,13 +32,14 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static ANNOTATION_REMOVED_SEQ: AtomicU64 = AtomicU64::new(1);
+static UNDO_NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Transient Undo notice emitted after removing an annotation from the list.
+/// One Undo action per view, valid only for this change to the document.
 #[derive(Clone, Copy)]
-pub(super) struct AnnotationRemovedNotice {
+pub(super) struct UndoNotice {
     pub(super) seq: u64,
-    pub(super) generation: u64,
+    pub(super) content: u64,
+    pub(super) pages: Option<(&'static str, usize)>,
 }
 
 #[cfg(test)]
@@ -311,8 +312,7 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
-    /// Transient Undo toast state after deleting an annotation from the list.
-    pub(super) annotation_removed: Option<AnnotationRemovedNotice>,
+    pub(super) undo_notice: Option<UndoNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -393,7 +393,7 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
-            annotation_removed: None,
+            undo_notice: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
@@ -575,25 +575,30 @@ enum Tool {
     TaskManager,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Higher priority blockers supply the reason shown across all windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RestartState {
     Ready,
     Reopening,
     Busy,
-}
-
-impl RestartState {
-    pub(crate) fn combine(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Busy, _) | (_, Self::Busy) => Self::Busy,
-            (Self::Reopening, _) | (_, Self::Reopening) => Self::Reopening,
-            (Self::Ready, Self::Ready) => Self::Ready,
-        }
-    }
+    Combine,
+    Assistant,
 }
 
 impl Viewer {
     pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
+        if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
+            return RestartState::Assistant;
+        }
+        if self.combine_busy()
+            || self
+                .controls
+                .combine_page
+                .as_ref()
+                .is_some_and(combine::CombinePage::has_files)
+        {
+            return RestartState::Combine;
+        }
         let busy = (!self.reopening() && matches!(self.status, Status::Opening))
             || self.controls.picker
             || self.controls.closing.is_some()
@@ -602,7 +607,6 @@ impl Viewer {
             || self.is_changing()
             || self.exporting()
             || self.converting()
-            || self.combine_running()
             || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying(cx)
@@ -747,10 +751,15 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
-    pub(super) fn record_annotation_removed(&mut self, generation: u64) {
-        self.controls.annotation_removed = Some(AnnotationRemovedNotice {
-            seq: ANNOTATION_REMOVED_SEQ.fetch_add(1, Ordering::Relaxed),
-            generation,
+    pub(super) fn record_undo_notice(
+        &mut self,
+        content: u64,
+        pages: Option<(&'static str, usize)>,
+    ) {
+        self.controls.undo_notice = Some(UndoNotice {
+            seq: UNDO_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
+            content,
+            pages,
         });
     }
 
@@ -758,7 +767,7 @@ impl Viewer {
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
-        self.controls.annotation_removed = None;
+        self.controls.undo_notice = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -970,6 +979,7 @@ impl Viewer {
             return;
         }
         self.controls.error = None;
+        let _ = self.take_failed_zoom(Some(super::FailedZoomReason::Watchdog));
         if matches!(self.status, Status::Failed(_)) && !self.retained_output() {
             self.status = Status::Empty;
         }
@@ -1997,7 +2007,7 @@ impl Viewer {
                 }
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
-                Panel::Unprotected(_) => self.unprotected_cancelled(cx),
+                Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
                 Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);
@@ -2080,7 +2090,7 @@ impl Viewer {
         if editor.field.read(cx).text() != editor.synced_text
             && let Some(page) = self.entry_target(editor.field.read(cx))
         {
-            self.jump(page);
+            self.explicit_jump(page, cx);
         }
         match return_focus {
             FocusReturn::Page => window.focus(&self.focus, cx),
@@ -3094,6 +3104,20 @@ impl Viewer {
             AddWhiteboardPage => {
                 window.focus(&self.focus, cx);
                 self.add_whiteboard_page(cx);
+            }
+            InsertBlankPage => {
+                window.focus(&self.focus, cx);
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                if let Some(page) = targets.pages.last() {
+                    self.run_page_op(
+                        crate::pilot_edit::PageOp::Blank {
+                            after: page + 1,
+                            whiteboard: false,
+                        },
+                        targets.generation,
+                        cx,
+                    );
+                }
             }
             InsertPagesBefore => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());

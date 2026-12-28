@@ -1,5 +1,6 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
+use super::super::FailedZoomReason;
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::bounded_json::shown;
@@ -1387,6 +1388,7 @@ impl Viewer {
         let zoom_w = zoom_field_width(&active.strings, scale, window);
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
+        let pending = self.pending_zoom_percents();
         let mut display = div()
             .id("zoom-label")
             .role(Role::Button)
@@ -1398,7 +1400,6 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .w(px(zoom_w))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
@@ -1407,7 +1408,14 @@ impl Viewer {
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
             .whitespace_nowrap()
-            .child(zoom)
+            .when_some(pending, |item, (shown, wanted)| {
+                let s = &active.strings;
+                let arrow = format!(" → {}", Self::format_zoom_pct(s, wanted));
+                item.min_w(px(zoom_w))
+                    .child(Self::format_zoom_pct(s, shown))
+                    .child(div().text_color(theme.muted).child(arrow))
+            })
+            .when(pending.is_none(), |item| item.w(px(zoom_w)).child(zoom))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -2229,7 +2237,7 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
-                                    icon: (!show_label).then_some("ph:scan"),
+                                    icon: (!show_label).then_some(icons::SCAN_TEXT),
                                     show_label,
                                     actions: super::SCAN_OCR_MENU,
                                 },
@@ -2423,10 +2431,43 @@ impl Viewer {
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
 
-    fn can_undo_annotation_removal(&self, generation: u64, cx: &App) -> bool {
-        self.shared()
-            .and_then(|shared| shared.read(cx).edits.as_ref())
-            .is_some_and(|edits| edits.generation() == generation && edits.can_undo())
+    fn current_undo_notice(&self, notice: super::UndoNotice, cx: &App) -> bool {
+        self.controls
+            .undo_notice
+            .is_some_and(|now| now.seq == notice.seq)
+            && self
+                .shared()
+                .and_then(|shared| shared.read(cx).edits.as_ref())
+                .is_some_and(|edits| edits.content() == notice.content && edits.can_undo())
+    }
+
+    fn page_undo_available(&self, notice: super::UndoNotice, cx: &App) -> bool {
+        let Some(shared) = self.shared().map(|doc| doc.read(cx)) else {
+            return false;
+        };
+        let Some(edits) = self.document.as_ref().and_then(|doc| doc.edits.as_ref()) else {
+            return false;
+        };
+        !self.reopening()
+            && !self.editor.busy()
+            && !self.editor.composing()
+            && self.editor.image.is_none()
+            && !self.review_open()
+            && !self.scan_open()
+            && !self.modal_open(cx)
+            && !self.controls.picking()
+            && !self.converting()
+            && application::update::accepting(cx)
+            && shared.pages_blocked().is_none()
+            && !shared.has_open_note()
+            && !shared.has_open_picture()
+            && shared.current(self.shown_generation()).is_ok()
+            && edits.content() == notice.content
+            && edits.can_undo()
+            && edits.editable()
+            && shared.edits.as_ref().is_some_and(|live| {
+                live.shares_store(edits) && live.generation() == edits.generation()
+            })
     }
 
     pub(in crate::viewport) fn notice_toasts(
@@ -2457,9 +2498,13 @@ impl Viewer {
             if !silent.asking && !silent.arrives {
                 let retry_viewer = weak.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
-                    if let Some(viewer) = retry_viewer.upgrade() {
-                        crate::workspace::session::ask_drive_again(&viewer, cx);
-                    }
+                    // The search for tabs sharing this draft must also read the clicked window.
+                    let weak = retry_viewer.clone();
+                    cx.defer(move |cx| {
+                        if let Some(viewer) = weak.upgrade() {
+                            crate::workspace::session::ask_drive_again(&viewer, cx);
+                        }
+                    });
                 };
                 let label = text(cx, "common.retry");
                 item = item.action(ToastAction::new("retry-drive", label, retry).primary());
@@ -2510,66 +2555,71 @@ impl Viewer {
             );
         }
 
-        if let Some(notice) = self.controls.annotation_removed
-            && self.can_undo_annotation_removal(notice.generation, cx)
+        if let Some(notice) = self.controls.undo_notice
+            && (notice.pages.is_none() || !self.keeping_start_while_opening(cx))
+            && self.current_undo_notice(notice, cx)
         {
-            let seq = notice.seq;
-            let undo_viewer = weak.clone();
-            let dismiss_viewer = weak.clone();
-            let expire_viewer = weak.clone();
-            items.push(
-                ToastItem::new(
-                    format!("viewer-annotation-removed-{tab_id}"),
-                    ToastTone::Info,
-                    text(cx, "annotations.removed"),
-                )
-                .revision(seq)
+            let clear = move |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+                if viewer
+                    .controls
+                    .undo_notice
+                    .is_some_and(|now| now.seq == notice.seq)
+                {
+                    viewer.controls.undo_notice = None;
+                    cx.notify();
+                }
+            };
+            let (id, title) = match notice.pages {
+                Some((key, count)) => (
+                    "page-op",
+                    cx.global::<Settings>().active.strings.count(key, count),
+                ),
+                None => ("annotation-removed", text(cx, "annotations.removed")),
+            };
+            let dismiss = weak.clone();
+            let expire = weak.clone();
+            let mut toast = ToastItem::new(format!("viewer-{id}-{tab_id}"), ToastTone::Info, title)
+                .revision(notice.seq)
                 .lifetime(ToastLifetime::SavedFile)
-                .action(
-                    ToastAction::new("undo", text(cx, "menu.undo"), move |_, cx| {
-                        let _ = undo_viewer.update(cx, |viewer, cx| {
-                            if let Some(notice) = viewer.controls.annotation_removed
-                                && notice.seq == seq
-                            {
-                                // Another pane can advance shared history after this toast renders.
-                                if viewer.can_undo_annotation_removal(notice.generation, cx) {
-                                    viewer.history(false, cx);
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss.update(cx, clear);
+                })
+                .on_expire(move |cx| {
+                    let _ = expire.update(cx, clear);
+                });
+            if notice.pages.is_none() || self.page_undo_available(notice, cx) {
+                let undo = weak.clone();
+                toast = toast.action(
+                    ToastAction::new("undo", text(cx, "menu.undo"), move |window, cx| {
+                        let _ = undo.update(cx, |viewer, cx| {
+                            if !viewer.current_undo_notice(notice, cx) {
+                                clear(viewer, cx);
+                                return;
+                            }
+                            if notice.pages.is_some() {
+                                if !viewer.page_undo_available(notice, cx) {
+                                    return;
                                 }
-                                // Keep the action if a busy editor temporarily blocked Undo.
-                                if !viewer.can_undo_annotation_removal(notice.generation, cx) {
-                                    viewer.controls.annotation_removed = None;
-                                    cx.notify();
+                                viewer.commit_inline_editors(window, cx);
+                                if !viewer.current_undo_notice(notice, cx)
+                                    || !viewer.page_undo_available(notice, cx)
+                                    || !Action::Reader(Command::Undo)
+                                        .state(viewer.focus_state(window, cx))
+                                        .enabled
+                                {
+                                    return;
                                 }
+                            }
+                            viewer.history(false, cx);
+                            if !viewer.current_undo_notice(notice, cx) {
+                                clear(viewer, cx);
                             }
                         });
                     })
                     .primary(),
-                )
-                .on_dismiss(move |_, cx| {
-                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                        if viewer
-                            .controls
-                            .annotation_removed
-                            .is_some_and(|n| n.seq == seq)
-                        {
-                            viewer.controls.annotation_removed = None;
-                            cx.notify();
-                        }
-                    });
-                })
-                .on_expire(move |cx| {
-                    let _ = expire_viewer.update(cx, |viewer, cx| {
-                        if viewer
-                            .controls
-                            .annotation_removed
-                            .is_some_and(|n| n.seq == seq)
-                        {
-                            viewer.controls.annotation_removed = None;
-                            cx.notify();
-                        }
-                    });
-                }),
-            );
+                );
+            }
+            items.push(toast);
         }
 
         if let Some(id) = self.controls.form_notice
@@ -3031,6 +3081,19 @@ impl Viewer {
                     },
                 ));
         }
+        if notice_key == Some("zoom.memoryLimited")
+            && self
+                .failed_zoom
+                .is_some_and(|f| f.reason == FailedZoomReason::Memory)
+        {
+            let retry_viewer = weak.clone();
+            item = item.lifetime(ToastLifetime::Persistent).action(
+                ToastAction::new("zoom-retry", text(cx, "common.retry"), move |_, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_failed_zoom(cx));
+                })
+                .primary(),
+            );
+        }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
@@ -3045,12 +3108,14 @@ impl Viewer {
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
+                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
@@ -3141,12 +3206,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { key, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text(update::held_description(refusal)).to_owned())
+            .description(strings.text(key).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -4099,7 +4164,7 @@ impl Viewer {
             return Some(self.output_overlay(dialog, output, window, cx));
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
-            return Some(self.crop_overlay(dialog, window, cx));
+            return Some(self.crop_overlay(window, cx));
         }
         if let Panel::Extract(extract) = &dialog.panel {
             return Some(self.extract_overlay(dialog, extract, window, cx));
@@ -4499,10 +4564,11 @@ impl Viewer {
                     .iter()
                     .find(|(now, _)| now == job)
                     .and_then(|(_, pages)| *pages);
-                [
-                    pages.map(|pages| pages_done(pages, cx)),
-                    Some(text(cx, words(job.kind).1)),
-                ]
+                let mut description = text(cx, words(job.kind).1);
+                if let Some(name) = crate::workspace::session::extracted_from(job, cx) {
+                    description = format!("\u{2068}{name}\u{2069} · {description}");
+                }
+                [pages.map(|pages| pages_done(pages, cx)), Some(description)]
             })
             .flatten()
             .collect();
@@ -5481,6 +5547,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
+            assert!(viewer.can_navigate(crate::workspace::navigation::Step::Back, cx));
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
@@ -5826,6 +5893,16 @@ mod tests {
             show(cx, continuous, Zoom::FitHeight);
             assert_eq!(press(cx, "space").0, 2, "continuous: {continuous}");
             assert_eq!(press(cx, "shift-space").0, 1, "continuous: {continuous}");
+        }
+        show(cx, true, Zoom::FitHeight);
+        for (key, direction) in [("space", 1.), ("shift-space", -1.)] {
+            let (before, height) = view.update(cx, |v, _| {
+                v.jump(2);
+                v.scroll_by(0., -direction * v.viewport.1 / 4.);
+                (v.scroll.top, v.viewport.1)
+            });
+            let distance = (press(cx, key).1 - before) * direction;
+            assert!(distance > 0. && distance < height);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6368,19 +6445,28 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             let held_toast = Viewer::update_toast(false, cx).expect("held toast");
             assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(
+                held_toast.description.as_deref(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("updates.draftOff")
+                )
+            );
             assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
             assert!(held_toast.actions.is_empty());
             (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);

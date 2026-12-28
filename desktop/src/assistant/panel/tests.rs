@@ -673,6 +673,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
         }
     });
 
+    visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         let viewer = host.read(cx).viewer.clone();
         window.draw(cx).clear(cx);
@@ -694,6 +695,11 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
             .last_mounted_width
             .expect("open panel must mount");
         assert!(width >= px(ASSISTANT_WIDTH_MIN as f32));
+
+        let label = text(cx, "assistant.workspacePlaceholder");
+        assert!(crate::ui::a11y_nodes(window).values().any(|node| {
+            node["aria"]["role"] == "MultilineTextInput" && node["aria"]["label"] == label
+        }));
 
         // Toggling again closes the panel, mounts nothing, and returns focus to the viewer.
         toggle(
@@ -2251,6 +2257,229 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
     });
 }
 
+fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, enabled: bool) {
+    use crate::assistant::{
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.profile = None;
+        let mut instance = Instance::slot(Driver::Codex, "codex");
+        instance.enabled = enabled;
+        assistant.instances = Some(vec![instance]);
+        let models = models::codex(&serde_json::json!({"data":[
+            {"id":"first", "displayName":"First", "isDefault":true, "defaultReasoningEffort":"high",
+             "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"custom","label":"From provider"}]},
+            {"id":"second","displayName":"Second"}
+        ]})).unwrap();
+        assistant.catalogs.insert("codex".into(), Catalog::Ready(models));
+        window.draw(cx).clear(cx);
+        let trigger = cx.global::<Assistant>().panels[owner].picker_state.trigger_focus.clone();
+        window.focus(&trigger, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            cx.global::<Assistant>().panels[owner]
+                .picker_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+fn chooser_without_providers_can_leave_search(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "empty-rail");
+    open_test_picker(&owner, visual, false);
+    visual.simulate_keystrokes("left");
+    visual.update(|window, cx| {
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .picker_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+    visual.simulate_keystrokes("shift-tab");
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.picker_state.trigger_focus.is_focused(window));
+        assert!(!panel.popover.read(cx).is_open());
+    });
+}
+
+#[gpui::test]
+fn chooser_arrows_announce_the_model_enter_will_pick(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "spoken-model");
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "unsent draft", window, cx)
+        });
+    });
+    open_test_picker(&owner, visual, true);
+    visual.simulate_keystrokes("down");
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let focus = tree["gpui_focus"].as_str().expect("search focus");
+        assert_eq!(tree["nodes"][focus]["aria"]["role"], "TextInput");
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "Status"
+                && aria["label"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Second,"))
+                && aria["value"] == aria["label"]
+        }));
+        assert_ne!(
+            runtime::choice_for(&owner, "codex", cx).model.as_deref(),
+            Some("second")
+        );
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|_, cx| {
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .text(),
+            "unsent draft"
+        );
+        assert_eq!(
+            runtime::choice_for(&owner, "codex", cx).model.as_deref(),
+            Some("second")
+        )
+    });
+}
+
+#[gpui::test]
+fn chooser_tab_paints_the_unhighlighted_favorite_button(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "visible-star");
+    open_test_picker(&owner, visual, true);
+    visual.simulate_keystrokes("tab tab");
+    visual.run_until_parked();
+    let bounds = visual.debug_bounds("assistant-picker-star-1").unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let rect = bounds.scale(window.scale_factor());
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.bounds == rect && q.background.as_solid().is_some_and(|c| c.a > 0.))
+        );
+    });
+    crate::ui::switch::tests::activate_key(visual, "space");
+    visual.update(|_, cx| assert!(runtime::is_favorite("codex", "second", cx)));
+}
+
+#[gpui::test]
+fn chooser_paste_leaves_the_draft_alone(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-paste");
+    open_test_picker(&owner, visual, true);
+    visual.update(|_, cx| {
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+    });
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    visual.simulate_keystrokes(paste);
+    visual.update(|_, cx| {
+        assert!(
+            cx.global::<Assistant>().panels[&owner].images.is_empty(),
+            "search pasted into message"
+        )
+    });
+    visual.update(|window, cx| {
+        picker::close_picker(&owner, true, window, cx);
+        focus_composer(&owner, window, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes(paste);
+    visual.update(|_, cx| assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1));
+}
+
+#[gpui::test]
+fn chooser_search_name_tracks_the_current_language(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-name");
+    visual.update(|_, cx| {
+        Settings::set_preference(
+            PreferenceEdit::Locale(crate::shell::catalog::language("ru")),
+            cx,
+        )
+    });
+    open_test_picker(&owner, visual, true);
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "TextInput" && n["aria"]["label"] == "Поиск моделей")
+        );
+    });
+}
+
+#[gpui::test]
+fn chooser_localizes_effort_and_keeps_the_wire_value(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-effort");
+    open_test_picker(&owner, visual, true);
+    for (lang, high) in [
+        ("en", "High"),
+        ("de", "Hoch"),
+        ("es", "Alto"),
+        ("fr", "Élevé"),
+        ("it", "Alto"),
+        ("nl", "Hoog"),
+        ("pt", "Alto"),
+        ("pt-BR", "Alto"),
+        ("ru", "Высокий"),
+    ] {
+        visual.update(|window, cx| {
+            Settings::set_preference(
+                PreferenceEdit::Locale(crate::shell::catalog::language(lang)),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            for expected in [high, "From provider"] {
+                assert!(
+                    nodes
+                        .values()
+                        .any(|n| n["aria"]["role"] == "RadioButton"
+                            && n["aria"]["label"] == expected),
+                    "{lang}: {expected}"
+                );
+            }
+            let inst = selected_instance(&owner, cx).unwrap();
+            assert_eq!(
+                runtime::settings_for(&owner, &inst, cx).effort.as_deref(),
+                Some("high")
+            );
+        });
+    }
+}
+
 fn setup_send_harness<'a>(
     cx: &'a mut gpui::TestAppContext,
     tab_name: &str,
@@ -2848,27 +3077,41 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         checked: std::time::Instant::now(),
     };
 
-    // B1: legacy colliding id carries over unambiguously, asks if ambiguous.
-    for (extra, want) in [
-        ("", Some("codex_mislabelled")),
-        (
-            r#",{"id":"claude","driver":"claude","displayName":"Claude","enabled":true}"#,
-            None,
-        ),
+    // B1: legacy colliding id with ANY surviving instance of that id (including a synthesized
+    // default slot from the preceding native build) is ambiguous and must ask instead of
+    // silently switching document text to another maker.
+    for extra in [
+        "",
+        r#",{"id":"claude","driver":"claude","displayName":"Claude","enabled":true}"#,
     ] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
         std::fs::write(store_path(dir.path()), format!(r#"{{"version":1,"instances":[{{"id":"claude","driver":"codex","displayName":"Mislabelled","enabled":true}}{extra}]}}"#)).unwrap();
         std::fs::write(
             models::Preferences::path(dir.path()),
-            r#"{"version":1,"selected":"claude"}"#,
+            r#"{"version":1,"selected":"claude","choices":{"claude":{"model":"claude-sonnet"}}}"#,
         )
         .unwrap();
         let owner = start(dir.path(), cx);
-        cx.update(|cx| assert_eq!(runtime::selected_for(&owner, cx).as_deref(), want));
+        cx.update(|cx| {
+            assert_eq!(runtime::selected_for(&owner, cx), None);
+            assert!(header::awaiting_choice(&owner, cx));
+            let ids: Vec<String> = header::chooser_candidates(&owner, cx)
+                .0
+                .into_iter()
+                .map(|i| i.id)
+                .collect();
+            assert!(ids.iter().any(|id| id == "claude"));
+            assert!(ids.iter().any(|id| id == "codex_mislabelled"));
+        });
+        let saved = std::fs::read_to_string(models::Preferences::path(dir.path())).unwrap();
+        assert!(
+            !saved.contains("codex_mislabelled"),
+            "ambiguous legacy selection must not be persisted as the remapped Codex id"
+        );
     }
 
-    // Disambiguated names (maker + name; email only when maker+name still collide).
+    // Disambiguated names (maker + name; email when maker+name collide; stable id when still equal).
     let named = |d, id| {
         let mut i = Instance::slot(d, id);
         i.display_name = "B".into();
@@ -2881,6 +3124,39 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         named(Driver::Codex, "c2"),
     );
     let pool = [c1.clone(), cl1.clone(), c2.clone()];
+    let empty_statuses = std::collections::HashMap::new();
+    assert_eq!(
+        providers::clear_label(&c1, &pool, &empty_statuses, true),
+        "Codex · B · c1"
+    );
+    assert_eq!(
+        providers::clear_label(&c2, &pool, &empty_statuses, true),
+        "Codex · B · c2"
+    );
+    let same_email = std::collections::HashMap::from([
+        (
+            "c1".into(),
+            acc(
+                Auth::SignedIn(Some("ChatGPT".into())),
+                Some("same@example.test"),
+            ),
+        ),
+        (
+            "c2".into(),
+            acc(
+                Auth::SignedIn(Some("ChatGPT".into())),
+                Some("same@example.test"),
+            ),
+        ),
+    ]);
+    assert_eq!(
+        providers::clear_label(&c1, &pool, &same_email, true),
+        "Codex · B · same@example.test · c1"
+    );
+    assert_eq!(
+        providers::clear_label(&c2, &pool, &same_email, true),
+        "Codex · B · same@example.test · c2"
+    );
     let statuses = std::collections::HashMap::from([
         (
             "c1".into(),
@@ -2932,8 +3208,10 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         );
         a.catalogs
             .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
+        let viewer = host.read(cx).viewer.clone();
+        set_open(&owner, Some(&viewer), true, w, cx);
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus[0].is_focused(w));
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
     visual.simulate_keystrokes("enter");
@@ -3141,4 +3419,560 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert!(provider_disabled_reason(&b6, true, cx).is_none());
         assert!(header::render_provider_banner(&b6, None, Theme::new(false), cx).is_some());
     });
+}
+
+#[gpui::test]
+fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::store_path;
+
+    let (dir, owner, _key, host, visual) = setup_send_harness(cx, "tab-inherited-chooser");
+    std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
+    std::fs::write(
+        store_path(dir.path()),
+        r#"{"version":1,"instances":[{"id":"codex","driver":"codex","displayName":"Codex","enabled":false},{"id":"claude","driver":"claude","displayName":"Claude","enabled":false},{"id":"c1","driver":"codex","displayName":"B","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"cl1","driver":"claude","displayName":"B","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
+    )
+    .unwrap();
+    visual.update(|w, cx| {
+        let viewer = host.read(cx).viewer.clone();
+        set_open(&owner, Some(&viewer), false, w, cx);
+        runtime::load_instances(cx);
+        let a = cx.global_mut::<Assistant>();
+        a.selected = None;
+        a.panels.remove(&owner);
+        a.choices.insert(
+            "cl1".into(),
+            models::Choice {
+                model: Some("claude-sonnet".into()),
+                ..Default::default()
+            },
+        );
+        a.catalogs
+            .insert("cl1".into(), runtime::Catalog::Ready(Vec::new()));
+        a.catalogs
+            .insert("c1".into(), runtime::Catalog::Ready(Vec::new()));
+        // Simulate a new tab inheriting an already-open panel while the page holds focus.
+        let page_focus = viewer.read(cx).focus_handle(cx);
+        w.focus(&page_focus, cx);
+        inherit_open(true, Some(owner.tab.as_str()), Some(&viewer), cx);
+        w.draw(cx).clear(cx);
+        assert!(is_open(&owner.tab, viewer.read(cx), cx));
+        assert!(
+            page_focus.is_focused(w),
+            "drawing an inherited open panel must keep keyboard focus on the page"
+        );
+        assert!(
+            !cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w),
+            "chooser button must not steal focus on draw alone"
+        );
+    });
+    assert!(visual.debug_bounds("assistant-choose-cl1").is_some());
+    visual.simulate_keystrokes("space");
+    visual.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        let viewer = host.read(cx).viewer.clone();
+        assert_eq!(
+            runtime::selected_for(&owner, cx),
+            None,
+            "Space on the page must not choose a provider"
+        );
+        assert!(viewer.read(cx).focus_handle(cx).is_focused(w));
+
+        // Explicitly opening the panel DOES move focus to the hinted button, once.
+        set_open(&owner, Some(&viewer), true, w, cx);
+        w.draw(cx).clear(cx);
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
+
+        // Returning focus to the page and redrawing must not steal focus back.
+        let page_focus = viewer.read(cx).focus_handle(cx);
+        w.focus(&page_focus, cx);
+        w.draw(cx).clear(cx);
+        assert!(page_focus.is_focused(w));
+
+        // Typing a question and pressing Send moves focus to the first chooser button.
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |f, cx| f.replace_text_in_range(None, "Question", w, cx));
+        focus_composer(&owner, w, cx);
+        w.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn two_pending_sends_keep_second_tab_chooser_until_chosen_or_edited(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::store_path;
+
+    let (dir, owner1, _key1, host1, visual1) = setup_send_harness(cx, "tab-pending-1");
+    std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
+    std::fs::write(
+        store_path(dir.path()),
+        r#"{"version":1,"instances":[{"id":"codex","driver":"codex","displayName":"Codex","enabled":false},{"id":"claude","driver":"claude","displayName":"Claude","enabled":false},{"id":"c1","driver":"codex","displayName":"B","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"cl1","driver":"claude","displayName":"B","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
+    )
+    .unwrap();
+    let owner2 = DocumentTab {
+        tab: "tab-pending-2".into(),
+        document: owner1.document,
+    };
+    let owner3 = DocumentTab {
+        tab: "tab-pending-3".into(),
+        document: owner1.document,
+    };
+    visual1.update(|w, cx| {
+        runtime::load_instances(cx);
+        let viewer = host1.read(cx).viewer.clone();
+        let a = cx.global_mut::<Assistant>();
+        a.selected = None;
+        a.catalogs
+            .insert("c1".into(), runtime::Catalog::Ready(Vec::new()));
+        a.catalogs
+            .insert("cl1".into(), runtime::Catalog::Ready(Vec::new()));
+        for tab in [&owner1, &owner2, &owner3] {
+            ensure(tab, cx);
+            set_open(tab, Some(&viewer), true, w, cx);
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(tab)
+                .unwrap()
+                .instance = None;
+        }
+        w.draw(cx).clear(cx);
+        for (tab, q) in [
+            (&owner1, "Question 1"),
+            (&owner2, "Question 2"),
+            (&owner3, "Question 3"),
+        ] {
+            let field = cx.global::<Assistant>().panels[tab].field.clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, q, w, cx));
+            let target = Target {
+                owner: tab.clone(),
+                viewer: viewer.clone(),
+            };
+            composer::send(&target, w, cx);
+            assert!(
+                cx.global::<Assistant>().panels[tab].pending_send.is_some(),
+                "{q} must queue an unbound pending_send"
+            );
+        }
+        // Choose provider in the first tab only.
+        let user_msgs = |tab: &DocumentTab, cx: &App| -> usize {
+            cx.global::<Assistant>()
+                .chats
+                .as_ref()
+                .map(|c| {
+                    c.conversations
+                        .iter()
+                        .filter(|(k, _)| k.owner == *tab)
+                        .flat_map(|(_, conv)| conv.messages.iter())
+                        .filter(|m| m.role == crate::assistant::chat::Role::User)
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        header::choose_inline(&owner1, "c1".into(), w, cx);
+        assert_eq!(runtime::selected_for(&owner1, cx).as_deref(), Some("c1"));
+        assert!(
+            cx.global::<Assistant>().panels[&owner1]
+                .pending_send
+                .is_none()
+        );
+        assert_eq!(user_msgs(&owner1, cx), 1);
+
+        // Second and third tabs keep their own waiting question and chooser; neither auto-sends.
+        for (tab, q) in [(&owner2, "Question 2"), (&owner3, "Question 3")] {
+            assert_eq!(runtime::selected_for(tab, cx), None);
+            assert!(header::awaiting_choice(tab, cx));
+            assert!(cx.global::<Assistant>().panels[tab].pending_send.is_some());
+            assert_eq!(
+                cx.global::<Assistant>().panels[tab].field.read(cx).text(),
+                q
+            );
+            assert_eq!(user_msgs(tab, cx), 0);
+        }
+
+        // Choosing in tab 2 resolves tab 2 without getting stuck or stealing tab 1 / tab 3.
+        header::choose_inline(&owner2, "cl1".into(), w, cx);
+        assert_eq!(runtime::selected_for(&owner1, cx).as_deref(), Some("c1"));
+        assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), Some("cl1"));
+        assert!(
+            cx.global::<Assistant>().panels[&owner2]
+                .pending_send
+                .is_none()
+        );
+        assert_eq!(user_msgs(&owner2, cx), 1);
+        assert_eq!(user_msgs(&owner3, cx), 0);
+        assert_eq!(runtime::selected_for(&owner3, cx), None);
+        assert!(header::awaiting_choice(&owner3, cx));
+
+        // Editing tab 3 cancels its pending send, preserves the new draft, and restores Send.
+        let field3 = cx.global::<Assistant>().panels[&owner3].field.clone();
+        field3.update(cx, |f, cx| {
+            f.clear_text(cx);
+            f.replace_text_in_range(None, "Question 3 edited", w, cx);
+        });
+    });
+    visual1.update(|_, cx| {
+        assert!(
+            cx.global::<Assistant>().panels[&owner3]
+                .pending_send
+                .is_none()
+        );
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner3]
+                .field
+                .read(cx)
+                .text(),
+            "Question 3 edited"
+        );
+        assert_eq!(runtime::selected_for(&owner3, cx).as_deref(), Some("cl1"));
+        assert!(!header::awaiting_choice(&owner3, cx));
+        let sent3 = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .map(|c| {
+                c.conversations
+                    .iter()
+                    .filter(|(k, _)| k.owner == owner3)
+                    .flat_map(|(_, conv)| conv.messages.iter())
+                    .filter(|m| m.role == crate::assistant::chat::Role::User)
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(sent3, 0);
+    });
+}
+
+#[gpui::test]
+fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unanswered(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::store_path;
+
+    for choice in [None, Some("claude"), Some("codex_mislabelled")] {
+        let dir = tempfile::tempdir().unwrap();
+        let prof = dir.path().to_path_buf();
+        std::fs::create_dir_all(prof.join("assistant")).unwrap();
+        std::fs::write(
+            store_path(&prof),
+            r#"{"version":1,"instances":[{"id":"claude","driver":"codex","displayName":"Mislabelled","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            models::Preferences::path(&prof),
+            r#"{"version":1,"selected":"claude","choices":{"claude":{"model":"claude-sonnet"}}}"#,
+        )
+        .unwrap();
+
+        // Start 1: ambiguous legacy colliding record asks inline.
+        let (_tmp1, owner1, _key1, host1, visual1) = setup_send_harness(cx, "tab-b1-restart-1");
+        visual1.update(|w, cx| {
+            runtime::install_with(Some(prof.clone()), false, Vec::new(), cx);
+            runtime::load_instances(cx);
+            let viewer = host1.read(cx).viewer.clone();
+            ensure(&owner1, cx);
+            set_open(&owner1, Some(&viewer), true, w, cx);
+            assert_eq!(runtime::selected_for(&owner1, cx), None);
+            assert!(header::awaiting_choice(&owner1, cx));
+            if let Some(pick) = choice {
+                header::choose_inline(&owner1, pick.into(), w, cx);
+                assert_eq!(runtime::selected_for(&owner1, cx).as_deref(), Some(pick));
+                assert!(!header::awaiting_choice(&owner1, cx));
+            }
+            runtime::shutdown(cx);
+        });
+
+        // Start 2 with the exact same profile (legacy record still in providers.json).
+        let (_tmp2, owner2, _key2, host2, visual2) = setup_send_harness(cx, "tab-b1-restart-2");
+        visual2.update(|w, cx| {
+            runtime::install_with(Some(prof.clone()), false, Vec::new(), cx);
+            runtime::load_instances(cx);
+            let viewer = host2.read(cx).viewer.clone();
+            ensure(&owner2, cx);
+            set_open(&owner2, Some(&viewer), true, w, cx);
+            assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), choice);
+            assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
+            runtime::shutdown(cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::store_path;
+
+    let (dir, owner, _key, host, visual) = setup_send_harness(cx, "tab-focus-id");
+    std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
+    std::fs::write(
+        store_path(dir.path()),
+        r#"{"version":1,"instances":[{"id":"codex","driver":"codex","displayName":"Codex","enabled":false},{"id":"claude","driver":"claude","displayName":"Claude","enabled":false},{"id":"a","driver":"codex","displayName":"Alpha","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"b","driver":"codex","displayName":"Beta","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"c","driver":"claude","displayName":"Gamma","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"d","driver":"claude","displayName":"Delta","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
+    )
+    .unwrap();
+    let user_msgs = |cx: &App| -> usize {
+        cx.global::<Assistant>()
+            .chats
+            .as_ref()
+            .map(|c| {
+                c.conversations
+                    .values()
+                    .flat_map(|conv| conv.messages.iter())
+                    .filter(|m| m.role == crate::assistant::chat::Role::User)
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    visual.update(|w, cx| {
+        runtime::load_instances(cx);
+        let viewer = host.read(cx).viewer.clone();
+        let a = cx.global_mut::<Assistant>();
+        a.selected = None;
+        for id in ["a", "b", "c", "d"] {
+            a.catalogs
+                .insert(id.into(), runtime::Catalog::Ready(Vec::new()));
+        }
+        set_open(&owner, Some(&viewer), true, w, cx);
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .instance = None;
+        w.draw(cx).clear(cx);
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "Sensitive question", w, cx)
+        });
+        let target = Target {
+            owner: owner.clone(),
+            viewer,
+        };
+        composer::send(&target, w, cx);
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .pending_send
+                .is_some()
+        );
+        // Focus candidate B (middle button).
+        let fh_b = cx.global::<Assistant>().panels[&owner].chooser_focus["b"].clone();
+        w.focus(&fh_b, cx);
+        assert!(fh_b.is_focused(w));
+
+        // 1. Disable A (preceding button disappears): focus must stay on B, never jump to C.
+        cx.global_mut::<Assistant>()
+            .instances
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i.id == "a")
+            .unwrap()
+            .enabled = false;
+        w.draw(cx).clear(cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .chooser_focus
+                .contains_key("a")
+        );
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["b"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
+
+        // 2. Reorder candidates (hint moves C to index 0, B to index 1): focus must still follow B.
+        cx.global_mut::<Assistant>().choices.insert(
+            "c".into(),
+            models::Choice {
+                model: Some("claude-sonnet".into()),
+                ..Default::default()
+            },
+        );
+        w.draw(cx).clear(cx);
+        assert_eq!(header::chooser_candidates(&owner, cx).0[0].id, "c");
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["b"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
+
+        // 3. Disable B (focused candidate disabled while C and D remain): focus goes to composer.
+        cx.global_mut::<Assistant>()
+            .instances
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i.id == "b")
+            .unwrap()
+            .enabled = false;
+        w.draw(cx).clear(cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .chooser_focus
+                .contains_key("b")
+        );
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["d"].is_focused(w));
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+    // Pressing Enter and Space after the focused candidate was disabled must send nothing.
+    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("space");
+    visual.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        assert_eq!(runtime::selected_for(&owner, cx), None);
+        assert_eq!(user_msgs(cx), 0);
+
+        // 4. Re-enable A, focus C, then remove C completely: focus goes to composer, never A or D.
+        let instances = cx.global_mut::<Assistant>().instances.as_mut().unwrap();
+        instances.iter_mut().find(|i| i.id == "a").unwrap().enabled = true;
+        w.draw(cx).clear(cx);
+        let viewer = host.read(cx).viewer.clone();
+        let target = Target {
+            owner: owner.clone(),
+            viewer,
+        };
+        composer::send(&target, w, cx);
+        let fh_c = cx.global::<Assistant>().panels[&owner].chooser_focus["c"].clone();
+        w.focus(&fh_c, cx);
+        assert!(fh_c.is_focused(w));
+        cx.global_mut::<Assistant>()
+            .instances
+            .as_mut()
+            .unwrap()
+            .retain(|i| i.id != "c");
+        w.draw(cx).clear(cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .chooser_focus
+                .contains_key("c")
+        );
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["a"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["d"].is_focused(w));
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("space");
+    visual.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        assert_eq!(runtime::selected_for(&owner, cx), None);
+        assert_eq!(user_msgs(cx), 0);
+
+        // 5. Stale activation of a removed candidate is refused by choose_inline.
+        header::choose_inline(&owner, "c".into(), w, cx);
+        assert_eq!(runtime::selected_for(&owner, cx), None);
+        assert_eq!(user_msgs(cx), 0);
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+}
+
+#[gpui::test]
+fn narrow_chooser_shows_distinguishing_detail_inside_button_for_long_equal_names(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::{self, store_path};
+    use crate::shell::settings::{ASSISTANT_WIDTH_MIN, PreferenceEdit};
+
+    let long_a = "codex_very_long_shared_provider_configuration_name_alpha";
+    let long_b = "codex_very_long_shared_provider_configuration_name_beta";
+    let short_a = header::shorten_start(long_a, 24);
+    let short_b = header::shorten_start(long_b, 24);
+    assert!(short_a.starts_with('…') && short_a.ends_with("_alpha"));
+    assert!(short_b.starts_with('…') && short_b.ends_with("_beta"));
+    assert_ne!(short_a, short_b);
+
+    for locale in ["en", "de", "ru"] {
+        let (dir, owner, _key, host, visual) =
+            setup_send_harness(cx, &format!("tab-narrow-{locale}"));
+        std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
+        std::fs::write(
+            store_path(dir.path()),
+            format!(
+                r#"{{"version":1,"instances":[{{"id":"codex","driver":"codex","displayName":"Codex","enabled":false}},{{"id":"claude","driver":"claude","displayName":"Claude","enabled":false}},{{"id":"{long_a}","driver":"codex","displayName":"Very Long Shared Enterprise Provider Configuration Name","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}},{{"id":"{long_b}","driver":"codex","displayName":"Very Long Shared Enterprise Provider Configuration Name","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}}]}}"#
+            ),
+        )
+        .unwrap();
+        visual.simulate_resize(gpui::size(gpui::px(780.), gpui::px(700.)));
+        visual.update(|w, cx| {
+            Settings::set_preference(
+                PreferenceEdit::Locale(crate::shell::catalog::language(locale)),
+                cx,
+            );
+            Settings::set_preference(PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MIN), cx);
+            runtime::load_instances(cx);
+            let viewer = host.read(cx).viewer.clone();
+            let a = cx.global_mut::<Assistant>();
+            a.selected = None;
+            a.catalogs
+                .insert(long_a.into(), runtime::Catalog::Ready(Vec::new()));
+            a.catalogs
+                .insert(long_b.into(), runtime::Catalog::Ready(Vec::new()));
+            set_open(&owner, Some(&viewer), true, w, cx);
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .instance = None;
+            let (cands, _) = header::chooser_candidates(&owner, cx);
+            let statuses = &cx.global::<Assistant>().statuses;
+            let (_, d_a) = providers::clear_label_parts(&cands[0], &cands, statuses, true);
+            let (_, d_b) = providers::clear_label_parts(&cands[1], &cands, statuses, true);
+            assert_eq!(d_a.as_deref(), Some(long_a));
+            assert_eq!(d_b.as_deref(), Some(long_b));
+            w.draw(cx).clear(cx);
+        });
+        let banner = visual
+            .debug_bounds("assistant-provider-banner")
+            .expect("chooser banner");
+        for (btn_sel, detail_sel) in [
+            (
+                "assistant-choose-codex_very_long_shared_provider_configuration_name_alpha",
+                "assistant-choose-detail-codex_very_long_shared_provider_configuration_name_alpha",
+            ),
+            (
+                "assistant-choose-codex_very_long_shared_provider_configuration_name_beta",
+                "assistant-choose-detail-codex_very_long_shared_provider_configuration_name_beta",
+            ),
+        ] {
+            let btn = visual.debug_bounds(btn_sel).expect("chooser button");
+            let detail = visual
+                .debug_bounds(detail_sel)
+                .expect("distinguishing detail line");
+            assert!(
+                detail.size.width > gpui::px(0.) && detail.size.height > gpui::px(0.),
+                "{locale}/{detail_sel}: detail line must have visible size"
+            );
+            assert!(
+                detail.left() >= btn.left()
+                    && detail.right() <= btn.right()
+                    && detail.top() >= btn.top()
+                    && detail.bottom() <= btn.bottom(),
+                "{locale}/{detail_sel}: detail {detail:?} must lie inside button {btn:?}"
+            );
+            assert!(
+                btn.right() <= banner.right(),
+                "{locale}/{btn_sel}: button {btn:?} must stay inside narrow banner {banner:?}"
+            );
+        }
+    }
 }

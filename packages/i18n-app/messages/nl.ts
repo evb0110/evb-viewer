@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
+            areas: 'Afbeeldingsgebieden',
+            drawArea: 'Teken een rechthoek rond de afbeelding of het op te vullen gebied.',
+            switchPage: 'Deze pagina omzetten naar zwart-wittekst met kleurenafbeeldingen',
             controlsLabel: 'Gereedschap voor handmatige zones',
             editorLabel:
                 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
@@ -375,6 +378,7 @@ export default {
             comparisonHint: 'Origineel en opgeschoonde pagina vergelijken (houd C ingedrukt)',
             original: 'Origineel',
             cleaned: 'Opgeschoond',
+            cropLegend: 'Grijs wordt weggesneden',
             zoomControls: 'Voorbeeldzoom',
             zoomIn: 'Inzoomen',
             zoomOut: 'Uitzoomen',
@@ -781,6 +785,14 @@ export default {
         noModelsFound: 'Geen modellen gevonden',
         showMore: 'Meer tonen',
         showLess: 'Minder tonen',
+        effortNone: 'Geen',
+        effortOff: 'Uit',
+        effortMinimal: 'Minimaal',
+        effortLow: 'Laag',
+        effortMedium: 'Gemiddeld',
+        effortHigh: 'Hoog',
+        effortExtraHigh: 'Zeer hoog',
+        effortMax: 'Maximaal',
         effortDefault: 'Standaard',
         noEffortLevels: 'Geen redeneerniveaus',
         selectInstance: 'Instantie selecteren',
@@ -1105,6 +1117,7 @@ export default {
         singleShort: 'Enkel',
         facingShort: 'Dubbel',
         facingFirstShort: '1e',
+        memoryLimited: 'Onvoldoende geheugen voor dit zoomniveau. De huidige weergave blijft behouden.',
     },
     textReview: {
         title: 'Tekstcontrole',
@@ -1425,6 +1438,11 @@ export default {
             makePrimary: 'Primair maken',
             makePrimaryAria: 'Primair maken: {language}',
             multiLanguageNote: 'De primaire taal bepaalt de indeling en leesvolgorde. Elk extra schrift vraagt een extra herkenningsronde.',
+            suggested: '{language} · voorstel',
+            looksLike: 'Dit lijkt {language}.',
+            useLanguage: 'Gebruik {language}',
+            suggestionDetail: 'Voorgesteld op basis van de tekst van 2 pagina’s',
+            uncertain: '{language} · controleer',
             inventoryLoading: 'Controleren…',
             inventoryUnavailable: 'De beschikbaarheid van taalgegevens is onbekend. Probeer het opnieuw voordat u OCR start.',
             downloadAndStart: 'Downloaden en OCR starten',
@@ -1586,6 +1604,7 @@ export default {
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
         pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
+        selectionUnavailable: 'Deze tekst kon niet worden geselecteerd.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
@@ -2428,6 +2447,7 @@ export default {
         submitDisabled: 'Sommige acties voor het verzenden van het formulier zijn uitgeschakeld.',
         resetDisabled: 'Sommige acties voor het opnieuw instellen van het formulier zijn uitgeschakeld.',
         buttonDisabled: 'Sommige acties van formulierknoppen zijn uitgeschakeld.',
+        rewrittenSignatures: 'Digitale handtekeningen van het origineel gelden niet voor deze nieuwe PDF.',
         signatureRemoved: 'Digitale handtekeningen zijn verwijderd. Controleer de originelen.',
         xfaRemoved: 'XFA is verwijderd. Controleer de resterende formuliervelden.',
         scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',
@@ -2440,6 +2460,7 @@ export default {
         rotateCcw: 'Linksom draaien',
         insertBefore: 'Pagina’s ervoor invoegen',
         insertAfter: 'Pagina’s erna invoegen',
+        insertBlankPage: 'Lege pagina invoegen',
         setOpeningPage: 'Instellen als openingspagina',
         resetOpeningPage: 'Openingspagina herstellen',
         selectAll: 'Alles selecteren',
@@ -2466,6 +2487,7 @@ export default {
         exportPages: 'Pagina’s exporteren',
         extractUnknown: 'Bijlagen en metagegevens konden niet worden gecontroleerd. Kies wat u wilt weglaten.',
         extractPageItems: 'Items die alleen bij een pagina horen, blijven behouden.',
+        omittedAnswers: 'Je kunt deze pagina’s niet verwijderen of uitnemen. De pdf kan antwoorden van weggelaten pagina’s bewaren.',
         extractShared: 'Een pagina of ander item gebruikt de weg te laten gegevens. Er is geen PDF gemaakt.',
         extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
         extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
@@ -2474,6 +2496,18 @@ export default {
         extractOmitAttachments: 'Bijlagen van het hele document weglaten',
         extractOmitMetadata: 'Documentmetagegevens weglaten',
         extractAction: 'Extraheren…',
+        deletedDone: plural({
+            one: '{count} pagina verwijderd',
+            other: '{count} pagina’s verwijderd',
+        }),
+        movedDone: plural({
+            one: '{count} pagina verplaatst',
+            other: '{count} pagina’s verplaatst',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina gedraaid',
+            other: '{count} pagina’s gedraaid',
+        }),
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -2794,8 +2828,15 @@ export default {
         restartingStatus: 'Herstarten om bij te werken...',
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
-        restartHeldDescription:
-            'EVB Viewer is open gebleven omdat een deel van uw werk niet kon worden opgeslagen. Sla uw documenten op en herstart dan om bij te werken.',
+        restartHeldDescription: 'Er waren nog andere taken bezig. Sluit dit bericht zodra ze klaar zijn en start het programma opnieuw.',
+        draftPending:
+            'In EVB Assistant stond nog een niet-verzonden bericht. Verstuur of verwijder het, sluit deze melding en start het programma opnieuw.',
+        draftOff:
+            'EVB Assistant staat uit, maar er stond nog een niet-verzonden bericht. Zet EVB Assistant aan om het te versturen of te verwijderen. Sluit daarna deze melding en start het programma opnieuw.',
+        combinePending:
+            'Er stonden nog bestanden in de lijst. Voeg ze samen of maak de lijst leeg, sluit deze melding en start het programma opnieuw.',
+        draftNotKept:
+            'Sommige wijzigingen konden niet worden opgeslagen. Sla het document op, sluit deze melding en start het programma opnieuw.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },
@@ -3088,6 +3129,8 @@ export default {
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
             lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
+            unmatchedNote: 'Deze notitie kon niet meer worden herkend en is daarom niet verwijderd.',
+            keptThread: 'Bij het herstellen is een opmerking behouden omdat een antwoord het verwijderen ervan verhindert.',
             lockedReply: 'Deze opmerking heeft een vergrendeld antwoord in het bestand en kan daarom niet worden verwijderd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',
@@ -3314,6 +3357,9 @@ export default {
         scopeSelectedPage: 'Geselecteerde pagina ({page})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
+        mirrorMargins: 'Linker- en rechtermarge spiegelen op even en oneven pagina’s',
+        previewEven: 'Even',
+        previewOdd: 'Oneven',
     },
     equalizeSizes: {
         dialogTitle: 'Pagina’s dezelfde grootte geven',

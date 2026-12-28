@@ -421,9 +421,13 @@ pub struct Tiles<I> {
     refusals: HashMap<u32, Vec<(TileKey, Error)>>,
     /// Pages the engine drew without the last rows of a damaged picture.
     damaged: HashMap<u32, Vec<TileKey>>,
+    /// Keys pinned by the viewer's active held frame, kept with real CPU + GPU leases.
+    held: std::collections::HashSet<TileKey>,
     replan: bool,
     /// Paged read-ahead waited for retired GPU leases to finish draining.
     ahead_deferred: bool,
+    /// Held second-view zoom admission waited for real lease retirement.
+    held_deferred: bool,
     /// Retired tiles waiting for a frame painted without them.
     draining: Vec<(Option<I>, Lease, u64)>,
     /// The wanted visible keys in priority order (viewport tiles, then visible rail thumbnails).
@@ -458,8 +462,10 @@ impl<I> Default for Tiles<I> {
             rail_failures: HashMap::new(),
             refusals: HashMap::new(),
             damaged: HashMap::new(),
+            held: Default::default(),
             replan: false,
             ahead_deferred: false,
+            held_deferred: false,
             draining: Vec::new(),
             plan: Vec::new(),
             viewport_plan_len: 0,
@@ -474,7 +480,132 @@ impl<I> Default for Tiles<I> {
     }
 }
 
+fn lease_bytes(lease: &Lease) -> u64 {
+    lease.cpu().saturating_add(lease.gpu())
+}
+
+/// Whether a held frame and a newly requested zoom view can coexist in budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCoexistence {
+    FitsNow,
+    WaitForRelease,
+    CannotCoexist,
+}
+
 impl<I> Tiles<I> {
+    pub fn held_deferred(&self) -> bool {
+        self.held_deferred
+    }
+
+    pub fn has_live_leases(&self, keys: &[TileKey]) -> bool {
+        keys.iter().all(|k| {
+            self.image(k).is_some()
+                && self
+                    .entries
+                    .get(k)
+                    .is_some_and(|e| e.lease.cpu() >= k.bytes())
+        })
+    }
+
+    pub fn set_held(&mut self, keys: impl IntoIterator<Item = TileKey>, ledger: &mut Ledger) {
+        let idle =
+            |e: &Entry<I>| !e.wanted && !matches!(e.state, State::Decoding | State::CpuReady);
+        for k in std::mem::replace(&mut self.held, keys.into_iter().collect()) {
+            if !self.held.contains(&k) && self.entries.get(&k).is_some_and(idle) {
+                self.retire(&k, ledger);
+            }
+        }
+    }
+
+    pub fn clear_held(&mut self, retire_unwanted: bool, ledger: &mut Ledger) {
+        self.held_deferred = false;
+        if retire_unwanted {
+            self.set_held([], ledger);
+        } else {
+            self.held.clear();
+            self.shed_to_target(0, ledger.share(), &[], false, ledger);
+        }
+    }
+
+    /// Whether the held frame and `wanted` fit now after evicting non-held work, or must wait.
+    pub fn can_coexist_with_held(
+        &mut self,
+        wanted: &[TileKey],
+        ledger: &mut Ledger,
+    ) -> HeldCoexistence {
+        self.held_deferred = false;
+        if self.held.is_empty() || wanted.is_empty() {
+            return HeldCoexistence::FitsNow;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(wanted.len());
+        let mut extra = 0u64;
+        for k in wanted {
+            if seen.insert(k) {
+                let b = k.bytes();
+                let have = self
+                    .entries
+                    .get(k)
+                    .map_or(0, |e| e.lease.cpu().min(b) + e.lease.gpu().min(b));
+                extra = extra.saturating_add(b.saturating_mul(2).saturating_sub(have));
+            }
+        }
+        let cap = ledger.policy().pool_bytes().max(ledger.share());
+        let fits = |used: u64| used.saturating_add(extra) <= cap;
+        if extra == 0 || fits(ledger.pool().total_used()) {
+            return HeldCoexistence::FitsNow;
+        }
+        let (mut evict, mut decoding) = (Vec::new(), 0u64);
+        for (k, e) in &self.entries {
+            if !self.held.contains(k) && !wanted.contains(k) {
+                if matches!(e.state, State::Decoding) {
+                    decoding = decoding.saturating_add(lease_bytes(&e.lease));
+                } else {
+                    let rank = u8::from(!e.ahead && !e.base) * (u8::from(!e.thumbnail) + 1);
+                    evict.push((rank, e.painted, false, k.clone()));
+                }
+            }
+        }
+        for (k, e) in &self.disk_thumbnails {
+            if !self.held.contains(k) && !wanted.contains(k) {
+                evict.push((1, e.painted, true, k.clone()));
+            }
+        }
+        evict.sort_by_key(|(rank, painted, _, _)| (*rank, *painted));
+        for (_, _, disk, key) in evict {
+            if disk {
+                self.retire_disk_thumbnail(&key, ledger);
+            } else {
+                self.retire(&key, ledger);
+            }
+            self.counts.evicted += 1;
+            if fits(ledger.pool().total_used()) {
+                return HeldCoexistence::FitsNow;
+            }
+        }
+        let mut pending = decoding;
+        for (_, l, _) in &self.draining {
+            pending = pending.saturating_add(lease_bytes(l));
+        }
+        for s in &self.in_flight {
+            pending = pending.saturating_add(s.abandoned_lease.as_ref().map_or(0, lease_bytes));
+        }
+        if pending > 0 && fits(ledger.pool().total_used().saturating_sub(pending)) {
+            for (k, e) in &mut self.entries {
+                if !self.held.contains(k)
+                    && !wanted.contains(k)
+                    && matches!(e.state, State::Decoding)
+                {
+                    (e.wanted, e.ahead) = (false, false);
+                }
+            }
+            self.ahead.clear();
+            self.base_plan.clear();
+            self.held_deferred = true;
+            return HeldCoexistence::WaitForRelease;
+        }
+        HeldCoexistence::CannotCoexist
+    }
+
     /// Configures paged read-ahead with the exact tile count of the coming row
     /// (`Some(primary_len)`), or continuous-mode leading-edge admission (`None`).
     pub fn set_paged_ahead(&mut self, primary_len: Option<usize>) {
@@ -538,6 +669,7 @@ impl<I> Tiles<I> {
     ) {
         self.replan = false;
         self.ahead_deferred = false;
+        self.held_deferred = false;
         let mut primary_len = self.paged_ahead.flatten().map(|n| n.min(ahead.len()));
         if !self.refusals.is_empty() {
             if let Some(len) = &mut primary_len {
@@ -660,8 +792,10 @@ impl<I> Tiles<I> {
             .map(|(key, _)| key.clone())
             .collect();
         for key in unwanted {
+            let held = self.held.contains(&key);
             let entry = self.entries.get_mut(&key).expect("listed");
-            if entry.base
+            if !held
+                && entry.base
                 && !matches!(entry.state, State::Decoding | State::CpuReady)
                 && !wanted
                     .iter()
@@ -671,13 +805,14 @@ impl<I> Tiles<I> {
                 continue;
             }
             match std::mem::replace(&mut entry.state, State::Reserved) {
-                State::Reserved => {
+                State::Reserved if !held => {
                     let _ = self.retire(&key, ledger);
                 }
+                State::Reserved => entry.state = State::Reserved,
                 State::Decoding => {
                     let thumbnail = entry.thumbnail;
                     entry.state = State::Decoding;
-                    if !thumbnail {
+                    if !held && !thumbnail {
                         self.abandon_decoding(&key);
                     }
                 }
@@ -1058,7 +1193,13 @@ impl<I> Tiles<I> {
                     }
                 }
                 if reserved.is_empty() {
-                    if is_primary && !self.draining.is_empty() {
+                    if is_primary
+                        && (!self.draining.is_empty()
+                            || self
+                                .in_flight
+                                .iter()
+                                .any(|slot| slot.abandoned_lease.is_some()))
+                    {
                         self.ahead_deferred = true;
                     }
                     break;
@@ -1140,7 +1281,7 @@ impl<I> Tiles<I> {
         let mut coming = self
             .draining
             .iter()
-            .map(|(_, lease, _)| lease.cpu().saturating_add(lease.gpu()))
+            .map(|(_, lease, _)| lease_bytes(lease))
             .sum::<u64>();
         // R05.1: protect only the active stand-in group(s) actually painted for
         // each wanted raster (plus a whole-page base only when it is being
@@ -1188,7 +1329,10 @@ impl<I> Tiles<I> {
             .filter(|(_, entry)| matches!(entry.state, State::Retained(_)))
             .filter_map(|(key, entry)| {
                 let stand_in = is_stand_in(key, entry);
-                if self.base_plan.contains(key) || protect_stand_ins && stand_in {
+                if self.held.contains(key)
+                    || self.base_plan.contains(key)
+                    || (protect_stand_ins && stand_in)
+                {
                     return None;
                 }
                 let same_active_scale = entry.thumbnail
@@ -1220,15 +1364,12 @@ impl<I> Tiles<I> {
             if coming >= shortfall {
                 break;
             }
-            let release_bytes = if is_disk {
-                self.disk_thumbnails.get(&key).map_or(key.bytes(), |entry| {
-                    entry.lease.cpu().saturating_add(entry.lease.gpu())
-                })
+            let lease = if is_disk {
+                self.disk_thumbnails.get(&key).map(|e| &e.lease)
             } else {
-                self.entries.get(&key).map_or(key.bytes(), |entry| {
-                    entry.lease.cpu().saturating_add(entry.lease.gpu())
-                })
+                self.entries.get(&key).map(|e| &e.lease)
             };
+            let release_bytes = lease.map_or(key.bytes(), lease_bytes);
             coming += release_bytes;
             if is_disk {
                 let _ = self.retire_disk_thumbnail(&key, ledger);
@@ -1254,7 +1395,7 @@ impl<I> Tiles<I> {
         let mut coming = self
             .draining
             .iter()
-            .map(|(_, lease, _)| lease.cpu().saturating_add(lease.gpu()))
+            .map(|(_, lease, _)| lease_bytes(lease))
             .sum::<u64>();
         if coming >= shortfall {
             return;
@@ -1263,7 +1404,8 @@ impl<I> Tiles<I> {
             .entries
             .iter()
             .filter(|(key, entry)| {
-                (entry.base || self.base_plan.contains(key))
+                !self.held.contains(*key)
+                    && (entry.base || self.base_plan.contains(key))
                     && !matches!(entry.state, State::Decoding | State::CpuReady)
             })
             .map(|(key, entry)| (entry.wanted, entry.painted, key.clone()))
@@ -1274,7 +1416,7 @@ impl<I> Tiles<I> {
                 break;
             }
             if let Some(entry) = self.entries.get(&key) {
-                coming = coming.saturating_add(entry.lease.cpu().saturating_add(entry.lease.gpu()));
+                coming = coming.saturating_add(lease_bytes(&entry.lease));
                 if anticipated.contains(&key) && entry.lease.gpu() == 0 {
                     coming = coming.saturating_add(key.bytes());
                 }
@@ -1687,9 +1829,7 @@ impl<I> Tiles<I> {
     }
 
     pub fn refused(&self, key: &TileKey) -> bool {
-        self.refusals
-            .get(&key.page)
-            .is_some_and(|keys| keys.iter().any(|(old, _)| old.same_raster(key)))
+        self.refusal(key).is_some()
     }
 
     pub fn has_refusal_for_page(&self, page: u32) -> bool {
@@ -1698,11 +1838,12 @@ impl<I> Tiles<I> {
             .is_some_and(|keys| !keys.is_empty())
     }
 
-    /// Why the reader will not draw this page.
-    pub fn refusal(&self, page: u32) -> Option<&Error> {
+    /// Why the reader will not draw this raster of the page.
+    pub fn refusal(&self, key: &TileKey) -> Option<&Error> {
         self.refusals
-            .get(&page)
-            .and_then(|keys| keys.first())
+            .get(&key.page)?
+            .iter()
+            .find(|(old, _)| old.same_raster(key))
             .map(|(_, error)| error)
     }
 
@@ -1779,9 +1920,7 @@ impl<I> Tiles<I> {
         let mut keep = Vec::new();
         for (key, entry) in &mut self.entries {
             if entry.thumbnail || keep_pages.contains(&key.page) {
-                if !self.refusals.contains_key(&key.page) {
-                    keep.push(key.clone());
-                }
+                keep.push(key.clone());
                 continue;
             }
             entry.wanted = false;
@@ -1801,6 +1940,7 @@ impl<I> Tiles<I> {
         for key in abandon_decoding {
             self.abandon_decoding(&key);
         }
+        keep.retain(|key| !self.refused(key));
         keep
     }
 
@@ -1851,10 +1991,10 @@ impl<I> Tiles<I> {
         self.deliver(generation, false, true, ledger)
     }
 
-    /// Accounts for a tile reply or a failure for `generation`. Stale unwanted
-    /// requests of older generations still queued before it were answered and
-    /// dropped by the session, so they are retired here; wanted requests match
-    /// by exact generation so pipelined replies can complete in any order.
+    /// Accounts for a tile reply or a failure for `generation`. Every in-flight
+    /// slot—including abandoned or unwanted work—retires only on its own reply,
+    /// its own cancellation, or confirmed process loss (`lost_in_flight`), never
+    /// by inferring completion order from local generation numbers.
     pub fn delivered(&mut self, generation: u64, ok: bool, ledger: &mut Ledger) -> Delivery {
         self.deliver(generation, ok, false, ledger)
     }
@@ -1866,39 +2006,24 @@ impl<I> Tiles<I> {
         cancelled: bool,
         ledger: &mut Ledger,
     ) -> Delivery {
-        // Retire older unwanted entries only within the lane that answered, and
-        // only on an engine reply (`!cancelled`): visible viewport work may jump
-        // ahead of queued rail thumbnails, and `Queue::withdraw` can cancel a
-        // newer pending request out of order while an older abandoned decode is
-        // still running in the engine and must keep its CPU lease.
-        if self
+        if let Some(position) = self
             .in_flight
             .iter()
-            .any(|slot| slot.generation == generation)
+            .position(|slot| slot.generation == generation)
         {
-            if !cancelled {
-                while self.in_flight.front().is_some_and(|slot| {
-                    slot.generation < generation
-                        && (slot.abandoned_lease.is_some()
-                            || !self
-                                .entries
-                                .get(&slot.key)
-                                .is_some_and(|entry| entry.wanted))
-                }) {
-                    let old = self.in_flight.pop_front().expect("front");
-                    self.counts.stale += 1;
-                    self.retire_in_flight(old, ledger);
-                }
-            }
-            let position = self
-                .in_flight
-                .iter()
-                .position(|slot| slot.generation == generation)
-                .expect("in flight");
             let slot = self.in_flight.remove(position).expect("positioned");
             if let Some(lease) = slot.abandoned_lease {
                 self.counts.stale += u64::from(ok);
                 ledger.release(lease);
+                self.replan |= self.held_deferred;
+                if self.ahead_deferred
+                    && self
+                        .in_flight
+                        .iter()
+                        .all(|other| other.abandoned_lease.is_none())
+                {
+                    self.replan = true;
+                }
                 return Delivery::Stale;
             }
             let key = slot.key;
@@ -1906,33 +2031,20 @@ impl<I> Tiles<I> {
             if !ok || !wanted {
                 self.counts.stale += u64::from(ok);
                 let _ = self.retire(&key, ledger);
+                self.replan |= self.held_deferred;
                 return Delivery::Stale;
             }
             self.counts.delivered += 1;
             self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
             return Delivery::Ready(key);
         }
-        if !self
-            .rail_in_flight
-            .iter()
-            .any(|(_, sent, _)| *sent == generation)
-        {
-            return Delivery::Unexpected;
-        }
-        if !cancelled {
-            while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
-                *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-            }) {
-                let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
-                self.counts.stale += 1;
-                let _ = self.retire(&key, ledger);
-            }
-        }
-        let position = self
+        let Some(position) = self
             .rail_in_flight
             .iter()
             .position(|(_, sent, _)| *sent == generation)
-            .expect("rail in flight");
+        else {
+            return Delivery::Unexpected;
+        };
         let (key, _, _) = self.rail_in_flight.remove(position).expect("positioned");
         let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
         if !ok {
@@ -1956,12 +2068,19 @@ impl<I> Tiles<I> {
 
     /// The view process ended: no reply will come for anything in flight.
     pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
+        let had = !self.in_flight.is_empty() || !self.rail_in_flight.is_empty();
+        let mut released_abandoned = false;
         while let Some(slot) = self.in_flight.pop_front() {
+            released_abandoned |= slot.abandoned_lease.is_some();
             self.retire_in_flight(slot, ledger);
+        }
+        if released_abandoned && self.ahead_deferred {
+            self.replan = true;
         }
         while let Some((key, _, _)) = self.rail_in_flight.pop_front() {
             self.retire(&key, ledger);
         }
+        self.replan |= had && self.held_deferred;
     }
 
     /// A delivered raster could not be converted into an uploadable image.
@@ -2223,6 +2342,12 @@ impl<I> Tiles<I> {
             }
         }
         count > 0
+    }
+
+    pub fn first_unmet<'a>(&self, visible: &'a [TileKey]) -> Option<&'a TileKey> {
+        visible
+            .iter()
+            .find(|key| self.image(key).is_none() && !self.refused(key))
     }
 
     pub fn visible_work_done(&self) -> bool {
@@ -3053,17 +3178,19 @@ impl<I> Tiles<I> {
         self.frame += 1;
         let frame = self.frame;
         let mut dropped = Vec::new();
+        let mut released = false;
         let mut index = 0;
         while index < self.draining.len() {
             if self.draining[index].2 + 1 < frame {
                 let (image, lease, _) = self.draining.swap_remove(index);
                 ledger.release(lease);
+                released = true;
                 dropped.extend(image);
             } else {
                 index += 1;
             }
         }
-        if !dropped.is_empty() && self.ahead_deferred {
+        if released && (self.ahead_deferred || self.held_deferred) {
             self.replan = true;
         }
         dropped
@@ -3109,7 +3236,11 @@ impl<I> Tiles<I> {
             .entries
             .iter()
             .filter(|(key, entry)| {
-                if entry.wanted || entry.thumbnail || !matches!(entry.state, State::Retained(_)) {
+                if self.held.contains(*key)
+                    || entry.wanted
+                    || entry.thumbnail
+                    || !matches!(entry.state, State::Retained(_))
+                {
                     return false;
                 }
                 let group: StandInGroup<'_> = (
@@ -3165,6 +3296,7 @@ impl<I> Tiles<I> {
     /// Retires every tile, for closing the document. Requests in flight are
     /// released too, after the caller withdraws this view from the reader.
     pub fn close(&mut self, ledger: &mut Ledger) {
+        self.held.clear();
         self.lost_in_flight(ledger);
         let keys: Vec<TileKey> = self.entries.keys().cloned().collect();
         for key in keys {
@@ -3182,6 +3314,7 @@ impl<I> Tiles<I> {
         self.damaged.clear();
         self.replan = false;
         self.ahead_deferred = false;
+        self.held_deferred = false;
         self.ahead.clear();
         self.base_plan.clear();
         self.base_failures.clear();
@@ -3190,6 +3323,9 @@ impl<I> Tiles<I> {
     /// Every wanted tile is painted and nothing is in flight or waiting.
     /// A wanted tile the ledger could not reserve yet is not at rest.
     pub fn at_rest(&self) -> bool {
+        if self.held_deferred {
+            return false;
+        }
         self.in_flight.iter().all(|slot| {
             slot.abandoned_lease.is_none()
                 && self
@@ -3245,6 +3381,12 @@ impl<I> Tiles<I> {
         self.in_flight.len()
     }
 
+    pub fn has_in_flight_outside(&self, keep: &[TileKey]) -> bool {
+        self.in_flight
+            .iter()
+            .any(|s| s.abandoned_lease.is_none() && !keep.contains(&s.key))
+    }
+
     #[cfg(test)]
     pub fn in_flight_entries(&self) -> Vec<(TileKey, u64)> {
         self.in_flight
@@ -3294,8 +3436,8 @@ impl<I> Tiles<I> {
         let keys: Vec<TileKey> = self
             .entries
             .iter()
-            .filter(|(_, entry)| !matches!(entry.state, State::Decoding))
-            .map(|(key, _)| key.clone())
+            .filter(|(k, e)| !self.held.contains(*k) && !matches!(e.state, State::Decoding))
+            .map(|(k, _)| k.clone())
             .collect();
         let mut immediate = Vec::new();
         for key in keys {
@@ -3323,7 +3465,8 @@ impl<I> Tiles<I> {
         borrowed: impl Fn(&I) -> bool,
     ) -> Vec<I> {
         let vp = &self.plan[..self.viewport_plan_len];
-        let mut keep: std::collections::HashSet<TileKey> = vp.iter().cloned().collect();
+        let mut keep: std::collections::HashSet<TileKey> =
+            vp.iter().chain(&self.held).cloned().collect();
         let mut unready_pages = std::collections::HashSet::new();
         let mut seen: Vec<&TileKey> = Vec::new();
         for probe in vp {
@@ -3396,6 +3539,7 @@ impl<I> Tiles<I> {
     /// lease at once: the renderer holds none of its images. Requests in
     /// flight keep their slots. Returns the images to let go.
     pub fn release_hidden(&mut self, ledger: &mut Ledger) -> Vec<I> {
+        self.held.clear();
         let mut dropped = self.discard_settled(ledger);
         self.plan.clear();
         self.viewport_plan_len = 0;
@@ -3895,7 +4039,7 @@ mod tests {
     }
 
     #[test]
-    fn replies_the_session_dropped_are_retired_when_a_newer_one_arrives() {
+    fn newer_reply_does_not_retire_older_unwanted_slot_until_its_own_reply() {
         let mut ledger = Ledger::new(Policy {
             in_flight: 2,
             ..Policy::CONSTRAINED
@@ -3907,12 +4051,18 @@ mod tests {
         let new = key(1, 2, 1.0, 0);
         tiles.plan(vec![new.clone()], &mut ledger);
         tiles.next_request(2, &ledger);
-        // The generation-1 reply was dropped by the session.
+        // Generation 2 answers first (e.g. shared reader order opposite local order).
+        // Generation 1 stays charged until its own reply or cancellation arrives.
         assert_eq!(
             tiles.delivered(2, true, &mut ledger),
             Delivery::Ready(new.clone())
         );
-        assert_eq!(tiles.counts.stale, 1);
+        assert_eq!(tiles.counts.stale, 0);
+        assert_eq!(tiles.in_flight_len(), 1);
+        assert_eq!(tiles.pending(1), Some(&old));
+        assert_eq!(ledger.cpu(), old.bytes() + new.bytes());
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+        assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(ledger.cpu(), new.bytes());
     }
 
@@ -4686,6 +4836,33 @@ mod tests {
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_turn_keeps_the_supported_scale_and_thumbnail_of_a_refused_page() {
+        let mut tiles = Tiles::<u32>::default();
+        let mut ledger = ledger();
+        let large = key(1, 2, 5., 0);
+        let small = key(1, 2, 1., 0);
+        let thumb = key(1, 2, 0.2, 0);
+        tiles.plan_with_rail(
+            vec![small.clone(), large.clone()],
+            vec![thumb.clone()],
+            vec![],
+            vec![],
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(small.clone()));
+        assert_eq!(
+            tiles.next_priority_rail_request(2, std::slice::from_ref(&thumb), &ledger),
+            Some(thumb.clone())
+        );
+        tiles.refuse(large, Error::new("too-large", "scan"));
+        let keep = tiles.invalidate_for_turn(2..=3, &mut ledger);
+        assert_eq!(keep.len(), 2);
+        assert!(keep.contains(&small) && keep.contains(&thumb));
+        tiles.close(&mut ledger);
         assert!(ledger.is_empty());
     }
 
@@ -7229,6 +7406,181 @@ mod tests {
         assert!(tiles.image(&base).is_none());
     }
 
+    #[test]
+    fn held_zoom_tiles_retain_leases_across_eviction_and_release_exactly_once() {
+        let old = key(1, 1, 1.0, 0);
+        let new = key(1, 1, 2.0, 0);
+        let one_tile_both = old.bytes() * 2;
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: old.bytes() * 3,
+            gpu_bytes: old.bytes() * 3,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(old.clone()));
+        tiles.delivered(1, true, &mut ledger);
+        tiles.uploaded(&old, 10, &mut ledger);
+        assert!(tiles.painted(&old, &mut ledger));
+        assert_eq!(ledger.used(), one_tile_both);
+
+        // Pin old tile as the held zoom picture; planning a new scale and retiring
+        // other scales must neither evict the held image nor drop its leases.
+        tiles.set_held([old.clone()], &mut ledger);
+        tiles.plan(vec![new.clone()], &mut ledger);
+        tiles.retire_other_scales(&mut ledger);
+        assert!(tiles.release_non_visible(&mut ledger, |_| false).is_empty());
+        assert_eq!(tiles.image(&old), Some(&10));
+        assert_eq!(tiles.next_request(2, &ledger), Some(new.clone()));
+        tiles.delivered(2, true, &mut ledger);
+        tiles.uploaded(&new, 20, &mut ledger);
+        assert!(tiles.painted(&new, &mut ledger));
+        assert_eq!(ledger.used(), one_tile_both * 2);
+
+        // Unpinning for a zoom switch retires the old tile exactly once after drain.
+        tiles.clear_held(true, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(tiles.image(&old).is_none());
+        assert_eq!(tiles.image(&new), Some(&20));
+        assert_eq!(ledger.used(), one_tile_both);
+
+        // Repeated clear is a no-op and never double-releases.
+        tiles.clear_held(true, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert_eq!(ledger.used(), one_tile_both);
+    }
+
+    #[test]
+    fn can_coexist_with_held_evicts_optional_work_first_and_rejects_when_still_over_budget() {
+        let old = key(1, 1, 1.0, 0);
+        let ahead = key(1, 2, 1.0, 0);
+        let new_small = [0, 512].map(|x| key(1, 1, 2.0, x));
+        let new_big = [0, 512, 1024].map(|x| key(1, 1, 4.0, x));
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: old.bytes() * 3,
+            gpu_bytes: old.bytes() * 3,
+            read_ahead: true,
+            read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan_ahead(vec![old.clone()], vec![ahead.clone()], &mut ledger);
+        for (seq, k, id) in [(1, &old, 1), (2, &ahead, 2)] {
+            assert_eq!(tiles.next_request(seq, &ledger), Some(k.clone()));
+            tiles.delivered(seq, true, &mut ledger);
+            tiles.uploaded(k, id, &mut ledger);
+            tiles.painted(k, &mut ledger);
+        }
+        tiles.set_held([old.clone()], &mut ledger);
+        // Pool holds 3 tiles total (old + ahead = 2 used). Requesting 2 new tiles
+        // (old + 2 new = 3 tiles) evicts painted ahead into draining first and waits
+        // for actual retirement rather than exceeding the hard pool ceiling.
+        assert_eq!(
+            tiles.can_coexist_with_held(&new_small, &mut ledger),
+            HeldCoexistence::WaitForRelease
+        );
+        assert!(tiles.image(&old).is_some(), "held tile stays pinned");
+        assert!(tiles.image(&ahead).is_none(), "speculation evicted first");
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(tiles.needs_plan(), "real retirement wakes once");
+        assert_eq!(
+            tiles.can_coexist_with_held(&new_small, &mut ledger),
+            HeldCoexistence::FitsNow
+        );
+
+        // Requesting 3 new tiles alongside held old (4 tiles > 3-tile pool) cannot coexist.
+        assert_eq!(
+            tiles.can_coexist_with_held(&new_big, &mut ledger),
+            HeldCoexistence::CannotCoexist
+        );
+        assert!(tiles.image(&old).is_some(), "held tile survives refusal");
+    }
+
+    #[test]
+    fn dot564_1_decoded_unpainted_target_with_zero_gpu_charge_respects_memory_limit() {
+        let old = key(1, 1, 1.0, 0);
+        let target = key(1, 1, 2.0, 0);
+        let tile = old.bytes();
+        // Pool holds 3.5 tile-halves: old (CPU+GPU = 2*tile) + target CPU (1*tile) = 3*tile,
+        // leaving only 0.5*tile free — NOT enough for target's uncharged GPU (1*tile).
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: tile * 2,
+            gpu_bytes: tile * 3 / 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+
+        // Paint `old` (charged CPU + GPU = 2*tile).
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(old.clone()));
+        tiles.delivered(1, true, &mut ledger);
+        tiles.uploaded(&old, 1, &mut ledger);
+        tiles.painted(&old, &mut ledger);
+        tiles.set_held([old.clone()], &mut ledger);
+
+        // Decode `target` completely (UploadPending, then demote to Retained via plan(&[old]))
+        // WITHOUT ever painting it, so its GPU charge is still 0 while `all_ready` is true.
+        tiles.plan(vec![target.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(2, &ledger), Some(target.clone()));
+        tiles.delivered(2, true, &mut ledger);
+        tiles.uploaded(&target, 2, &mut ledger);
+        assert!(tiles.all_ready(std::slice::from_ref(&target)));
+        assert_eq!(
+            tiles.can_coexist_with_held(std::slice::from_ref(&target), &mut ledger),
+            HeldCoexistence::CannotCoexist,
+            "UploadPending target with 0 GPU charge must not bypass pool limit via all_ready"
+        );
+
+        // Demote `target` to Retained (still 0 GPU charge) and re-check.
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert!(tiles.all_ready(std::slice::from_ref(&target)));
+        assert_eq!(
+            tiles.can_coexist_with_held(std::slice::from_ref(&target), &mut ledger),
+            HeldCoexistence::CannotCoexist,
+            "Retained target with 0 GPU charge must still count its missing GPU allocation"
+        );
+
+        // Now test draining allocation: pool holds 5*tile: old(2) + other(2) + target_cpu(1).
+        // Evicting painted `other` moves it to `draining` (still 5*tile used), so target's
+        // missing GPU (+1*tile) must wait until draining actually releases (WaitForRelease).
+        let other = key(1, 2, 1.0, 0);
+        let mut ledger3 = Ledger::new(Policy {
+            cpu_bytes: tile * 3,
+            gpu_bytes: tile * 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles3 = Tiles::<u32>::default();
+        tiles3.plan(vec![old.clone(), other.clone()], &mut ledger3);
+        for (seq, k, id) in [(1, &old, 1), (2, &other, 2)] {
+            assert_eq!(tiles3.next_request(seq, &ledger3), Some(k.clone()));
+            tiles3.delivered(seq, true, &mut ledger3);
+            tiles3.uploaded(k, id, &mut ledger3);
+            tiles3.painted(k, &mut ledger3);
+        }
+        tiles3.set_held([old.clone()], &mut ledger3);
+        tiles3.plan(vec![target.clone()], &mut ledger3);
+        assert_eq!(tiles3.next_request(3, &ledger3), Some(target.clone()));
+        tiles3.delivered(3, true, &mut ledger3);
+        tiles3.uploaded(&target, 3, &mut ledger3);
+        // Pool is 5*tile: old(2) + other(2) + target_cpu(1) = 5*tile; target_gpu(+1) > 5*tile.
+        // Evicting painted `other` moves it to `draining` (still 5*tile used), so we must wait!
+        assert_eq!(
+            tiles3.can_coexist_with_held(std::slice::from_ref(&target), &mut ledger3),
+            HeldCoexistence::WaitForRelease,
+            "draining allocation must count until actually released"
+        );
+        tiles3.frame_painted(&mut ledger3);
+        tiles3.frame_painted(&mut ledger3);
+        assert!(tiles3.needs_plan());
+        assert_eq!(
+            tiles3.can_coexist_with_held(std::slice::from_ref(&target), &mut ledger3),
+            HeldCoexistence::FitsNow
+        );
+    }
+
     /// The setting is the process's, so the check starts this test alone in a second process.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
@@ -7663,7 +8015,16 @@ mod tests {
         );
         tiles.uploaded(&p7[2], 6, &mut ledger);
         assert_eq!(tiles.visible_in_flight_len(), 0);
-        // `deliver` for gen 3 retired older unwanted gens 1 and 2, freeing their leases.
+        // Gens 1 and 2 stay charged until their own replies or cancellations arrive,
+        // so read-ahead still waits for them rather than inferring completion from gen 3.
+        assert_eq!(tiles.in_flight_len(), 2);
+        assert_eq!(
+            ledger.cpu(),
+            p6_bytes + p7.iter().map(TileKey::bytes).sum::<u64>() + p8[0].bytes()
+        );
+        assert_eq!(tiles.next_ahead_request(7, &ledger), None);
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+        assert_eq!(tiles.cancelled(2, &mut ledger), Delivery::Stale);
         assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(
             ledger.cpu(),
@@ -7895,6 +8256,94 @@ mod tests {
             ),
             PageReveal::Shell
         ));
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn abandoned_lease_release_triggers_replan_for_deferred_primary_ahead_once() {
+        let tile_bytes = key(1, 1, 1.0, 0).bytes();
+        // Combined pool/share = 48 tiles (COMBINED_FLOOR). Two 12-tile pages take
+        // 48 tiles combined (CPU+GPU), so coming page 3 fits only once page 1's
+        // abandoned decodes release their CPU leases.
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: tile_bytes * 24,
+            gpu_bytes: tile_bytes * 24,
+            in_flight: 2,
+            read_ahead: true,
+            read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let page_tiles = |page: u32, count: u32| -> Vec<TileKey> {
+            (0..count).map(|i| key(1, page, 1.0, i * 512)).collect()
+        };
+        let p1 = page_tiles(1, 12);
+        let p2 = page_tiles(2, 12);
+        let p3 = page_tiles(3, 12);
+
+        tiles.plan(p1.clone(), &mut ledger);
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(p1[0].clone()));
+        assert_eq!(tiles.next_visible_request(2, &ledger), Some(p1[1].clone()));
+
+        // Turn to page 2 while 2 tiles of page 1 are abandoned: page 2 reserves,
+        // but coming page 3 (24 combined + 24 for page 2 + 2 abandoned = 50 > 48)
+        // is deferred.
+        let _ = tiles.invalidate_for_turn(2..=2, &mut ledger);
+        tiles.set_paged_ahead(Some(p3.len()));
+        tiles.plan_with_bases(
+            p2.clone(),
+            Vec::new(),
+            Vec::new(),
+            p3.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
+        assert!(
+            p3.iter().all(|k| !tiles.entries.contains_key(k)),
+            "coming row was deferred while abandoned leases consumed share"
+        );
+
+        // Retiring the first abandoned lease keeps waiting; retiring the last one
+        // requests one replan so the coming row is reconsidered.
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+        assert!(!tiles.needs_plan());
+        assert_eq!(tiles.cancelled(2, &mut ledger), Delivery::Stale);
+        assert!(
+            tiles.needs_plan(),
+            "releasing the last abandoned lease must request replan for deferred ahead"
+        );
+        tiles.plan_with_bases(
+            p2.clone(),
+            Vec::new(),
+            Vec::new(),
+            p3.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
+        assert!(
+            p3.iter().all(|k| tiles.entries.contains_key(k)),
+            "replan admitted the coming row whole once the abandoned leases freed"
+        );
+
+        // A coming row that can never fit even with no abandoned/draining leases
+        // must not trigger needs_plan() repeatedly.
+        let huge_ahead = page_tiles(4, 20);
+        tiles.set_paged_ahead(Some(huge_ahead.len()));
+        tiles.plan_with_bases(
+            p2,
+            Vec::new(),
+            Vec::new(),
+            huge_ahead,
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
 
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);

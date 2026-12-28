@@ -162,6 +162,188 @@ fn direct_export_preserves_physical_sizes_and_reports_only_selected_text() {
 }
 
 #[test]
+fn compact_preserves_white_lettering_on_black() {
+    let mut mask = djvu_rs::Bitmap::new(384, 384);
+    for y in 64..320 {
+        for x in 96..288 {
+            if !(136..248).contains(&x) || (172..212).contains(&y) {
+                mask.set(x, y, true);
+            }
+        }
+        // Vary the margin so the encoded mask exceeds the compact cutoff.
+        for x in 0..32 {
+            mask.set(x, y, (x * 37 + y * 53 + x * y) % 101 < 47);
+        }
+    }
+    let input = letter_page(mask, 150, &[0; 3072], &[255; 3072]);
+    let check = |rgb: &[u8]| {
+        assert_eq!(rgb.len(), 384 * 384 * 3);
+        let pixel = |x: usize, y: usize| rgb[(384 * y + x) * 3];
+        assert!(pixel(112, 112) > 220 && pixel(192, 192) > 220);
+        assert!(pixel(192, 112) < 35 && pixel(320, 192) < 35);
+    };
+    check_compact_lettering(input, check);
+}
+
+#[test]
+fn compact_uses_only_covered_ink_and_keeps_one_white_letter_at_source_resolution() {
+    let mut bg = [255; 3072];
+    let mut fg = [12; 3072];
+    for y in 14..18 {
+        for x in 14..18 {
+            let i = (y * 32 + x) * 3;
+            bg[i..i + 3].fill(0);
+            fg[i..i + 3].fill(255);
+        }
+    }
+    for white in [false, true] {
+        let mut mask = djvu_rs::Bitmap::new(384, 384);
+        for top in (12..360).step_by(32) {
+            for left in (12..360).step_by(24) {
+                if (132..252).contains(&top) && (132..252).contains(&left) {
+                    continue;
+                }
+                for y in 0..20 {
+                    for x in 0..14 {
+                        if !(4..10).contains(&x) || (8..12).contains(&y) {
+                            mask.set(left + x, top + y, true);
+                        }
+                    }
+                }
+            }
+        }
+        if white {
+            for y in 182..202 {
+                for x in 185..199 {
+                    if !(189..195).contains(&x) || (190..194).contains(&y) {
+                        mask.set(x, y, true);
+                    }
+                }
+            }
+        }
+        let input = letter_page(mask, 600, &bg, &fg);
+        if white {
+            check_compact_lettering(input, |rgb| {
+                assert_eq!(rgb.len(), 384 * 384 * 3);
+                let pixel = |x: usize, y: usize| rgb[(384 * y + x) * 3];
+                assert!(pixel(192, 192) > 220 && pixel(192, 186) < 35);
+                assert!(pixel(14, 20) < 40 && pixel(32, 20) > 220);
+            });
+        } else {
+            let pdf = read(&convert(&input, &compact(), |_, _| true).unwrap().pdf);
+            assert!(images(&pdf, 1).iter().any(|im| im.dict.has(b"ImageMask")));
+        }
+    }
+}
+
+#[test]
+fn compact_keeps_close_gray_inks_distinct() {
+    let mut mask = djvu_rs::Bitmap::new(384, 384);
+    for y in 32..352 {
+        for x in 0..340 {
+            if x >= 40 || (x * 37 + y * 53 + x * y) % 101 < 47 {
+                mask.set_black(x, y);
+            }
+        }
+    }
+    let mut fg = [110; 3072];
+    for row in fg.chunks_exact_mut(32 * 3) {
+        row[16 * 3..].fill(118);
+    }
+    check_compact_lettering(letter_page(mask, 400, &[255; 3072], &fg), |rgb| {
+        let at = |x: usize| rgb[(192 * 384 + x) * 3];
+        assert!(at(120).abs_diff(110) <= 1 && at(264).abs_diff(118) <= 1);
+    });
+}
+
+fn letter_page(mask: djvu_rs::Bitmap, dpi: u16, bg: &[u8], fg: &[u8]) -> Vec<u8> {
+    let sjbz = djvu_rs::jb2::encode::encode_jb2(&mask);
+    assert!(sjbz.len() >= 128);
+    let mut form = b"DJVU".to_vec();
+    let mut chunk = |tag: &[u8; 4], data: &[u8]| {
+        if !form.len().is_multiple_of(2) {
+            form.push(0);
+        }
+        form.extend_from_slice(tag);
+        form.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        form.extend_from_slice(data);
+    };
+    let [lo, hi] = dpi.to_le_bytes();
+    chunk(b"INFO", &[1, 128, 1, 128, 26, 0, lo, hi, 22, 1]);
+    chunk(b"Sjbz", &sjbz);
+    for (tag, plane) in [(b"BGjp", bg), (b"FGjp", fg)] {
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 95)
+            .encode(plane, 32, 32, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        chunk(tag, &jpeg);
+    }
+    let mut input = b"AT&TFORM".to_vec();
+    input.extend_from_slice(&(form.len() as u32).to_be_bytes());
+    input.extend(form);
+    input
+}
+
+fn check_compact_lettering(input: Vec<u8>, check: impl Fn(&[u8])) {
+    let mut doc = evb_djvu::Document::open(&input).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    check(
+        &render(page, &RenderOptions::default())
+            .unwrap()
+            .unwrap()
+            .bytes,
+    );
+    for subsample in [1, 2, 4] {
+        let options = ConversionOptions {
+            subsample,
+            ..compact()
+        };
+        let pdf = read(&convert(&input, &options, |_, _| true).unwrap().pdf);
+        let streams = images(&pdf, 1);
+        let mut pixels = vec![255; 384 * 384 * 3];
+        let content = pdf.get_page_content(pdf.get_pages()[&1]);
+        let commands = std::str::from_utf8(&content).unwrap();
+        let draws = commands.lines().filter(|line| line.contains(" Do"));
+        assert_eq!(draws.clone().count(), streams.len());
+        for (image, draw) in streams.into_iter().zip(draws) {
+            if image.dict.has(b"Filter")
+                && image.dict.get(b"Filter").unwrap().as_name().unwrap() == b"DCTDecode"
+            {
+                let mut decoder = zune_jpeg::JpegDecoder::new(
+                    zune_jpeg::zune_core::bytestream::ZCursor::new(&image.content),
+                );
+                pixels = decoder.decode().unwrap();
+                continue;
+            }
+            let bits = jbig2_codec::decode_pdf_generic(&image.content, Default::default()).unwrap();
+            let (w, h) = (bits.width as usize, bits.height as usize);
+            let (mut left, mut top, mut ink) = (0, 0, [0; 3]);
+            if let Some((transform, paint)) = draw.split_once(" cm ") {
+                let values = |s: &str| {
+                    s.split_ascii_whitespace()
+                        .map(|n| n.parse::<f64>().unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let matrix = values(transform.strip_prefix("q ").unwrap());
+                let color = values(paint.split_once(" rg ").unwrap().0);
+                ink = std::array::from_fn(|i| (color[i] * 255.).round() as u8);
+                left = (matrix[4] * 384.).round() as usize;
+                top = 384 - h - (matrix[5] * 384.).round() as usize;
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    if bits.rows[y * w.div_ceil(8) + x / 8] & (128 >> (x % 8)) != 0 {
+                        let i = ((top + y) * 384 + left + x) * 3;
+                        pixels[i..i + 3].copy_from_slice(&ink);
+                    }
+                }
+            }
+        }
+        check(&pixels);
+    }
+}
+
+#[test]
 fn compact_preserves_masks_and_selects_background_or_photo() {
     for (input, n, layers, mask) in [
         (MIXED, 2, 1, true),
@@ -186,6 +368,13 @@ fn compact_preserves_masks_and_selects_background_or_photo() {
                 .unwrap()
                 .unwrap();
             assert_eq!(decoded.rows, original.data);
+            let encoded = jbig2_codec::encode_pdf_generic(jbig2_codec::Bilevel {
+                width: original.width,
+                height: original.height,
+                rows: &original.data,
+            })
+            .unwrap();
+            assert_eq!(image.content, encoded);
         }
         if !mask || layers > 1 {
             assert_eq!(

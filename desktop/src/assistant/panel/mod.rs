@@ -126,8 +126,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
             cx.refresh_windows();
         }
     });
-    let search_label = text(cx, "assistant.searchModels");
-    let picker_search = cx.new(|cx| Field::inline_search("", search_label, cx));
+    let picker_search = cx.new(|cx| Field::search("", cx).with_inline_style());
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
@@ -135,8 +134,8 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
-        chooser_focus: Vec::new(),
-        chooser_hint_focused: false,
+        chooser_focus: std::collections::HashMap::new(),
+        focus_chooser: false,
         _field_watch: field_watch,
         images: Vec::new(),
         error: None,
@@ -154,6 +153,16 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     cx.global_mut::<Assistant>()
         .panels
         .insert(owner.clone(), panel);
+}
+
+pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> bool {
+    cx.try_global::<Assistant>()
+        .and_then(|a| a.panels.get(&DocumentTab::of(tab.to_owned(), viewer, cx)))
+        .is_some_and(|p| {
+            p.pending_send.is_some()
+                || !p.images.is_empty()
+                || !composer::empty_message(p.field.read(cx))
+        })
 }
 
 pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
@@ -218,13 +227,14 @@ pub(super) fn set_open(
     if open {
         runtime::recheck_on_return(cx);
     }
+    let want_chooser_focus = open && header::chooser_candidates(owner, cx).1;
     let Some((field, popover)) = cx
         .global_mut::<Assistant>()
         .panels
         .get_mut(owner)
         .map(|panel| {
             panel.open = open;
-            panel.chooser_hint_focused = false;
+            panel.focus_chooser = want_chooser_focus;
             if !open {
                 panel.expanded_image = None;
                 panel.pending_send = None;
@@ -471,26 +481,41 @@ fn mount_with_state(
         return None;
     }
     ensure(&owner, cx);
-    let existing = match cx.global::<Assistant>().panels.get(&owner) {
-        Some(p) if p.open => p.chooser_focus.len(),
+    let (candidates, _) = header::chooser_candidates(&owner, cx);
+    let (missing_ids, composer_focus) = match cx.global::<Assistant>().panels.get(&owner) {
+        Some(p) if p.open => (
+            candidates
+                .iter()
+                .filter(|i| !p.chooser_focus.contains_key(&i.id))
+                .map(|i| i.id.clone())
+                .collect::<Vec<_>>(),
+            p.field.read(cx).focus_handle(cx),
+        ),
         _ => return None,
     };
-    let (candidates, hinted) = header::chooser_candidates(&owner, cx);
-    let extra: Vec<_> = (existing..candidates.len())
-        .map(|_| cx.focus_handle().tab_stop(true))
+    let extra: Vec<(String, gpui::FocusHandle)> = missing_ids
+        .into_iter()
+        .map(|id| (id, cx.focus_handle().tab_stop(true)))
         .collect();
     if let Some(handle) = cx
         .global_mut::<Assistant>()
         .panels
         .get_mut(&owner)
         .and_then(|p| {
+            let live = |id: &str| candidates.iter().any(|i| i.id == id);
+            let focused_gone = p
+                .chooser_focus
+                .iter()
+                .any(|(id, fh)| !live(id) && fh.is_focused(window));
+            p.chooser_focus.retain(|id, _| live(id));
             p.chooser_focus.extend(extra);
-            if candidates.is_empty() {
-                p.chooser_hint_focused = false;
-                None
-            } else if hinted && !p.chooser_hint_focused {
-                p.chooser_hint_focused = true;
-                p.chooser_focus.first().cloned()
+            let want = std::mem::take(&mut p.focus_chooser);
+            if focused_gone {
+                Some(composer_focus)
+            } else if want {
+                candidates
+                    .first()
+                    .and_then(|i| p.chooser_focus.get(&i.id).cloned())
             } else {
                 None
             }

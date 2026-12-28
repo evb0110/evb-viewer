@@ -11,7 +11,7 @@
 //! Conversion takes a private copy when the input is still the file the reader opened.
 mod cache;
 
-use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
+use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, ReadingOrder, Rect};
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
@@ -138,6 +138,8 @@ impl MatchedSizeDriver {
     }
 }
 
+type PaperFormat = ((i32, i32), (f64, f64));
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchedSizeReview {
     pub settled: bool,
@@ -149,6 +151,7 @@ pub struct MatchedSizeReview {
     pub reference_height_points: Option<f64>,
     pub width_driver: Option<MatchedSizeDriver>,
     pub height_driver: Option<MatchedSizeDriver>,
+    pub original_papers: [Option<PaperFormat>; 2],
     pub cropped_margin_scale: Option<f64>,
 }
 
@@ -196,6 +199,17 @@ impl MatchedSizeReview {
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v > 0.0)
         };
+        let original_papers: [Option<PaperFormat>; 2] = match obj.get("originalPapers") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Default::default(),
+        };
+        if !original_papers
+            .iter()
+            .flatten()
+            .all(|&(_, (w, h))| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+        {
+            return None;
+        }
         Some(Self {
             settled,
             entries,
@@ -210,6 +224,7 @@ impl MatchedSizeReview {
             height_driver: obj
                 .get("heightDriver")
                 .and_then(MatchedSizeDriver::from_value),
+            original_papers,
             cropped_margin_scale: positive("croppedMarginScale"),
         })
     }
@@ -412,6 +427,7 @@ impl Basis {
 fn matched_size_override_signature(page: &PageOverride) -> Value {
     json!({
         "excluded": page.excluded,
+        "placementOverrides": page.placement_overrides,
         "manualContentBoxes": page.manual_content_boxes,
         "marginsMm": page.margins_mm,
         "outputModeOverride": page.output_mode_override,
@@ -432,6 +448,7 @@ pub fn matched_size_signature(options: &Options) -> String {
     json!({
         "detection": options.detection_signature(),
         "marginsMm": options.margins_mm,
+        "pageAlignment": options.page_alignment,
         "matchPageSize": options.match_page_size,
         "outputMode": options.output_mode,
         "skipBlankPages": options.skip_blank_pages,
@@ -454,6 +471,7 @@ pub struct Records {
     /// The last settled `matchedSizeReview` of these records, under its matched-size signature:
     /// detection's, then that of a preview which measured other settings.
     matched_size: Mutex<Option<(String, MatchedSizeReview)>>,
+    pub book_order: Option<ReadingOrder>,
     pub pages: Vec<PageRecord>,
 }
 
@@ -484,12 +502,16 @@ impl Records {
             target_width_points: Some(width),
             target_height_points: Some(height),
             cropped_margin_scale,
+            original_papers,
             ..
         }) = self.matched_size_for(&matched_size_signature(options))
         {
             let mut size = json!({"widthPoints": width, "heightPoints": height});
             if let Some(scale) = cropped_margin_scale {
                 size["croppedMarginScale"] = json!(scale);
+            }
+            if original_papers.iter().any(Option::is_some) {
+                size["originalPapers"] = json!(original_papers);
             }
             review["matchedPageSize"] = size;
         }
@@ -504,6 +526,7 @@ impl Records {
             detection,
             calibration: String::new(),
             summary: Value::Null,
+            book_order: None,
             matched_size: Mutex::default(),
             pages,
         }
@@ -546,7 +569,10 @@ impl Records {
 }
 
 /// Reads every record of a detection's output file (`scanSession.ts` `range`).
-fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Error> {
+fn read_records(
+    path: &Path,
+    count: u32,
+) -> Result<(Vec<PageRecord>, Option<ReadingOrder>), engine::Error> {
     let invalid = |what: &str| engine::Error::new("protocol", format!("scan records: {what}"));
     let io = |error: std::io::Error| engine::Error::new("io", error.to_string());
     let mut file = File::open(path).map_err(io)?;
@@ -566,6 +592,7 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
     if offsets[0] != table_len {
         return Err(invalid("table start"));
     }
+    let mut book_order = None;
     let mut pages = Vec::with_capacity(count as usize);
     for (index, pair) in offsets.windows(2).enumerate() {
         let (start, end) = (pair[0], pair[1]);
@@ -576,9 +603,12 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
         let mut data = vec![0u8; (end - start) as usize];
         file.read_exact(&mut data).map_err(io)?;
         let value: Value = serde_json::from_slice(&data).map_err(|_| invalid("record JSON"))?;
+        if index == 0 {
+            book_order = serde_json::from_value(value["bookReadingOrder"].clone()).ok();
+        }
         pages.push(PageRecord::read(&value, index as u32 + 1)?);
     }
-    Ok(pages)
+    Ok((pages, book_order))
 }
 
 /// Only an unprotected, published file can back a persistent analysis.
@@ -638,7 +668,7 @@ pub fn detect(
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| Some(engine::Error::new("protocol", "scan detection page count")))?;
-    let pages = read_records(&output.path, count).map_err(Some)?;
+    let (pages, book_order) = read_records(&output.path, count).map_err(Some)?;
     if stop.stopped() {
         return Err(None);
     }
@@ -646,6 +676,7 @@ pub fn detect(
     // the live size, but the saved report must keep its original signature.
     let size_signature = matched_size_signature(options);
     let records = Records {
+        book_order,
         output,
         basis,
         detection: options.detection_signature(),
@@ -1197,6 +1228,25 @@ mod tests {
     use super::*;
     use crate::store::drill::testing;
 
+    #[test]
+    fn automatic_paper_rejects_invalid_supplied_formats() {
+        use serde_json::json;
+        let accepts = |size: &Value| MatchedSizeReview::from_value(size).is_some();
+        let mut size = json!({"widthPoints":600,"heightPoints":840});
+        assert!(accepts(&size));
+        size["originalPapers"] = json!([[[642, 677], [595.2, 841.92]], null]);
+        assert!(accepts(&size));
+        for bad in [
+            json!([[595.2, 841.92], null]),
+            json!(null),
+            json!([[[642, 677], [0, 842]], null]),
+            json!([null, [[642, 677], [595, -1]]]),
+        ] {
+            size["originalPapers"] = bad;
+            assert!(!accepts(&size), "{size}");
+        }
+    }
+
     fn book(root: &Path) -> Basis {
         let input = root.join("scan.pdf");
         File::create_new(&input).unwrap().set_len(3 << 20).unwrap();
@@ -1355,7 +1405,7 @@ mod tests {
             "good",
             &[record(1, "single-uncut-page"), record(2, "two-page-spread")],
         );
-        let pages = read_records(&good, 2).unwrap();
+        let (pages, _) = read_records(&good, 2).unwrap();
         assert_eq!(pages[1].layout, Layout::Spread);
         assert_eq!(pages[1].cut, Some(0.5));
         assert_eq!(pages[1].recommended, Some(OutputMode::Bw));

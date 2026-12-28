@@ -56,6 +56,7 @@ impl Sheet {
             ink,
             dpi: DPI,
             binding_hints: hints,
+            allow_divider: true,
             seam_supported: true,
             outer_sides: [true, true],
             manual_protected: None,
@@ -65,7 +66,15 @@ impl Sheet {
 
     fn ownership(&self, hints: &[f64]) -> (VerticalOwnership, BinaryImage) {
         let ink = local_ink(&self.image, DPI);
-        let ownership = detect_vertical_tracks(&self.search(&ink, hints));
+        let mut ownership = measure_tracks(&self.search(&ink, hints));
+        if let Some(cut) = ownership.divider.divider_x {
+            let pieces =
+                ownership
+                    .divider
+                    .clone()
+                    .beside_cut(cut.round() as usize, &ink.ink, DPI, None);
+            ownership.adopt_divider(pieces, WIDTH, HEIGHT);
+        }
         let mask = ownership.mask(WIDTH, HEIGHT);
         (ownership, mask)
     }
@@ -98,13 +107,13 @@ fn chromatic_rules_near_the_binding_and_outer_edge_are_protected() {
     }
     let ink = local_ink(&sheet.image, DPI);
     let mut search = sheet.search(&ink, &[600.0]);
-    let without_color = detect_vertical_tracks(&search).mask(WIDTH, HEIGHT);
+    let without_color = measure_tracks(&search).mask(WIDTH, HEIGHT);
     for x in [12, 580] {
         assert!(without_color.get(x, HEIGHT / 2));
     }
 
     search.color = Some(&color);
-    let ownership = detect_vertical_tracks(&search);
+    let ownership = measure_tracks(&search);
     for mask in [
         ownership.mask(WIDTH, HEIGHT),
         ownership.cutter_support_mask(WIDTH, HEIGHT),
@@ -360,7 +369,7 @@ fn manual_protection_withholds_ownership() {
     }
     let mut search = sheet.search(&ink, &[600.0]);
     search.manual_protected = Some(&manual);
-    let mask = detect_vertical_tracks(&search).mask(WIDTH, HEIGHT);
+    let mask = measure_tracks(&search).mask(WIDTH, HEIGHT);
     assert!(!covers_any(&mask, 590, 300, 30, 100));
     assert!(owns_rail_row(&mask, 600.0, 600.0, 100));
 }
@@ -818,12 +827,13 @@ fn warm_aged_paper_gutter_rail_is_owned_while_red_and_blue_rules_stay_protected(
         ink: &ink,
         dpi: DPI,
         binding_hints: &[600.0],
+        allow_divider: true,
         seam_supported: true,
         outer_sides: [true, true],
         manual_protected: None,
         x_height_px: Some(11.0),
     };
-    let ownership = detect_vertical_tracks(&search);
+    let ownership = measure_tracks(&search);
     let mask = ownership.mask(WIDTH, HEIGHT);
     assert!(
         mask.get(WIDTH - 18, HEIGHT / 2),
@@ -884,12 +894,13 @@ fn pale_paper_shading_beside_outer_rail_neither_vetoes_junction_nor_splits_ribbo
         ink: &ink,
         dpi: DPI,
         binding_hints: &[],
+        allow_divider: true,
         seam_supported: false,
         outer_sides: [true, true],
         manual_protected: None,
         x_height_px: Some(11.0),
     };
-    let ownership = detect_vertical_tracks(&search);
+    let ownership = measure_tracks(&search);
     let mask = ownership.mask(WIDTH, HEIGHT);
     assert_eq!(
         ownership.ribbons.len(),
@@ -1230,4 +1241,413 @@ fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
         !covers_any(&mask, 612, 710, 76, 12),
         "adjacent glyphs on the textual row must stay unowned"
     );
+}
+
+#[test]
+fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
+    for case in
+        "column newspaper table frame photo grey thin inset one_row speckled".split_whitespace()
+    {
+        let mut sheet = Sheet::new().text_blocks();
+        match case {
+            "column" => sheet.fill(594, 70, 12, 660, 0),
+            "newspaper" => {
+                for x in [300, 600, 900] {
+                    sheet.fill(x, 50, 2, 700, 0);
+                }
+            }
+            "table" | "frame" => {
+                sheet.fill(594, 0, 12, HEIGHT, 0);
+                sheet.fill(850, 0, 12, HEIGHT, 0);
+                for y in (0..HEIGHT).step_by(if case == "table" { 80 } else { 796 }) {
+                    sheet.fill(594, y, 268, 4, 0);
+                }
+            }
+            "photo" => sheet.fill(440, 50, 320, 700, 32),
+            "grey" => sheet.fill(594, 0, 12, HEIGHT, 147),
+            "inset" => sheet.fill(598, 8, 4, HEIGHT - 16, 0),
+            "one_row" => sheet.fill(594, 1, 12, HEIGHT - 1, 0),
+            "thin" => sheet.fill(600, 0, 2, HEIGHT, 0),
+            _ => {
+                for y in (0..HEIGHT).step_by(4) {
+                    sheet.fill(599, y, 3, 2, 0);
+                }
+            }
+        }
+        assert_eq!(
+            sheet.ownership(&[600.0]).0.divider.divider_x,
+            None,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn divider_bar_follows_its_core_through_close_print() {
+    for width in [4, 8, 12, 16] {
+        for (slope, wave) in [(0.0, false), (0.010, false), (0.024, false), (0.010, true)] {
+            let mut sheet = Sheet::new();
+            let bounds = |y: usize| {
+                let variation = 0.6 * (y as f64 / 70.0).sin();
+                let factor = if wave { 1.2 + variation } else { 1.0 };
+                let span = (width as f64 * factor).round() as usize;
+                let l = 585 + (slope * y as f64).round() as usize - span / 2;
+                (
+                    l + usize::from(y % 5 == 1),
+                    l + span + usize::from(y % 7 == 2),
+                )
+            };
+            for y in 0..HEIGHT {
+                let (l, r) = bounds(y);
+                sheet.fill(l, y, r - l, 1, 0);
+                if y % 26 < 11 && (40..760).contains(&y) {
+                    let row = y / 26;
+                    let gap = if row % 12 == 0 { 0 } else { 2 + row % 9 };
+                    for i in 0..35 {
+                        for x in [l - gap - 6 - i * 11, r + gap + i * 11] {
+                            sheet.fill(x, y, 6, 1, 0);
+                        }
+                    }
+                }
+            }
+            let (owner, mask) = sheet.ownership(&[600.0]);
+            assert!(owner.divider.divider_x.is_some(), "{width} {slope}");
+            let mut cleaned = 0;
+            for y in 0..HEIGHT {
+                let (l, r) = bounds(y);
+                let core = 585 + (slope * y as f64).round() as usize;
+                cleaned += usize::from(mask.get(core, y));
+                assert!(
+                    (l - 6..l).chain(r..r + 6).all(|x| !mask.get(x, y)),
+                    "outside bar {width} {slope} {y}"
+                );
+            }
+            // Contact rows can interrupt a ribbon. Require the core to be
+            // removed on the majority of the sheet even with wavy shoulders.
+            assert!(cleaned > HEIGHT / 2, "{width} {slope} {wave} {cleaned}");
+        }
+    }
+}
+
+#[test]
+fn divider_bar_rejects_form_junctions_and_displaced_rules() {
+    for form in [true, false] {
+        let mut sheet = Sheet::new().text_blocks();
+        sheet.fill(642, 0, 12, HEIGHT, 0);
+        if form {
+            for y in (180..600).step_by(80) {
+                sheet.fill(300, y, 550, 2, 0);
+            }
+        } else {
+            sheet.fill(544, 0, 16, HEIGHT, 220);
+        }
+        let hints = if form { [648.0, 600.0] } else { [552.0, 600.0] };
+        let (owner, mask) = sheet.ownership(&hints);
+        assert_eq!(owner.divider.divider_x, None, "form={form}");
+        assert!(!mask.get(648, 345), "form={form}");
+    }
+}
+
+#[test]
+fn divider_bar_keeps_form_ticks_and_footnotes() {
+    for h in [2, 4] {
+        let mut sheet = Sheet::new().text_blocks();
+        sheet.fill(594, 0, 12, HEIGHT, 0);
+        for y in [644, 664, 684, 704] {
+            sheet.fill(606, y, 14, h, 0);
+        }
+        let (owner, mask) = sheet.ownership(&[600.0]);
+        assert!(owner.divider.divider_x.is_none());
+        assert!(!covers_any(&mask, 606, 644, 14, 65));
+    }
+}
+
+#[test]
+fn divider_bar_printed_stripe_is_not_acquisition_evidence() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(594, 0, 12, HEIGHT, 0);
+    let ink = local_ink(&sheet.image, DPI);
+    let mut search = sheet.search(&ink, &[600.0]);
+    search.seam_supported = false;
+    let owner = measure_tracks(&search);
+    assert_eq!(owner.divider.divider_x, None);
+    assert!(!owner.mask(WIDTH, HEIGHT).get(600, 400));
+}
+
+#[test]
+fn divider_bar_isolated_contact_on_noisy_shoulder() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(594, 0, 12, HEIGHT, 0);
+    for y in (0..HEIGHT).step_by(5) {
+        sheet.fill(606, y, 1, 1, 0);
+    }
+    sheet.fill(606, 362, 1, 1, 0);
+    let (_, mask) = sheet.ownership(&[600.]);
+    assert!(mask.get(600, 362));
+    assert!(!mask.get(606, 362));
+}
+
+#[test]
+fn binding_bundle_preserves_touching_and_separate_letters() {
+    use crate::engine::render::PageHalf;
+    for scale in [1, 2, 4] {
+        let (w, h) = (800 * scale, 660 * scale);
+        let mut image = GrayImage::new(w, h, 255);
+        let mut print = BinaryImage::new(w, h);
+        let (l, r) = (392 * scale, 407 * scale);
+        for y in 0..h {
+            image.row_mut(y)[l..r].fill(0);
+        }
+        for (i, gap) in [0, 1, 4, 8, 12].into_iter().enumerate() {
+            for side in [PageHalf::Left, PageHalf::Right] {
+                let left = side == PageHalf::Left;
+                let top = (110 + 110 * i + usize::from(!left) * 46) * scale;
+                let start = if left {
+                    l - (gap + 11) * scale
+                } else {
+                    r + gap * scale
+                };
+                for dy in 0..12 * scale {
+                    for dx in 0..11 * scale {
+                        // Only the two horizontal strokes approach the binding.
+                        if dy < 2 * scale
+                            || dy >= 10 * scale
+                            || if left {
+                                dx < 2 * scale
+                            } else {
+                                dx >= 9 * scale
+                            }
+                        {
+                            image.set(start + dx, top + dy, 0);
+                            print.set(start + dx, top + dy, true);
+                        }
+                    }
+                }
+            }
+        }
+        let dpi = 150. * scale as f64;
+        let ink = local_ink(&image, dpi);
+        let owner = measure_tracks(&TrackSearch {
+            raw: &image,
+            ink: &ink,
+            dpi,
+            allow_divider: false,
+            binding_hints: &[400. * scale as f64],
+            seam_supported: true,
+            outer_sides: [true, true],
+            manual_protected: None,
+            color: None,
+            x_height_px: Some(12. * scale as f64),
+        });
+        let mask = owner.mask(w, h);
+        assert!(mask.get(400 * scale, 60 * scale));
+        let support = owner.cutter_support_mask(w, h);
+        for i in 0..5 {
+            for offset in [0, 46] {
+                let y = (110 + 110 * i + offset) * scale;
+                // The certified centre stays available on a closed row,
+                // even where touching print prevents erasure.
+                assert!(support.get(400 * scale, y), "cut {dpi} {i} {offset}");
+                if i >= 2 {
+                    assert!(mask.get(400 * scale, y), "bar {dpi} {i} {offset}");
+                }
+            }
+        }
+        let foreground = scan_primitives::threshold::threshold_global(&image, 128);
+        let (removed, _) =
+            crate::edge_artifacts::remove_acquisition_edge_bars(&foreground, &mask, None, dpi, dpi);
+        assert_eq!(removed.and(&print).count_black(), 0, "{dpi} dpi");
+        assert_eq!(support.and(&print).count_black(), 0, "cut at {dpi} dpi");
+    }
+}
+
+#[test]
+fn outer_rail_does_not_own_a_bridged_zero() {
+    for s in [1, 2, 4] {
+        let w = 480 * s;
+        let dpi = 150. * s as f64;
+        for mirror in [false, true] {
+            let mut image = GrayImage::new(w, w, 255);
+            let x = |d| if mirror { w - 1 - d } else { d };
+            for y in 0..w {
+                for d in 0..12 * s {
+                    let (u, v) = (d / s, y / s);
+                    if u < 2
+                        || (u < 4 && v == 240)
+                        || (u >= 4
+                            && (240..252).contains(&v)
+                            && (!(6..10).contains(&u) || !(242..250).contains(&v)))
+                    {
+                        image.set(x(d), y, 0);
+                    }
+                }
+            }
+            let ink = local_ink(&image, dpi);
+            let mask = measure_tracks(&TrackSearch {
+                raw: &image,
+                ink: &ink,
+                dpi,
+                allow_divider: false,
+                binding_hints: &[],
+                seam_supported: false,
+                outer_sides: [true, true],
+                manual_protected: None,
+                color: None,
+                x_height_px: None,
+            })
+            .mask(w, w);
+            assert!(mask.get(x(0), 60 * s));
+            for y in 0..w {
+                assert!(
+                    (2 * s..w).all(|d| !mask.get(x(d), y)),
+                    "{dpi} {mirror} y={y} {:?}",
+                    mask.black_bounds()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_closed_gap_between_line_ends_cannot_certify_a_cut() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(593, 0, 15, HEIGHT, 0);
+    sheet.fill(593, 394, 15, 12, 255);
+    // Closing spans the single white column at the fitted axis. Neither
+    // letter belongs to the binding above and below the break.
+    for x in [593, 601] {
+        sheet.fill(x, 398, 7, 2, 0);
+        sheet.fill(x, 402, 7, 2, 0);
+    }
+    for x in [593, 606] {
+        sheet.fill(x, 398, 2, 6, 0);
+    }
+    let (owner, mask) = sheet.ownership(&[600.]);
+    let mut support = BinaryImage::new(WIDTH, HEIGHT);
+    for (x, y) in owner.divider.clear {
+        support.set(x, y, true);
+    }
+    assert!(support.get(600, 200));
+    for y in [398, 399, 402, 403] {
+        for x in 593..608 {
+            assert!(!support.get(x, y), "uncertified cut at {x},{y}");
+            assert!(!mask.get(x, y), "removal at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn a_tilted_parallel_rail_survives_divider_adoption() {
+    let line = |x| {
+        [0, HEIGHT - 1]
+            .map(|y| {
+                let at = x + y / 40;
+                Knot {
+                    y: quantize_row(y, HEIGHT),
+                    left: quantize_left(at, WIDTH),
+                    right: quantize_right(at + 4, WIDTH),
+                }
+            })
+            .to_vec()
+    };
+    let mut plain = VerticalOwnership::from_ribbons(vec![line(594)]);
+    let trial = VerticalOwnership::from_ribbons(vec![line(604)]);
+    plain.adopt_divider((trial.ribbons, false), WIDTH, HEIGHT);
+    let mask = plain.mask(WIDTH, HEIGHT);
+    for y in 0..HEIGHT {
+        let x = 596 + y / 40;
+        assert!(mask.get(x, y) && mask.get(x + 10, y));
+        assert!(!mask.get(x + 5, y));
+    }
+}
+
+#[test]
+fn divider_excess_fragments_leave_ordinary_tracks_alone() {
+    let d = Divider {
+        divider_rows: (0..HEIGHT)
+            .map(|y| (y, (y % 10 != 0).then_some((594, 606))))
+            .collect(),
+        ..Divider::default()
+    };
+    let pieces = d.beside_cut(600, &BinaryImage::new(WIDTH, HEIGHT), DPI, None);
+    assert!(
+        pieces.0.is_empty(),
+        "{} pieces after budget exhaustion",
+        pieces.0.len()
+    );
+}
+
+#[test]
+fn divider_final_rows_are_the_only_cut_authority() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(596, 0, 8, HEIGHT, 0);
+    sheet.fill(589, 400, 6, 11, 0);
+    sheet.fill(604, 405, 2, 1, 0);
+    let d = sheet.ownership(&[600.]).0.divider;
+    assert!(d.clear.contains(&(600, 300)));
+    assert_eq!(d.divider_rows[405].1, None);
+    for (x, y) in d.clear {
+        assert!(
+            d.divider_rows[y].1.is_some_and(|(l, r)| l <= x && x < r),
+            "{x},{y}"
+        );
+    }
+}
+
+#[test]
+fn slanted_divider_cannot_round_outward_onto_unchecked_color() {
+    let ink = local_ink(&Sheet::new().image, DPI);
+    let (w, h) = (4 * WIDTH, 4 * HEIGHT);
+    let mut erased = Vec::new();
+    for mirror in [false, true] {
+        let mut divider = Divider {
+            tilt: if mirror { -10. } else { 10. },
+            divider_rows: (0..HEIGHT)
+                .map(|y| {
+                    let a = 600 + y.div_ceil(100);
+                    let b = 606 + (y + 11) / 100;
+                    (
+                        y,
+                        Some(if mirror {
+                            (WIDTH - b, WIDTH - a)
+                        } else {
+                            (a, b)
+                        }),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // Row 88 ends at 606. Interpolation at its last native row reaches
+        // one column past the checked edge, still inside the dark run.
+        let stem = if mirror { w - 2425 } else { 2424 };
+        divider.check_source(&ink, w, h, |x, y| {
+            let x = if mirror { w - 1 - x } else { x };
+            let left = 2398 + 4 * (y / 400);
+            if x == 2424 && (352..356).contains(&y) {
+                [42, 0, 0]
+            } else if (left..left + 32).contains(&x) {
+                [0; 3]
+            } else {
+                [255; 3]
+            }
+        });
+        let reaches_stem = |knots: &Vec<Knot>| {
+            ribbon_columns_at(knots, 355, w, h).is_some_and(|(a, b)| (a..b).contains(&stem))
+        };
+        assert!(fit_divider(
+            &divider,
+            WIDTH,
+            &Scale {
+                px_per_mm: DPI / 25.4
+            }
+        )
+        .iter()
+        .any(reaches_stem));
+        let (pieces, _) = divider.beside_cut(600, &ink.ink, DPI, None);
+        if pieces.iter().any(reaches_stem) {
+            erased.push(stem);
+        }
+    }
+    assert!(erased.is_empty(), "erased colored stems at {erased:?}");
 }

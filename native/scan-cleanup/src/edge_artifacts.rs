@@ -192,10 +192,47 @@ pub(crate) fn horizontal_edge_rails(binary: &BinaryImage) -> (BinaryImage, [Opti
     horizontal_edge_rails_with_map(width, height, &components)
 }
 
+/// An inset rule may meet the raster sliver through a single diagonal
+/// corner contact. Its bounding box alone cannot certify an edge rail.
+pub(crate) fn corner_connected_rule(map: &ComponentMap, c: &Component, height: usize) -> bool {
+    let thickness = c.bottom + 1 - c.top;
+    if thickness * 40 > height || c.right + 1 - c.left < 8 * thickness {
+        return false;
+    }
+    let edge = if c.top == RASTER_EDGE_SLIVER_PX {
+        c.top
+    } else if c.bottom + 1 + RASTER_EDGE_SLIVER_PX == height {
+        c.bottom
+    } else {
+        return false;
+    };
+    let mut contacts = (c.left..=c.right).filter(|&x| map.label_at(x, edge) == c.label);
+    contacts.next().is_some_and(|x| x == c.left || x == c.right) && contacts.next().is_none()
+}
+
 pub(crate) fn horizontal_edge_rails_with_map(
     width: usize,
     height: usize,
     components: &ComponentMap,
+) -> (BinaryImage, [Option<usize>; 2]) {
+    horizontal_rails(width, height, components, true)
+}
+
+/// Grouping can locate a broken border for cropping, but a short piece
+/// cannot establish its own scanner strip for erasing an entire leaf.
+pub(crate) fn horizontal_rails_for_blankness(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+) -> BinaryImage {
+    horizontal_rails(width, height, components, false).0
+}
+
+fn horizontal_rails(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+    allow_grouping: bool,
 ) -> (BinaryImage, [Option<usize>; 2]) {
     if width == 0 || height == 0 {
         return (BinaryImage::new(width, height), [None, None]);
@@ -227,6 +264,8 @@ pub(crate) fn horizontal_edge_rails_with_map(
             .components()
             .iter()
             .filter(|component| piece(component))
+            .filter(|component| allow_grouping || single_rail(component))
+            .filter(|c| !corner_connected_rule(components, c, height))
             .filter(|component| {
                 let columns = component.left.saturating_sub(clearance)
                     ..=(component.right + clearance).min(width - 1);
@@ -298,7 +337,7 @@ pub(crate) fn scanner_bed_labels(
     components: &ComponentMap,
     binary: &BinaryImage,
     nominal_height: f64,
-) -> Vec<bool> {
+) -> (Vec<bool>, BinaryImage) {
     let (width, height) = (binary.width(), binary.height());
     let solid_radius = ((nominal_height - 1.0) / 2.0).ceil().max(1.0) as usize;
     let solid = open(binary, solid_radius, 0).and(&open(binary, 0, solid_radius));
@@ -314,7 +353,7 @@ pub(crate) fn scanner_bed_labels(
             >= component.area
             && (behind_a_margin || is_scanner_border_shadow(component, width, height));
     }
-    beds
+    (beds, solid)
 }
 
 /// The solid scanner beds of the raw scan. Normalization can hollow a bed to a
@@ -322,8 +361,10 @@ pub(crate) fn scanner_bed_labels(
 pub(crate) fn scanner_bed_mask(raw: &GrayImage, nominal_height: f64) -> BinaryImage {
     let binary = threshold_global(raw, otsu_threshold(raw));
     let components = ComponentMap::from_binary(&binary);
-    let beds = scanner_bed_labels(&components, &binary, nominal_height);
-    components.retain(|component| beds[component.label as usize])
+    let (beds, solid) = scanner_bed_labels(&components, &binary, nominal_height);
+    components
+        .retain(|component| beds[component.label as usize])
+        .and(&solid)
 }
 
 /// Reconstructs the long, edge-attached objects used by content detection as
@@ -1058,257 +1099,9 @@ pub(crate) fn detect_acquisition_edge_bars(
     AcquisitionEdgeVerdict { mask }
 }
 
-/// Applies the rendered shared acquisition-edge verdict to a final binary
-/// foreground raster. Removes accepted bar pixels plus compact edge-corridor
-/// components whose majority area belongs to the verdict, without crossing into
-/// interior authored print or `manual_protected`.
-///
-/// Returns `(binary_removed, background_suppression)` where `binary_removed`
-/// holds the foreground pixels cleared from `binary` and
-/// `background_suppression` holds the full dilated acquisition footprint (for
-/// Mixed background whitening so the continuous-tone background cannot repaint
-/// a removed scanner bar).
-#[inline]
-fn propagate_bits_right(mut bits: u32, mask: u32) -> u32 {
-    loop {
-        let next = bits | ((bits >> 1) & mask);
-        if next == bits {
-            return bits;
-        }
-        bits = next;
-    }
-}
-
-#[inline]
-fn propagate_bits_left(mut bits: u32, mask: u32) -> u32 {
-    loop {
-        let next = bits | ((bits << 1) & mask);
-        if next == bits {
-            return bits;
-        }
-        bits = next;
-    }
-}
-
-/// 8-connected geodesic reconstruction of `marker` inside `mask`, matching the
-/// 8-connectivity of [`ComponentMap::from_binary`]. Returns `None` if the
-/// pixel-DFS fallback exceeds its bounded work/memory budget so the caller can
-/// fall back to compact run-based full-image CCL.
-fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> Option<BinaryImage> {
-    const MAX_FALLBACK_STACK_PIXELS: usize = 65_536;
-    const MAX_FALLBACK_VISITED: usize = 262_144;
-    debug_assert_eq!(
-        (marker.width(), marker.height()),
-        (mask.width(), mask.height())
-    );
-    let (width, height) = (marker.width(), marker.height());
-    if width == 0 || height == 0 {
-        return Some(BinaryImage::new(width, height));
-    }
-    let wpl = marker.words_per_line();
-    let mask_words = mask.words();
-    let mut out_words: Vec<u32> = marker
-        .words()
-        .iter()
-        .zip(mask_words)
-        .map(|(&a, &b)| a & b)
-        .collect();
-
-    let mut changed = false;
-    for _ in 0..2 {
-        changed = false;
-        for y in 0..height {
-            let row_off = y * wpl;
-            let mut carry_right = 0u32;
-            for wx in 0..wpl {
-                let idx = row_off + wx;
-                let m = mask_words[idx];
-                let prev = out_words[idx];
-                if m == 0 {
-                    carry_right = 0;
-                    continue;
-                }
-                let up8 = if y > 0 {
-                    let up_off = (y - 1) * wpl;
-                    let u = out_words[up_off + wx];
-                    let u_left = (u >> 1)
-                        | if wx > 0 {
-                            (out_words[up_off + wx - 1] & 1) << 31
-                        } else {
-                            0
-                        };
-                    let u_right = (u << 1)
-                        | if wx + 1 < wpl {
-                            out_words[up_off + wx + 1] >> 31
-                        } else {
-                            0
-                        };
-                    u | u_left | u_right
-                } else {
-                    0
-                };
-                let seeded = prev | ((up8 | carry_right) & m);
-                let next = propagate_bits_right(seeded, m);
-                if next != prev {
-                    out_words[idx] = next;
-                    changed = true;
-                }
-                carry_right = (next & 1) << 31;
-            }
-        }
-        for y in (0..height).rev() {
-            let row_off = y * wpl;
-            let mut carry_left = 0u32;
-            for wx in (0..wpl).rev() {
-                let idx = row_off + wx;
-                let m = mask_words[idx];
-                let prev = out_words[idx];
-                if m == 0 {
-                    carry_left = 0;
-                    continue;
-                }
-                let down8 = if y + 1 < height {
-                    let down_off = (y + 1) * wpl;
-                    let d = out_words[down_off + wx];
-                    let d_left = (d >> 1)
-                        | if wx > 0 {
-                            (out_words[down_off + wx - 1] & 1) << 31
-                        } else {
-                            0
-                        };
-                    let d_right = (d << 1)
-                        | if wx + 1 < wpl {
-                            out_words[down_off + wx + 1] >> 31
-                        } else {
-                            0
-                        };
-                    d | d_left | d_right
-                } else {
-                    0
-                };
-                let seeded = prev | ((down8 | carry_left) & m);
-                let next = propagate_bits_left(seeded, m);
-                if next != prev {
-                    out_words[idx] = next;
-                    changed = true;
-                }
-                carry_left = next >> 31;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    if changed {
-        let mut stack: Vec<(usize, usize)> = Vec::new();
-        let mut visited = 0usize;
-        for y in 0..height {
-            let row_off = y * wpl;
-            for wx in 0..wpl {
-                let idx = row_off + wx;
-                let m = mask_words[idx];
-                let o = out_words[idx];
-                let remaining = m & !o;
-                if remaining == 0 {
-                    continue;
-                }
-                let from_left = (o >> 1)
-                    | if wx > 0 {
-                        (out_words[idx - 1] & 1) << 31
-                    } else {
-                        0
-                    };
-                let from_right = (o << 1)
-                    | if wx + 1 < wpl {
-                        out_words[idx + 1] >> 31
-                    } else {
-                        0
-                    };
-                let up8 = if y > 0 {
-                    let up_off = (y - 1) * wpl;
-                    let u = out_words[up_off + wx];
-                    let u_left = (u >> 1)
-                        | if wx > 0 {
-                            (out_words[up_off + wx - 1] & 1) << 31
-                        } else {
-                            0
-                        };
-                    let u_right = (u << 1)
-                        | if wx + 1 < wpl {
-                            out_words[up_off + wx + 1] >> 31
-                        } else {
-                            0
-                        };
-                    u | u_left | u_right
-                } else {
-                    0
-                };
-                let down8 = if y + 1 < height {
-                    let down_off = (y + 1) * wpl;
-                    let d = out_words[down_off + wx];
-                    let d_left = (d >> 1)
-                        | if wx > 0 {
-                            (out_words[down_off + wx - 1] & 1) << 31
-                        } else {
-                            0
-                        };
-                    let d_right = (d << 1)
-                        | if wx + 1 < wpl {
-                            out_words[down_off + wx + 1] >> 31
-                        } else {
-                            0
-                        };
-                    d | d_left | d_right
-                } else {
-                    0
-                };
-                let mut seeds = remaining & (from_left | from_right | up8 | down8);
-                if seeds != 0 {
-                    out_words[idx] = o | seeds;
-                    let base_x = wx * 32;
-                    while seeds != 0 {
-                        let bit = seeds.leading_zeros() as usize;
-                        seeds &= !(1u32 << (31 - bit));
-                        if stack.len() >= MAX_FALLBACK_STACK_PIXELS {
-                            return None;
-                        }
-                        stack.push((base_x + bit, y));
-                    }
-                }
-            }
-        }
-        while let Some((x, y)) = stack.pop() {
-            visited += 1;
-            if visited > MAX_FALLBACK_VISITED {
-                return None;
-            }
-            let y0 = y.saturating_sub(1);
-            let y1 = (y + 1).min(height - 1);
-            let x0 = x.saturating_sub(1);
-            let x1 = (x + 1).min(width - 1);
-            for ny in y0..=y1 {
-                let row_off = ny * wpl;
-                for nx in x0..=x1 {
-                    let idx = row_off + (nx >> 5);
-                    let bit = 1u32 << (31 - (nx & 31));
-                    if (mask_words[idx] & bit) != 0 && (out_words[idx] & bit) == 0 {
-                        if stack.len() >= MAX_FALLBACK_STACK_PIXELS {
-                            return None;
-                        }
-                        out_words[idx] |= bit;
-                        stack.push((nx, ny));
-                    }
-                }
-            }
-        }
-    }
-
-    Some(BinaryImage::from_row_words(width, height, |y, row| {
-        row.copy_from_slice(&out_words[y * wpl..(y + 1) * wpl]);
-    }))
-}
-
+/// A resampling halo can cover the last sample of an owned bar. A connected
+/// letter or rule beyond that footprint is still page ink. Apply this same
+/// boundary to the foreground and the Mixed background.
 pub(crate) fn remove_acquisition_edge_bars(
     binary: &BinaryImage,
     acquisition_mask: &BinaryImage,
@@ -1332,67 +1125,16 @@ pub(crate) fn remove_acquisition_edge_bars(
         debug_assert_eq!((protected.width(), protected.height()), (w, h));
         footprint = footprint.subtract(protected);
     }
-    let seed = binary.and(&footprint);
-    if seed.count_black() == 0 {
-        return (BinaryImage::new(w, h), footprint);
-    }
-    let components = match reconstruct_binary_8(&seed, binary) {
-        Some(touched) => ComponentMap::from_binary(&touched),
-        None => ComponentMap::from_binary(binary),
-    };
-    let overlap = components.mask_counts_by_component(&footprint);
-    let protected_overlap = manual_protected.map(|mask| components.mask_counts_by_component(mask));
-    let corridor_x = (w / 10).max(16);
-    let corridor_y = (h / 10).max(16);
-    let interior_x_end = w.saturating_sub(corridor_x);
-    let interior_y_end = h.saturating_sub(corridor_y);
-    let has_interior_rect = corridor_x < interior_x_end && corridor_y < interior_y_end;
-    let mut any_whole = false;
-    let whole_component: Vec<bool> = std::iter::once(false)
-        .chain(components.components().iter().map(|component| {
-            let label = component.label as usize;
-            let in_manual = protected_overlap
-                .as_ref()
-                .is_some_and(|counts| counts[label] > 0);
-            if in_manual || overlap[label] == 0 || overlap[label].saturating_mul(2) < component.area
-            {
-                return false;
-            }
-            if has_interior_rect {
-                let ix0 = component.left.max(corridor_x);
-                let ix1 = component.right.min(interior_x_end - 1);
-                let iy0 = component.top.max(corridor_y);
-                let iy1 = component.bottom.min(interior_y_end - 1);
-                if ix0 <= ix1 && iy0 <= iy1 {
-                    for y in iy0..=iy1 {
-                        for x in ix0..=ix1 {
-                            if components.label_at(x, y) == component.label {
-                                return false;
-                            }
-                        }
-                    }
-                }
-            }
-            any_whole = true;
-            true
-        }))
-        .collect();
-    let binary_removed = if any_whole {
-        seed.or(&components.retain(|c| whole_component[c.label as usize]))
-    } else {
-        seed
-    };
-    let background_suppression = footprint.or(&binary_removed);
-    (binary_removed, background_suppression)
+    (binary.and(&footprint), footprint)
 }
 
-/// Drops mask components whose dark ink (or total area, when a light component
-/// has no pixels below Otsu's threshold) is at least 75% owned by the dilated
-/// acquisition-edge halo.
+/// A mostly owned tonal component may lose its halo overlap, never the
+/// rest of the picture. Keep lightly overlapping plates intact.
 pub(crate) fn drop_acquisition_owned_components(
     mask: &BinaryImage,
     raw: &GrayImage,
     acq_dilated: &BinaryImage,
+    crop_evidence: bool,
 ) -> BinaryImage {
     let components = ComponentMap::from_binary(mask);
     let acq_counts = components.mask_counts_by_component(acq_dilated);
@@ -1423,7 +1165,7 @@ pub(crate) fn drop_acquisition_owned_components(
         dark_total[lab] += total;
         dark_in_acq[lab] += in_acq;
     });
-    components.retain(|component| {
+    let preserved = components.retain(|component| {
         let label = component.label as usize;
         if acq_counts[label] == 0 {
             return true;
@@ -1434,124 +1176,21 @@ pub(crate) fn drop_acquisition_owned_components(
         } else {
             dark_in_acq[label].saturating_mul(100) < total.saturating_mul(75)
         }
-    })
+    });
+    // The tone detector pads a bar with paper. That padding alone cannot
+    // establish crop bounds. Any surviving dark sample keeps its evidence.
+    let remainder = mask.subtract(acq_dilated);
+    if crop_evidence {
+        let supported = components.retain(|c| {
+            let i = c.label as usize;
+            dark_total[i] == 0 || dark_total[i] > dark_in_acq[i]
+        });
+        preserved.or(&remainder.and(&supported))
+    } else {
+        preserved.or(&remainder)
+    }
 }
 
 #[cfg(test)]
 #[path = "edge_artifacts_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod remove_bars_parity_tests {
-    use super::*;
-
-    fn remove_acquisition_edge_bars_reference(
-        binary: &BinaryImage,
-        acquisition_mask: &BinaryImage,
-        manual_protected: Option<&BinaryImage>,
-        dpi: f64,
-        canonical_dpi: f64,
-    ) -> (BinaryImage, BinaryImage) {
-        let (w, h) = (binary.width(), binary.height());
-        if acquisition_mask.count_black() == 0 {
-            return (BinaryImage::new(w, h), BinaryImage::new(w, h));
-        }
-        let sample_margin = ((dpi / canonical_dpi.max(1.0)).ceil() as usize).clamp(1, 4);
-        let mut footprint = dilate(acquisition_mask, sample_margin, sample_margin);
-        if let Some(protected) = manual_protected {
-            footprint = footprint.subtract(protected);
-        }
-        let components = ComponentMap::from_binary(binary);
-        let overlap = components.mask_counts_by_component(&footprint);
-        let protected_overlap =
-            manual_protected.map(|mask| components.mask_counts_by_component(mask));
-        let corridor_x = (w / 10).max(16);
-        let corridor_y = (h / 10).max(16);
-        let mut interior_pixels = vec![0usize; components.components().len() + 1];
-        for y in corridor_y..h.saturating_sub(corridor_y) {
-            for x in corridor_x..w.saturating_sub(corridor_x) {
-                let label = components.label_at(x, y) as usize;
-                if label != 0 {
-                    interior_pixels[label] += 1;
-                }
-            }
-        }
-        let whole_component: Vec<bool> = std::iter::once(false)
-            .chain(components.components().iter().map(|component| {
-                let label = component.label as usize;
-                let in_manual = protected_overlap
-                    .as_ref()
-                    .is_some_and(|counts| counts[label] > 0);
-                if in_manual || overlap[label] == 0 {
-                    return false;
-                }
-                interior_pixels[label] == 0 && overlap[label].saturating_mul(2) >= component.area
-            }))
-            .collect();
-        let binary_removed = BinaryImage::from_fn_parallel(w, h, |x, y| {
-            if !binary.get(x, y) {
-                return false;
-            }
-            if footprint.get(x, y) {
-                return true;
-            }
-            let label = components.label_at(x, y) as usize;
-            label != 0 && whole_component[label]
-        });
-        let background_suppression = footprint.or(&binary_removed);
-        (binary_removed, background_suppression)
-    }
-
-    #[test]
-    fn remove_acquisition_edge_bars_matches_full_ccl_including_diagonal_spirals() {
-        let (w, h) = (180, 160);
-        let mut binary = BinaryImage::new(w, h);
-        let mut acq = BinaryImage::new(w, h);
-        let mut protected = BinaryImage::new(w, h);
-
-        // Edge bar along left edge with a diagonal 8-connected spur extending out of footprint.
-        for y in 10..40 {
-            for x in 0..4 {
-                binary.set(x, y, true);
-                acq.set(x, y, true);
-            }
-        }
-        for step in 0..6 {
-            binary.set(4 + step, 25 + step, true);
-        }
-
-        // Diagonal snake reaching into interior (must NOT be removed as whole component).
-        for step in 0..30 {
-            binary.set(1 + step, 60 + step, true);
-        }
-        acq.set(1, 60, true);
-        acq.set(2, 61, true);
-
-        // Component touching manual_protected (must NOT be removed as whole component).
-        for y in 110..122 {
-            for x in 0..6 {
-                binary.set(x, y, true);
-            }
-            for x in 0..4 {
-                acq.set(x, y, true);
-            }
-        }
-        protected.set(5, 115, true);
-
-        // Unrelated interior glyphs.
-        for y in 40..120 {
-            for x in 50..140 {
-                if (x * 7 + y * 11) % 13 == 0 {
-                    binary.set(x, y, true);
-                }
-            }
-        }
-
-        for prot in [None, Some(&protected)] {
-            let actual = remove_acquisition_edge_bars(&binary, &acq, prot, 300.0, 150.0);
-            let expected =
-                remove_acquisition_edge_bars_reference(&binary, &acq, prot, 300.0, 150.0);
-            assert_eq!(actual, expected);
-        }
-    }
-}

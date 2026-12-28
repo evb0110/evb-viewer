@@ -73,10 +73,11 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Activation {
-    Urls(Vec<String>),
+    Open(#[serde(with = "instance::files")] Vec<PathBuf>),
     /// Files for the Combine list.
     Combine {
-        combine: Vec<String>,
+        #[serde(with = "instance::files")]
+        combine: Vec<PathBuf>,
     },
     OverLimit {
         attempted: u32,
@@ -630,7 +631,7 @@ pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
 
 /// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
 pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
-    let Written { path, content } = written;
+    let Written { path, content, .. } = written;
     submit_with(vec![path], Some(target), true, Some(content), false, cx);
 }
 
@@ -1125,15 +1126,10 @@ pub(crate) fn stay_awake_for_jobs(
 /// front window at once; file requests wait until they settle so an already-open file raises only
 /// its own window, and a failed open raises the window showing its error.
 pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
-    let files = |urls: Vec<String>| -> Vec<PathBuf> {
-        urls.iter()
-            .map(|item| file_url(item).unwrap_or_default())
-            .collect()
-    };
     let paths = match event {
-        Activation::Urls(urls) => files(urls),
+        Activation::Open(paths) => paths,
         Activation::Combine { combine } => {
-            submit_to_combine(files(combine), cx);
+            submit_to_combine(combine, cx);
             return true;
         }
         Activation::OverLimit { attempted } => {
@@ -1252,7 +1248,8 @@ pub fn run(
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let reopen = tx.clone();
     app.on_open_urls(move |urls| {
-        let _ = tx.unbounded_send(Activation::Urls(urls));
+        let paths = urls.iter().filter_map(|url| file_url(url)).collect();
+        let _ = tx.unbounded_send(Activation::Open(paths));
     });
     app.on_reopen(move |_| {
         let _ = reopen.unbounded_send(Activation::Reopen);
@@ -1514,10 +1511,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let Activation::Urls(urls) = rx.try_recv().unwrap() else {
+        let Activation::Open(mut paths) = rx.try_recv().unwrap() else {
             panic!("missing forwarded files");
         };
-        let received = file_url(&urls[0]).unwrap();
+        let received = paths.remove(0);
         assert_eq!(received, bad);
         assert_eq!(probe(received).err().unwrap().code, "invalid-source");
         drop(owner);

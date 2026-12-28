@@ -430,6 +430,36 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
     (witness::content_of_path(&path, length).ok()? == content).then_some(path)
 }
 
+fn revisions(dir: &Path, manifest: &manifest::Manifest) -> io::Result<()> {
+    let mut files = BTreeMap::<&str, Vec<_>>::new();
+    for revision in manifest
+        .current
+        .iter()
+        .chain(manifest.history.iter().filter_map(|r| r.as_file()))
+    {
+        files.entry(&revision.file).or_default().push(revision);
+    }
+    for (name, revisions) in files {
+        let path = dir.join(name);
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || revisions.iter().any(|r| meta.len() < r.length) {
+            return Err(fsio::invalid("incomplete working revision"));
+        }
+        // A file-v2 fact describes the destination, not this private file.
+        let mut prefixes: Vec<_> = revisions
+            .iter()
+            .filter_map(|r| {
+                let content = witness::content_fact(r.witness.as_deref()?)?;
+                Some((r.length, content))
+            })
+            .collect();
+        if !witness::matches_prefixes(&path, &mut prefixes)? {
+            return Err(fsio::invalid("working revision content changed"));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
 /// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
 /// What needs a drive that does not answer is not judged.
@@ -446,25 +476,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         return Ok(true);
     }
     let meanwhile::Adopted { manifest, drafts } = manifest_of(dir)?;
-    for revision in manifest
-        .current
-        .iter()
-        .chain(manifest.history.iter().filter_map(|r| r.as_file()))
-    {
-        let path = dir.join(&revision.file);
-        let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.len() < revision.length {
-            return Err(fsio::invalid("incomplete working revision"));
-        }
-        // A longer file can hold the redo prefix or an uncommitted append.
-        // Hash the committed prefix only. A file-v2 fact on a revision
-        // describes its destination and cannot identify this private inode.
-        if let Some(expected) = revision.witness.as_deref().and_then(witness::content_fact)
-            && witness::content_of_path(&path, revision.length)? != expected
-        {
-            return Err(fsio::invalid("working revision content changed"));
-        }
-    }
+    revisions(dir, &manifest)?;
     let destination = manifest.destination.as_deref().map(Path::new);
     if let Some(path) = destination {
         original(path)?;
@@ -694,3 +706,6 @@ pub(super) fn inspect(root: &Path) -> Checked {
     }
     checked
 }
+
+#[cfg(test)]
+mod revision_tests;

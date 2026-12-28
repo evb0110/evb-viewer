@@ -562,7 +562,7 @@ impl Viewer {
                             let change =
                                 viewer.agent_edit("annotation-note-updated", cx, |edits| {
                                     let before = edits.content();
-                                    edits.accept_note(prepared)?;
+                                    edits.accept_agent_note(prepared, &entity)?;
                                     Ok(Committed {
                                         before,
                                         after: edits.content(),

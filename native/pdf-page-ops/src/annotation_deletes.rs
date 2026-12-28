@@ -1,5 +1,6 @@
 //! Annotation ownership and the shared deletion writer.
 use super::*;
+use crate::annotation_parse::protect_inline_ancestors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PopupOwner {
@@ -49,6 +50,7 @@ fn resolve_popup_ref_canonical(
 #[derive(Default)]
 pub(crate) struct AnnotationListing {
     incomplete_threads: bool,
+    inline_ancestors: HashSet<ObjectId>,
     pub(crate) pages: HashMap<ObjectId, Vec<ObjectId>>,
     pub(crate) listed_by_canonical: HashMap<ObjectId, Vec<ObjectId>>,
     pub(crate) canonical_listed: HashSet<ObjectId>,
@@ -132,8 +134,9 @@ impl AnnotationListing {
                         }
                     }
                     Object::Dictionary(inline_dict) => {
-                        // A direct reply cannot be removed and restored by object number.
-                        listing.incomplete_threads |= inline_dict.has(b"IRT");
+                        let ancestors = &mut listing.inline_ancestors;
+                        listing.incomplete_threads |=
+                            !protect_inline_ancestors(document, inline_dict, ancestors);
                         if let Some(popup_id) = resolve_popup_ref_canonical(document, inline_dict) {
                             let owners = listing.popup_owners.entry(popup_id).or_default();
                             let owner = PopupOwner::Inline {
@@ -150,6 +153,9 @@ impl AnnotationListing {
             }
         }
 
+        listing.incomplete_threads |= !listing
+            .inline_ancestors
+            .is_subset(&listing.canonical_listed);
         let mut seen_rel = HashSet::new();
         for listed_id in listed_order {
             let canonical_id = crate::annotation_parse::canonical_indirect_id(document, listed_id)
@@ -396,13 +402,13 @@ pub(crate) fn collect_annotation_delete_batch(
 
     let mut seen_canonical = HashSet::new();
     // A reply may target any supported annotation, including a highlight.
-    if listing.incomplete_threads {
-        return Err("Cannot delete this comment because some replies could not be read".into());
-    }
     let mut pending = vec![logical_root_id];
     while let Some(object_id) = pending.pop() {
         let canonical_id = crate::annotation_parse::canonical_indirect_id(document, object_id)
             .unwrap_or(object_id);
+        if listing.incomplete_threads || listing.inline_ancestors.contains(&canonical_id) {
+            return Err("Cannot delete this comment because some replies could not be read".into());
+        }
         if !seen_canonical.insert(canonical_id) {
             continue;
         }

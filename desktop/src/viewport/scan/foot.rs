@@ -1084,18 +1084,30 @@ impl Viewer {
     }
 
     /// Shows the pages worth a look in the page list, and one of them on the stage.
-    fn scan_show_findings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_filter_pages(&mut self, review: bool, cx: &mut Context<Self>) {
+        if self.scan.rail.needs_review_only == review {
+            return;
+        }
         self.scan_consume_auto_switch();
-        let flagged = self.scan_flagged_pages(cx);
-        self.scan.rail.needs_review_only = true;
+        self.scan.rail.needs_review_only = review;
         self.scan.rail.followed_page = 0;
-        self.record(json!({"event": "scan-rail-filter", "needsReviewOnly": true}));
-        if let Some(&first) = flagged.first()
-            && !flagged.contains(&self.scan.page)
-        {
-            self.scan_select_page(first, Modifiers::none(), cx);
+        self.record(json!({"event": "scan-rail-filter", "needsReviewOnly": review}));
+        if review {
+            self.scan_focus_findings(cx);
         }
         cx.notify();
+    }
+
+    fn scan_focus_findings(&mut self, cx: &mut Context<Self>) {
+        let flagged = self.scan_flagged_pages(cx);
+        let hidden = |page: &u32| flagged.binary_search(page).is_err();
+        if hidden(&self.scan.page) {
+            if let Some(&first) = flagged.first() {
+                self.scan_select_page(first, Modifiers::none(), cx);
+            }
+        } else if self.scan.selected.iter().any(hidden) {
+            self.scan_select_page(self.scan.page, Modifiers::none(), cx);
+        }
     }
 
     #[cfg(test)]
@@ -1781,7 +1793,11 @@ impl Viewer {
                                         )
                                         .on_click(
                                             cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                                viewer.scan_show_findings(cx);
+                                                if viewer.scan.rail.needs_review_only {
+                                                    viewer.scan_focus_findings(cx);
+                                                } else {
+                                                    viewer.scan_filter_pages(true, cx);
+                                                }
                                             }),
                                         ),
                                     )
