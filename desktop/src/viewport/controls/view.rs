@@ -2390,8 +2390,9 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // The Start page shows the mark in its own line (`start_hint`).
-        if !self.opening_delay.is_shown() || self.keeping_start_while_opening(cx) {
+        // Combine can cover the Start hint while another picture is still opening.
+        let in_start = !self.is_combine_page() && self.keeping_start_while_opening(cx);
+        if !self.opening_delay.is_shown() || in_start {
             return None;
         }
         let label = self.opening_label(cx)?;
