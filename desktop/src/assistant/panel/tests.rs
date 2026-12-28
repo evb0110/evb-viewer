@@ -1455,7 +1455,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
+fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::assistant::{
@@ -1665,6 +1665,36 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
             .and_then(|c| c.get(&key))
             .expect("queued preset must be sent once the check succeeds");
         assert_eq!(convo.messages[0].text, "Number pages and add bookmarks");
+        // The provider failed after the preset was dispatched. Retry must retain
+        // the exact prompt and save restriction, not infer it from the label.
+        let expected = format!(
+            "{}\n\n{}",
+            convo.messages[0].text,
+            preset_workflow(PresetKind::DoBoth)
+        );
+        assert!(cx.global_mut::<Assistant>().chats.as_mut().unwrap().apply(
+            crate::assistant::chat::Tagged {
+                key: key.clone(),
+                generation: 1,
+                event: Ok(crate::assistant::providers::Event::Failed("Timeout".into())),
+            },
+        ));
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Checking);
+        super::composer::retry_last(&target, 1, window, cx);
+        let retried = &cx.global::<Assistant>().panels[&owner]
+            .pending_send
+            .as_ref()
+            .unwrap()
+            .outgoing;
+        assert_eq!(retried.shown, "Number pages and add bookmarks");
+        assert_eq!(retried.text, expected);
+        assert!(retried.leave_unsaved);
+        assert_eq!(
+            field.read(cx).entry(),
+            Some("Keep this draft if check fails")
+        );
     });
 }
 
@@ -2743,6 +2773,7 @@ fn waiting_revisions_share_the_image_limit_and_leave_excess_in_the_composer(
         let panel = &cx.global::<Assistant>().panels[&owner];
         let field = panel.field.clone();
         let outgoing = Outgoing {
+            leave_unsaved: false,
             text: "earlier".into(),
             shown: "earlier".into(),
             images: vec![panel.images[0].attachment.clone(); MAX_IMAGES - 1],
@@ -2899,7 +2930,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
         conversation.status = Status::Streaming;
-        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[4].clone();
         window.draw(cx).clear(cx);
         window.focus(&action_focus, cx);
         window.draw(cx).clear(cx);
@@ -2929,7 +2960,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
         conversation.status = Status::Streaming;
-        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[4].clone();
         window.draw(cx).clear(cx);
         window.focus(&action_focus, cx);
         window.draw(cx).clear(cx);
@@ -4230,6 +4261,663 @@ fn probe_blocked_uses_localized_notice_and_secret_paste_failure_reports_error(
         assert!(
             !error.contains("sk-super-secret-value-never-echo"),
             "panel.error must never leak secret text: {error}"
+        );
+    });
+}
+
+#[gpui::test]
+fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts_and_images(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_tmp, owner, key, _host, visual) = setup_send_harness(cx, "composer-pr2");
+    visual.simulate_resize(gpui::size(gpui::px(960.), gpui::px(600.)));
+    visual.update(|window, cx| {
+        crate::shell::settings::Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AssistantWidth(320.0),
+            cx,
+        );
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+        window.draw(cx).clear(cx);
+    });
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+
+    // 1. Fixed side-by-side Send and Stop during a busy turn: typing the first letter
+    //    never moves Stop (or Send) by even 1 px, and all footer controls fit at 320 px.
+    let stop_before = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop must be visible while busy");
+    let send_before = visual
+        .debug_bounds("assistant-send")
+        .expect("Send must stay at its fixed slot beside Stop while busy");
+    let picker_before = visual
+        .debug_bounds("assistant-model-picker-trigger")
+        .expect("model picker trigger");
+    let actions_before = visual
+        .debug_bounds("assistant-composer-actions")
+        .expect("composer footer action cluster");
+    assert!(
+        stop_before.right() <= send_before.left() + gpui::px(0.5),
+        "Stop must sit to the left of Send: stop={stop_before:?} send={send_before:?}"
+    );
+    assert!(
+        picker_before.right() < actions_before.left(),
+        "model picker must truncate before the footer actions at 320 px: picker={picker_before:?} actions={actions_before:?}"
+    );
+
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "First follow-up", window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let stop_after = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop must remain visible while typing during a turn");
+    let send_after = visual
+        .debug_bounds("assistant-send")
+        .expect("Send must remain visible while typing during a turn");
+    assert_eq!(
+        stop_after, stop_before,
+        "Stop must never move under the pointer when the first letter is typed"
+    );
+    assert_eq!(
+        send_after, send_before,
+        "Send must stay at its fixed slot when typing"
+    );
+
+    // 2. Attach an image, queue two waiting follow-ups, expand the multi-message strip,
+    //    cancel the first into an empty composer (restoring BOTH text and image), then
+    //    type new text and cancel the second (keeping newer typing untouched + stashed Restore).
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([20, 90, 160, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    visual.update(|window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+        assert!(composer::paste_image_explicit(&owner, cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_click(send_after.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "Second follow-up", window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_click(send_after.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+
+    // Multiple waiting messages collapse to one toggle row with count; clicking opens the list.
+    let toggle = visual
+        .debug_bounds("assistant-waiting-toggle")
+        .expect("2 waiting messages must collapse into one expandable strip");
+    assert!(visual.debug_bounds("assistant-waiting-row-0").is_none());
+    visual.simulate_click(toggle.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("assistant-waiting-row-0").is_some());
+    assert!(visual.debug_bounds("assistant-waiting-row-1").is_some());
+
+    // Cancel first waiting message while composer is empty -> text AND image return directly.
+    let cancel0 = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("cancel button on waiting row 0");
+    visual.simulate_click(cancel0.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "First follow-up");
+        assert_eq!(
+            panel.images.len(),
+            1,
+            "attached image must return to composer"
+        );
+        let queued = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap()
+            .queued();
+        assert_eq!(queued, vec!["Second follow-up"]);
+    });
+
+    // Now the composer is non-empty ("First follow-up"): cancelling the second waiting message
+    // asks nothing, preserves newer typing untouched, and keeps the second draft reachable.
+    let cancel_second = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("single waiting row cancel button");
+    visual.simulate_click(cancel_second.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "First follow-up");
+        assert_eq!(panel.stashed_drafts.len(), 1);
+        assert!(
+            cx.global::<Assistant>()
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued()
+                .is_empty()
+        );
+    });
+    let restore = visual
+        .debug_bounds("assistant-stashed-restore")
+        .expect("kept draft Restore button must be reachable above the composer");
+    visual.simulate_click(restore.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        let text = panel.field.read(cx).text();
+        assert!(
+            text.contains("First follow-up"),
+            "newer typing kept: {text}"
+        );
+        assert!(
+            text.contains("Second follow-up"),
+            "kept draft restored: {text}"
+        );
+        assert!(panel.stashed_drafts.is_empty());
+    });
+}
+
+#[gpui::test]
+fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        chat::Outgoing,
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+
+    let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "waiting-bound");
+    let claude_key = Key {
+        instance: "claude".into(),
+        owner: owner.clone(),
+    };
+    visual.simulate_resize(gpui::size(gpui::px(960.), gpui::px(600.)));
+
+    // Configure both Codex and Claude as enabled and ready.
+    visual.update(|window, cx| {
+        let mut codex = Instance::slot(Driver::Codex, "codex");
+        codex.enabled = true;
+        let mut claude = Instance::slot(Driver::Claude, "claude");
+        claude.enabled = true;
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![codex.clone(), claude.clone()]);
+        assistant.selected = Some("codex".into());
+        assistant
+            .catalogs
+            .insert("codex".into(), Catalog::Ready(Vec::new()));
+        assistant
+            .catalogs
+            .insert("claude".into(), Catalog::Ready(Vec::new()));
+        if let Some(panel) = assistant.panels.get_mut(&owner) {
+            panel.instance = Some("codex".into());
+            panel.waiting_expanded = true;
+        }
+        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
+        let guard = crate::assistant::workspace::Guard {
+            tab_id: owner.tab.clone(),
+            instance: guard.instance,
+            content: guard.content,
+        };
+        let win = window.window_handle().window_id().as_u64();
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let c = chats.open_for_test(&codex_key, Driver::Codex);
+        c.status = Status::Streaming;
+        c.set_active_turn_for_test(Some(1));
+        chats
+            .send(
+                &codex_key,
+                &codex,
+                win,
+                guard.clone(),
+                Outgoing {
+                    shown: "First waiting".into(),
+                    text: "First waiting".into(),
+                    ..Outgoing::default()
+                },
+            )
+            .unwrap();
+        // Force distinct guards so all three stay separate queued entries and the
+        // expanded 2+ row layout keeps row-0 at the exact same Y after row-0 starts.
+        let mut guard2 = guard.clone();
+        guard2.content = Some("rev-2".into());
+        chats
+            .send(
+                &codex_key,
+                &codex,
+                win,
+                guard2,
+                Outgoing {
+                    shown: "Second waiting".into(),
+                    text: "Second waiting".into(),
+                    ..Outgoing::default()
+                },
+            )
+            .unwrap();
+        let mut guard3 = guard.clone();
+        guard3.content = Some("rev-3".into());
+        chats
+            .send(
+                &codex_key,
+                &codex,
+                win,
+                guard3,
+                Outgoing {
+                    shown: "Third waiting".into(),
+                    text: "Third waiting".into(),
+                    ..Outgoing::default()
+                },
+            )
+            .unwrap();
+        window.draw(cx).clear(cx);
+    });
+
+    // Sub-case A: first waiting message starts between paint and click.
+    // The stale X painted for row 0 must NOT cancel "Second waiting" (now at index 0).
+    let cancel0 = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("cancel button for first waiting row");
+    let first_id = visual.update(|_, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let first_id = chats.get(&codex_key).unwrap().queued_entries()[0].0;
+        // Simulate the first waiting message starting (popped from front of queue without repaint).
+        chats.open_for_test(&codex_key, Driver::Codex).status = Status::Idle;
+        assert!(chats.take_ready_queued(&codex_key).is_some());
+        chats.open_for_test(&codex_key, Driver::Codex).status = Status::Streaming;
+        assert_eq!(
+            chats.get(&codex_key).unwrap().queued(),
+            vec!["Second waiting", "Third waiting"],
+            "first waiting message should have started, leaving Second waiting at index 0"
+        );
+        first_id
+    });
+    // Click the already-painted X without redrawing first (testing the exact stale handler).
+    visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: cancel0.center(),
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: cancel0.center(),
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        // Direct stale-id cancel is also a no-op once that submission is gone.
+        assert!(chats.cancel_queued(&codex_key, first_id).is_none());
+        assert_eq!(
+            chats.get(&codex_key).unwrap().queued(),
+            vec!["Second waiting", "Third waiting"],
+            "clicking stale X for the started message must NOT cancel Second waiting"
+        );
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .text(),
+            "",
+            "composer must remain empty when stale X does nothing"
+        );
+    });
+
+    // Sub-case B: provider changes from codex to claude between paint and click.
+    visual.update(|window, cx| {
+        let claude = cx
+            .global::<Assistant>()
+            .instances
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|i| i.id == "claude")
+            .unwrap()
+            .clone();
+        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
+        let guard = crate::assistant::workspace::Guard {
+            tab_id: owner.tab.clone(),
+            instance: guard.instance,
+            content: guard.content,
+        };
+        let win = window.window_handle().window_id().as_u64();
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        // Keep codex non-busy briefly so queuing on claude does not retire codex's queue.
+        chats.open_for_test(&codex_key, Driver::Codex).status = Status::Idle;
+        let claude_chat = chats.open_for_test(&claude_key, Driver::Claude);
+        claude_chat.status = Status::Streaming;
+        claude_chat.set_active_turn_for_test(Some(10));
+        chats
+            .send(
+                &claude_key,
+                &claude,
+                win,
+                guard,
+                Outgoing {
+                    shown: "Claude waiting".into(),
+                    text: "Claude waiting".into(),
+                    ..Outgoing::default()
+                },
+            )
+            .unwrap();
+        chats.open_for_test(&codex_key, Driver::Codex).status = Status::Streaming;
+        // Paint with codex selected (showing "Second waiting").
+        window.draw(cx).clear(cx);
+    });
+    let cancel_codex = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("cancel button for codex waiting row");
+    // Switch provider to claude without redrawing, then click the painted X.
+    visual.update(|_, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.selected = Some("claude".into());
+        assistant.panels.get_mut(&owner).unwrap().instance = Some("claude".into());
+    });
+    visual.simulate_click(cancel_codex.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let chats = cx.global::<Assistant>().chats.as_ref().unwrap();
+        assert_eq!(
+            chats.get(&claude_key).unwrap().queued(),
+            vec!["Claude waiting"],
+            "stale X from codex must NEVER cancel claude's waiting message"
+        );
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .text(),
+            "",
+            "stale X from codex must NOT inject codex draft into claude's composer"
+        );
+    });
+}
+
+#[gpui::test]
+fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        chat::Outgoing,
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+
+    let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "stop-bound");
+    let claude_key = Key {
+        instance: "claude".into(),
+        owner: owner.clone(),
+    };
+    visual.simulate_resize(gpui::size(gpui::px(960.), gpui::px(600.)));
+
+    visual.update(|window, cx| {
+        let mut codex = Instance::slot(Driver::Codex, "codex");
+        codex.enabled = true;
+        let mut claude = Instance::slot(Driver::Claude, "claude");
+        claude.enabled = true;
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![codex, claude]);
+        assistant.selected = Some("codex".into());
+        assistant
+            .catalogs
+            .insert("codex".into(), Catalog::Ready(Vec::new()));
+        assistant
+            .catalogs
+            .insert("claude".into(), Catalog::Ready(Vec::new()));
+        assistant.panels.get_mut(&owner).unwrap().instance = Some("codex".into());
+
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let c = chats.open_for_test(&codex_key, Driver::Codex);
+        c.status = Status::Streaming;
+        c.set_active_turn_for_test(Some(1));
+        window.draw(cx).clear(cx);
+    });
+
+    // Sub-case A: Stop painted for turn 1 must NOT stop turn 2 if turn 2 starts before click.
+    // Exercise both an immediate pre-repaint click (stale handler) and a mid-click repaint.
+    let stop_bounds = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop button painted for turn 1");
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let c = chats.open_for_test(&codex_key, Driver::Codex);
+        c.status = Status::Streaming;
+        c.set_active_turn_for_test(Some(2));
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: stop_bounds.center(),
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: stop_bounds.center(),
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        assert!(!chats.stop_turn(&codex_key, Some(1)));
+        let c = chats.get(&codex_key).unwrap();
+        assert_eq!(
+            c.status,
+            Status::Streaming,
+            "Stop painted for turn 1 must NOT stop turn 2"
+        );
+        assert_eq!(c.active_turn(), Some(2));
+    });
+
+    // Sub-case B: Stop painted for codex must NOT stop claude after switching provider.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let claude_chat = chats.open_for_test(&claude_key, Driver::Claude);
+        claude_chat.status = Status::Streaming;
+        claude_chat.set_active_turn_for_test(Some(2));
+        window.draw(cx).clear(cx);
+    });
+    let stop_codex = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop button painted for codex");
+    visual.update(|_, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.selected = Some("claude".into());
+        assistant.panels.get_mut(&owner).unwrap().instance = Some("claude".into());
+    });
+    visual.simulate_click(stop_codex.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let claude_chat = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&claude_key)
+            .unwrap();
+        assert_eq!(
+            claude_chat.status,
+            Status::Streaming,
+            "Stop painted for codex must NOT stop claude"
+        );
+    });
+
+    // Sub-case C: While Stopping, a waiting message can still be taken back cleanly.
+    visual.update(|window, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.selected = Some("codex".into());
+        assistant.panels.get_mut(&owner).unwrap().instance = Some("codex".into());
+        let codex = assistant
+            .instances
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|i| i.id == "codex")
+            .unwrap()
+            .clone();
+        let guard = host.read(cx).viewer.read(cx).agent_tab(cx);
+        let guard = crate::assistant::workspace::Guard {
+            tab_id: owner.tab.clone(),
+            instance: guard.instance,
+            content: guard.content,
+        };
+        let win = window.window_handle().window_id().as_u64();
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let c = chats.open_for_test(&codex_key, Driver::Codex);
+        c.status = Status::Streaming;
+        c.set_active_turn_for_test(Some(3));
+        // Queuing a steer transitions the turn into Status::Stopping.
+        chats
+            .send(
+                &codex_key,
+                &codex,
+                win,
+                guard,
+                Outgoing {
+                    shown: "Take back while stopping".into(),
+                    text: "Take back while stopping".into(),
+                    ..Outgoing::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(chats.get(&codex_key).unwrap().status, Status::Stopping);
+        window.draw(cx).clear(cx);
+    });
+    let cancel_stopping = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("waiting cancel button must stay available while Stopping");
+    visual.simulate_click(cancel_stopping.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let chats = cx.global::<Assistant>().chats.as_ref().unwrap();
+        let c = chats.get(&codex_key).unwrap();
+        assert_eq!(c.status, Status::Stopping);
+        assert!(
+            c.queued().is_empty(),
+            "waiting message must be removable while Stopping"
+        );
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .text(),
+            "Take back while stopping"
+        );
+    });
+}
+
+#[gpui::test]
+fn restore_stashed_draft_waits_while_ime_is_composing_and_keeps_draft_intact(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::chat::Outgoing;
+    use gpui::EntityInputHandler as _;
+
+    let (_tmp, owner, _key, _host, visual) = setup_send_harness(cx, "restore-ime");
+    visual.simulate_resize(gpui::size(gpui::px(960.), gpui::px(600.)));
+
+    visual.update(|window, cx| {
+        let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
+        panel.stashed_drafts.push(Outgoing {
+            shown: "Kept waiting draft".into(),
+            text: "Kept waiting draft".into(),
+            ..Outgoing::default()
+        });
+        let field = panel.field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "nihon", None, window, cx);
+        });
+        assert!(
+            field.read(cx).is_composing(),
+            "IME composition must be active before clicking Restore"
+        );
+        window.draw(cx).clear(cx);
+    });
+
+    let restore = visual
+        .debug_bounds("assistant-stashed-restore")
+        .expect("Restore button for kept draft");
+    visual.simulate_click(restore.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+
+    // While composing: IME preedit must remain active & uncommitted, and the kept draft must stay.
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        let field = panel.field.read(cx);
+        assert!(
+            field.is_composing(),
+            "Restore must NOT commit unfinished IME composition"
+        );
+        assert_eq!(field.text(), "nihon");
+        assert_eq!(
+            panel.stashed_drafts.len(),
+            1,
+            "kept draft must remain in stashed_drafts while composing"
+        );
+        assert_eq!(panel.stashed_drafts[0].shown, "Kept waiting draft");
+
+        // Now finish IME composition and draw again.
+        let field_entity = panel.field.clone();
+        field_entity.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert!(!field_entity.read(cx).is_composing());
+        window.draw(cx).clear(cx);
+    });
+
+    // After composition finishes, clicking Restore accepts the draft and removes it from stashed_drafts.
+    let restore = visual
+        .debug_bounds("assistant-stashed-restore")
+        .expect("Restore button after IME commits");
+    visual.simulate_click(restore.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        let text = panel.field.read(cx).text();
+        assert!(text.contains("日本"), "committed IME text kept: {text}");
+        assert!(
+            text.contains("Kept waiting draft"),
+            "kept draft restored once IME finished: {text}"
+        );
+        assert!(
+            panel.stashed_drafts.is_empty(),
+            "kept draft removed only after field accepted it"
         );
     });
 }

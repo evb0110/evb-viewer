@@ -318,10 +318,10 @@ mod platform {
             return Err(Error::new("usage", "--save-to is not used on Linux"));
         }
         let stop = &request.stop;
+        if request.layout {
+            lp.args(["-o", "number-up=1", "-o", "page-set=all"]);
+        }
         if let Some(queue) = &request.printer {
-            if request.layout {
-                lp.args(["-o", "number-up=1", "-o", "page-set=all"]);
-            }
             return cups(lp, path, title, Some(queue), stop, LP_LIMIT);
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its

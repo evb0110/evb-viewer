@@ -1,6 +1,6 @@
 //! What the next start finds after a crash: the session files are real, and so is the kill.
 use super::*;
-use crate::{pilot_edit::NoteDraft, store::drill::testing as drill};
+use crate::{pilot_edit::NoteDraft, store::drill::testing as drill, workspace::recent};
 use gpui::{TestAppContext, VisualTestContext};
 use std::{io, path::PathBuf, process::Command, time::Duration};
 
@@ -500,6 +500,135 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[gpui::test]
+fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut TestAppContext) {
+    let export = crate::output::Interrupted::of("one.pdf");
+    let path = &export.target;
+    std::fs::remove_file(path).unwrap();
+    let (found, groups) = crate::output::pending([export.root.as_path()]);
+    assert!(found.problems.is_empty());
+    assert!(!recent::is_missing(path));
+    assert!(crate::store::lease::lock_destination(path).is_err());
+    #[cfg(unix)]
+    let alias = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let path = &{
+        let link = alias.path().join("alias");
+        std::os::unix::fs::symlink(path.parent().unwrap(), &link).unwrap();
+        assert!(recent::is_missing(&alias.path().join("one.pdf")));
+        link.join(path.file_name().unwrap())
+    };
+    assert!(!recent::is_missing(path));
+    let stored = Stored {
+        directories: BTreeMap::new(),
+        partial: false,
+        workspace: checkpoint::Workspace {
+            version: 1,
+            captured_at: 1,
+            active_pane_id: None,
+            active_tab_id: None,
+            layout: None,
+            panes: vec![],
+            native_placement: None,
+            not_reopened: None,
+            restoring: false,
+            tabs: vec![TabState {
+                tab_id: "waiting".to_owned(),
+                source_ref: Some(path.display().to_string()),
+                current_page: Some(3),
+                ..Default::default()
+            }],
+        },
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds = window::seeds(
+            &stored,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &export.root,
+            cx,
+        );
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let tab = cx.read(|cx| {
+        workspaces(cx)[0].read(cx).unwrap().agent_tabs().1[0]
+            .3
+            .clone()
+    });
+    assert_eq!(
+        cx.read(|cx| tab.read(cx).silent_file().map(Path::to_owned)),
+        Some(path.clone())
+    );
+    for records in groups.into_values() {
+        assert!(crate::output::settle(records, ()).problems.is_empty());
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"old one.pdf");
+    crate::store::lease::lock_destination(path).unwrap();
+    let _reader = cx.update(|cx| {
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE; 5])
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = tab.read(cx);
+        assert!(viewer.opened_ok());
+        assert_eq!(
+            viewer.checkpoint_tab("waiting", "pane", cx).current_page,
+            Some(3)
+        );
+    });
+    std::fs::remove_file(path).unwrap();
+    assert!(recent::is_missing(path));
+}
+
+#[gpui::test]
+fn export_notices_deduplicate_only_the_same_receipt(cx: &mut TestAppContext) {
+    let first = crate::output::Interrupted::new();
+    let second = crate::output::Interrupted::new();
+    let receipt = |export: &crate::output::Interrupted| {
+        crate::output::recover([export.root.as_path()])
+            .messages(&crate::shell::catalog::Strings::default())
+            .into_iter()
+            .find_map(|(_, receipt)| receipt)
+            .unwrap()
+    };
+    let a = receipt(&first);
+    let b = receipt(&second);
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options, vec![], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| {
+                workspace.push_notices(
+                    [
+                        ("same message".into(), Some(a.clone())),
+                        ("same message".into(), Some(a)),
+                        ("same message".into(), Some(b)),
+                        ("same message".into(), None),
+                    ],
+                    true,
+                    cx,
+                );
+                assert_eq!(
+                    workspace
+                        .notice_texts()
+                        .iter()
+                        .filter(|text| text.as_str() == "same message")
+                        .count(),
+                    3
+                );
+            })
+            .unwrap();
+    });
 }
 
 /// Three tabs of one window on drives that do not answer. The unsaved work that is whole in the store shows

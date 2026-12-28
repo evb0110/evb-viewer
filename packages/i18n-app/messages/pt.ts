@@ -488,6 +488,8 @@ export default {
             io: 'Não foi possível ler o PDF ou escrever o resultado limpo.',
             timeout: 'A limpeza da digitalização excedeu o tempo limite. Tente novamente.',
             panic: 'O motor nativo de limpeza da digitalização falhou inesperadamente.',
+            omittedAnswers:
+                'A limpeza da digitalização foi interrompida porque o PDF poderia manter respostas de formulários das páginas excluídas.',
             nativeFailure: 'O motor nativo de limpeza da digitalização não conseguiu concluir a operação.',
             toolsUnavailable: 'As ferramentas necessárias para a limpeza da digitalização não estão disponíveis neste sistema.',
             temporaryFolderUnavailable:
@@ -767,6 +769,17 @@ export default {
         signInRequired: 'Inicie sessão nesta instância para enviar uma mensagem.',
         preparingImages: 'A preparar imagens…',
         sending: 'A enviar…',
+        waitingCount: plural({
+            one: '{count} em espera',
+            other: '{count} em espera',
+        }),
+        cancelWaiting: 'Remover mensagem em espera',
+        keptDrafts: plural({
+            one: '{count} rascunho guardado',
+            other: '{count} rascunhos guardados',
+        }),
+        restoreDraft: 'Restaurar',
+        dismissKeptDraft: 'Descartar rascunho guardado',
         emptyDraft: 'Escreva uma mensagem ou anexe uma imagem.',
         copyFailed: 'Não foi possível copiar. Tente novamente.',
         copyCode: 'Copiar código',
@@ -951,6 +964,11 @@ export default {
             toolDone: 'Ferramenta usada',
             reasoningActive: 'A pensar',
             reasoningDone: 'Raciocínio concluído',
+            phaseReadingPages: 'A ler páginas',
+            phaseCheckingPageNumbers: 'A verificar números de página',
+            phaseMatchingContents: 'A corresponder o índice',
+            phaseAddingBookmarks: 'A adicionar marcadores',
+            phaseSaving: 'A guardar o documento',
             steps: plural({
                 one: '{count} passo',
                 other: '{count} passos',
@@ -2692,6 +2710,8 @@ export default {
         agentMcpStatusServerStopped: 'O servidor MCP local não está em execução.',
         agentMcpStatusStarting: 'A verificar estado',
         agentMcpStatusError: 'Estado indisponível',
+        agentMcpTokenPrivate:
+            'O MCP externo está desativado porque o Windows não conseguiu proteger a chave de acesso. Utilize uma pasta NTFS com permissão de escrita para o seu perfil.',
         agentMcpEntryLeft: 'O MCP externo está desativado, mas a sua entrada continua nas definições do Codex: {error}',
         agentMcpEntryKept:
             'O MCP externo está desativado, mas a entrada «{name}» nas definições do Codex já não está como o EVB Viewer a criou, por isso continua lá.',
@@ -3062,7 +3082,8 @@ export default {
             fileBusy: 'Um ficheiro nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Liberte espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível escrever os ficheiros. Verifique a pasta e o espaço livre e exporte novamente.',
-            originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
+            partialBatch: 'Exportados: {complete}. Em falta ou por verificar: {missing}.',
+            originalKept: 'O ficheiro {file} foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
                 'O EVB Viewer não conseguiu acabar de verificar os ficheiros de uma exportação incompleta. Certifique-se de que a pasta deles está acessível e reinicie o EVB Viewer. Até lá, conserve as cópias deixadas ao lado dos seus ficheiros.',
             unfinishedFile:

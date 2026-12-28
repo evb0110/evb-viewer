@@ -3188,7 +3188,10 @@ fn split_pages_assembly_interleave_preserves_optional_content_pixels() {
 }
 
 fn write_review_large_source(input: &Path) {
-    let mut source = review_catalog_source();
+    write_large_form(input, review_catalog_source());
+}
+
+fn write_large_form(input: &Path, mut source: Document) {
     let mut bytes = Vec::new();
     source.save_to(&mut bytes).unwrap();
     let previous = Document::load_mem(&bytes).unwrap().xref_start;
@@ -3202,6 +3205,28 @@ fn write_review_large_source(input: &Path) {
     file.write_all(b"\nendstream\nendobj\n").unwrap();
     let xref = file.stream_position().unwrap();
     write!(file, "xref\n{id} 1\n{offset:010} 00000 n \ntrailer\n<</Size {}/Root 1 0 R/Info 12 0 R/ID[<0123456789abcdef0123456789abcdef><fedcba9876543210fedcba9876543210>]/Prev {previous}>>\nstartxref\n{xref}\n%%EOF\n", id + 1).unwrap();
+}
+
+#[test]
+fn split_pages_rewrites_a_large_form_when_the_field_page_is_left_out() {
+    let input = path("large-form-source", "pdf");
+    let output = path("large-form-subset", "pdf");
+    let instructions = path("large-form-plan", "json");
+    write_review_large_source(&input);
+    write(&instructions, r#"{"pages":[{"sourcePageIndex":1,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
+    run_split_pages(&input, &output, &instructions);
+    assert!(output.metadata().unwrap().len() < input.metadata().unwrap().len());
+    let pdf = Document::load(&output).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    assert!(!pdf.trailer.has(b"Prev"));
+    assert!(!pdf.objects.values().any(|o| o.as_dict().is_ok_and(|d| d
+        .get(b"V")
+        .and_then(Object::as_str)
+        .ok()
+        == Some(b"value"))));
+    for file in [input, output, instructions] {
+        remove_file(file).unwrap();
+    }
 }
 
 #[test]
@@ -3625,6 +3650,16 @@ fn r8_radio_exports_follow_pruned_and_duplicated_widgets() {
     for order in [&[0, 1, 0, 2][..], &[2, 0][..], &[2, 0, 1][..]] {
         let split = review_split(&mut source, order, false, false);
         r8_assert_radio_exports(&split, order);
+        let widget = split_page_annotations(&split, 1)[0].1.clone();
+        let field = widget
+            .get_deref(b"Parent", &split)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(
+            field.get(b"V").and_then(Object::as_name).ok(),
+            order.contains(&1).then_some(b"B".as_slice())
+        );
     }
     let input = path("r8-radio-input", "pdf");
     let primary = path("r8-radio-primary", "pdf");
@@ -4871,4 +4906,144 @@ fn split_pages_keeps_notes_in_overlapping_source_clips_on_one_output() {
     let _ = remove_file(input);
     let _ = remove_file(output);
     let _ = remove_file(instructions);
+}
+
+#[test]
+fn cleanup_keeps_attached_file_and_catalog_association() {
+    let mut source = review_catalog_source();
+    let mut stream = Stream::new(dictionary! {"Type"=>"EmbeddedFile"}, vec![42; 4096]);
+    stream.compress().unwrap();
+    let encoded = stream.content.clone();
+    let data = source.add_object(stream);
+    let file = source.add_object(dictionary! {
+        "Type"=>"Filespec", "F"=>Object::string_literal("notes.bin"), "EF"=>dictionary!{"F"=>data},
+    });
+    let names = source
+        .catalog()
+        .unwrap()
+        .get(b"Names")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    source.get_dictionary_mut(names).unwrap().set(
+        "EmbeddedFiles",
+        dictionary! {
+            "Names"=>vec![Object::string_literal("notes.bin"), Object::Reference(file)],
+        },
+    );
+    source
+        .catalog_mut()
+        .unwrap()
+        .set("AF", vec![Object::Reference(file)]);
+    let saved = r9_compact(&mut source, &[(0, false, 0, 200)]);
+    let catalog = saved.catalog().unwrap();
+    let names = catalog
+        .get_deref(b"Names", &saved)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let tree = names
+        .get_deref(b"EmbeddedFiles", &saved)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let entries = tree
+        .get_deref(b"Names", &saved)
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(entries[0].as_str().unwrap(), b"notes.bin");
+    assert_eq!(
+        catalog
+            .get_deref(b"AF", &saved)
+            .unwrap()
+            .as_array()
+            .unwrap()[0],
+        entries[1]
+    );
+    let file = saved.dereference(&entries[1]).unwrap().1.as_dict().unwrap();
+    let ef = file.get_deref(b"EF", &saved).unwrap().as_dict().unwrap();
+    let payload = ef.get_deref(b"F", &saved).unwrap().as_stream().unwrap();
+    assert_eq!(payload.content, encoded);
+}
+
+#[test]
+fn cleanup_keeps_page_only_association_on_first_output() {
+    let mut source = review_catalog_source();
+    let data = source.add_object(Stream::new(
+        dictionary! {"Type"=>"EmbeddedFile"},
+        b"sheet".to_vec(),
+    ));
+    let file = source.add_object(dictionary! {"Type"=>"Filespec", "F"=>Object::string_literal("sheet.xml"), "EF"=>dictionary!{"F"=>data}});
+    source
+        .get_dictionary_mut((3, 0))
+        .unwrap()
+        .set("AF", vec![Object::Reference(file)]);
+    let saved = r9_compact(&mut source, &[(0, false, 0, 100), (0, false, -100, 100)]);
+    let page = saved.get_dictionary(saved.get_pages()[&1]).unwrap();
+    let files = page.get_deref(b"AF", &saved).unwrap().as_array().unwrap();
+    let spec = saved.dereference(&files[0]).unwrap().1.as_dict().unwrap();
+    assert_eq!(spec.get(b"F").unwrap().as_str().unwrap(), b"sheet.xml");
+    assert!(!saved
+        .get_dictionary(saved.get_pages()[&2])
+        .unwrap()
+        .has(b"AF"));
+}
+
+#[test]
+fn split_pages_rewrites_a_large_form_when_only_the_right_leaf_is_removed() {
+    let input = path("large-leaf-source", "pdf");
+    let output = path("large-leaf-kept", "pdf");
+    let instructions = path("large-leaf-plan", "json");
+    write_review_large_source(&input);
+    let mut pages = Vec::new();
+    for index in 0..3 {
+        let rect =
+            serde_json::json!({"x":0,"y":0,"width":if index==0 {100} else {200},"height":120});
+        pages.push(
+            serde_json::json!({"sourcePageIndex":index, "rotationQuarterTurns":0,
+            "keptRegion":{"matrix":[1,0,0,1,0,0],"rect":rect}, "outputs":[{"cropRect":rect}]}),
+        );
+    }
+    write(
+        &instructions,
+        serde_json::json!({"pages":pages}).to_string(),
+    )
+    .unwrap();
+    run_split_pages(&input, &output, &instructions);
+    assert!(output.metadata().unwrap().len() < input.metadata().unwrap().len());
+    let pdf = Document::load(&output).unwrap();
+    assert_eq!(pdf.get_pages().len(), 3);
+    assert!(!pdf.trailer.has(b"Prev"));
+    assert!(!pdf.objects.values().any(|o| o.as_dict().is_ok_and(|d| d
+        .get(b"V")
+        .and_then(Object::as_str)
+        .ok()
+        == Some(b"value"))));
+    for file in [input, output, instructions] {
+        remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn split_pages_purges_detached_answer_from_large_output_bytes() {
+    let input = path("detached-input", "pdf");
+    let output = path("detached-output", "pdf");
+    let plan = path("detached-plan", "json");
+    let mut source = review_catalog_source();
+    source.catalog_mut().unwrap().remove(b"AcroForm");
+    let answer = b"detached-secret-answer";
+    source
+        .get_dictionary_mut((27, 0))
+        .unwrap()
+        .set("V", Object::string_literal(answer.to_vec()));
+    write_large_form(&input, source);
+    write(&plan, r#"{"pages":[{"sourcePageIndex":1,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
+    run_split_pages(&input, &output, &plan);
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(!bytes.windows(answer.len()).any(|w| w == answer));
+    assert!(!Document::load_mem(&bytes).unwrap().trailer.has(b"Prev"));
+    for file in [input, output, plan] {
+        remove_file(file).unwrap();
+    }
 }

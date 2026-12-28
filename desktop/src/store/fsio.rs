@@ -643,7 +643,20 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
         super::reach::still_wanted()?;
         fs::rename(source, target)
     };
-    move_by(source, target, keep_source_on_error, &|| Ok(()), fallback)
+    let last: Option<Fallback> = Some(fallback);
+    move_by(source, target, keep_source_on_error, &|| Ok(()), last)
+}
+
+pub(crate) fn linked(source: &Path, target: &Path) -> io::Result<bool> {
+    Ok(
+        witness::path_stat(source)?.is_some_and(|s| s.nlink > 1 && s.told_ino() != 0)
+            && is_proved_same_file(source, target)?,
+    )
+}
+
+/// A crash left the names unguarded. No check followed by a replacing rename is safe.
+pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+    move_by(source, target, false, &|| Ok(()), None)
 }
 
 /// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
@@ -691,15 +704,17 @@ pub(crate) fn move_to_new_checked(
             }
         })
     };
-    move_by(source, target, false, check, fallback)
+    move_by(source, target, false, check, Some(fallback))
 }
+
+type Fallback = fn(&Path, &Path) -> io::Result<()>;
 
 fn move_by(
     source: &Path,
     target: &Path,
     keep_source_on_error: bool,
     check: &dyn Fn() -> io::Result<()>,
-    last_way: fn(&Path, &Path) -> io::Result<()>,
+    last_way: Option<Fallback>,
 ) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
@@ -711,24 +726,37 @@ fn move_by(
         return rename_to_missing(source, target);
     }
     // The inner result is final: a share can answer with an error after it moved the file.
-    #[cfg(windows)]
-    if let Ok(settled) = retry_windows(|| {
-        if let Err(error) = check() {
-            return Ok(Err(error));
-        }
-        let renamed = super::drill::point("move-write-through")
+    let recovery = last_way.is_none();
+    if (cfg!(windows) || recovery)
+        && let Ok(settled) = retry_windows(|| {
+            if let Err(error) = check() {
+                return Ok(Err(error));
+            }
+            let renamed = super::drill::point(if recovery {
+                "move-exclusive-rename"
+            } else {
+                "move-write-through"
+            })
             .and_then(|()| rename_to_missing(source, target));
-        let Err(error) = renamed else {
-            return Ok(Ok(()));
-        };
-        match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
-            // Nothing was moved, so another way may be tried.
-            (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
-            (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
-            _ => Ok(Err(error)),
-        }
-    }) {
+            let Err(error) = renamed else {
+                return Ok(Ok(()));
+            };
+            match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
+                // Nothing was moved, so another way may be tried.
+                (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+                (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
+                _ => Ok(Err(error)),
+            }
+        })
+    {
         return settled;
+    }
+    // A link leaves two names. Recovery must be able to prove they still agree.
+    if recovery
+        && !witness::approval(source)?
+            .is_some_and(|a| witness::file_id(&a).is_some() && witness::proves_unchanged(&a, &a))
+    {
+        return Err(io::ErrorKind::Unsupported.into());
     }
     let link = super::drill::point("move-hard-link").and_then(|()| {
         retry_windows(|| {
@@ -740,7 +768,9 @@ fn move_by(
     });
     match link {
         Ok(result) => result?,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+        Err(error) if recovery || error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(error);
+        }
         Err(_) => {
             return retry_windows(|| {
                 check()?;
@@ -756,9 +786,10 @@ fn move_by(
                         format!("file exists: {}", target.display()),
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        let rename = last_way.ok_or(io::ErrorKind::Unsupported)?;
                         super::drill::point("move-plain-rename")?;
                         check()?;
-                        last_way(source, target)
+                        rename(source, target)
                     }
                     Err(error) => Err(error),
                 }
@@ -766,6 +797,12 @@ fn move_by(
         }
     }
     super::drill::point("move-linked")?;
+    if recovery {
+        if !linked(source, target)? {
+            return Err(invalid("The linked file changed"));
+        }
+        return remove_on_drive(source);
+    }
     match retry_windows(|| fs::remove_file(source)) {
         Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
         _ => Ok(()),
@@ -973,7 +1010,7 @@ pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Drops the `\\?\` prefix Windows `canonicalize` adds, keeping the spelling the old app records.
-fn plain(path: PathBuf) -> PathBuf {
+pub(super) fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let Some(text) = path.to_str() else {

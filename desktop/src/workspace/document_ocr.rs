@@ -880,6 +880,7 @@ mod tests {
         std::fs::write(&candidate, b"%PDF-1.7 with-text\n%%EOF\n").unwrap();
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let edits = PilotEdit::new(pdf.clone(), Some(Store::open(&root.join("store")).unwrap()));
+        edits.remember_content(u64::MAX);
         let document = cx.update(|cx| {
             cx.set_global(crate::shell::settings::Settings::load(None));
             let options = crate::viewport::Options {
@@ -906,7 +907,6 @@ mod tests {
         std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
 
         let basis = edits.ocr_basis().unwrap();
-        let revision = crate::engine::file_revision(&pdf).unwrap();
         let adopted = edits
             .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
             .unwrap();

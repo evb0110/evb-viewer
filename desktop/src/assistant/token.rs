@@ -1,15 +1,19 @@
 //! The external server's persistent bearer token, `agent-mcp/bearer-token` in
 //! the profile, as `localMcpTokenStore.ts` keeps it: 64 lowercase hex digits
-//! in a private regular file owned by the user, never through a link. A
-//! token in a file with loose permissions, an oversized file or bad content
-//! is rotated. A copied client configuration keeps working while the file
-//! keeps its token.
+//! in a private regular file. Rotate a shared or malformed token before serving.
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write},
     path::Path,
     sync::{Mutex, PoisonError},
 };
+
+#[cfg(windows)]
+pub(super) mod windows;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 const DIRECTORY: &str = "agent-mcp";
 const FILE: &str = "bearer-token";
@@ -37,164 +41,140 @@ pub fn generate() -> io::Result<String> {
 
 enum Found {
     Missing,
-    Token(String),
+    Token(String, bool), // Value and whether parent permissions can no longer propagate.
     Rotate,
 }
 
-#[cfg(unix)]
 fn private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.recursive(true).create(dir)?;
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
         return Err(io::Error::other(
             "the local MCP token directory must be a regular directory",
         ));
     }
+    #[cfg(unix)]
     if meta.uid() != unsafe { libc::geteuid() } {
         return Err(io::Error::other(
             "the local MCP token directory is not owned by the current user",
         ));
     }
+    #[cfg(unix)]
     if meta.mode() & 0o777 != 0o700 {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    if !fs::symlink_metadata(dir)?.is_dir() {
-        return Err(io::Error::other(
-            "the local MCP token directory must be a regular directory",
-        ));
-    }
-    Ok(())
-}
-
-fn check_file(meta: &fs::Metadata) -> io::Result<()> {
-    if !meta.file_type().is_file() {
-        return Err(io::Error::other(
-            "the local MCP token must be a regular file, not a link or special file",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != unsafe { libc::geteuid() } {
+#[cfg(unix)]
+fn open_private(path: &Path) -> io::Result<Option<(File, bool)>> {
+    let check = |meta: &fs::Metadata| {
+        if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
             return Err(io::Error::other(
-                "the local MCP token file is not owned by the current user",
+                "expected a regular MCP token file owned by this user",
             ));
         }
-    }
-    Ok(())
-}
-
-fn private_mode(meta: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.mode() & 0o777 == 0o600
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        true
-    }
-}
-
-fn open_read(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    options.open(path)
-}
-
-fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        a.dev() == b.dev() && a.ino() == b.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        a.len() == b.len() && a.modified().ok() == b.modified().ok()
-    }
-}
-
-fn read(path: &Path) -> io::Result<Found> {
+        Ok(())
+    };
     for _ in 0..RETRIES {
-        let before = match fs::symlink_metadata(path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
-            Err(error) => return Err(error),
-        };
-        check_file(&before)?;
-        if !private_mode(&before) {
-            return Ok(Found::Rotate);
+        let before = fs::symlink_metadata(path)?;
+        check(&before)?;
+        if before.mode() & 0o777 != 0o600 {
+            return Ok(None);
         }
-        let file = match open_read(path) {
-            Ok(file) => file,
+        let file = match File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            opened => opened?,
         };
         let opened = file.metadata()?;
-        check_file(&opened)?;
-        let after = fs::symlink_metadata(path)?;
-        if !same(&before, &opened) || !same(&opened, &after) {
-            continue;
+        check(&opened)?;
+        let same = |m: fs::Metadata| m.dev() == opened.dev() && m.ino() == opened.ino();
+        if same(before) && same(fs::symlink_metadata(path)?) {
+            return Ok(Some((file, true)));
         }
-        if opened.len() > MAX_BYTES {
-            return Ok(Found::Rotate);
-        }
-        let mut text = String::new();
-        if file.take(MAX_BYTES).read_to_string(&mut text).is_err() {
-            return Ok(Found::Rotate);
-        }
-        let token = text.trim();
-        return Ok(if is_token(token) {
-            Found::Token(token.to_owned())
-        } else {
-            Found::Rotate
-        });
     }
     Err(io::Error::other(
         "the local MCP token changed repeatedly while it was being read",
     ))
 }
 
+fn read(path: &Path) -> io::Result<Found> {
+    #[cfg(unix)]
+    let opened = match open_private(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
+        opened => opened?,
+    };
+    #[cfg(windows)]
+    let opened = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        // A directory writer can swap the entry, so verify the handle we actually read.
+        let mut opts = File::options();
+        opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = match crate::store::fsio::retry_windows(|| opts.open(path)) {
+            Err(e) if e.raw_os_error() == Some(2) => return Ok(Found::Missing),
+            opened => opened?,
+        };
+        windows::private(file, windows::volume_flags)?
+    };
+    let Some((file, protected)) = opened else {
+        return Ok(Found::Rotate);
+    };
+    let mut text = String::new();
+    match file.take(MAX_BYTES + 1).read_to_string(&mut text) {
+        Ok(n) if n as u64 <= MAX_BYTES && is_token(text.trim()) => {
+            Ok(Found::Token(text.trim().to_owned(), protected))
+        }
+        Err(e) if cfg!(windows) && e.kind() != io::ErrorKind::InvalidData => Err(e),
+        _ => Ok(Found::Rotate),
+    }
+}
+
 fn write_new(path: &Path, token: &str) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    #[cfg(windows)]
+    let mut file = windows::create(path, windows::volume_flags)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
+    let mut file = {
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
+        file
+    };
     file.write_all(format!("{token}\n").as_bytes())?;
     crate::store::fsio::sync_file(&file)
 }
 
-/// The external server's token: `configured` (`EVB_MCP_TOKEN`) when set, else the persistent one.
-pub fn external(profile: &Path, configured: Option<String>) -> io::Result<String> {
-    match configured.filter(|token| !token.trim().is_empty()) {
-        Some(token) => Ok(token.trim().to_owned()),
-        None => ensure(profile),
-    }
+fn configured(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Cleanup may only prove ownership with an existing key. Never repair storage here.
+pub fn existing(profile: &Path, value: Option<String>) -> Option<String> {
+    configured(value).or_else(|| {
+        let dir = profile.join(DIRECTORY);
+        if !fs::symlink_metadata(&dir).ok()?.is_dir() {
+            return None;
+        }
+        match read(&dir.join(FILE)).ok()? {
+            Found::Token(token, true) => Some(token),
+            _ => None,
+        }
+    })
+}
+
+/// Only server startup may create or replace the persistent key.
+pub fn external(profile: &Path, value: Option<String>) -> io::Result<String> {
+    configured(value).map_or_else(|| ensure(profile), Ok)
 }
 
 /// The persistent token, created or rotated as needed. Several workers can ask at once, so one of
@@ -206,37 +186,37 @@ pub fn ensure(profile: &Path) -> io::Result<String> {
     let file = dir.join(FILE);
     private_dir(&dir)?;
     for _ in 0..RETRIES {
-        let token = match read(&file)? {
-            Found::Token(token) => return Ok(token),
-            Found::Missing => {
-                let token = generate()?;
-                match write_new(&file, &token) {
-                    Ok(()) => token,
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => return Err(error),
-                }
-            }
-            Found::Rotate => {
-                let token = generate()?;
-                let temp = dir.join(format!(
-                    ".bearer-token.{}.{}.tmp",
-                    std::process::id(),
-                    &generate()?[..24]
-                ));
-                let result = write_new(&temp, &token)
-                    .and_then(|()| crate::store::gate::write())
-                    .and_then(|_write| {
-                        crate::store::fsio::retry_windows(|| fs::rename(&temp, &file))
-                    });
-                let _ = fs::remove_file(&temp);
-                result?;
-                token
-            }
+        let found = read(&file)?;
+        let missing = matches!(found, Found::Missing);
+        let token = match found {
+            Found::Token(token, true) => return Ok(token),
+            Found::Token(token, false) => token,
+            _ => generate()?,
         };
-        if let Found::Token(found) = read(&file)?
-            && found == token
-        {
+        if !cfg!(windows) && missing {
+            match write_new(&file, &token) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                result => result?,
+            }
+        } else {
+            let temp = dir.join(format!(
+                ".bearer-token.{}.{}.tmp",
+                std::process::id(),
+                &generate()?[..24]
+            ));
+            let result = write_new(&temp, &token)
+                .and_then(|()| crate::store::gate::write())
+                .and_then(|_write| crate::store::fsio::retry_windows(|| fs::rename(&temp, &file)));
+            let _ = fs::remove_file(&temp);
+            result?;
+        }
+        #[cfg(all(test, windows))]
+        crate::store::drill::point("mcp-token-published")?;
+        if matches!(read(&file)?, Found::Token(value, true) if value == token) {
             return Ok(token);
+        }
+        if cfg!(windows) {
+            break;
         }
     }
     Err(io::Error::other(

@@ -124,6 +124,17 @@ export default {
         signInRequired: 'Sign in to this instance to send a message.',
         preparingImages: 'Preparing images…',
         sending: 'Sending…',
+        waitingCount: plural({
+            one: '{count} waiting',
+            other: '{count} waiting',
+        }),
+        cancelWaiting: 'Remove waiting message',
+        keptDrafts: plural({
+            one: '{count} kept draft',
+            other: '{count} kept drafts',
+        }),
+        restoreDraft: 'Restore',
+        dismissKeptDraft: 'Discard kept draft',
         emptyDraft: 'Write a message or attach an image.',
         copyFailed: 'Could not copy. Try again.',
         copyCode: 'Copy code',
@@ -307,6 +318,11 @@ export default {
             toolDone: 'Used a tool',
             reasoningActive: 'Thinking',
             reasoningDone: 'Thought',
+            phaseReadingPages: 'Reading pages',
+            phaseCheckingPageNumbers: 'Checking page numbers',
+            phaseMatchingContents: 'Matching the contents',
+            phaseAddingBookmarks: 'Adding bookmarks',
+            phaseSaving: 'Saving the document',
             steps: plural({
                 one: '{count} step',
                 other: '{count} steps',
@@ -1388,6 +1404,7 @@ export default {
             io: 'The PDF could not be read or the cleaned result could not be written.',
             timeout: 'Scan cleanup timed out. Try again.',
             panic: 'The native scan cleanup engine failed unexpectedly.',
+            omittedAnswers: 'Scan Cleanup stopped because the PDF could keep form answers from pages you left out.',
             nativeFailure: 'The native scan cleanup engine could not complete the operation.',
             toolsUnavailable: 'The tools required for scan cleanup are unavailable on this system.',
             temporaryFolderUnavailable:
@@ -2659,6 +2676,8 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpTokenPrivate:
+            'External MCP is off because Windows could not save the access key privately. Use a writable NTFS folder for your profile.',
         agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpEntryKept:
             'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
@@ -3014,7 +3033,8 @@ export default {
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
-            originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
+            partialBatch: 'Exported: {complete}. Missing or unverified: {missing}.',
+            originalKept: '{file} was kept. Its earlier version is beside it as {kept}.',
             restoredOnNextStart:
                 'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
             unfinishedFile: 'An interrupted export left a hidden file at {path}. It may be incomplete. Check it before deleting it.',

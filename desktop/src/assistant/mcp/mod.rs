@@ -363,8 +363,8 @@ impl Identity {
     }
 }
 
-/// Who sent the request. An embedded provider's turn is re-read from its
-/// scope before every step, so a turn that ended or moved is seen at once.
+/// The authenticated request keeps its own revision even if a concurrent write
+/// advances the same turn's binding for later requests.
 #[derive(Clone)]
 pub enum Caller {
     External,
@@ -379,6 +379,10 @@ impl Caller {
             Self::External => "external",
             Self::Internal(_) => "internal",
         }
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self, Self::Internal(turn) if turn.over())
     }
 
     fn binding(&self) -> Result<Option<Binding>, String> {
@@ -460,9 +464,7 @@ impl Context<'_> {
         if self.cancel.is_cancelled() {
             return Err("MCP HTTP request was aborted.".into());
         }
-        if let Caller::Internal(turn) = &self.caller
-            && turn.over()
-        {
+        if self.caller.ended() {
             return Err(NO_TURN.into());
         }
         Ok(())
@@ -508,13 +510,24 @@ impl Context<'_> {
         (view, tab): (WorkspaceView, TabView),
         command: Command,
     ) -> Result<Value, String> {
-        let binding = self.caller.binding()?;
-        if let Some(binding) = &binding {
+        let mut binding = self.caller.binding()?;
+        if let Some(binding) = &mut binding {
             binding.check_window(Some(view.window))?;
             binding.check_tab_id(Some(&tab.tab_id))?;
             binding.check_tab_id(command.tab())?;
+            // Save starts with the current text, then keeps it through approval.
+            if matches!(command, Command::Save { .. }) {
+                binding.guard = tab.guard();
+            } else if let Caller::Internal(turn) = &self.caller
+                && let Some(guard) = turn.guard()
+            {
+                binding.guard = guard.clone();
+            }
         }
         let command = match command {
+            Command::Save { tab_id: None } => Command::Save {
+                tab_id: Some(tab.tab_id.clone()),
+            },
             Command::GoToPage { tab_id: None, page } => Command::GoToPage {
                 tab_id: Some(tab.tab_id.clone()),
                 page,
@@ -525,14 +538,20 @@ impl Context<'_> {
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
         let edits = command.edits();
-        let external = Turn::default();
-        let turn = match &self.caller {
-            Caller::Internal(turn) => turn,
-            Caller::External => &external,
+        let mut turn = match &self.caller {
+            Caller::Internal(turn) => turn.clone(),
+            Caller::External => Turn::default(),
         };
+        if let Some(binding) = &binding {
+            turn.prepared(
+                &binding.guard.tab_id,
+                binding.guard.instance,
+                binding.guard.content.clone(),
+            );
+        }
         let outcome =
             self.workspace
-                .run(Some(view.window), command, Some(guard), turn, self.cancel);
+                .run(Some(view.window), command, Some(guard), &turn, self.cancel);
         if edits && let Some(binding) = &binding {
             let successor = match &outcome {
                 Ok(outcome) => &outcome.successor,
@@ -1793,6 +1812,13 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
     if notification {
         return None;
     }
+    if matches!(method, "tools/call" | "resources/read" | "resources/list") && cx.caller.ended() {
+        return Some(if method == "tools/call" {
+            result_response(id, tool_error(NO_TURN, &Value::Null))
+        } else {
+            error_response(id, -32603, NO_TURN)
+        });
+    }
     Some(match result {
         Ok(result) => result_response(id, result),
         Err(message) => error_response(id, -32603, &message),
@@ -1823,7 +1849,14 @@ pub fn process_body(body: &[u8], cx: &Context) -> (u16, Option<Value>) {
                     )),
                 );
             }
-            let responses: Vec<Value> = items.iter().filter_map(|item| process(item, cx)).collect();
+            let mut responses: Vec<Value> =
+                items.iter().filter_map(|item| process(item, cx)).collect();
+            // A later call can outlive the admission of earlier reads in the same batch.
+            if cx.caller.ended() {
+                for response in &mut responses {
+                    *response = error_response(response["id"].take(), -32603, NO_TURN);
+                }
+            }
             if responses.is_empty() {
                 (202, None)
             } else {

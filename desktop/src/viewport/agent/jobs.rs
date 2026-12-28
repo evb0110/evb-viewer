@@ -325,16 +325,12 @@ impl Viewer {
         )
     }
 
-    /// `describeSelectedPagePayload`: the one-based pages a page command acts on.
-    fn agent_selection(&self) -> Value {
-        json!({"selectedPages": self.page_targets().pages.iter().map(|p| p + 1).collect::<Vec<_>>()})
-    }
-
     pub(super) fn agent_rotate(
         &mut self,
         clockwise: bool,
         plan: super::rotation::Rotation,
         generation: u64,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -344,6 +340,7 @@ impl Viewer {
             Action::RotatePagesCounterclockwise
         };
         self.agent_page_op(
+            turn,
             action,
             plan.reply(),
             window,
@@ -362,6 +359,7 @@ impl Viewer {
     /// answer is the operation's own end, not what the document says later.
     fn agent_page_op(
         &mut self,
+        turn: &super::Turn,
         action: Action,
         payload: Value,
         window: &mut Window,
@@ -378,10 +376,13 @@ impl Viewer {
             Action::ExtractPages => EXTRACTION_TIMEOUT,
             _ => PAGE_OP_TIMEOUT,
         };
-        let (receipt, wait, commit) = PageReceipt::new(payload, timeout);
+        let (mut receipt, wait, commit) = PageReceipt::new(payload, timeout);
+        receipt.turn = turn.clone();
         if self.editor.composing() {
             self.after_note(window, cx, move |viewer, window, cx| {
-                start(viewer, receipt, window, cx)
+                if !receipt.stale(viewer, cx) {
+                    start(viewer, receipt, window, cx)
+                }
             });
         } else {
             start(self, receipt, window, cx);
@@ -389,19 +390,21 @@ impl Viewer {
         Ok(Run::Change(wait, commit))
     }
 
-    /// Runs `action`, a Save that takes the pending receipt, and waits for how it ends.
+    /// Runs `action`, a Save with its own receipt, and waits for how it ends.
     fn agent_save_wait(
         &mut self,
         action: Action,
         unfinished: &'static str,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Wait, String> {
-        let (receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
-        self.editor.pending_agent_save = Some(receipt);
-        let dispatched = self.agent_dispatch(action, window, cx);
-        drop(self.editor.pending_agent_save.take());
-        dispatched.map(|()| wait)
+        let (mut receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
+        receipt.turn = turn.clone();
+        let target = self.agent_enabled(action, window, cx)?;
+        let origin = (super::Origin::Agent, Some(receipt), None);
+        self.dispatch_for(action, origin, target, None, window, cx);
+        Ok(wait)
     }
 
     fn agent_export_wait(
@@ -671,6 +674,7 @@ impl Viewer {
         &mut self,
         id: &str,
         input: &Map<String, Value>,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -689,13 +693,14 @@ impl Viewer {
             "file.save_as" => Ok(Run::Wait(self.agent_save_wait(
                 Action::Reader(Reader::SaveAs),
                 "Save As did not complete.",
+                turn,
                 window,
                 cx,
             )?)),
             "file.repair_save" => {
                 let unfinished = "Repair save did not complete.";
                 let Wait { mut poll, timeout } =
-                    self.agent_save_wait(Action::RepairAndSave, unfinished, window, cx)?;
+                    self.agent_save_wait(Action::RepairAndSave, unfinished, turn, window, cx)?;
                 let viewer = cx.entity();
                 Ok(Run::Wait(Wait {
                     poll: Box::new(move |cx| {
@@ -746,31 +751,28 @@ impl Viewer {
             }
             "export.images" => self.agent_export_wait(Action::ExportImages, window, cx),
             "export.multi_page_tiff" => self.agent_export_wait(Action::ExportTiff, window, cx),
-            "page_ops.delete_selected" => {
-                let payload = self.agent_selection();
+            "page_ops.delete_selected" | "page_ops.extract_selected" => {
+                let targets = self.selected_page_targets();
+                if targets.pages.is_empty() {
+                    return Err("Select pages before running this action.".into());
+                }
+                let payload = json!({"selectedPages": targets.pages.iter().map(|p| p + 1).collect::<Vec<_>>()});
+                let delete = id == "page_ops.delete_selected";
+                let action = if delete {
+                    Action::DeletePages
+                } else {
+                    Action::ExtractPages
+                };
                 self.agent_page_op(
-                    Action::DeletePages,
+                    turn,
+                    action,
                     payload,
                     window,
                     cx,
-                    |viewer, receipt, _, cx| {
-                        let targets = viewer.selected_page_targets();
-                        if !targets.pages.is_empty() {
+                    move |viewer, receipt, window, cx| {
+                        if delete {
                             viewer.delete_pages(targets, Some(receipt), cx);
-                        }
-                    },
-                )
-            }
-            "page_ops.extract_selected" => {
-                let payload = self.agent_selection();
-                self.agent_page_op(
-                    Action::ExtractPages,
-                    payload,
-                    window,
-                    cx,
-                    |viewer, receipt, window, cx| {
-                        let targets = viewer.selected_page_targets();
-                        if !targets.pages.is_empty() {
+                        } else {
                             viewer.request_extract_pages(targets, Some(receipt), window, cx);
                         }
                     },
@@ -787,13 +789,14 @@ impl Viewer {
                         ));
                     }
                 };
+                let shown = self.shown_generation();
                 self.agent_page_op(
+                    turn,
                     Action::InsertPagesAfter,
                     json!({}),
                     window,
                     cx,
                     move |viewer, receipt, _, cx| {
-                        let shown = viewer.shown_generation();
                         viewer.insert_pages_at(after, false, shown, Some(receipt), cx);
                     },
                 )
@@ -810,10 +813,14 @@ impl Viewer {
                 } else {
                     (None, json!({"pages": pages, "cropRemoved": true}))
                 };
-                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, _, cx| {
-                    let shown = viewer.shown_generation();
+                let shown = self.shown_generation();
+                let start = move |viewer: &mut Viewer,
+                                  receipt,
+                                  _: &mut Window,
+                                  cx: &mut Context<Viewer>| {
                     viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
-                })
+                };
+                self.agent_page_op(turn, crop, payload, window, cx, start)
             }
             "page_ops.convert_to_pdf" => {
                 if self.agent_djvu() {

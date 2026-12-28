@@ -311,6 +311,7 @@ impl Viewer {
                 let retry = self.has_password_dialog();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
                 cx.emit(TabEvent::PasswordQuestion);
+                self.all_search_open_failed(cx);
                 if let Some(Dialog {
                     panel: Panel::Password(dialog),
                     selected,
@@ -705,7 +706,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !saving.current(self, cx) {
+        if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
         // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
@@ -794,7 +795,7 @@ impl Viewer {
     ) {
         // The questions above resume through the same guard. No asynchronous step remains between this
         // comparison and the write or its chooser.
-        if !saving.current(self, cx) {
+        if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
         match saving {

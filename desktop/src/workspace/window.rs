@@ -14,6 +14,8 @@ mod first_frame;
 #[cfg(test)]
 mod focus_redraw;
 #[cfg(test)]
+mod linked_wake;
+#[cfg(test)]
 mod same_place;
 pub(crate) mod teardown;
 
@@ -47,7 +49,7 @@ use crate::{
     store::{
         installed::left_out,
         kept_notices::{self, KeptOriginal},
-        reach,
+        lease, reach,
     },
     ui::{
         self, TooltipExt as _,
@@ -170,10 +172,12 @@ pub fn seeds(
             let path = tab.source_ref.clone().map(PathBuf::from);
             let key = directory.and_then(|directory| notices.get(directory).copied());
             let unsaved = key == Some(session::DRIVE_SILENT);
+            let restoring = path.as_deref().is_some_and(lease::may_restore);
+            let arrives = restoring || path.as_deref().is_some_and(reach::is_arriving);
             let is_silent = document.is_none()
                 && path
                     .as_deref()
-                    .is_some_and(|path| unsaved || reach::is_known_silent(path));
+                    .is_some_and(|path| unsaved || restoring || reach::is_known_silent(path));
             Seed {
                 tab: TabSeed {
                     tab_id: Some(tab.tab_id.clone()),
@@ -191,13 +195,10 @@ pub fn seeds(
                     holders: tab.holders,
                     shared: document,
                     view,
-                    silent: is_silent.then(|| Silent {
+                    silent: is_silent.then_some(Silent {
                         unsaved,
                         asking: false,
-                        arrives: tab
-                            .source_ref
-                            .as_deref()
-                            .is_some_and(|path| reach::is_arriving(path.as_ref())),
+                        arrives,
                     }),
                     ..TabSeed::default()
                 },
@@ -458,7 +459,7 @@ impl CopyNotice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct WindowNotice {
     pub id: u64,
     pub text: String,
@@ -466,6 +467,7 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
+    exports: Vec<crate::output::ExportReceipt>,
     /// A copy of unsaved changes. A checked copy's notice counts as told once dismissed.
     pub copy: Option<CopyNotice>,
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
@@ -744,6 +746,70 @@ pub fn open(
         }
     })
     .detach();
+}
+
+/// Only explicit links between plain source tabs can supply a sleeping view's owner.
+/// Recovered copies already have one, and a missing directory must stay a separate recovery.
+#[derive(Default)]
+pub struct RestoreLinks(BTreeMap<String, Rc<crate::viewport::RestoreGroup>>);
+
+impl RestoreLinks {
+    pub fn new(windows: &[Stored]) -> Self {
+        let sources: BTreeMap<_, _> = windows
+            .iter()
+            .flat_map(|w| {
+                w.workspace
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.picture
+                            && t.lost_directory.is_none()
+                            && !w.directories.contains_key(&t.tab_id)
+                            && t.source_ref.is_some()
+                    })
+                    .map(|t| (t.tab_id.as_str(), t))
+            })
+            .collect();
+        let present: HashSet<_> = windows
+            .iter()
+            .flat_map(|w| w.workspace.tabs.iter().map(|t| t.tab_id.as_str()))
+            .collect();
+        let mut links = Self::default();
+        let mut missing = BTreeMap::new();
+        for tab in sources.values() {
+            let Some(root) = tab.linked_to_tab_id.as_deref().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let group = if let Some(first) = sources.get(root) {
+                if first.linked_to_tab_id.is_some() || first.source_ref != tab.source_ref {
+                    continue;
+                }
+                links.0.entry(first.tab_id.clone()).or_default()
+            } else if !present.contains(root) {
+                // Another window may have been left out of the claim. A present but
+                // excluded root (a recovery or picture) cannot authorize this link.
+                missing
+                    .entry((root, tab.source_ref.as_deref()))
+                    .or_default()
+            } else {
+                continue;
+            };
+            let group = group.clone();
+            links.0.insert(tab.tab_id.clone(), group);
+        }
+        links
+    }
+
+    pub fn prepare(&self, seeds: &mut [Seed]) {
+        for seed in seeds {
+            seed.tab.restore_group = seed
+                .tab
+                .tab_id
+                .as_ref()
+                .and_then(|id| self.0.get(id))
+                .cloned();
+        }
+    }
 }
 
 /// Opens a claimed window under `id`, whose checkpoint the claim already wrote marked restoring.
@@ -2033,7 +2099,7 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices, false, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), false, cx);
     }
 
     pub(super) fn add_error_notice(
@@ -2063,11 +2129,7 @@ impl WorkspaceWindow {
                 id,
                 text,
                 detail,
-                persistent: false,
-                kept_original: None,
-                copy: None,
-                unproved: None,
-                scan_failure: None,
+                ..Default::default()
             };
             self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
@@ -2095,11 +2157,8 @@ impl WorkspaceWindow {
             id,
             text,
             detail: Some(detail),
-            persistent: false,
-            kept_original: None,
-            copy: None,
-            unproved: None,
             scan_failure: Some(failure_id),
+            ..Default::default()
         };
         self.push_window_notice_toast(&notice, false, cx);
         self.notices.push(notice);
@@ -2107,23 +2166,31 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices, true, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), true, cx);
     }
 
-    fn push_notices(&mut self, notices: Vec<String>, persistent: bool, cx: &mut Context<Self>) {
-        for text in notices {
-            if !self.notices.iter().any(|existing| existing.text == text) {
+    pub(super) fn push_notices(
+        &mut self,
+        notices: impl IntoIterator<Item = (String, Option<crate::output::ExportReceipt>)>,
+        persistent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for (text, export) in notices {
+            if !self.notices.iter().any(|shown| {
+                shown.text == text
+                    && match &export {
+                        Some(receipt) => shown.exports.iter().any(|r| r.same_receipts(receipt)),
+                        None => shown.exports.is_empty(),
+                    }
+            }) {
                 let id = self.next_notice_id;
                 self.next_notice_id += 1;
                 let notice = WindowNotice {
                     id,
                     text,
-                    detail: None,
                     persistent,
-                    kept_original: None,
-                    copy: None,
-                    unproved: None,
-                    scan_failure: None,
+                    exports: export.into_iter().collect(),
+                    ..Default::default()
                 };
                 self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
@@ -2188,12 +2255,9 @@ impl WorkspaceWindow {
             let notice = WindowNotice {
                 id,
                 text,
-                detail: None,
                 persistent: true,
                 kept_original: Some(kept),
-                copy: None,
-                unproved: None,
-                scan_failure: None,
+                ..Default::default()
             };
             self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
@@ -2217,12 +2281,9 @@ impl WorkspaceWindow {
         let notice = WindowNotice {
             id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
             text,
-            detail: None,
             persistent: true,
-            kept_original: None,
             copy: Some(copy),
-            unproved: None,
-            scan_failure: None,
+            ..Default::default()
         };
         self.push_window_notice_toast(&notice, false, cx);
         match shown {
@@ -2264,12 +2325,9 @@ impl WorkspaceWindow {
         let notice = WindowNotice {
             id: self.next_notice_id,
             text: left_out::unproved_notice(strings, &folder),
-            detail: None,
             persistent: true,
-            kept_original: None,
-            copy: None,
             unproved: Some(folder),
-            scan_failure: None,
+            ..Default::default()
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, false, cx);
@@ -2833,16 +2891,26 @@ impl WorkspaceWindow {
             {
                 stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
             }
-            if let Some(kept) = removed.kept_original
-                && let Some(profile) = session::profile(cx)
-            {
+            let forget = removed.kept_original.and_then(|kept| {
                 let display = kept.original.display().to_string();
-                let persist = kept_notices::begin_forget(profile, kept);
+                session::profile(cx)
+                    .map(|profile| (display, kept_notices::begin_forget(profile, kept)))
+            });
+            if forget.is_some() || !removed.exports.is_empty() {
                 let work = files::run_apart(cx.background_executor(), move || {
-                    if let Err(error) = persist() {
+                    if let Some((display, persist)) = forget
+                        && let Err(error) = persist()
+                    {
                         stderr_line!(
                             "evb-viewer-next: could not forget kept-original notice for {display}: {error}"
                         );
+                    }
+                    for receipt in removed.exports {
+                        if let Err(error) = receipt.acknowledge() {
+                            stderr_line!(
+                                "evb-viewer-next: could not dismiss export notice: {error}"
+                            );
+                        }
                     }
                 });
                 cx.background_executor().spawn(work).detach();
@@ -5357,7 +5425,6 @@ impl WorkspaceWindow {
             opening.insert(tab, state);
         }
         let mut directories = BTreeMap::new();
-        let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
         for pane in &model.panes {
             for tab in &pane.tabs {
@@ -5380,12 +5447,10 @@ impl WorkspaceWindow {
                     if let Some(directory) = shared.directory() {
                         directories.insert(tab.clone(), directory);
                     }
-                    match first_view.get(&shared.key) {
-                        Some(first) => state.linked_to_tab_id = Some(first.clone()),
-                        None => {
-                            first_view.insert(shared.key, tab.clone());
-                        }
-                    }
+                    state.linked_to_tab_id = shared
+                        .first_tab()
+                        .filter(|first| *first != tab)
+                        .map(str::to_owned);
                 }
                 if let Some(incoming) = self.incoming.get(tab) {
                     state.transfer_from = Some(incoming.from.clone());
@@ -6562,6 +6627,19 @@ fn display_follower() -> impl IntoElement {
     .size_0()
 }
 
+pub(crate) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let m = event.keystroke.modifiers;
+    if event.keystroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
+        crate::ui::arm_tooltips(cx);
+        if m.shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        cx.stop_propagation();
+    }
+}
+
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Before anything of this window reads its size.
@@ -6756,13 +6834,8 @@ impl Render for WorkspaceWindow {
                 }
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
-                if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
-                    if m.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    cx.stop_propagation();
+                if stroke.key == "tab" {
+                    navigate_tab(event, window, cx);
                 } else if stroke.key == "f8"
                     && !m.modified()
                     && workspace

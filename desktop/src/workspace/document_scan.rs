@@ -142,6 +142,9 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         return key;
     }
     match error.code.as_str() {
+        _ if error.message.contains("Cannot omit form answers") => {
+            "scanCleanup.errors.omittedAnswers"
+        }
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
         "io" => "scanCleanup.errors.io",
         "exited" | "panic" => "scanCleanup.errors.panic",
@@ -1212,7 +1215,7 @@ impl SharedDocument {
         let Some(own) = self.take_document_write() else {
             if self.scan.document_dirty && self.scan.on_disk.is_some() {
                 self.scan.settle_prefs_flushes(false);
-                if self.views == 0 {
+                if self.views.is_empty() {
                     let write_id = session::next_scan_write_id(cx);
                     notify_choices_not_stored(write_id, self.destination(), NotStored::Failed, cx);
                 }
@@ -1875,6 +1878,15 @@ mod tests {
             failure(&no_output, &options),
             "scanCleanup.runDisabled.allBlank"
         );
+        for reason in ["from XFA", "linked elsewhere"] {
+            let error =
+                crate::engine::Error::new("failed", format!("Cannot omit form answers {reason}"));
+            assert_eq!(
+                failure(&error, &options),
+                "scanCleanup.errors.omittedAnswers"
+            );
+            assert_eq!(failure_detail(&error), None);
+        }
         let other = crate::engine::Error::new("failed", "Other engine failure");
         assert_eq!(
             failure(&other, &options),

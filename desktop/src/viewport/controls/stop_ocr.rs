@@ -16,7 +16,7 @@ pub(in crate::viewport) enum AfterOcr {
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
-        by_agent: bool,
+        turn: Option<crate::assistant::scope::Turn>,
         ticket: Box<StepTicket>,
     },
     Equalize,
@@ -35,6 +35,30 @@ pub(in crate::viewport) struct StopOcrDialog {
 }
 
 impl StopOcrDialog {
+    fn obsolete(&self, viewer: &Viewer, cx: &gpui::App) -> bool {
+        match &self.after {
+            AfterOcr::Pages(_, generation, Some(r)) => {
+                r.stale(viewer, cx) || viewer.shown_generation() != *generation
+            }
+            AfterOcr::Save(_, Some(r)) | AfterOcr::Publish(_, Some(r)) => r.stale(viewer, cx),
+            AfterOcr::Step {
+                turn: Some(turn),
+                ticket,
+                ..
+            } => {
+                !viewer.agent_current(turn, cx)
+                    || !viewer.shared().is_some_and(|shared| {
+                        shared
+                            .read(cx)
+                            .edits
+                            .as_ref()
+                            .is_some_and(|edits| ticket.belongs_to(edits))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// The catalog key of what the waiting action does to the result.
     pub(super) fn reason(&self) -> &'static str {
         match self.after {
@@ -49,6 +73,18 @@ impl StopOcrDialog {
 }
 
 impl Viewer {
+    pub(in crate::viewport) fn dismiss_obsolete_ocr(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Panel::StopOcr(q)) = self.controls.dialog.as_ref().map(|d| &d.panel)
+            && q.obsolete(self, cx)
+        {
+            self.dismiss(window, cx);
+        }
+    }
+
     /// OCR reads the bytes of this document now, and its result fits only them.
     pub(crate) fn ocr_reading(&self, cx: &gpui::App) -> bool {
         self.shared().is_some_and(|shared| {
@@ -111,6 +147,9 @@ impl Viewer {
         let Panel::StopOcr(question) = dialog.panel else {
             return;
         };
+        if question.obsolete(self, cx) {
+            return self.stop_ocr_cancelled(question, cx);
+        }
         let document = self.shared().map(|shared| shared.read(cx).key);
         if question
             .run
@@ -145,9 +184,7 @@ impl Viewer {
             AfterOcr::Pages(op, generation, agent) => {
                 self.run_page_op_for(op, generation, agent, cx)
             }
-            AfterOcr::Step { redo, by_agent, .. } => {
-                self.step_history(redo, by_agent, question.run, cx)
-            }
+            AfterOcr::Step { redo, turn, .. } => self.step_history(redo, turn, question.run, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -182,6 +219,120 @@ mod tests {
     };
     use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
     use std::{cell::Cell, rc::Rc};
+
+    fn admitted(
+        view: &Entity<Viewer>,
+        cx: &mut VisualTestContext,
+    ) -> (
+        crate::assistant::scope::Scopes,
+        crate::assistant::scope::Turn,
+    ) {
+        use crate::assistant::{
+            scope::{Binding, Scopes, Turn},
+            workspace::Guard,
+        };
+        let scopes = Scopes::default();
+        let guard = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let tab = viewer.agent_tab(cx);
+            Guard {
+                tab_id: viewer.tab.id.clone(),
+                instance: tab.instance,
+                content: tab.content,
+            }
+        });
+        let binding = Binding {
+            session: "reader".into(),
+            turn: scopes.next_turn(),
+            window: 1,
+            guard,
+            leave_unsaved: false,
+        };
+        scopes.bind(binding.clone());
+        let turn = Turn::of(&scopes, &binding);
+        (scopes, turn)
+    }
+
+    #[gpui::test]
+    fn receipt_stopped_save_as_does_not_take_the_readers_next_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        let (dir, view, cx) = editable_tab("stopped-save-as", cx);
+        let (scopes, turn) = admitted(&view, cx);
+        scopes.revoke_session("reader");
+        view.update_in(cx, |viewer, window, cx| {
+            let _ = viewer.agent_action_for_turn(
+                "file.save_as",
+                &Default::default(),
+                false,
+                &turn,
+                window,
+                cx,
+            );
+        });
+        assert!(
+            !cx.did_prompt_for_new_path(),
+            "stopped Save As reached the picker"
+        );
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn receipt_changed_before_page_approval_keeps_ocr_running(cx: &mut gpui::TestAppContext) {
+        obsolete_approval(false, cx);
+    }
+
+    #[gpui::test]
+    fn receipt_stopped_before_page_approval_keeps_ocr_running(cx: &mut gpui::TestAppContext) {
+        obsolete_approval(true, cx);
+    }
+
+    fn obsolete_approval(stop: bool, cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab(
+            if stop {
+                "stopped-approval"
+            } else {
+                "changed-approval"
+            },
+            cx,
+        );
+        read_text(&view, cx);
+        let (scopes, turn) = admitted(&view, cx);
+        let (mut receipt, mut wait, commit) =
+            PageReceipt::new(serde_json::json!({}), std::time::Duration::from_secs(1));
+        receipt.turn = turn;
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.rail.selection.toggle(1);
+            viewer.delete_pages(viewer.selected_page_targets(), Some(receipt), cx);
+            viewer.show_stop_ocr(window, cx);
+        });
+        assert!(asking(&view, cx));
+        if stop {
+            scopes.revoke_session("reader");
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.stop_ocr_and_go_on(window, cx)
+            });
+        } else {
+            highlight(&view, cx);
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+        }
+        assert!(!asking(&view, cx));
+        assert!(untouched(&view, cx));
+        assert!(commit.get().is_none());
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).unwrap().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn read_text(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
@@ -416,6 +567,137 @@ mod tests {
         assert_eq!(answer["reason"], "document-busy");
         view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
         assert!(!asking(&view, cx) && untouched(&view, cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_scoped_history_question_expires_with_its_turn_or_document(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-scoped-history", cx);
+        change_bytes(&dir, &view, cx);
+        view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+        read_text(&view, cx);
+        for stop in [true, false] {
+            let (scopes, turn) = admitted(&view, cx);
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.step_history(false, Some(turn), None, cx);
+                viewer.show_stop_ocr(window, cx);
+            });
+            assert!(asking(&view, cx));
+            if stop {
+                scopes.revoke_session("reader");
+            } else {
+                highlight(&view, cx);
+            }
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert!(!asking(&view, cx));
+            assert!(untouched(&view, cx));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scoped_save_accepts_its_note_preparation(cx: &mut gpui::TestAppContext) {
+        scoped_save_preparation(false, cx);
+    }
+
+    #[gpui::test]
+    fn scoped_save_accepts_its_bookmark_preparation(cx: &mut gpui::TestAppContext) {
+        scoped_save_preparation(true, cx);
+    }
+
+    fn scoped_save_preparation(bookmark: bool, cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::PAGE;
+        let (dir, view, cx) = editable_tab("scoped-save-preparation", cx);
+        view.update_in(cx, |viewer, _, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            if bookmark {
+                edits.import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![serde_json::json!({
+                        "title": "Before", "pageIndex": 0, "items": []
+                    })]),
+                    ..Default::default()
+                });
+            }
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            if bookmark {
+                viewer.type_bookmark_title("Pending title", window, cx);
+            } else {
+                let note =
+                    crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                viewer.restore_note_for_test(note, cx);
+                viewer.type_note_for_test("Pending note", cx);
+            }
+        });
+        cx.run_until_parked();
+        let (_scopes, turn) = admitted(&view, cx);
+        let mut wait = view.update_in(cx, |viewer, window, cx| {
+            viewer.agent_save(&turn, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).unwrap().is_ok());
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.shared().unwrap().read(cx).edits.as_ref().unwrap();
+            if bookmark {
+                assert_eq!(
+                    edits.metadata().bookmarks.as_ref().unwrap()[0]["title"],
+                    "Pending title"
+                );
+            } else {
+                assert!(
+                    edits
+                        .live()
+                        .any(|note| note.fields["contents"] == "Pending note")
+                );
+            }
+            assert!(viewer.editor.last_publish_target.is_some());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scoped_save_as_refuses_an_edit_after_its_preparation(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::PAGE;
+        let (dir, view, cx) = editable_tab("scoped-save-as-preparation", cx);
+        view.update_in(cx, |viewer, _, cx| {
+            let note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            viewer.restore_note_for_test(note, cx);
+            viewer.type_note_for_test("Prepared note", cx);
+        });
+        cx.run_until_parked();
+        let (_scopes, turn) = admitted(&view, cx);
+        let mut wait = view.update_in(cx, |viewer, window, cx| {
+            let crate::viewport::agent::Run::Wait(wait) = viewer
+                .agent_action_for_turn(
+                    "file.save_as",
+                    &Default::default(),
+                    false,
+                    &turn,
+                    window,
+                    cx,
+                )
+                .unwrap()
+            else {
+                panic!("Save As must wait");
+            };
+            wait
+        });
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "its own note commit is admitted"
+        );
+        highlight(&view, cx);
+        cx.simulate_new_path_selection(|_| Some(dir.join("copy.pdf")));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).unwrap().is_err());
+        assert!(!dir.join("copy.pdf").exists());
+        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

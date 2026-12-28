@@ -391,7 +391,7 @@ impl Pool {
         let (requests, inbox) = mpsc::channel();
         let index = Index {
             source,
-            revision: format!("text-10:rev:{revision}"),
+            revision: format!("text-11:rev:{revision}"),
             scratch: Scratch::create()?,
             engine,
             next_output: AtomicU64::new(0),

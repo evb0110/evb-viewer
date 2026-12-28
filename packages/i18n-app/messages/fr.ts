@@ -488,6 +488,8 @@ export default {
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',
             timeout: 'Le nettoyage du scan a dépassé le délai. Réessayez.',
             panic: 'Le moteur natif de nettoyage du scan a échoué de manière inattendue.',
+            omittedAnswers:
+                'Le nettoyage du scan a été interrompu car le PDF pourrait conserver des réponses aux formulaires des pages exclues.',
             nativeFailure: 'Le moteur natif de nettoyage du scan n’a pas pu terminer l’opération.',
             toolsUnavailable: 'Les outils nécessaires au nettoyage du scan ne sont pas disponibles sur ce système.',
             temporaryFolderUnavailable:
@@ -766,6 +768,17 @@ export default {
         signInRequired: 'Connectez-vous à cette instance pour envoyer un message.',
         preparingImages: 'Préparation des images…',
         sending: 'Envoi…',
+        waitingCount: plural({
+            one: '{count} en attente',
+            other: '{count} en attente',
+        }),
+        cancelWaiting: 'Retirer le message en attente',
+        keptDrafts: plural({
+            one: '{count} brouillon conservé',
+            other: '{count} brouillons conservés',
+        }),
+        restoreDraft: 'Restaurer',
+        dismissKeptDraft: 'Supprimer le brouillon conservé',
         emptyDraft: 'Écrivez un message ou joignez une image.',
         copyFailed: 'Échec de la copie. Réessayez.',
         copyCode: 'Copier le code',
@@ -952,6 +965,11 @@ export default {
             toolDone: 'Outil utilisé',
             reasoningActive: 'Réflexion',
             reasoningDone: 'Réflexion terminée',
+            phaseReadingPages: 'Lecture des pages',
+            phaseCheckingPageNumbers: 'Vérification des numéros de page',
+            phaseMatchingContents: 'Correspondance avec la table des matières',
+            phaseAddingBookmarks: 'Ajout des signets',
+            phaseSaving: 'Enregistrement du document',
             steps: plural({
                 one: '{count} étape',
                 other: '{count} étapes',
@@ -2708,6 +2726,8 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
+        agentMcpTokenPrivate:
+            'Le MCP externe est désactivé car Windows n’a pas pu protéger la clé d’accès. Utilisez un dossier NTFS accessible en écriture pour votre profil.',
         agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
         agentMcpEntryKept:
             'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
@@ -3085,8 +3105,8 @@ export default {
             fileBusy: 'Un fichier de ce dossier est utilisé par un autre programme. Fermez ce programme et relancez l’export.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou exportez vers un autre disque.',
             writeFailed: 'Les fichiers n’ont pas pu être écrits. Vérifiez le dossier et l’espace libre, puis relancez l’export.',
-            originalKept:
-                '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
+            partialBatch: 'Fichiers exportés : {complete}. Fichiers manquants ou non vérifiés : {missing}.',
+            originalKept: 'Le fichier {file} a été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
                 'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
             unfinishedFile:

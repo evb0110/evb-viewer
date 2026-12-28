@@ -494,7 +494,7 @@ fn l42_norotate_counter_rotates_and_clips_across_rotations() {
 }
 
 #[test]
-fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
+fn l38_l39_l40_l43_markups_widgets_rect_and_dangling_flags() {
     // 1. L-39: inverted Rect vs normal Rect produce identical rendered pixels.
     let make_rect_doc = |rect: [i64; 4]| {
         let mut doc = Document::with_version("1.7");
@@ -698,12 +698,12 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
         "F" => 4,
         "AP" => dictionary! { "N" => dictionary! { "Yes" => yes_ap, "Off" => off_ap } },
     });
-    let ch_unsupported = doc.add_object(dictionary! {
+    let ch_no_ap = doc.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "Widget",
         "FT" => "Ch",
         "T" => Object::string_literal("combo"),
-        "V" => Object::string_literal("A"),
+        "V" => Object::string_literal("Choice A"),
         "Rect" => vec![60.into(), 40.into(), 140.into(), 60.into()],
         "F" => 4,
     });
@@ -718,7 +718,7 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
             sq_slanted.into(),
             tx_widget.into(),
             chk_no_as.into(),
-            ch_unsupported.into(),
+            ch_no_ap.into(),
         ],
     });
     doc.set_object(
@@ -726,7 +726,7 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
         dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
     );
     let acroform = doc.add_object(dictionary! {
-        "Fields" => vec![tx_widget.into(), chk_no_as.into(), ch_unsupported.into()],
+        "Fields" => vec![tx_widget.into(), chk_no_as.into(), ch_no_ap.into()],
         "DR" => dictionary! { "Font" => dictionary! { "Helv" => font } },
         "DA" => Object::string_literal("/Helv 0 Tf 0 g"),
     });
@@ -742,14 +742,7 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     let res = run_print_layout(&inp, &out, "single", "landscape");
     assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
-    assert_eq!(report["omittedAnnotationCount"], 1);
-    assert_eq!(
-        report["warnings"][0]["code"],
-        "annotation-appearance-omitted"
-    );
-    assert_eq!(report["warnings"][0]["pageNumber"], 1);
-    assert_eq!(report["warnings"][0]["annotationIndex"], 5);
-    assert_eq!(report["warnings"][0]["reason"], "unsupported-widget");
+    assert_eq!(report["omittedAnnotationCount"], 0);
 
     let img = render_pdftoppm(&out, "72");
     assert!(img.count_pixels(is_green) > 100, "ISO Highlight must paint");
@@ -777,6 +770,10 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     assert!(
         extracted.contains("Printed Value"),
         "Expected Tx widget value in pdftotext, got: {extracted:?}"
+    );
+    assert!(
+        extracted.lines().any(|line| line.trim() == "Choice A"),
+        "Expected the combo box value in pdftotext, got: {extracted:?}"
     );
 
     let _ = remove_file(inp);

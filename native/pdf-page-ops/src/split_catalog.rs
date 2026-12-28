@@ -34,7 +34,7 @@ pub(crate) fn split_catalog(
     kind: SplitCatalog,
     pages: &mut [SplitOutputPage],
     annotations: &SplitAnnotationMap,
-) -> Result<Dictionary> {
+) -> Result<(Dictionary, split_forms::FieldWalk)> {
     let source_catalog = source.get_dictionary(catalog_id)?;
     let mut catalog = match kind {
         SplitCatalog::Source => source_catalog.clone(),
@@ -91,12 +91,15 @@ pub(crate) fn split_catalog(
             }
         }
     }
-    if let Some(form) = split_forms::split_form(source, target, annotations)? {
+    let mut fields = split_forms::FieldWalk::default();
+    if let Some(form) =
+        split_forms::split_form_with_copy(source, target, annotations, &mut fields, &mut Ok)?
+    {
         catalog.set("AcroForm", form);
     }
     split_tags::split_tags(source, target, &mut catalog, kind, pages, annotations)?;
     catalog.set("Pages", pages_id);
-    Ok(catalog)
+    Ok((catalog, fields))
 }
 
 /// Provenance augments retained source Info; an assembly has stamp-only Info.

@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
     pub session: String,
+    pub leave_unsaved: bool,
     pub turn: u64,
     pub window: u64,
     pub guard: Guard,
@@ -52,21 +53,19 @@ impl Binding {
 
 /// The turn a request belongs to. An external request has none, and none ends for it.
 #[derive(Clone, Default)]
-pub struct Turn(Option<(Scopes, String, u64)>);
+pub struct Turn(Option<(Scopes, Binding)>);
 
 impl Turn {
     pub fn of(scopes: &Scopes, binding: &Binding) -> Self {
-        Self(Some((
-            scopes.clone(),
-            binding.session.clone(),
-            binding.turn,
-        )))
+        Self(Some((scopes.clone(), binding.clone())))
     }
 
     /// Follow the current revision, but only for the turn that admitted this request.
     pub fn binding(&self) -> Option<Binding> {
-        let (scopes, session, turn) = self.0.as_ref()?;
-        scopes.current(session).filter(|live| live.turn == *turn)
+        let (scopes, binding) = self.0.as_ref()?;
+        scopes
+            .current(&binding.session)
+            .filter(|live| live.turn == binding.turn)
     }
 
     pub fn over(&self) -> bool {
@@ -77,14 +76,14 @@ impl Turn {
     /// the change: follow it only while that turn still runs and the
     /// successor is the same tab and document.
     pub fn adopt(&self, binding: &Binding, successor: &Guard) -> bool {
-        let Some((scopes, session, turn)) = &self.0 else {
+        let Some((scopes, admitted)) = &self.0 else {
             return false;
         };
         let mut state = scopes.0.lock().unwrap();
-        let Some(live) = state.bindings.get_mut(session) else {
+        let Some(live) = state.bindings.get_mut(&admitted.session) else {
             return false;
         };
-        if live.turn != *turn
+        if live.turn != admitted.turn
             || live != binding
             || live.guard.tab_id != successor.tab_id
             || live.guard.instance != successor.instance
@@ -93,6 +92,26 @@ impl Turn {
         }
         live.guard = successor.clone();
         true
+    }
+
+    pub fn guard(&self) -> Option<&Guard> {
+        self.0.as_ref().map(|(_, binding)| &binding.guard)
+    }
+
+    /// Only the receipt's private binding follows its own completed preparation.
+    /// This is not an admission of new edits for the rest of the turn.
+    pub(crate) fn prepared(&mut self, tab: &str, instance: Option<u64>, content: Option<String>) {
+        if !self.over()
+            && let Some((_, binding)) = &mut self.0
+            && binding.guard.tab_id == tab
+            && binding.guard.instance == instance
+        {
+            binding.guard.content = content;
+        }
+    }
+
+    pub fn leave_unsaved(&self) -> bool {
+        self.0.as_ref().is_some_and(|(_, b)| b.leave_unsaved)
     }
 
     /// An embedded turn's: it never brings its tab to the front.
@@ -169,7 +188,6 @@ impl Scopes {
         )
     }
 
-    /// The live binding of a request's session, re-read before each step.
     pub fn current(&self, session: &str) -> Option<Binding> {
         self.0.lock().unwrap().bindings.get(session).cloned()
     }
@@ -197,6 +215,7 @@ mod tests {
         assert!(idle.binding().is_none());
         let turn = scopes.next_turn();
         scopes.bind(Binding {
+            leave_unsaved: false,
             session: "a".into(),
             turn,
             window: 1,
@@ -218,6 +237,7 @@ mod tests {
         let scopes = Scopes::default();
         let turn = scopes.next_turn();
         let binding = Binding {
+            leave_unsaved: false,
             session: "a".into(),
             turn,
             window: 1,

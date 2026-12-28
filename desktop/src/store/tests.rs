@@ -3816,6 +3816,19 @@ fn imported(fixture: &Fixture) -> DocumentDirectory {
 }
 
 #[test]
+fn a_retry_lease_cannot_authorize_replaced_working_bytes() {
+    let fixture = Fixture::new("retry-working");
+    let doc = imported(&fixture);
+    let lease = doc.lease_current().unwrap();
+    // The proof borrows nothing of the directory, so a slow read never holds up a Save.
+    let proof = doc.lease_proof(&lease).unwrap();
+    assert!(proof.holds().unwrap());
+    put_back(&lease.path, &vec![b' '; ORIGINAL.len()]);
+    assert!(!proof.holds().unwrap());
+    assert!(doc.lease_proof(&lease).unwrap() == proof);
+}
+
+#[test]
 fn a_touched_file_with_unsaved_work_proves_itself_by_its_noted_content() {
     let fixture = Fixture::new("held-content");
     let doc = imported(&fixture);

@@ -2954,7 +2954,7 @@ fn annotation_parity_whiteboard_draws_on_the_first_drag_and_keeps_tools(
             v.document.as_mut().unwrap().grant =
                 crate::application::grant::Grant::acquire(board).unwrap();
             v.hand = true;
-            v.attach(cx);
+            v.attach(None, cx);
             cx.notify();
         })
     });
@@ -3628,7 +3628,7 @@ fn pen_stays_active_when_keep_tool_active_is_on_and_in_whiteboard_and_tablet_mod
                     .update(cx, |shared, _| shared.set_test_destination(board.clone()));
                 v.document.as_mut().unwrap().grant =
                     crate::application::grant::Grant::acquire(board).unwrap();
-                v.attach(cx);
+                v.attach(None, cx);
                 cx.notify();
             });
         });

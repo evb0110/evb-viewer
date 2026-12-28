@@ -137,6 +137,7 @@ pub(super) struct ScanControlsUi {
     synced_thickness: i8,
     live_thickness: Option<i8>,
     output_info_popover: Entity<Popover>,
+    output_info_focus: gpui::FocusHandle,
     doc_placement_popover: Entity<Popover>,
     reset_doc_popover: Entity<Popover>,
 
@@ -190,6 +191,7 @@ struct ControlsHandles {
     thickness_slider: Entity<Slider>,
     live_thickness: Option<i8>,
     output_info_popover: Entity<Popover>,
+    output_info_focus: gpui::FocusHandle,
     doc_placement_popover: Entity<Popover>,
     reset_doc_popover: Entity<Popover>,
     page_layout: Entity<Select<PageLayout>>,
@@ -300,6 +302,7 @@ impl ScanControlsUi {
             thickness_slider: self.thickness_slider.clone(),
             live_thickness: self.live_thickness,
             output_info_popover: self.output_info_popover.clone(),
+            output_info_focus: self.output_info_focus.clone(),
             doc_placement_popover: self.doc_placement_popover.clone(),
             reset_doc_popover: self.reset_doc_popover.clone(),
             page_layout: self.page_layout.clone(),
@@ -2079,6 +2082,7 @@ impl Viewer {
                 synced_thickness: options.thickness,
                 live_thickness: None,
                 output_info_popover,
+                output_info_focus: cx.focus_handle().tab_stop(true),
                 doc_placement_popover,
                 reset_doc_popover,
                 page_layout,
@@ -2954,21 +2958,51 @@ impl Viewer {
             );
 
         let info_pop = handles.output_info_popover.clone();
+        let notice = t("scanCleanup.imageOnly");
+        let details = t("scanCleanup.details");
+        let tip = t("scanCleanup.rasterNotice");
         let output_details_trigger = div()
             .id("scan-output-details-btn")
+            .debug_selector(|| "scan-output-details-btn".into())
             .role(Role::Button)
-            .aria_label(SharedString::from(t("scanCleanup.details")))
+            .aria_label(SharedString::from(format!("{notice} {details}")))
+            .aria_expanded(info_pop.read(cx).is_open())
+            .keyboard_control(*theme)
+            .track_focus(&handles.output_info_focus)
+            .app_tooltip(tip.clone(), "")
+            .flex()
+            .items_start()
+            .gap(s(tokens::SPACE_SM))
             .text_size(s(tokens::TEXT_SIZE_KICKER))
             .line_height(relative(tokens::LINE_HEIGHT_BODY))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.primary)
-            .keyboard_control(*theme)
-            .hover(|st| st.underline())
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .text_color(theme.muted)
             .on_click(move |_, window, cx| {
                 info_pop.update(cx, |p, cx| p.toggle(window, cx));
             })
-            .child(t("scanCleanup.details"));
+            .child(
+                svg()
+                    .path("ph:info")
+                    .size(s(tokens::ICON_SIZE_XS))
+                    .flex_none()
+                    .mt(s(tokens::SPACE_2XS))
+                    .text_color(theme.dimmed),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_x(s(tokens::SPACE_MD))
+                    .child(div().max_w_full().whitespace_normal().child(notice))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.primary)
+                            .child(details),
+                    ),
+            );
 
         let output_note = if lossless {
             t("scanCleanup.output.losslessDisabledOptions")
@@ -3011,48 +3045,17 @@ impl Viewer {
             )
             .when(!lossless, |el| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(s(tokens::SPACE_SM))
-                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                        .text_color(theme.muted)
-                        .child(
-                            svg()
-                                .path("ph:info")
-                                .size(s(tokens::ICON_SIZE_XS))
-                                .flex_none()
-                                .mt(s(tokens::SPACE_2XS))
-                                .text_color(theme.dimmed),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_x(s(tokens::SPACE_MD))
-                                .child(
-                                    div()
-                                        .max_w_full()
-                                        .whitespace_normal()
-                                        .child(t("scanCleanup.imageOnly")),
-                                )
-                                .child(
-                                    popover(
-                                        &handles.output_info_popover,
-                                        "scan-output-info-popover",
-                                        t("scanCleanup.details"),
-                                        output_details_trigger,
-                                        output_info_body,
-                                        cx,
-                                    )
-                                    .side(PopoverSide::Bottom)
-                                    .align(PopoverAlign::Center),
-                                ),
-                        ),
+                    popover(
+                        &handles.output_info_popover,
+                        "scan-output-info-popover",
+                        t("scanCleanup.details"),
+                        output_details_trigger,
+                        output_info_body,
+                        cx,
+                    )
+                    .focus_tooltip(&handles.output_info_focus, tip)
+                    .side(PopoverSide::Bottom)
+                    .align(PopoverAlign::Center),
                 )
             });
 
@@ -6283,6 +6286,87 @@ mod tests {
             options.reading_order,
             crate::scan::settings::ReadingOrder::Rtl
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_image_only_notice_opens_one_details_popover_by_mouse_or_keyboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-notice", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        cx.run_until_parked();
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        redraw(cx);
+        let trigger = cx.debug_bounds("scan-output-details-btn").unwrap();
+        let focus = cx.read(|cx| {
+            view.read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .output_info_focus
+                .clone()
+        });
+        cx.update(|window, cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            let name = format!(
+                "{} {}",
+                strings.text("scanCleanup.imageOnly"),
+                strings.text("scanCleanup.details")
+            );
+            let nodes = crate::ui::a11y_nodes(window);
+            assert_eq!(
+                nodes
+                    .values()
+                    .filter(|n| {
+                        n["aria"]["role"] == "Button"
+                            && n["aria"]["label"].as_str() == Some(name.as_str())
+                    })
+                    .count(),
+                1
+            );
+        });
+        // Press the icon, not the old Details link at the end of the text.
+        let icon = gpui::point(trigger.left() + px(5.), trigger.top() + px(6.));
+        cx.simulate_mouse_move(icon, None, Modifiers::none());
+        cx.executor()
+            .advance_clock(crate::ui::TOOLTIP_DELAY + std::time::Duration::from_millis(50));
+        redraw(cx);
+        assert!(cx.debug_bounds("app-tooltip-body").is_some());
+        cx.simulate_click(icon, Modifiers::none());
+        redraw(cx);
+        let content = "scan-output-info-popover-content";
+        assert!(cx.debug_bounds(content).is_some());
+        cx.simulate_keystrokes("escape");
+        redraw(cx);
+        assert!(cx.debug_bounds(content).is_none());
+
+        cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::none());
+        // Escape restores focus. Leave the trigger before tabbing back to it.
+        cx.simulate_keystrokes("shift-tab");
+        assert!(!cx.update(|window, _| focus.is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        redraw(cx);
+        assert!(cx.debug_bounds("app-tooltip-body").is_some());
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            redraw(cx);
+            assert!(cx.debug_bounds(content).is_some(), "{key}");
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert!(cx.debug_bounds(content).is_none());
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

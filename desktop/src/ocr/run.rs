@@ -373,6 +373,9 @@ fn recognize(
     let input = match basis.pin(|| !handle.cancelled()) {
         Ok(input) => input,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(error) if error.code == "temporary-disk-full" => {
+            return failed("temporary-disk-full", engine_outline(Some(error)));
+        }
         Err(error) => return failed("start", engine_outline(Some(error))),
     };
     let preflight = engine_run(

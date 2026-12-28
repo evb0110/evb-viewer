@@ -492,6 +492,7 @@ export default {
             io: 'Die PDF-Datei konnte nicht gelesen oder das bereinigte Ergebnis nicht geschrieben werden.',
             timeout: 'Die Scanbereinigung hat das Zeitlimit überschritten. Versuchen Sie es erneut.',
             panic: 'Die native Scanbereinigungs-Engine ist unerwartet fehlgeschlagen.',
+            omittedAnswers: 'Die Scanbereinigung wurde gestoppt, weil das PDF Antworten von ausgelassenen Formularseiten enthalten könnte.',
             nativeFailure: 'Die native Scanbereinigungs-Engine konnte den Vorgang nicht abschließen.',
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
             temporaryFolderUnavailable:
@@ -772,6 +773,17 @@ export default {
         signInRequired: 'Melden Sie sich bei dieser Instanz an, um eine Nachricht zu senden.',
         preparingImages: 'Bilder werden vorbereitet…',
         sending: 'Wird gesendet…',
+        waitingCount: plural({
+            one: '{count} wartend',
+            other: '{count} wartend',
+        }),
+        cancelWaiting: 'Wartende Nachricht entfernen',
+        keptDrafts: plural({
+            one: '{count} gesicherter Entwurf',
+            other: '{count} gesicherte Entwürfe',
+        }),
+        restoreDraft: 'Wiederherstellen',
+        dismissKeptDraft: 'Gesicherten Entwurf verwerfen',
         emptyDraft: 'Schreiben Sie eine Nachricht oder hängen Sie ein Bild an.',
         copyFailed: 'Kopieren fehlgeschlagen. Erneut versuchen.',
         copyCode: 'Code kopieren',
@@ -956,6 +968,11 @@ export default {
             toolDone: 'Werkzeug verwendet',
             reasoningActive: 'Denkt nach',
             reasoningDone: 'Nachgedacht',
+            phaseReadingPages: 'Seiten werden gelesen',
+            phaseCheckingPageNumbers: 'Seitenzahlen werden geprüft',
+            phaseMatchingContents: 'Inhaltsverzeichnis wird abgeglichen',
+            phaseAddingBookmarks: 'Lesezeichen werden hinzugefügt',
+            phaseSaving: 'Dokument wird gespeichert',
             steps: plural({
                 one: '{count} Schritt',
                 other: '{count} Schritte',
@@ -2716,6 +2733,8 @@ export default {
         agentMcpStatusServerStopped: 'Der lokale MCP-Server läuft nicht.',
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
+        agentMcpTokenPrivate:
+            'Externes MCP ist aus, weil Windows den Zugriffsschlüssel nicht geschützt speichern konnte. Verwenden Sie für Ihr Profil einen beschreibbaren NTFS-Ordner.',
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpEntryKept:
             'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
@@ -3106,8 +3125,8 @@ export default {
             diskFull: 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder exportieren Sie auf einen anderen Datenträger.',
             writeFailed:
                 'Die Dateien konnten nicht geschrieben werden. Prüfen Sie den Ordner und den freien Speicherplatz und exportieren Sie erneut.',
-            originalKept:
-                '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
+            partialBatch: 'Exportiert: {complete}. Fehlend oder ungeprüft: {missing}.',
+            originalKept: '{file} wurde beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
             unfinishedFile:

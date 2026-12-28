@@ -686,8 +686,8 @@ dependencies = [
 name = "evb-scan-job"
 version = "0.1.0"
 dependencies = [
- "evb-ocr-policy",
  "evb-native-support",
+ "evb-ocr-policy",
  "evb-pdf-image-combine",
  "evb-pdf-page-ops",
  "evb-pdf-tile",

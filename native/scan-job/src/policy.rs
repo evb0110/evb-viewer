@@ -300,6 +300,8 @@ fn typescript_policy() {
                     media: None,
                     inspected: true,
                     annotated: false,
+                    has_associated_files: false,
+                    hidden_answers: Vec::new(),
                     annotations: Vec::new(),
                     complete: true,
                     turn_pixels: Some(0),

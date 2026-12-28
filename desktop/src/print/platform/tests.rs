@@ -326,19 +326,21 @@ fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("sheet.pdf");
     fs::write(&file, b"prepared").unwrap();
-    for layout in [false, true] {
+    for (layout, named) in [(false, true), (true, true), (false, false), (true, false)] {
         let request = Request {
             file: file.clone(),
-            printer: Some("office".into()),
+            printer: named.then(|| "office".into()),
             layout,
             save_to: None,
-            dialog_parent: Some(String::new()),
+            dialog_parent: named.then(String::new),
             stop: Stop::default(),
         };
         let args = root.path().join("arguments");
         let mut lp = fake_lp(r#"printf '%s ' "$@" > "$ARGS""#);
         lp.env("ARGS", &args);
-        deliver_through(&file, "sheet.pdf", &request, Connection::session(), lp).unwrap();
+        let offline = async { Err(zbus::Error::Failure("offline".into())) };
+        deliver_through(&file, "sheet.pdf", &request, offline, lp).unwrap();
+        let queue = if named { "-d office " } else { "" };
         let options = if layout {
             "-o number-up=1 -o page-set=all "
         } else {
@@ -346,7 +348,7 @@ fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
         };
         assert_eq!(
             fs::read_to_string(args).unwrap(),
-            format!("{options}-d office -t sheet.pdf -- {} ", file.display())
+            format!("{options}{queue}-t sheet.pdf -- {} ", file.display())
         );
     }
 }

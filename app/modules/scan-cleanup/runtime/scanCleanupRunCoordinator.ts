@@ -754,6 +754,12 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     }),
                 );
             }
+            if (state.summary.signedSource) {
+                notices.push(t('pageOps.rewrittenSignatures'));
+            }
+            if (state.summary.omittedAttachments) {
+                notices.push(t('pageOps.attachmentsDamaged'), ...state.summary.omittedAttachments);
+            }
             if (state.summary.accessibilityTagsRemoved) {
                 notices.push(t('scanCleanup.accessibilityTagsRemoved'));
             }
@@ -765,6 +771,8 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                 state.summary.flatteningSkipped ||
                 state.summary.sourceTextOmission ||
                 state.summary.annotationsOutsideCrop ||
+                state.summary.signedSource ||
+                state.summary.omittedAttachments ||
                 state.summary.accessibilityTagsRemoved ||
                 state.summary.sourceLayersReconstructed,
             );

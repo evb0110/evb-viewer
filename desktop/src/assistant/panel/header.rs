@@ -223,15 +223,15 @@ pub(super) fn render_header(
         .min_w_0()
         .gap(px(tokens::SPACE_3XL))
         .px(px(tokens::SPACE_9XL))
-        .py(px(tokens::SPACE_3XL))
+        .py(px(tokens::SPACE_LG))
         .border_b_1()
         .border_color(theme.border)
         .child(
             svg()
                 .path("ph:chat-circle-dots")
-                .size(px(tokens::ICON_SIZE_MD))
+                .size(px(tokens::ICON_SIZE_SM))
                 .flex_none()
-                .text_color(theme.primary),
+                .text_color(theme.muted),
         )
         .child(
             div()
@@ -241,8 +241,8 @@ pub(super) fn render_header(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .child(heading.clone())
                 .app_tooltip(SharedString::from(heading), ""),

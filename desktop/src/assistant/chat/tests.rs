@@ -163,6 +163,7 @@ impl Rig {
 fn say(text: &str, model: Option<String>) -> Outgoing {
     let text = text.to_owned();
     Outgoing {
+        leave_unsaved: false,
         shown: text.clone(),
         text,
         images: Vec::new(),
@@ -1395,6 +1396,7 @@ fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
         let key = rig.key(driver.id(), "tab-a");
         let image = png();
         let outgoing = Outgoing {
+            leave_unsaved: false,
             shown: String::new(),
             text: String::new(),
             images: vec![image.clone()],
@@ -1477,6 +1479,7 @@ fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
                 1,
                 rig.guard("tab-a"),
                 Outgoing {
+                    leave_unsaved: false,
                     shown: "again".into(),
                     text: "again".into(),
                     images: Vec::new(),
@@ -1613,15 +1616,16 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
                 (Role::Assistant, "…"),
                 (Role::Notice, "Interrupted"),
                 (Role::User, "second"),
+                (Role::Assistant, "…"),
                 (Role::User, "third"),
                 (Role::Assistant, "…"),
             ],
             "{driver:?}"
         );
-        // The two steers reach the provider together, after the interrupt.
+        // Each steer reaches the provider as its own turn, after the interrupt.
         assert_eq!(
             rig.last(&key),
-            "Bound to alpha.pdf (1 tab); you said: second\n\nthird",
+            "Bound to alpha.pdf (1 tab); you said: third",
             "{driver:?}"
         );
         let records = rig.records();
@@ -1630,7 +1634,7 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
             Driver::Claude => noted(&records, "user"),
             Driver::Pi => noted(&records, "prompt"),
         };
-        assert_eq!(sends.len(), 2, "{driver:?}");
+        assert_eq!(sends.len(), 3, "{driver:?}");
         if driver == Driver::Codex {
             let order: Vec<&str> = records
                 .iter()
@@ -1643,6 +1647,8 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
                     "turn/start",
                     "turn/start",
                     "turn/interrupt",
+                    "turn/start",
+                    "turn/start",
                     "turn/start",
                     "turn/start"
                 ]
@@ -2244,6 +2250,112 @@ fn a_retry_shows_until_the_provider_goes_on() {
             assert_eq!(rig.chats.get(&key).unwrap().retry.as_ref(), shown);
         }
     }
+}
+
+#[test]
+fn stop_save_preset_restricts_only_its_turn() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    for preset in [true, false] {
+        let mut outgoing = say(
+            if preset {
+                "Add bookmarks and leave unsaved"
+            } else {
+                "Save"
+            },
+            None,
+        );
+        outgoing.leave_unsaved = preset;
+        rig.chats
+            .send(&key, &instance, 1, rig.guard("tab-a"), outgoing)
+            .unwrap();
+        let session = rig.chats.get(&key).unwrap().session_key();
+        assert_eq!(
+            rig.chats.scopes.current(session).unwrap().leave_unsaved,
+            preset
+        );
+        rig.settle(&key);
+    }
+    rig.chats.shutdown();
+}
+
+#[test]
+fn queued_preset_and_ordinary_message_keep_separate_grants() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    let guard = rig.guard("tab-a");
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    let mut preset = say("Preset workflow", None);
+    preset.shown = "Preset label".into();
+    preset.leave_unsaved = true;
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), preset)
+        .unwrap();
+    rig.chats
+        .send(&key, &instance, 1, guard, say("Save", None))
+        .unwrap();
+    rig.pump(|chats| {
+        let chat = chats.get(&key).unwrap();
+        chats
+            .scopes
+            .current(chat.session_key())
+            .is_some_and(|b| b.leave_unsaved)
+    });
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.queued(), ["Save"]);
+    assert_eq!(
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .unwrap()
+            .preset_text
+            .as_deref(),
+        Some("Preset workflow")
+    );
+    rig.pump(|chats| {
+        let chat = chats.get(&key).unwrap();
+        chat.queued().is_empty()
+            && chats
+                .scopes
+                .current(chat.session_key())
+                .is_some_and(|b| !b.leave_unsaved)
+    });
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .unwrap()
+            .text,
+        "Save"
+    );
+    rig.settle(&key);
+    rig.chats.shutdown();
+}
+
+#[test]
+fn stop_save_provider_grant_ends_on_exit() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    rig.chats
+        .send(&key, &instance, 1, rig.guard("tab-a"), say("one", None))
+        .unwrap();
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    let pid = chat.process_id().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    rig.chats.shutdown();
 }
 
 #[test]

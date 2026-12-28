@@ -673,15 +673,26 @@ fn fold_search_ligature(character: char) -> Option<&'static str> {
 /// spelled either way. The text's own soft hyphens are left out of the index.
 const BROKEN_LINE: char = '\u{ad}';
 
+fn arabic_presentation(c: char) -> bool {
+    matches!(c, '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+}
+
+fn push_search_character(output: &mut String, c: char) {
+    if arabic_presentation(c) {
+        unicode_normalization::char::decompose_compatible(c, |part| output.push(part));
+    } else if let Some(replacement) = fold_search_ligature(c) {
+        output.push_str(replacement);
+    } else {
+        output.push(c);
+    }
+}
+
 /// Canonical composition plus the presentation ligatures PDF fonts emit and
 /// long s; deliberately narrower than NFKC.
 fn normalize_search_fragment(value: &str) -> String {
     let mut folded = String::with_capacity(value.len());
     for character in value.chars() {
-        match fold_search_ligature(character) {
-            Some(replacement) => folded.push_str(replacement),
-            None => folded.push(character),
-        }
+        push_search_character(&mut folded, character);
     }
     folded.nfc().collect()
 }
@@ -785,10 +796,7 @@ fn push_search_cluster(
 ) {
     folded.clear();
     for character in cluster.chars() {
-        match fold_search_ligature(character) {
-            Some(replacement) => folded.push_str(replacement),
-            None => folded.push(character),
-        }
+        push_search_character(folded, character);
     }
     if folds == MarkScripts::NONE {
         output.extend(folded.nfc());
@@ -1551,9 +1559,14 @@ fn scan_page_meta(text: &str) -> u8 {
             }
             continue;
         }
+        // Presentation forms can expand into letters with harakat or hamza.
+        if arabic_presentation(character) {
+            marks |= MarkScripts::ARABIC.0;
+        }
         if !needs_base {
             let class = canonical_combining_class(character);
             if (class != 0 && last_class > class)
+                || arabic_presentation(character)
                 || fold_search_ligature(character).is_some()
                 || is_nfc_quick(std::iter::once(character)) != IsNormalized::Yes
             {
@@ -1838,6 +1851,7 @@ fn is_search_normalized(text: &str, folds: MarkScripts) -> bool {
         }
         let class = canonical_combining_class(character);
         if (class != 0 && last_class > class)
+            || arabic_presentation(character)
             || fold_search_ligature(character).is_some()
             || is_nfc_quick(std::iter::once(character)) != IsNormalized::Yes
         {
@@ -2040,7 +2054,12 @@ impl Matcher {
         whole_word: bool,
         use_regex: bool,
     ) -> Result<Self, NativeError> {
-        let query = normalize_search_fragment(query);
+        // The index holds composed text. Ligatures stay as typed in a pattern, where they are syntax.
+        let query = if use_regex {
+            query.nfc().collect()
+        } else {
+            normalize_search_fragment(query)
+        };
         let mark_folds = if use_regex {
             MarkScripts::NONE
         } else {

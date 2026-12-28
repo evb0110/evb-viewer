@@ -253,6 +253,7 @@ enum BusyKind {
 /// An Assistant's Save, Save As or Repair settles on this request's own publication: the tab can be clean
 /// before it, and another pane can save the document meanwhile.
 pub(super) struct SaveReceipt {
+    pub(super) turn: crate::assistant::scope::Turn,
     answer: super::agent::Answer,
     /// The answer when it is dropped, as nothing was published.
     unfinished: &'static str,
@@ -261,7 +262,32 @@ pub(super) struct SaveReceipt {
 impl SaveReceipt {
     pub(super) fn new(unfinished: &'static str) -> (Self, super::agent::Wait) {
         let (answer, wait) = super::agent::later(crate::assistant::limits::SAVE_TIMEOUT);
-        (Self { answer, unfinished }, wait)
+        let turn = Default::default();
+        (
+            Self {
+                answer,
+                unfinished,
+                turn,
+            },
+            wait,
+        )
+    }
+
+    pub(super) fn stale(&self, viewer: &Viewer, cx: &gpui::App) -> bool {
+        if viewer.agent_current(&self.turn, cx) {
+            return false;
+        }
+        self.answer.finish_if_pending(Err(
+            "The turn or document changed. Read it again before saving.".into(),
+        ));
+        true
+    }
+
+    /// Called directly after our own inline or note commit, never after a waiting dialog.
+    pub(super) fn prepared(&mut self, viewer: &Viewer, cx: &gpui::App) {
+        let tab = viewer.agent_tab(cx);
+        self.turn
+            .prepared(&viewer.tab.id, tab.instance, tab.content);
     }
 
     pub(super) fn finish(self, result: Result<serde_json::Value, String>) {
@@ -289,7 +315,6 @@ fn pen_touches(cx: &gpui::App) -> PenTouches {
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) announce_saved: bool,
-    pub(super) pending_agent_save: Option<SaveReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
@@ -930,7 +955,7 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, false, None, cx);
+        self.step_history(redo, None, None, cx);
     }
 
     /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
@@ -938,16 +963,21 @@ impl Viewer {
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        by_agent: bool,
+        turn: Option<crate::assistant::scope::Turn>,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy()
+            || turn
+                .as_ref()
+                .is_some_and(|turn| !self.agent_current(turn, cx))
+        {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
             return;
         };
+        let by_agent = turn.is_some();
         use crate::history::ledger::Direction;
         let direction = if redo {
             Direction::Redo
@@ -982,14 +1012,7 @@ impl Viewer {
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             // Nothing ran yet: the answer asks for the step again.
             Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
-                self.ask_after_ocr(
-                    AfterOcr::Step {
-                        redo,
-                        by_agent,
-                        ticket,
-                    },
-                    cx,
-                );
+                self.ask_after_ocr(AfterOcr::Step { redo, turn, ticket }, cx);
             }
             Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
@@ -2135,7 +2158,11 @@ impl Viewer {
                                 && command_target.is_none_or(|(generation, history)| {
                                     edits.generation() == history
                                         && viewer.shared().is_none_or(|doc| {
-                                            doc.read(cx).current(generation).is_ok()
+                                            let shared = doc.read(cx);
+                                            shared.current(generation).is_ok()
+                                                && shared.edits.as_ref().is_some_and(|edits| {
+                                                    edits.generation() == history
+                                                })
                                         })
                                 })
                         })
@@ -2256,6 +2283,11 @@ impl Viewer {
             // Also after a Save As that failed: only one that succeeded gives the document another file.
             self.publish_with_receipt(FailedSave::Save, receipt, cx);
         }
+    }
+
+    pub(crate) fn disk_conflict(&mut self, cx: &mut Context<Self>) {
+        self.editor.feedback_key("errors.save.originalChanged");
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -2538,6 +2570,10 @@ impl Viewer {
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let closed = std::time::SystemTime::now();
+            let choice = match &receipt {
+                Some(r) if this.read_with(cx, |v, cx| r.stale(v, cx)).unwrap_or(true) => Ok(None),
+                _ => choice,
+            };
             let picked = choice.as_ref().ok().cloned().flatten();
             let serial = picked.is_some().then(|| {
                 shared.update(cx, |document, cx| {
@@ -2582,6 +2618,9 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
+                if receipt.as_ref().is_some_and(|r| r.stale(viewer, cx)) {
+                    return viewer.settle_close(false, cx);
+                }
                 if serial.is_some() {
                     viewer.editor.copy_choice = serial;
                 }
@@ -2731,7 +2770,7 @@ impl Viewer {
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if receipt.as_ref().is_some_and(|r| r.stale(self, cx)) || self.editor.busy() {
             self.settle_close(false, cx);
             return;
         }

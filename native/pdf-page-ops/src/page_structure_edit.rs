@@ -6,6 +6,7 @@ use crate::internal_destinations::{
 use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
 mod attachments;
+pub(crate) use attachments::restore_attachments;
 mod calculation;
 mod form_actions;
 
@@ -987,28 +988,10 @@ fn page_subset<S: ByteSource>(
         if let Some(form) = form {
             catalog.set("AcroForm", form);
             if page_sequence.len() < source_page_lists[0].len() {
-                let form = catalog.get(b"AcroForm")?.as_dict()?;
-                if form.has(b"XFA")
-                    && !matches!(form.get_deref(b"XFA", &clone_context.target)?, Object::Null)
-                {
-                    return Err("Cannot omit form answers from XFA".into());
-                }
-                let nodes = fields.original;
-                let original = answer_objects(source, nodes.iter().copied())?;
-                // Check ancestors before clearing any child overrides.
-                for (id, radio) in fields.affected.into_iter().rev() {
-                    reconcile_answers(&mut clone_context.target, id, radio)?;
-                }
-                let fields = fields.kept;
-                let retained = answer_objects(&clone_context.target, fields.values().copied())?;
-                omitted.extend(
-                    nodes
-                        .into_iter()
-                        .filter(|id| !fields.contains_key(id))
-                        .chain(original)
-                        .filter_map(|id| identities.get(&(0, id)).copied())
-                        .filter(|id| !retained.contains(id)),
-                );
+                let original = fields.original_answers(source)?;
+                omitted = fields.omitted_answers(&mut clone_context.target, original, |id| {
+                    identities.get(&(0, id)).copied()
+                })?;
                 if !omitted.is_empty() {
                     disabled_actions = form_actions::scope_actions(
                         &mut clone_context,
@@ -1164,12 +1147,7 @@ fn page_subset<S: ByteSource>(
         },
     );
     clone_context.target.prune_objects();
-    if omitted
-        .iter()
-        .any(|id| clone_context.target.objects.contains_key(id))
-    {
-        return Err("Cannot omit form answers linked elsewhere".into());
-    }
+    verify_omitted_answers(&clone_context.target, &omitted)?;
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
         // annotation or another catalog entry owns the same stream. Check
@@ -2331,24 +2309,55 @@ pub(crate) fn rewrite_da_font_names<'a>(
     Some(out)
 }
 
-fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()> {
+impl crate::split_catalog::split_forms::FieldWalk {
+    pub(crate) fn original_answers(&self, source: &Document) -> Result<HashSet<ObjectId>> {
+        if let Some(form) = action_dictionary(source, source.catalog()?, b"AcroForm") {
+            if form.has(b"XFA") && !matches!(form.get_deref(b"XFA", source)?, Object::Null) {
+                return Err("Cannot omit form answers from XFA".into());
+            }
+        }
+        answer_objects(source, self.original.iter().copied())
+    }
+
+    pub(crate) fn omitted_answers(
+        self,
+        target: &mut Document,
+        original: HashSet<ObjectId>,
+        copy: impl FnMut(ObjectId) -> Option<ObjectId>,
+    ) -> Result<HashSet<ObjectId>> {
+        // Check ancestors before clearing any child overrides.
+        for (id, radio, unique) in self.affected.into_iter().rev() {
+            reconcile_answers(target, id, radio, unique)?;
+        }
+        let retained = answer_objects(target, self.kept.values().copied())?;
+        Ok(self
+            .original
+            .into_iter()
+            .filter(|id| !self.kept.contains_key(id))
+            .chain(original)
+            .filter_map(copy)
+            .filter(|id| !retained.contains(id))
+            .collect())
+    }
+}
+
+pub(crate) fn verify_omitted_answers(target: &Document, omitted: &HashSet<ObjectId>) -> Result<()> {
+    if omitted.iter().any(|id| target.objects.contains_key(id)) {
+        return Err("Cannot omit form answers linked elsewhere".into());
+    }
+    Ok(())
+}
+
+fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool, unique: bool) -> Result<()> {
     for key in [b"V".as_slice(), b"DV", b"RV"] {
         let field = doc.get_dictionary(id)?;
         let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
             continue;
         };
-        let mut pending = kids.as_array()?.clone();
         let mut widgets = Vec::new();
         let mut used = false;
-        while let Some(item) = pending.pop() {
-            let child = doc.resolved(&item)?.as_dict()?;
-            if child.has(key) {
-                continue;
-            }
-            if let Ok(next) = child.get(b"Kids") {
-                pending.extend_from_slice(next.as_array()?);
-                continue;
-            }
+        let mut unknown = false;
+        for (item, child) in split_forms::inheriting_leaves(doc, kids.as_array()?, key)? {
             if !radio {
                 used = true;
                 break;
@@ -2361,16 +2370,35 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
             {
                 continue;
             }
+            let answer = doc.resolved(value)?.as_name()?;
+            // Several widgets can offer the same export. Only the selected one
+            // proves a current answer. Defaults need only an available option.
+            let state = child.get_deref(b"AS", doc).and_then(Object::as_name).ok();
             let normal = action_dictionary(doc, child, b"AP")
-                .and_then(|ap| action_dictionary(doc, ap, b"N"))
-                .ok_or("Cannot omit form answers with unknown radio options")?;
-            if normal.has(doc.resolved(value)?.as_name()?) {
+                .and_then(|ap| action_dictionary(doc, ap, b"N"));
+            let matches = match (key, state, normal) {
+                (b"V", Some(state), _) => state == answer,
+                (b"V", None, Some(options)) if !unique && options.has(answer) => {
+                    unknown = true;
+                    false
+                }
+                (_, _, Some(options)) => options.has(answer),
+                (_, Some(state), _) if state != b"Off" => state == answer,
+                _ => {
+                    unknown = true;
+                    false
+                }
+            };
+            if matches || answer == b"Off" {
                 used = true;
                 break;
             }
             widgets.push(item.as_reference()?);
         }
         if !used {
+            if unknown {
+                return Err("Cannot omit form answers with unknown radio options".into());
+            }
             if key == b"V" {
                 for widget in widgets {
                     doc.get_dictionary_mut(widget)?.set("AS", "Off");

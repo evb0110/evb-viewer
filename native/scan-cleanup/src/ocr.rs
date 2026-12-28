@@ -245,7 +245,7 @@ pub fn classify_ocr_paper(
     let blank = width >= 8
         && height >= 8
         && crate::mode_select::is_blank_scan_candidate(&gray, Some(&raw))
-        && !crate::coherent_edges::has_unexplained_source_mark(&gray);
+        && !crate::coherent_edges::has_unexplained_source_mark(&gray, None);
     Ok((raw.into_data(), blank))
 }
 

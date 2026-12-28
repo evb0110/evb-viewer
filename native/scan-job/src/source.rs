@@ -17,8 +17,10 @@ pub struct Sheet {
     /// hold their defaults until it is.
     pub inspected: bool,
     pub annotated: bool,
+    pub has_associated_files: bool,
     /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
     pub annotations: Vec<[f64; 4]>,
+    pub hidden_answers: Vec<[f64; 4]>,
     pub complete: bool,
     pub turn_pixels: Option<u64>,
     pub binary: bool,
@@ -285,7 +287,9 @@ impl Sheet {
         for k in [
             "rasterUses",
             "hasAnnotations",
+            "hasAssociatedFiles",
             "annotationRects",
+            "hiddenAnswers",
             "hasVisibleTextOutsideImages",
             "rasterInventoryComplete",
             "rasterInventoryIncompleteReason",
@@ -322,6 +326,9 @@ impl Sheet {
             media,
             inspected,
             annotated: p["hasAnnotations"] == true,
+            has_associated_files: p["hasAssociatedFiles"] == true,
+            hidden_answers: serde_json::from_value::<Option<_>>(p["hiddenAnswers"].clone())?
+                .unwrap_or_default(),
             annotations: match &p["annotationRects"] {
                 V::Null => Vec::new(),
                 rects => serde_json::from_value(rects.clone())?,
@@ -559,6 +566,8 @@ impl Sheet {
         let mut options: evb_scan_cleanup::CleanupOptions =
             serde_json::from_value(effective_for(settings, &input))?;
         options.measure_paper = detect;
+        // A sheet with its own files must survive automatic blank-page removal.
+        options.skip_blank_pages &= !self.has_associated_files;
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();
@@ -1115,7 +1124,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
         && evidence["rotationDegrees"].as_i64() == Some(rotation);
     let compatible_evidence = evidence_compatible.then_some(evidence);
-    let (split_paper, halves) = produced_shares_and_halves(p, record, compatible_evidence);
+    let (split_paper, mut halves) = produced_shares_and_halves(p, record, compatible_evidence);
     let sheet_width = x;
     if split_paper {
         x /= 2.;
@@ -1124,7 +1133,23 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         return None;
     }
     let key = cell((x, y));
-    let produced_count = halves.len().max(1);
+    // Exclude skipped leaves before either tally. Missing evidence cannot
+    // drop a page, and an explicit crop takes precedence over an old verdict.
+    if p.options.skip_blank_pages
+        && compatible_plan(p, record)
+        && p.options.manual_zones.picture.is_empty()
+        && p.options.manual_zones.fill.is_empty()
+        && p.options.annotation_rects.is_empty()
+        && p.options.manual_skew_degrees.is_none()
+    {
+        if let Some(ev) = compatible_evidence {
+            halves.retain(|&half| {
+                ev["outputs"][half.key()]["blankVerdict"] != "blank"
+                    || content_box_for_half(p, half, Some(ev)).is_some()
+            });
+        }
+    }
+    let produced_count = halves.len();
     let mut crop_vote_weight = 0;
     let mut outputs = Vec::new();
     if p.options.crop_content {
@@ -1153,9 +1178,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 // towards its paper cohort. Legacy evidence abstains.
                 let verdict = compatible_evidence
                     .and_then(|ev| ev["outputs"][half.key()]["blankVerdict"].as_str());
-                if verdict == Some("kept")
-                    || (verdict == Some("blank") && !p.options.skip_blank_pages)
-                {
+                if matches!(verdict, Some("kept" | "blank")) {
                     crop_vote_weight += 1;
                 }
             }
@@ -1189,6 +1212,31 @@ fn sheet_size(p: &Page) -> Size {
     (x, y)
 }
 
+// Only replay a plan on the same leaves. A forced layout can name the same
+// halves while replacing the detected cut with another one.
+fn compatible_plan(p: &Page, record: &V) -> bool {
+    use evb_scan_cleanup::LayoutMode;
+    let evidence = &record["pagePlanEvidence"];
+    let layout_matches = match (p.options.layout, record["classification"].as_str()) {
+        (LayoutMode::Single, Some("single-uncut-page")) => true,
+        (LayoutMode::TwoPage, Some("two-page-spread"))
+        | (LayoutMode::PageWithOffcut, Some("page-with-offcut")) => {
+            p.options.automatic_split.is_some_and(|cut| {
+                cut.rotation == p.options.rotation
+                    && evidence["automaticSplit"]["rotationDegrees"] == cut.rotation.degrees()
+                    && evidence["automaticSplit"]["xNormalized"] == cut.x
+            })
+        }
+        _ => false,
+    };
+    layout_matches
+        && evidence["pageNumber"] == p.index + 1
+        && evidence["rotationDegrees"] == p.options.rotation.degrees()
+        && evidence["layoutClassification"] == record["classification"]
+        && p.options.manual_split_x.is_none()
+        && !p.options.experimental.auto_dewarp
+}
+
 fn compatible_sheet(p: &Page, record: &V, settings: &V) -> bool {
     if settings["layoutMode"] != "auto" || settings["pageAlignment"] != "ink" {
         return false;
@@ -1197,13 +1245,8 @@ fn compatible_sheet(p: &Page, record: &V, settings: &V) -> bool {
     if choice["layoutOverride"] != "auto" {
         return false;
     }
-    let evidence = &record["pagePlanEvidence"];
     record["classification"] == "single-uncut-page"
-        && evidence["pageNumber"] == p.index + 1
-        && evidence["rotationDegrees"] == p.options.rotation.degrees()
-        && evidence["layoutClassification"] == record["classification"]
-        && p.options.manual_split_x.is_none()
-        && !p.options.experimental.auto_dewarp
+        && compatible_plan(p, record)
         && placement_scale(
             p.geometry.width_points.max(p.geometry.height_points)
                 * p.geometry.user_unit.unwrap_or(1.),
@@ -1374,6 +1417,9 @@ impl CanvasAccumulator {
         let Some(page) = classify_page(p, record, self.detection_open) else {
             return;
         };
+        if page.produced_count == 0 {
+            return;
+        }
         self.votes.add(page.key, page.size, page.produced_count);
         let full = &record["pagePlanEvidence"]["outputs"]["full"];
         if compatible_sheet(p, record, settings) {
@@ -1959,8 +2005,7 @@ mod tests {
     fn retained_leaf_without_a_crop_votes_for_its_paper() {
         let mut page = synthetic_page(0, (500., 700.), None, None);
         page.options.skip_blank_pages = true;
-        let mut record =
-            json!({"pagePlanEvidence":{"pageNumber":1,"rotationDegrees":0,"outputs":{"full":{}}}});
+        let mut record = json!({"classification":"single-uncut-page","pagePlanEvidence":{"pageNumber":1,"rotationDegrees":0, "layoutClassification":"single-uncut-page","outputs":{"full":{}}}});
         for (verdict, weight) in [
             (V::Null, 0),
             (json!("unknown"), 0),
@@ -1971,6 +2016,86 @@ mod tests {
             let classified = classify_page(&page, &record, false).unwrap();
             assert_eq!(classified.crop_vote_weight, weight);
             assert!(classified.outputs.is_empty());
+        }
+    }
+
+    #[test]
+    fn edited_geometry_and_content_invalidate_a_cached_blank_vote() {
+        use evb_scan_cleanup::{
+            LayoutMode, NormalizedRect, NormalizedSplit, NormalizedZonePoint,
+            NormalizedZonePolygon, OrthogonalRotation, PictureZone, PictureZoneLayer,
+        };
+        let mut spread = synthetic_page(0, (1100., 750.), None, None);
+        spread.options.layout = LayoutMode::TwoPage;
+        spread.options.skip_blank_pages = true;
+        let rotation = OrthogonalRotation::None;
+        spread.options.automatic_split = Some(NormalizedSplit { x: 0.5, rotation });
+        let record = json!({"classification":"two-page-spread", "pagePlanEvidence":{"pageNumber":1,"rotationDegrees":0,
+            "layoutClassification":"two-page-spread","automaticSplit":{"xNormalized":0.5,"rotationDegrees":0},
+            "outputs":{"left":{"blankVerdict":"kept"},"right":{"blankVerdict":"blank"}}}});
+        let votes = |page: &Page| {
+            classify_page(page, &record, false)
+                .unwrap()
+                .crop_vote_weight
+        };
+        assert_eq!(votes(&spread), 1);
+        spread.options.manual_split_x = Some(NormalizedSplit { x: 0.42, rotation });
+        assert_eq!(votes(&spread), 2);
+        spread.options.manual_split_x = None;
+        spread.options.automatic_split = Some(NormalizedSplit { x: 0.48, rotation });
+        assert_eq!(votes(&spread), 2);
+        spread.options.automatic_split = Some(NormalizedSplit { x: 0.5, rotation });
+        let polygon = NormalizedZonePolygon {
+            rotation,
+            points: [(0.6, 0.2), (0.8, 0.2), (0.8, 0.5), (0.6, 0.5)]
+                .map(|(x, y)| NormalizedZonePoint { x, y })
+                .to_vec(),
+        };
+        spread.options.manual_zones.fill.push(polygon.clone());
+        assert_eq!(votes(&spread), 2);
+        spread.options.manual_zones.fill.clear();
+        spread.options.manual_zones.picture.push(PictureZone {
+            layer: PictureZoneLayer::Painter2,
+            polygon,
+        });
+        assert_eq!(votes(&spread), 2);
+        spread.options.manual_zones.picture.clear();
+        spread.options.annotation_rects.push(NormalizedRect {
+            rotation,
+            x: 0.6,
+            y: 0.2,
+            width: 0.2,
+            height: 0.3,
+        });
+        assert_eq!(votes(&spread), 2);
+    }
+
+    #[test]
+    fn skipped_half_cannot_outvote_the_books_paper() {
+        for skip in [true, false] {
+            for blank in ["left", "right"] {
+                let mut acc = CanvasAccumulator::new(false);
+                for i in 0..3 {
+                    let page = synthetic_page(i, (400., 600.), None, None);
+                    acc.add(&page, &V::Null, &V::Null);
+                }
+                let mut spread = synthetic_page(3, (1100., 750.), None, None);
+                spread.options.layout = evb_scan_cleanup::LayoutMode::TwoPage;
+                spread.options.skip_blank_pages = skip;
+                spread.options.automatic_split = Some(evb_scan_cleanup::NormalizedSplit {
+                    x: 0.5,
+                    rotation: spread.options.rotation,
+                });
+                let mut record = json!({"classification":"two-page-spread","pagePlanEvidence":{"pageNumber":4,"rotationDegrees":0,
+                    "layoutClassification":"two-page-spread","automaticSplit":{"xNormalized":0.5,"rotationDegrees":0},
+                    "outputs":{"left":{"blankVerdict":"kept"},"right":{"blankVerdict":"kept"}}}});
+                record["pagePlanEvidence"]["outputs"][blank]["blankVerdict"] = json!("blank");
+                acc.add(&spread, &record, &V::Null);
+                // Three of four votes establish a dominant format. Three of five do not.
+                assert_eq!(acc.cropped_votes.total, if skip { 1 } else { 2 });
+                let canvas = acc.finish_with_review(true).0.unwrap().canvas;
+                assert_eq!(canvas.width_points, if skip { 400. } else { 550. });
+            }
         }
     }
 

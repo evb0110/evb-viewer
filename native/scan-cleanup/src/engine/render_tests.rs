@@ -4284,22 +4284,43 @@ mod tests {
                 source.set(x, y, (26 + x * 9).min(240) as u8);
             }
         }
-        let output = clean_page(
-            &source,
-            &CleanupOptions {
-                dpi: 150.0,
-                output_mode: OutputMode::Bw,
-                normalize_illumination: true,
-                crop_content: false,
-                match_page_size: false,
-                layout: crate::LayoutMode::Single,
-                ..CleanupOptions::default()
-            },
-            0,
-        )
-        .unwrap()
-        .outputs
-        .remove(0);
+        let render = |source: &GrayImage| {
+            clean_page(
+                source,
+                &CleanupOptions {
+                    dpi: 150.0,
+                    output_mode: OutputMode::Bw,
+                    normalize_illumination: true,
+                    crop_content: false,
+                    match_page_size: false,
+                    layout: crate::LayoutMode::Single,
+                    ..CleanupOptions::default()
+                },
+                0,
+            )
+            .unwrap()
+            .outputs
+            .remove(0)
+        };
+        // A gradient at the crop boundary alone has no measured acquisition
+        // support. It must survive without a pale-plate fallback.
+        let uncertain = render(&source);
+        assert!(!uncertain.effectively_blank);
+        assert!(uncertain.image.to_gray().get(5, 800) < 128);
+        assert!(!uncertain
+            .metadata
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("grayscale rendition was emitted instead")));
+
+        // A white scanner surround ending at the dark strip on toned paper
+        // independently establishes the bed. This verso must still clear.
+        let mut measured = GrayImage::new(1_116, 1_626, 230);
+        for y in 0..measured.height() {
+            measured.row_mut(y)[..12].fill(255);
+            measured.row_mut(y)[12..30].fill(26);
+        }
+        let output = render(&measured);
         assert!(output.effectively_blank);
         assert!(output
             .image
