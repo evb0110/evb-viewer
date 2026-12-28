@@ -2844,16 +2844,14 @@ fn an_export_marker_that_did_not_sync_waits_before_retiring_any_original() {
                 // A plan deletion that has not been synced can come back, but its confirmed marker stays.
                 fs::write(folder.join(PLAN), &plan).unwrap();
             }
-            settled(&b.store);
+            // A visible export stays after a restart; without its marker the replaced file comes back beside it.
+            let kept = settled(&b.store);
             assert!(!folder.exists());
-            if case == "lost marker" {
-                if replace {
-                    assert_eq!(fs::read(&target).unwrap(), b"old");
-                } else {
-                    assert!(!target.exists());
-                }
-            } else {
-                assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            let restored = usize::from(replace && case == "lost marker");
+            assert_eq!(kept.len(), restored);
+            for kept in &kept {
+                assert_eq!(fs::read(&kept.copy).unwrap(), b"old");
             }
             assert!(!file.backup.exists());
         }
