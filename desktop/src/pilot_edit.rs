@@ -1095,11 +1095,25 @@ pub struct SaveTicket {
     fake_publish: Option<fn() -> Saved>,
 }
 
-/// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
+/// A sticky note keeps its bound object even when its history id belongs to another note in the PDF.
 #[derive(Clone)]
 struct Removal {
     identity: Identity,
     pdf_ref: Option<String>,
+    bound_note: bool,
+}
+
+impl Removal {
+    fn of(entity: Entity) -> Self {
+        Self {
+            bound_note: entity.kind == Kind::Note && entity.identity.pdf_ref.is_some(),
+            identity: Identity {
+                name: entity.identity.id,
+                page_index: entity.page_index,
+            },
+            pdf_ref: entity.identity.pdf_ref,
+        }
+    }
 }
 
 /// What a publication itself knows of the file it wrote. Another program can write the file right
@@ -3491,16 +3505,7 @@ impl PilotEdit {
                 })
             })
             .collect();
-        let deletes = deleted
-            .into_iter()
-            .map(|entity| Removal {
-                identity: Identity {
-                    name: entity.identity.id,
-                    page_index: entity.page_index,
-                },
-                pdf_ref: entity.identity.pdf_ref,
-            })
-            .collect();
+        let deletes = deleted.into_iter().map(Removal::of).collect();
         let metadata = self
             .history
             .metadata()
@@ -4792,8 +4797,7 @@ pub(crate) fn store_error(error: StoreError) -> Error {
     }
 }
 
-// Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the
-// object its identity is bound to, which must still be an annotation of its page there.
+// Resolve bound sticky notes by their object on this page. Other removals prefer a durable /NM.
 fn resolve_targets(
     source: &Path,
     removals: &[Removal],
@@ -4833,6 +4837,7 @@ fn match_removals(
     #[serde(rename_all = "camelCase")]
     struct Entry {
         name: Option<String>,
+        subtype: String,
         page_index: u32,
         object_number: u32,
         generation_number: u16,
@@ -4859,13 +4864,22 @@ fn match_removals(
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                let named = entry.name.as_ref() == Some(&removal.identity.name);
+                let named =
+                    !removal.bound_note && entry.name.as_ref() == Some(&removal.identity.name);
                 if named {
                     found.shared = found.named.replace(target).is_some();
                 }
                 if kinds::object(removal.pdf_ref.as_deref())
                     == Some((entry.object_number, entry.generation_number))
                 {
+                    // An indirect /Subtype is Unknown in this index.
+                    if removal.bound_note
+                        && !["Text", "FreeText", "Unknown"]
+                            .iter()
+                            .any(|kind| entry.subtype.eq_ignore_ascii_case(kind))
+                    {
+                        continue;
+                    }
                     found.object = Some(target);
                     found.named_object = named.then_some(target);
                 }

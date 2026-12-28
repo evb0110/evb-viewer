@@ -396,18 +396,6 @@ impl PilotEdit {
     }
 }
 
-impl Removal {
-    fn of(entity: Entity) -> Self {
-        Self {
-            identity: super::Identity {
-                name: entity.identity.id,
-                page_index: entity.page_index,
-            },
-            pdf_ref: entity.identity.pdf_ref,
-        }
-    }
-}
-
 /// A read-only operation freezes the same edit plan as Extract. Applying it creates a private
 /// PDF and never advances the save frontier or adopts a working revision.
 pub struct OutputEdits {

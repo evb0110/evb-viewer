@@ -4939,6 +4939,7 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
 fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
         let removal = Removal {
+            bound_note: false,
             identity: Identity {
                 name: "shared".into(),
                 page_index: 2,
@@ -4957,7 +4958,7 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     };
     let entry = |name: &str, page: u32, object: u32| {
         serde_json::json!({
-            "name": name, "pageIndex": page, "objectNumber": object, "generationNumber": 0,
+            "name": name, "pageIndex": page, "objectNumber": object, "generationNumber": 0, "subtype": "Text",
         })
     };
     let twins = serde_json::json!([
@@ -4977,6 +4978,49 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     // A name on another page is no twin, and a name found once needs no object.
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
+}
+
+#[test]
+fn a_new_sticky_deleted_before_save_sends_no_removal() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(Vec::new(), "1").unwrap();
+    let mut draft = NoteDraft::sticky(0, page(), [40., 40.], "#ffcc00").unwrap();
+    draft.text = "temporary".into();
+    let id = draft.id().to_owned();
+    edits.accept_sticky(draft).unwrap();
+    edits.remove(&id).unwrap();
+    assert!(edits.history.pending_plan().expected.is_empty());
+}
+
+#[test]
+fn a_bound_sticky_deletion_never_falls_back_to_its_history_name() {
+    let mut note = entity(Kind::Note, 1, None, json!({}));
+    note.identity.id = "N".into();
+    note.identity.pdf_ref = Some("8 2 R".into());
+    let removal = Removal::of(note);
+    let find = |page: u32, generation: u16, subtype: &str| {
+        let chunk = json!({"entries": [
+            {"name":"N", "pageIndex":1, "objectNumber":5, "generationNumber":0, "subtype":"Text"},
+            {"name":"N-1", "pageIndex":page, "objectNumber":8, "generationNumber":generation, "subtype":subtype}
+        ]});
+        match_removals(
+            [Ok(chunk.to_string())].into_iter(),
+            std::slice::from_ref(&removal),
+        )
+    };
+    for subtype in ["Text", "FreeText", "Unknown"] {
+        assert_eq!(
+            find(1, 2, subtype).unwrap(),
+            [Target {
+                page_index: 1,
+                object_number: 8,
+                generation_number: 2
+            }]
+        );
+    }
+    for result in [find(0, 2, "Text"), find(1, 0, "Text"), find(1, 2, "Square")] {
+        assert_eq!(result.unwrap_err().code, "revision");
+    }
 }
 
 #[test]
