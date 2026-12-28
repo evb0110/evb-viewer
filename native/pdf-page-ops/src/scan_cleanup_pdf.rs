@@ -1719,8 +1719,7 @@ fn marked_annotation_rects(
 // until the attachment writer can resolve and report the association.
 fn page_has_associated_files(page: &Dictionary) -> bool {
     page.get(b"AF").is_ok_and(|value| {
-        !matches!(value, Object::Null)
-            && !matches!(value, Object::Array(items) if items.is_empty())
+        !matches!(value, Object::Null) && !matches!(value, Object::Array(items) if items.is_empty())
     })
 }
 
