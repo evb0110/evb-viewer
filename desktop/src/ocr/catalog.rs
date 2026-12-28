@@ -57,7 +57,7 @@ pub enum Read {
 
 /// Reads page `number` of `path`. Runs the engine: call it off the interface thread.
 pub fn read_page(path: &Path, number: u32) -> Result<Read, Error> {
-    Ok(read_pages(path, &[number])?
+    Ok(read_pages(path, &[number], &|| false)?
         .into_iter()
         .next()
         .map_or(Read::Empty, |(_, read)| read))
@@ -85,13 +85,19 @@ pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
 
 /// Reads `numbers` of `path` with two engine runs: the OCR layers of all, then the text of the rest.
 /// Pages past the document's end are left out.
-pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Error> {
+pub fn read_pages(
+    path: &Path,
+    numbers: &[u32],
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<(u32, Read)>, Error> {
     let scratch = Scratch::create()?;
-    let inspected = engine::run(
+    let inspected = engine::run_cancellable(
         &[path],
         &scratch,
         json!({"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
             "afterPage": 0, "pages": numbers, "payload": "with-evb-ocr-text"}}),
+        stopped,
+        |_, _| {},
     )?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -125,10 +131,12 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
         .collect();
     if !rest.is_empty() {
         let fetched = collect_text_pages(&rest, |chunk_pages| {
-            let result = engine::run(
+            let result = engine::run_cancellable(
                 &[path],
                 &scratch,
                 json!({"kind": "search", "options": {"op": "text", "purpose": "catalog", "pages": chunk_pages}}),
+                stopped,
+                |_, _| {},
             )?;
             let page_count = result.report["value"]
                 .as_u64()
@@ -356,7 +364,7 @@ mod tests {
     fn printable_stamp_and_actual_text_reach_review_and_docx() {
         use crate::ocr::docx::{self, DocxPage};
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr-catalog.pdf");
-        let numbered = read_pages(&fixture, &[1, 2, 3, 4, 5, 6]).unwrap();
+        let numbered = read_pages(&fixture, &[1, 2, 3, 4, 5, 6], &|| false).unwrap();
         let mut text = Vec::new();
         let mut export = Vec::new();
         for (number, read) in numbered {

@@ -466,6 +466,8 @@ impl Viewer {
             }
 
             if let Some(action) = status.action {
+                let shown = update::offer_frame(cx);
+                let offer = update::offer(cx);
                 control = control
                     .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
@@ -481,7 +483,7 @@ impl Viewer {
                                 window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
                             }
                             update::StatusAction::Download => {
-                                update::perform(update::offer(cx), cx);
+                                update::perform_shown(offer, &shown, cx);
                             }
                             update::StatusAction::OpenReady => {
                                 viewer.open_updates_dialog(window, cx);

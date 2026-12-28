@@ -247,8 +247,7 @@ impl Viewer {
         if !text.is_empty() {
             return (text.to_owned(), false);
         }
-        let words = self.words_of(&[entity.identity.id.as_str()].into()).found;
-        let words = words.into_values().flatten().next().unwrap_or_default();
+        let words = self.word_of(entity).unwrap_or_default();
         (words.text, !words.complete)
     }
 
@@ -591,7 +590,9 @@ impl Viewer {
             return;
         }
         // Keep the menu's original targets, even if the selection has changed.
-        if self.editor.composing() {
+        if self.editor.label_draft().is_some()
+            || self.editor.sticky_draft().is_some_and(|n| ids == [n.id()])
+        {
             self.pick_color(color, cx);
         } else {
             self.recolor_annotations(ids, color, cx);
@@ -633,7 +634,10 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.editing() {
+        if self.editor.label_draft().is_some()
+            || self.editor.image.is_some()
+            || self.has_unsaved_note(cx)
+        {
             let open_id = self
                 .editor
                 .sticky_draft()

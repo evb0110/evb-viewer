@@ -294,20 +294,7 @@ impl SharedDocument {
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
         }
-        // An open note is not in the history yet; its page could move or go away under it.
-        if self.has_open_note() {
-            return Err(
-                Error::new("note", "Finish or cancel the note being written first.")
-                    .with_reason(crate::engine::UserReason::FinishNote),
-            );
-        }
-        if self.has_open_picture() {
-            return Err(Error::new(
-                "picture",
-                "Finish or cancel the picture being placed first.",
-            )
-            .with_reason(crate::engine::UserReason::FinishPicture));
-        }
+        self.check_open_edits()?;
         let name = op.name();
         let local = !self.published_destination && !matches!(op, PageOp::Insert { .. });
         let revision = self.revision.clone();
@@ -387,6 +374,24 @@ impl SharedDocument {
         result
     }
 
+    fn check_open_edits(&self) -> Result<(), Error> {
+        // An open note is not in the history yet; its page could move or go away under it.
+        if self.has_open_note() || self.unfinished_note().is_some() {
+            return Err(
+                Error::new("note", "Finish or cancel the note being written first.")
+                    .with_reason(crate::engine::UserReason::FinishNote),
+            );
+        }
+        if self.has_open_picture() {
+            return Err(Error::new(
+                "picture",
+                "Finish or cancel the picture being placed first.",
+            )
+            .with_reason(crate::engine::UserReason::FinishPicture));
+        }
+        Ok(())
+    }
+
     /// Runs an Undo or Redo that changes the current bytes, begun on the edits a view shows. The task
     /// answers once the history holds the other side, or why nothing changed.
     pub fn run_step(
@@ -398,6 +403,7 @@ impl SharedDocument {
         if crate::application::update::sealed(cx) {
             return Err(Error::new("busy", "updates.restartingStatus"));
         }
+        self.check_open_edits()?;
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
         let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self
@@ -722,7 +728,7 @@ mod draft_receipts {
         cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 doc.set_note("other", Some(label), cx);
-                assert!(doc.notes.contains_key("other") && !doc.has_open_note());
+                assert!(doc.note("other").is_some() && !doc.has_open_note());
                 doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
                 assert!(doc.notes.is_empty());
             });
@@ -1130,6 +1136,47 @@ mod draft_receipts {
 
     /// An Assistant's Redo that takes pages out again is its own removal, wherever the step ran, so its
     /// Save asks. The user's is not.
+    #[gpui::test]
+    fn file_undo_rechecks_edits_opened_after_the_question(cx: &mut TestAppContext) {
+        use crate::{history::ledger::Direction, pilot_edit::Step};
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                record_deletion(root.path(), doc, cx);
+                for kind in ["note", "ime", "picture"] {
+                    let Step::File(ticket) = doc
+                        .edits
+                        .clone()
+                        .unwrap()
+                        .begin_step(Direction::Undo, false)
+                        .unwrap()
+                    else {
+                        panic!()
+                    };
+                    let view = cx.entity_id();
+                    let _picture = if kind == "picture" {
+                        Some(doc.reserve_picture(doc.generation, cx).unwrap())
+                    } else {
+                        let mut n = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                        if kind == "note" {
+                            n.text = "pending".into();
+                        }
+                        doc.sync_cards("other", view, vec![(n, kind == "ime")], cx);
+                        None
+                    };
+                    assert_eq!(
+                        doc.run_step(*ticket, None, cx).err().unwrap().code,
+                        if kind == "picture" { "picture" } else { "note" }
+                    );
+                    assert!(!doc.paging);
+                    doc.sync_cards("other", view, vec![], cx);
+                }
+            })
+        });
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn a_page_deletion_the_assistant_redoes_is_its_removal(cx: &mut TestAppContext) {
         use crate::{

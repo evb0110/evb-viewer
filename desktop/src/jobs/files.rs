@@ -331,6 +331,13 @@ impl Cancel {
         let Some(waiting) = removed else {
             return false;
         };
+        // Dropping the senders wakes the GPUI test scheduler, which only accepts
+        // wakes on its own thread. Only the test guard installs these lanes.
+        #[cfg(test)]
+        if TEST_LANES.with(|current| current.get().is_some_and(|l| std::ptr::eq(l, lanes))) {
+            drop(waiting.work);
+            return true;
+        }
         crate::worker::run("evb-file-drop", move |_| drop(waiting.work));
         true
     }

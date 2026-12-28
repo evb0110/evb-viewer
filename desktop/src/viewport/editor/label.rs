@@ -146,9 +146,11 @@ impl Draft {
 }
 
 impl Editor {
+    pub(super) fn label(&self) -> Option<&Draft> {
+        self.cards.iter().find(|d| !d.note.sticky_note())
+    }
     pub(in crate::viewport) fn label_draft(&self) -> Option<&NoteDraft> {
-        let draft = self.draft.as_ref()?;
-        (!draft.note.sticky_note()).then_some(&draft.note)
+        self.label().map(|d| &d.note)
     }
 
     pub(in crate::viewport) fn editing_label(&self) -> Option<&str> {
@@ -163,7 +165,7 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(draft), Some(doc)) = (&mut self.editor.draft, &self.document) else {
+        let (Some(draft), Some(doc)) = (self.editor.active_mut(), &self.document) else {
             return;
         };
         if let Some((rect, size)) = draft.dragged_label(carry, doc, window, cx) {
@@ -185,7 +187,7 @@ impl Viewer {
     ) -> bool {
         if !self.editor_busy(cx)
             && !self.note_waits_for_pages(cx)
-            && let Some(draft) = &mut self.editor.draft
+            && let Some(draft) = self.editor.active_mut()
             && !draft.note.sticky_note()
         {
             draft.note.restyle_label(key, value);
@@ -212,7 +214,7 @@ impl Viewer {
     }
 
     pub(super) fn leave_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(draft) = &self.editor.draft
+        if let Some(draft) = self.editor.active()
             && !draft.note.sticky_note()
             && !draft.field.read(cx).is_composing()
             && !crate::application::update::sealed(cx)
@@ -229,14 +231,18 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let draft = self.editor.draft.as_mut()?;
+        let draft = self
+            .editor
+            .cards
+            .iter_mut()
+            .find(|d| !d.note.sticky_note())?;
         let field = &draft.field;
         if draft.blur.is_none() {
             draft.blur = Some(
                 cx.on_blur(&field.focus_handle(cx), window, |viewer, window, cx| {
                     // A tab starting its move to another window drops the focus. Nothing took it, and
                     // the move already carries this text.
-                    if window.focused(cx).is_some() {
+                    if window.focused(cx).is_some() && !viewer.target_focused_note(window, cx) {
                         viewer.leave_label(window, cx);
                     }
                 }),
@@ -526,7 +532,7 @@ mod tests {
                     // Reopen with the fixed PDF rectangle passed to the writer.
                     cx.update(|window, cx| {
                         view.update(cx, |viewer, cx| {
-                            let draft = viewer.editor.draft.as_ref().unwrap();
+                            let draft = viewer.editor.active().unwrap();
                             let doc = viewer.document.as_ref().unwrap();
                             let mut note = viewer.editor.note_draft(cx).unwrap();
                             note.set_box_rect(draft.label_rect(doc, window, cx).unwrap());
@@ -540,7 +546,7 @@ mod tests {
                 }
                 cx.update(|window, cx| {
                     let viewer = view.read(cx);
-                    let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                    let field = viewer.editor.active().unwrap().field.clone();
                     let (_, content) = *viewer
                         .edit_buttons
                         .iter()
@@ -685,7 +691,7 @@ mod tests {
                 assert!(viewer.finish_label(placed.press, window, cx));
                 let mut boxes = Vec::new();
                 for text in ["One", "One\nTwo\nThree\nFour", "One"] {
-                    let draft = viewer.editor.draft.as_ref().unwrap();
+                    let draft = viewer.editor.active().unwrap();
                     draft.field.update(cx, |field, cx| {
                         field.sync_text(text, false, None, cx);
                     });
@@ -694,7 +700,7 @@ mod tests {
                     boxes.push(rect);
                     let mut saved = draft.note.annotation().clone();
                     saved.fields["rect"] = json!(rect);
-                    let draft = viewer.editor.draft.as_mut().unwrap();
+                    let draft = viewer.editor.active_mut().unwrap();
                     draft.note.sync_committed(&saved, &Default::default());
                 }
                 assert!(boxes[1].top < boxes[0].top);
