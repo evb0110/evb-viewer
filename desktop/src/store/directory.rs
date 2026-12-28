@@ -290,6 +290,43 @@ fn open_rw(path: &Path) -> io::Result<File> {
     fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(path))
 }
 
+/// What this process knows of the file of a revision.
+#[derive(PartialEq)]
+pub(crate) struct RevisionProof {
+    path: PathBuf,
+    length: u64,
+    seen: Option<String>,
+    content: Option<String>,
+}
+
+impl RevisionProof {
+    /// Whether the file opens and still has the bytes this process knows. A file that nothing changed is not
+    /// read. One that was touched proves itself by its content, where the store noted that.
+    /// The next start opens the name, so another file may not have taken it meanwhile.
+    pub(crate) fn holds(&self) -> io::Result<bool> {
+        let file = fsio::retry_windows(|| File::open(&self.path))?;
+        if file.metadata()?.len() < self.length {
+            return Ok(false);
+        }
+        let found = witness::approval_of_file(&file)?;
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
+            && witness::approval(&self.path)?.as_ref() == Some(&found)
+        {
+            return Ok(true);
+        }
+        let Some(content) = &self.content else {
+            return Ok(false);
+        };
+        let read = witness::read_unchanged(&self.path, |file, _| {
+            witness::content_of_file(file, self.length)
+        })?;
+        Ok(read.is_some_and(|read| read == *content))
+    }
+}
+
 impl DocumentDirectory {
     fn blank(store: &Store, id: String, manifest: Manifest) -> Self {
         let dir = store.root.join(DOCUMENTS_DIR).join(&id);
@@ -775,49 +812,33 @@ impl DocumentDirectory {
             })
     }
 
-    /// A reader returning from an unavailable drive must still have this working revision.
-    pub(crate) fn holds_current_lease(&self, lease: &ReadLease) -> bool {
-        self.manifest.current.as_ref().is_some_and(|current| {
-            self.path(&current.file) == lease.path
-                && current.length == lease.length
-                && fs::metadata(&lease.path).is_ok_and(|m| m.len() == lease.length)
-                && self.holds_revision(current).unwrap_or(false)
-        })
+    /// What proves the working revision that a returning reader holds. Reading its file can take long, so the
+    /// caller does that without this directory.
+    pub(crate) fn lease_proof(&self, lease: &ReadLease) -> Option<RevisionProof> {
+        let current = self.manifest.current.as_ref()?;
+        (self.path(&current.file) == lease.path && current.length == lease.length)
+            .then(|| self.proof_of(current))
     }
 
-    /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
-    /// changed is not read. One that was touched proves itself by its content, where the store noted that.
-    /// The next start opens the name, so another file may not have taken it meanwhile.
     fn holds_revision(&self, revision: &Revision) -> io::Result<bool> {
-        let path = self.dir.join(&revision.file);
-        let file = fsio::retry_windows(|| File::open(&path))?;
-        if file.metadata()?.len() < revision.length {
-            return Ok(false);
-        }
-        let found = witness::approval_of_file(&file)?;
-        if self
-            .files_seen
-            .get(&revision.file)
-            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
-            && witness::approval(&path)?.as_ref() == Some(&found)
-        {
-            return Ok(true);
-        }
+        self.proof_of(revision).holds()
+    }
+
+    fn proof_of(&self, revision: &Revision) -> RevisionProof {
         let noted = revision.witness.as_deref();
-        let Some(content) = noted
-            .and_then(witness::content_fact)
-            .or_else(|| revision.taken_content())
-            .or_else(|| {
-                self.known_content()
-                    .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
-            })
-        else {
-            return Ok(false);
-        };
-        let read = witness::read_unchanged(&path, |file, _| {
-            witness::content_of_file(file, revision.length)
-        })?;
-        Ok(read.is_some_and(|read| read == content))
+        RevisionProof {
+            path: self.dir.join(&revision.file),
+            length: revision.length,
+            seen: self.files_seen.get(&revision.file).cloned(),
+            content: noted
+                .and_then(witness::content_fact)
+                .or_else(|| revision.taken_content())
+                .or_else(|| {
+                    self.known_content()
+                        .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
+                })
+                .map(str::to_owned),
+        }
     }
 
     /// Notes the revision files the manifest names now and did not name before. One it named before keeps
