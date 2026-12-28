@@ -2062,6 +2062,7 @@ mod tests {
             view.update(cx, |viewer, cx| viewer.open_path(path, cx));
         });
         let wait = |cx: &mut gpui::VisualTestContext,
+                    operation: &str,
                     ready: &dyn Fn(&Viewer, &gpui::App) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
@@ -2070,7 +2071,15 @@ mod tests {
                 if cx.read(|cx| ready(view.read(cx), cx)) {
                     break;
                 }
-                assert!(Instant::now() < deadline, "page operation did not settle");
+                if Instant::now() >= deadline {
+                    cx.read(|cx| {
+                        let v = view.read(cx);
+                        let doc = v.shared().map(|owner| owner.read(cx));
+                        panic!("{operation} did not settle: editable={} reopening={} shown_generation={} shared_generation={:?} pages_blocked={:?} feedback={:?} detail={:?}",
+                            v.editable(), v.reopening(), v.shown_generation(), doc.map(|d| d.generation),
+                            doc.and_then(|d| d.pages_blocked()), v.editor.feedback_state().map(|n| n.key()), v.editor.feedback_detail());
+                    });
+                }
                 std::thread::yield_now();
             }
         };
@@ -2082,7 +2091,7 @@ mod tests {
                     doc.generation == viewer.shown_generation() && doc.pages_blocked().is_none()
                 })
         };
-        wait(cx, &settled);
+        wait(cx, "Open PDF", &settled);
         let original = cx.read(|cx| view.read(cx).pages().to_vec());
         assert_eq!(original.len(), 4);
         let mut previous = None;
@@ -2105,7 +2114,9 @@ mod tests {
                     generation
                 })
             });
-            wait(cx, &|v, cx| v.shown_generation() > before && settled(v, cx));
+            wait(cx, title, &|v, cx| {
+                v.shown_generation() > before && settled(v, cx)
+            });
             let (after, undo) = cx.read(|cx| {
                 let viewer = view.read(cx);
                 let mut expected: Vec<_> = order.iter().map(|&i: &usize| original[i]).collect();
@@ -2140,7 +2151,9 @@ mod tests {
                 });
             }
             cx.update(|window, cx| undo(window, cx));
-            wait(cx, &|v, cx| v.shown_generation() > after && settled(v, cx));
+            wait(cx, &format!("Undo {title}"), &|v, cx| {
+                v.shown_generation() > after && settled(v, cx)
+            });
             cx.read(|cx| {
                 let viewer = view.read(cx);
                 assert_eq!(viewer.pages(), original, "Undo {title}");
@@ -2164,7 +2177,9 @@ mod tests {
                 generation
             })
         });
-        wait(cx, &|v, cx| v.shown_generation() > before && settled(v, cx));
+        wait(cx, "Insert Blank Page", &|v, cx| {
+            v.shown_generation() > before && settled(v, cx)
+        });
         cx.read(|cx| {
             let viewer = view.read(cx);
             let mut expected = original.clone();
