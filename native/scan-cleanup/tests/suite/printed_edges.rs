@@ -38,8 +38,17 @@ fn printed_heads_and_feet_survive_automatic_crop() {
     let mut lost = 0;
     let mut strips = 0;
     for kind in [
-        "grey", "colour", "folio", "texture", "faint", "photo", "black", "strip", "noise", "dirty",
+        "ramp", "near", "grey", "colour", "folio", "texture", "faint", "photo", "black", "strip", "noise", "dirty",
     ] {
+        // Leave a single backing row between reversed type and the paper.
+        let printed = |x, b: usize, foot: bool| {
+            let b = match (kind, foot) {
+                ("near", true) => b + 21,
+                ("near", false) => b.saturating_sub(22),
+                _ => b,
+            };
+            glyph(x, b, kind == "folio")
+        };
         for (paper, sigma) in [(225, 2), (240, 4), (250, 6)] {
             for foot in [false, true] {
                 let row = |y: usize| if foot { H - 1 - y } else { y };
@@ -67,7 +76,9 @@ fn printed_heads_and_feet_survive_automatic_crop() {
                             }
                         } else {
                             match kind {
-                                "black" => 10,
+                                // Three uneven tongues of paper touch the inner edge.
+                                "ramp" if d >= DEPTH - 16 && x % 200 < 8 => paper,
+                                "ramp" | "black" => 10,
                                 "strip" => 136,
                                 "noise" => 120 + (grain() - 128) / 3,
                                 "dirty"
@@ -81,7 +92,7 @@ fn printed_heads_and_feet_survive_automatic_crop() {
                                 "photo" => {
                                     i32::from(photo[3 * ((500 + b * 3) * 1480 + 100 + x * 2)])
                                 }
-                                _ if glyph(x, b, kind == "folio") => {
+                                _ if printed(x, b, foot) => {
                                     if kind == "faint" {
                                         104
                                     } else {
@@ -128,7 +139,7 @@ fn printed_heads_and_feet_survive_automatic_crop() {
                         let y = if foot { H - DEPTH + b } else { b };
                         for x in 0..W {
                             let p = map.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
-                            let i = usize::from(glyph(x, b, kind == "folio"));
+                            let i = usize::from(printed(x, b, foot));
                             let v = if p.x >= 0.0
                                 && p.y >= 0.0
                                 && p.x < page.image.width() as f64
@@ -156,12 +167,12 @@ fn printed_heads_and_feet_survive_automatic_crop() {
                     let extent = 100 * inside / (W * DEPTH);
                     let permille = 1000 * visible / (W * DEPTH);
                     let sign = if kind == "faint" { -1 } else { 1 };
-                    if matches!(kind, "grey" | "colour" | "texture" | "faint" | "folio")
+                    if matches!(kind, "near" | "grey" | "colour" | "texture" | "faint" | "folio")
                         && (contrast * sign < 50 || extent < 90)
                     {
                         lost += 1;
                     }
-                    if matches!(kind, "black" | "strip" | "dirty" | "noise")
+                    if matches!(kind, "ramp" | "black" | "strip" | "dirty" | "noise")
                         && visible * 100 > W * DEPTH
                     {
                         strips += 1;
