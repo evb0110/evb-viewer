@@ -539,6 +539,13 @@ fn protected_copy_refuses_the_moved_original_and_its_remaining_link() {
         }
         fs::write(&path, b"new document").unwrap();
         let strings = Strings::default();
+        let image = root.join("renamed.png");
+        fs::hard_link(&moved, &image).unwrap();
+        assert!(
+            request(Format::Png, &[1])
+                .choose(&source, &image, &strings)
+                .is_err()
+        );
         assert!(
             source
                 .choose_copy(

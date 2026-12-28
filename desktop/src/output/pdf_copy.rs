@@ -36,11 +36,16 @@ impl PdfCopy {
     pub fn select_since(
         closed: SystemTime,
         path: PathBuf,
-        inputs: &[&Path],
-        store: &Path,
+        source: &super::Source,
         strings: &Strings,
     ) -> Result<Self, Error> {
-        let copy = Self::select(path, inputs, store, strings)?;
+        let copy = Self::select(path, &source.protected(), source.store.root(), strings)?;
+        copy.destination.check_originals(source).map_err(|error| {
+            Error::new(
+                "destination",
+                super::OutputNotice::selection_failure(&copy.path, error, strings).line,
+            )
+        })?;
         super::in_time(&copy.path, closed, strings)
             .map_err(|notice| Error::new("destination", notice.line))?;
         Ok(copy)

@@ -15,7 +15,6 @@ use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{self, Stop, files},
-    output::pdf_copy::PdfCopy,
     pilot_edit::{
         PilotEdit,
         optimize::{
@@ -1725,15 +1724,7 @@ impl Viewer {
             return;
         }
         let strings = cx.global::<Settings>().active.strings.clone();
-        let store = cx
-            .global::<crate::workspace::session::Session>()
-            .store
-            .as_ref()
-            .map(|store| store.root().to_path_buf());
-        let mut protected = vec![source.clone()];
-        if let Some(doc) = &self.document {
-            protected.push(doc.grant.path.clone());
-        }
+        let output = self.output_source(cx);
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
         if let Some((_, dialog)) = self.optimize_dialog() {
@@ -1741,11 +1732,8 @@ impl Viewer {
             dialog.save_error = None;
         }
         let task = files::run(destination.clone(), cx.background_executor(), move || {
-            let protected: Vec<_> = protected.iter().map(PathBuf::as_path).collect();
-            let copy = match store {
-                Some(store) => {
-                    PdfCopy::select_since(closed, destination, &protected, &store, &strings)
-                }
+            let copy = match output {
+                Some(output) => output.choose_copy(closed, destination, &strings),
                 None => Err(crate::engine::Error::new(
                     "destination",
                     strings.text("errors.export.writeFailed"),

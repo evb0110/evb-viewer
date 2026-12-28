@@ -480,7 +480,8 @@ impl Export {
                     ),
             )
         })?;
-        Destination::select(path, &source.protected(), source.store.root())
+        source
+            .approve(path)
             .map(|destination| Chosen {
                 destination,
                 format,

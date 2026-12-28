@@ -53,8 +53,7 @@ impl Source {
         path: PathBuf,
         strings: &Strings,
     ) -> Result<PdfCopy, Error> {
-        let store = self.store.root();
-        PdfCopy::select_since(closed, path, &self.protected(), store, strings).map_err(failed)
+        PdfCopy::select_since(closed, path, self, strings).map_err(failed)
     }
 
     /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.

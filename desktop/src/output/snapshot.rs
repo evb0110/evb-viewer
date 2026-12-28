@@ -42,6 +42,12 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
 }
 
 impl Source {
+    pub(super) fn approve(&self, path: &Path) -> io::Result<super::Destination> {
+        let target = super::Destination::select(path, &self.protected(), self.store.root())?;
+        target.check_originals(self)?;
+        Ok(target)
+    }
+
     pub(super) fn protected(&self) -> Vec<&Path> {
         let mut paths = vec![self.destination.as_path(), self.grant.path.as_path()];
         paths.extend(self.originals.iter().map(|own| own.path.as_path()));
