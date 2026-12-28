@@ -5335,6 +5335,12 @@ fn sibling_cards_shortcuts_target_focused_card(cx: &mut gpui::TestAppContext) {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let drafts = v.shared().unwrap().read(cx).notes_for(&v.tab.id);
+            assert_eq!(drafts.last().unwrap().text, "A", "recovery focus");
+        });
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
         cx.read(|cx| {

@@ -600,7 +600,7 @@ pub(super) fn encode(
         entities.push(json!(portable(entity.clone())));
     }
     let committed: BTreeSet<String> = changes.keys().cloned().collect();
-    for (tab, note) in notes.iter() {
+    for (index, (tab, note)) in notes.iter().enumerate() {
         if is_too_long(note) {
             return Err(Error::new("drafts", "The open note is too long to recover")
                 .with_reason(crate::engine::UserReason::RecoveryNoteTooLong));
@@ -712,7 +712,9 @@ pub(super) fn encode(
             .iter_mut()
             .find(|entity| entity["identity"]["id"] == note.id())
             .expect("the editor has an entity");
-        let mut folded = json!({"draft": draft});
+        // Put this editor before the next ordinary draft. The original index
+        // breaks ties when several adjacent editors live inside entities.
+        let mut folded = json!({"draft": draft, "before": drafts.len(), "index": index});
         if pending_deletion {
             let key = text_key(entity.kind).expect("the editor has a text");
             if !note.text.trim().is_empty() && recorded[key] != note.text.as_str() {
@@ -1527,7 +1529,7 @@ pub(crate) fn decode(
         };
         match fields.remove("annotationId") {
             Some(Value::String(id)) if !editors.contains_key(&id) => {
-                order.insert(id.clone(), index);
+                order.insert(id.clone(), (index as u64, u64::MAX));
                 editors.insert(id, fields);
             }
             _ => unread = true,
@@ -1549,6 +1551,13 @@ pub(crate) fn decode(
     let mut seen = BTreeSet::new();
     for raw in &payload.entities {
         let id = raw["identity"]["id"].as_str().unwrap_or_default();
+        let folded = &raw["identity"][DRAFT_EDITOR];
+        if native
+            && let (Some(before), Some(index)) =
+                (folded["before"].as_u64(), folded["index"].as_u64())
+        {
+            order.insert(id.to_owned(), (before, index));
+        }
         // An entity without changed fields is a saved annotation an open editor names, unchanged.
         let changed = changed_fields.remove(id).and_then(|names| {
             let names = BTreeSet::<String>::deserialize(names).ok();
