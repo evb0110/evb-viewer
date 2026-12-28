@@ -1837,11 +1837,46 @@ fn label_write_previews_a_move_when_the_original_graph_reaches_a_page() {
     });
     let pages = boxes(&doc);
     let id = "label-0";
-    assert!(doc.edits.move_by(id, 0.1, 0.).unwrap());
+    assert!(doc.edits.move_by(id, 0.25, 0.).unwrap());
     doc.edits
         .regenerate_previews(|i| pages.get(i as usize).copied());
     assert!(doc.edits.preview(doc.edits.get(id).unwrap()).is_some());
+    let moved = doc.edits.get(id).unwrap().fields["rect"].clone();
+    let mut draft = super::NoteDraft::editing(doc.edits.get(id).unwrap()).unwrap();
+    draft.text = "Changed label".into();
+    doc.edits
+        .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
+        .unwrap();
     doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(
+        PilotEdit::read_annotations(&doc.source)
+            .unwrap()
+            .iter()
+            .any(|e| e.identity.id == id && e.fields["text"] == "Changed label")
+    );
+    assert!(doc.edits.undo());
+    doc.edits
+        .regenerate_previews(|i| pages.get(i as usize).copied());
+    assert!(doc.edits.preview(doc.edits.get(id).unwrap()).is_some());
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Independent note".into();
+    doc.edits.accept_sticky(note).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+    let label = reopened.iter().find(|e| e.identity.id == id).unwrap();
+    assert_eq!(label.fields["text"], "Original label");
+    assert!(crate::history::semantic::same_field_within(
+        label.kind,
+        "rect",
+        label.fields.get("rect"),
+        Some(&moved),
+        Some(crate::history::semantic::PageRounding::for_page(pages[0])),
+    ));
+    assert!(reopened.iter().any(|e| {
+        e.fields
+            .get("contents")
+            .is_some_and(|v| v == "Independent note")
+    }));
 }
 
 #[test]

@@ -673,6 +673,7 @@ pub(crate) fn validate_text_box_targets(
                     && entry.color == format!("#{r:02x}{g:02x}{b:02x}")
                     && (old.width() - new.width()).abs() <= 0.001
                     && (old.height() - new.height()).abs() <= 0.001
+                    && has_valid_normal_appearance(document, dict)
                 {
                     translations.insert(position);
                 }

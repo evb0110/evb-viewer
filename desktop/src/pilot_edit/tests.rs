@@ -591,7 +591,7 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
             let input = edits
                 .document
                 .restore_labels(
-                    Some(&edits.history),
+                    &edits.history,
                     std::iter::once((&mut request, label)),
                     |_| Some(page()),
                     &scratch,
@@ -628,7 +628,13 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
         let save = history.begin_save(Some("1".into()));
         history.settle(save, Settled::Published(&[])).unwrap();
         assert!(edits.undo());
-        assert!(request(&edits, true)["originalAppearance"].is_object());
+        let undone = request(&edits, false);
+        assert_eq!(undone["rect"], moved["rect"]);
+        assert!(undone.get("originalAppearance").is_none());
+        assert!(edits.undo());
+        let opened = request(&edits, true);
+        assert_eq!(opened["rect"], before["rect"]);
+        assert!(opened["originalAppearance"].is_object());
     }
 }
 

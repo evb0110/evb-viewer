@@ -1499,6 +1499,26 @@ fn label_with_page_action(key: &str) -> (Document, ObjectId, ObjectId) {
 }
 
 #[test]
+fn moving_a_label_without_a_normal_appearance_supplies_one() {
+    let (source, root, _) = label_with_page_action("A");
+    assert!(!source.get_dictionary(root).unwrap().has(b"AP"));
+    let plan = serde_json::json!({
+        "pageIndex":0, "stableKey":"box", "annotationId":format_pdf_object_ref(root),
+        "text":"Label", "rect":[60,30,140,60], "rotation":0, "fontSize":12, "color":[0,0,0]
+    });
+    let changes = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    for append in [false, true] {
+        let saved = recovery_save(source.clone(), &changes, append);
+        let moved = saved.get_dictionary(root).unwrap();
+        assert_eq!(parse_rect(moved.get(b"Rect").unwrap()).unwrap().x1, 60.);
+        assert!(has_valid_normal_appearance(&saved, moved));
+    }
+}
+
+#[test]
 fn moved_label_keeps_document_actions_and_associated_files() {
     for key in ["A", "AA", "AF"] {
         let (mut source, root, value) = label_with_page_action(key);
