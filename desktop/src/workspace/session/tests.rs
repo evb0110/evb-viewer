@@ -15329,7 +15329,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
         "undone document edit must be redoable"
     );
 
-    // Case 2: Unsaved draft moved with no prior document edits: Undo is still never dead.
+    // A sticky note owns its typing history. Only the page can undo a committed note.
     win1.update(cx, |w, window, cx| {
         window.activate_window();
         assert!(w.activate_tab(&tab_b, window, cx));
@@ -15351,10 +15351,35 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     cx.simulate_keystrokes(win1.window(), undo_key);
     cx.run_until_parked();
     assert_eq!(
-        cx.read(|cx| viewer_b.read(cx).note_draft(cx)),
-        None,
-        "Undo on an unsaved draft with empty field history must commit and undo it"
+        cx.read(|cx| viewer_b.read(cx).note_draft(cx).unwrap().text),
+        "Unsaved moved draft"
     );
+    assert!(!cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
+    cx.simulate_keystrokes(
+        win1.window(),
+        if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        },
+    );
+    cx.run_until_parked();
+    assert!(cx.read(|cx| viewer_b.read(cx).note_draft(cx).is_none()));
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .fields["contents"]
+            .clone()),
+        serde_json::json!("Unsaved moved draft")
+    );
+    cx.simulate_keystrokes(win1.window(), undo_key);
+    cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| shared_sticky
             .read(cx)

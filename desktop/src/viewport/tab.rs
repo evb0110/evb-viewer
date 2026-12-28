@@ -786,11 +786,7 @@ impl Viewer {
     /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.dialog_focus(cx)
-            .or_else(|| {
-                self.editor
-                    .label_draft()
-                    .and_then(|_| self.editor.draft_focus(cx))
-            })
+            .or_else(|| self.editor.draft_focus(cx))
             .unwrap_or_else(|| self.focus.clone())
     }
 
@@ -815,7 +811,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
-            || self.editor.label_draft().is_some()
+            || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
@@ -1437,7 +1433,7 @@ impl Viewer {
                 search: self.search_to_repeat(),
                 ..self.persisted_view(history).0
             }),
-            notes: self.editor.snapshots(cx).collect(),
+            notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -1735,9 +1731,7 @@ impl Viewer {
             self.apply_pending_all_jump(pending, cx);
         }
         if !self.tab.pending_notes.is_empty() {
-            let mut notes = std::mem::take(&mut self.tab.pending_notes);
-            notes.sort_by_key(|n| !n.sticky_note());
-            for note in notes {
+            for note in std::mem::take(&mut self.tab.pending_notes) {
                 self.editor.restore_note(note, cx);
             }
             self.follow_note_draft(None, cx);
@@ -4115,9 +4109,13 @@ pub(super) mod tests {
             let (_, recovered_notes) =
                 PilotEdit::recover(path.clone(), &store, directory, "zeta", |_| Some(PAGE))
                     .unwrap();
-            assert_eq!(recovered_notes.len(), 1);
+            assert_eq!(recovered_notes.values().count(), 1);
             assert_eq!(
-                recovered_notes["zeta"].text,
+                recovered_notes
+                    .for_tab("zeta")
+                    .find(|n| n.id() == note_id)
+                    .unwrap()
+                    .text,
                 "recovered in alpha -> edited in zeta"
             );
         };

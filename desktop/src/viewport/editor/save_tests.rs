@@ -1403,7 +1403,7 @@ fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppCont
                 assert!(viewer.editor.busy(), "the label is being shaped");
                 assert!(viewer.controls.closing.is_some());
                 match way {
-                    "removed" => viewer.close_draft_silently(cx),
+                    "removed" => viewer.discard_open_note(cx),
                     "document closed" => viewer.close(cx),
                     _ => {
                         let shared = viewer.shared().unwrap().clone();
@@ -5336,7 +5336,6 @@ fn sibling_cards_refuse_publish_from_other_view(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn sibling_cards_missing_page_focuses_blocker(cx: &mut gpui::TestAppContext) {
-    use gpui::Focusable as _;
     let (dir, view, cx) = editable_tab("card-missing-page", cx);
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {

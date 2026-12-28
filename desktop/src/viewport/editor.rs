@@ -538,6 +538,16 @@ impl Editor {
         self.cards.iter().map(|d| d.snapshot(cx))
     }
 
+    /// A transferred tab restores the last field as the keyboard target.
+    pub(super) fn transfer_notes(&self, cx: &gpui::App) -> Vec<NoteDraft> {
+        self.cards
+            .iter()
+            .filter(|d| Some(d.id()) != self.active)
+            .chain(self.active())
+            .map(|d| d.snapshot(cx))
+            .collect()
+    }
+
     fn foreground(&mut self, draft: Draft) {
         self.active = Some(draft.id());
         self.cards.push(draft);
