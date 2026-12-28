@@ -670,6 +670,12 @@ fn pi() {
                     })
                     .collect();
                 note_value(json!({"method": "prompt", "text": digest(&text), "images": images}));
+                if text.contains("[network-failure]") {
+                    out(json!({"type":"message_end","message":{"role":"assistant",
+                        "stopReason":"error","errorMessage":"Network unavailable."}}));
+                    out(json!({"type":"agent_settled","aborted":false}));
+                    continue;
+                }
                 let (url, token, stop) = (url.clone(), token.clone(), stop.clone());
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {

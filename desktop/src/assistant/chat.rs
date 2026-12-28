@@ -691,8 +691,8 @@ impl Chats {
     /// Sends one user message for the document `guard` names. Starts the
     /// provider on first use; nothing starts before a user sends. While a
     /// turn runs, the message steers: it is kept and sent once the
-    /// interrupted turn settles. Refused only when a steer would carry more
-    /// images than one message may; the draft then stays in the composer.
+    /// interrupted turn settles. All waiting steers share one message's
+    /// image limit. A refused draft stays in the composer.
     pub fn send(
         &mut self,
         key: &Key,
@@ -716,15 +716,22 @@ impl Chats {
             self.dispatch(key, instance.clone(), window, guard, outgoing);
             return Ok(());
         }
+        if !outgoing.images.is_empty() {
+            let waiting: usize = conversation
+                .queued
+                .iter()
+                .map(|q| q.outgoing.images.len())
+                .sum();
+            if waiting + outgoing.images.len() > MAX_IMAGES {
+                return Err(Refused::Limit);
+            }
+        }
         let line = (
             outgoing.shown.clone(),
             outgoing.images.iter().map(|i| i.name.clone()).collect(),
         );
         match conversation.queued.back_mut().filter(|q| q.guard == guard) {
             Some(queued) => {
-                if queued.outgoing.images.len() + outgoing.images.len() > MAX_IMAGES {
-                    return Err(Refused::Limit);
-                }
                 // Only adjacent steers for the same document revision go together.
                 let merged = &mut queued.outgoing;
                 merged.text = [merged.text.as_str(), outgoing.text.as_str()]
@@ -1340,6 +1347,14 @@ impl Chats {
             }
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
+                // A late exit must not end a queued turn if we can resume in a new process.
+                // Pi keeps its context only in the running process, even after a failed turn.
+                if conversation.resumable.is_some() {
+                    self.scopes.revoke_session(&conversation.session_key);
+                    conversation.end_process();
+                    self.next_generation += 1;
+                    conversation.generation = self.next_generation;
+                }
                 conversation.status = Status::Idle;
                 conversation
                     .messages
