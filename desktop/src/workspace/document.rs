@@ -1120,14 +1120,9 @@ impl SharedDocument {
         notes.retain(|(n, _)| self.note_owner(n.id()).is_none_or(|owner| owner == tab));
         self.release_cards(view);
         for (n, composing) in &notes {
-            self.owners.insert(
-                n.id().to_owned(),
-                (
-                    tab.to_owned(),
-                    view,
-                    (*composing || n.has_local_changes()).then_some(n.page()),
-                ),
-            );
+            let pending = (*composing || n.has_local_changes()).then_some(n.page());
+            self.owners
+                .insert(n.id().to_owned(), (tab.to_owned(), view, pending));
         }
         self.replace_notes(tab, notes.into_iter().map(|(n, _)| n).collect(), cx);
     }

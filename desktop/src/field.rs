@@ -388,6 +388,15 @@ impl Field {
             .map_or(&self.text, |c| &c.before.text)
     }
 
+    /// A newer draft of this field must leave the previous text reachable by Undo.
+    pub(crate) fn restore_draft_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.entry().is_some_and(|old| old != text) {
+            self.undo.push(self.snapshot());
+            self.redo.clear();
+            self.sync_text(text, false, None, cx);
+        }
+    }
+
     /// Replaces the field's text without pushing an undo step.
     pub(crate) fn sync_text(
         &mut self,

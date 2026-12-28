@@ -563,10 +563,8 @@ impl Editor {
 
     fn take_active(&mut self) -> Option<Draft> {
         let id = self.active.take()?;
-        Some(
-            self.cards
-                .remove(self.cards.iter().position(|d| d.id() == id)?),
-        )
+        let index = self.cards.iter().position(|d| d.id() == id)?;
+        Some(self.cards.remove(index))
     }
 
     pub(super) fn raise_card(&mut self, id: &str) -> bool {
@@ -586,9 +584,13 @@ impl Editor {
     }
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        // A repeated restore must keep the live text and its Undo stack together.
-        if !self.raise_card(note.id()) {
-            self.foreground(Draft::new(note, cx));
+        let Some(card) = self.cards.iter().find(|d| d.note.id() == note.id()) else {
+            return self.foreground(Draft::new(note, cx));
+        };
+        self.active = Some(card.id());
+        if note.worth_recovering() {
+            card.field
+                .update(cx, |f, cx| f.restore_draft_text(&note.text, cx));
         }
     }
 }
@@ -2668,13 +2670,8 @@ impl Viewer {
             return self.drop_older_copy(receipt.take(), cx);
         }
         if let Some((id, page)) = shared.read(cx).unfinished_note() {
-            let detail = format!(
-                "{} {page} · {id}",
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("annotations.page")
-            );
+            let strings = &cx.global::<Settings>().active.strings;
+            let detail = format!("{} {page} · {id}", strings.text("annotations.page"));
             self.editor
                 .feedback_key_with_detail("errors.annotation.finishNote", detail.clone());
             if let Some(receipt) = receipt {
