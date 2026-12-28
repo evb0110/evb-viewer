@@ -444,28 +444,31 @@ impl PageOverride {
         }
     }
 
-    /// A reset can leave a turned crop waiting for the automatic fold on the new side.
+    /// Only the opposite angle has a crop to apply now. The other axis stays parked.
+    pub fn waiting_for_fold(&self) -> bool {
+        let opposite = usize::from(self.rotation_degrees / 90) ^ 2;
+        self.manual_content_boxes.left.is_none()
+            && self.manual_content_boxes.right.is_none()
+            && self.turns.as_ref().is_some_and(|turns| {
+                let source = &turns.spreads[opposite];
+                source.split.is_none()
+                    && source.seam.is_none()
+                    && source.boxes.iter().any(Option::is_some)
+            })
+    }
+
     pub(super) fn measured_fold(&mut self, seam: f64) {
-        if self.manual_split.is_some() {
-            return;
-        }
-        let boxes = &mut self.manual_content_boxes;
-        if boxes.left.is_none()
-            && boxes.right.is_none()
+        if self.waiting_for_fold()
             && let Some(turns) = &mut self.turns
         {
             let index = usize::from(self.rotation_degrees / 90) ^ 2;
-            let source = &turns.spreads[index];
-            if source.split.is_none()
-                && source.seam.is_none()
-                && source.boxes.iter().any(Option::is_some)
-            {
-                let source = &mut Arc::make_mut(turns).spreads[index];
-                source.seam = Some(1.0 - seam);
-                [boxes.left, boxes.right] = source.flipped(self.rotation_degrees).boxes;
-            }
+            let source = &mut Arc::make_mut(turns).spreads[index];
+            source.seam = Some(1.0 - seam);
+            let boxes = &mut self.manual_content_boxes;
+            [boxes.left, boxes.right] = source.flipped(self.rotation_degrees).boxes;
         }
-        if boxes.left.is_some() || boxes.right.is_some() {
+        let boxes = &self.manual_content_boxes;
+        if self.manual_split.is_none() && (boxes.left.is_some() || boxes.right.is_some()) {
             self.box_seam = Some(seam);
         }
     }
@@ -728,6 +731,13 @@ impl Options {
         scope: CopyScope,
     ) {
         let mut source = self.page(leader);
+        // A measured fold belongs to one sheet, even when its crop is copied.
+        source.box_seam = None;
+        if let Some(turns) = &mut source.turns {
+            for spread in &mut Arc::make_mut(turns).spreads {
+                spread.seam = None;
+            }
+        }
         if source.margins_mm == Some(self.margins_mm) {
             source.margins_mm = None;
         }

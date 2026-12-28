@@ -253,8 +253,7 @@ impl SharedDocument {
             records,
             supervisor,
             cx,
-        );
-        Ok(())
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,7 +262,7 @@ impl SharedDocument {
         serial: u64,
         pages: Option<Vec<u32>>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
-        options: Options,
+        mut options: Options,
         basis: Basis,
         lease: OcrBasis,
         output_edits: crate::pilot_edit::OutputEdits,
@@ -271,7 +270,10 @@ impl SharedDocument {
         records: std::sync::Arc<job::Records>,
         supervisor: jobs::Supervisor,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), &'static str> {
+        if !records.fits(&basis, &options) {
+            return Err("scanCleanup.documentChangedBeforeRun");
+        }
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
             Some(subset) => subset
@@ -283,6 +285,13 @@ impl SharedDocument {
                 .filter(|&p| !options.page(p).excluded)
                 .collect(),
         };
+        review::Review::measure_folds(&mut options, &records);
+        if run_pages
+            .iter()
+            .any(|&n| options.page_ref(n).waiting_for_fold())
+        {
+            return Err("scanCleanup.pages.checkCrop");
+        }
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
         let profile = session::profile(cx);
@@ -402,6 +411,7 @@ impl SharedDocument {
         })
         .detach();
         cx.notify();
+        Ok(())
     }
 
     /// Applies one cleanup progress update to `self.scan` and reports `(changed, urgent)`.
@@ -781,9 +791,6 @@ impl SharedDocument {
                                 .records_for(queued.basis.generation, &queued.options)
                                 .cloned()
                                 .ok_or("scanCleanup.detectAll.evidenceMissing")?;
-                            if !records.fits(&queued.basis, &queued.options) {
-                                return Err("scanCleanup.documentChangedBeforeRun");
-                            }
                             self.launch_scan_run(
                                 queued.serial,
                                 queued.pages,
@@ -796,8 +803,7 @@ impl SharedDocument {
                                 records,
                                 supervisor,
                                 cx,
-                            );
-                            Ok(())
+                            )
                         })();
                         if let Err(key) = launched {
                             crate::app_log::job(cx.entity_id(), "scan-run", "queue-failed");

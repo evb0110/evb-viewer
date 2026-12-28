@@ -1285,11 +1285,6 @@ impl Review {
                 if records.basis.same_bytes(&detecting.basis) {
                     Self::measure_folds(&mut self.options, &records);
                     self.checkpoint.take();
-                    if let Some(queued) = &mut self.queued_run
-                        && queued.basis.same_bytes(&records.basis)
-                    {
-                        Self::measure_folds(&mut queued.options, &records);
-                    }
                 }
                 self.records = Some(Arc::new(records));
                 self.revision = self.revision.wrapping_add(1);
@@ -1312,16 +1307,30 @@ impl Review {
         }
     }
 
-    fn measure_folds(options: &mut Options, records: &Records) {
+    pub(crate) fn measure_folds(options: &mut Options, records: &Records) {
         if records.detection != options.detection_signature() {
             return;
         }
-        for (&number, page) in &mut options.page_overrides {
-            if let Some(record) = records.page(number)
-                && record.rotation == page.rotation_degrees
-                && let Some(cut) = record.cut.filter(|x| *x > 0.0 && *x < 1.0)
-            {
-                page.measured_fold(cut);
+        let fold = |page: &PageOverride, record: &super::job::PageRecord| {
+            if record.rotation != page.rotation_degrees {
+                return None;
+            }
+            page.manual_split
+                .map(|s| s.x_normalized)
+                .or(record.cut)
+                .filter(|x| *x > 0.0 && *x < 1.0)
+        };
+        if options.page_override_defaults.waiting_for_fold() {
+            for record in &records.pages {
+                if let Some(cut) = fold(options.page_ref(record.page), record) {
+                    options.edit_page(record.page, |page| page.measured_fold(cut));
+                }
+            }
+        } else {
+            for (&number, page) in &mut options.page_overrides {
+                if let Some(cut) = records.page(number).and_then(|record| fold(page, record)) {
+                    page.measured_fold(cut);
+                }
             }
         }
     }
