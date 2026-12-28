@@ -5739,6 +5739,73 @@ fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn reopen_proof_cold_split_keeps_its_owner_on_a_weak_clock(cx: &mut gpui::TestAppContext) {
+    crate::store::drill::testing::no_file_ids();
+    let (root, handle, mut view) = window_of("cold-weak", &["book.pdf"], cx);
+    let owner = front_document(handle, &mut view).1;
+    view.update(|window, cx| {
+        owner
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .remember_content(1024);
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx)
+    });
+    view.run_until_parked();
+    let viewer = view.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 2);
+        assert!(
+            tabs.iter()
+                .all(|tab| tab.3.read(cx).shared() == Some(&owner))
+        );
+        tabs[0].3.clone()
+    });
+    view.update(|_, cx| {
+        viewer.update(cx, |v, cx| {
+            assert!(v.release_cold(cx));
+            assert!(v.resume_if_cold(cx));
+        })
+    });
+    view.run_until_parked();
+    view.read(|cx| {
+        assert!(viewer.read(cx).opened_ok());
+        assert_eq!(viewer.read(cx).shared(), Some(&owner));
+    });
+    crate::store::drill::testing::clear();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_proof_implicit_open_joins_the_saved_bytes_on_a_weak_clock(cx: &mut gpui::TestAppContext) {
+    crate::store::drill::testing::no_file_ids();
+    let root = crate::store::testing::scratch("implicit-saved");
+    let (handle, saved) = saved_as(&root, cx);
+    cx.update(|cx| {
+        saved.update(cx, |doc, _| doc.saved_for_test());
+        let session = cx.global::<Session>();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = session.readers.inert_pdf(root.join("b.pdf"), page);
+        window::open(
+            session.options.clone(),
+            vec![Seed::opened(Ok(opened))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let other = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    assert_eq!(front_document(other, cx).1, saved);
+    crate::store::drill::testing::clear();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reopen_proof_first_open_does_not_join_the_old_clean_revision(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("open-clean-revision", &["book.pdf"], cx);
     let old = front_document(handle, &mut view).1;
