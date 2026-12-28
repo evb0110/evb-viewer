@@ -9,6 +9,7 @@ use std::{collections::HashMap, fs::File, path::PathBuf};
 pub(super) struct Originals {
     labels: HashMap<String, (String, Snapshot)>,
     working: Option<store::lease::ReadLease>,
+    scan_source: std::sync::Mutex<Option<Scratch>>,
 }
 
 impl PilotEdit {
@@ -31,6 +32,7 @@ impl PilotEdit {
             self.document.originals.get_or_init(|| Originals {
                 labels,
                 working: self.working(),
+                scan_source: Default::default(),
             });
         }
     }
@@ -44,7 +46,7 @@ impl Slot {
         history: &super::DocumentHistory,
         boxes: impl IntoIterator<Item = (&'a mut Value, &'a Entity)>,
         page: impl Fn(u32) -> Option<PageBox>,
-        scratch: &Scratch,
+        scratch: Option<&Scratch>,
     ) -> Result<Option<PathBuf>, Error> {
         let originals = self.originals.get();
         let mut restore = false;
@@ -62,17 +64,30 @@ impl Slot {
                 restore = true;
             }
         }
-        if !restore {
+        let Some(originals) = originals.filter(|_| restore) else {
             return Ok(None);
-        }
-        if let Some(lease) = originals.and_then(|o| o.working.as_ref()) {
+        };
+        if let Some(lease) = &originals.working {
             return Ok(Some(lease.path.clone()));
         }
-        // Save may have replaced the original path. The handle still refers
-        // to the file we opened. Only materialize it for this restoration.
-        let mut file = self.opened_bytes()?;
-        let path = scratch.path().join("original-labels.pdf");
-        std::io::copy(&mut *file, &mut File::create_new(&path)?)?;
-        Ok(Some(path))
+        // Save may have replaced the path. Scan previews share one immutable
+        // copy of the opened handle until the last reader leaves this document.
+        let name = "original-labels.pdf";
+        let copy = |scratch: &Scratch| -> Result<_, Error> {
+            let path = scratch.path().join(name);
+            std::io::copy(&mut *self.opened_bytes()?, &mut File::create_new(&path)?)?;
+            Ok(Some(path))
+        };
+        if let Some(scratch) = scratch {
+            return copy(scratch);
+        }
+        let mut held = originals.scan_source.lock().unwrap();
+        if let Some(source) = held.as_ref() {
+            return Ok(Some(source.path().join(name)));
+        }
+        let scratch = Scratch::create()?;
+        let path = copy(&scratch)?;
+        *held = Some(scratch);
+        Ok(path)
     }
 }

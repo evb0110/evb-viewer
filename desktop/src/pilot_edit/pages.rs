@@ -487,9 +487,8 @@ impl OutputEdits {
         inputs: &mut Vec<PathBuf>,
         review: &mut Value,
         stop: &Stop,
-    ) -> Result<Vec<Scratch>, Error> {
+    ) -> Result<(), Error> {
         let targets = super::resolve_targets(&inputs[0], &self.deletes, Some(stop))?;
-        let mut sources = Vec::new();
         let mut batches = Vec::new();
         // The writer defaults to 1970. Use the frozen edits' own clock, so
         // requesting a new tile does not change the checkpoint identity.
@@ -512,13 +511,8 @@ impl OutputEdits {
             {
                 review["editedPages"][(index + 1).to_string()] = Value::Bool(true);
             }
-            let scratch = Scratch::create()?;
-            let (payload, source) = super::batch_payload(
-                batch,
-                &self.pages,
-                Some((&self.document, &self.history)),
-                &scratch,
-            )?;
+            let slot = Some((self.document.as_ref(), self.history.as_ref()));
+            let (payload, source) = super::batch_payload(batch, &self.pages, slot, None)?;
             let mut entry = json!({});
             entry["payload"] = payload;
             if let Some(date) = &date {
@@ -527,14 +521,13 @@ impl OutputEdits {
             if let Some(path) = source {
                 entry["appearances"] = inputs.len().into();
                 inputs.push(path);
-                sources.push(scratch);
             }
             batches.push(entry);
         }
         if !batches.is_empty() {
             review["editBatches"] = Value::Array(batches);
         }
-        Ok(sources)
+        Ok(())
     }
 
     pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {

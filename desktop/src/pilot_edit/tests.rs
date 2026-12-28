@@ -594,7 +594,7 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
                     &edits.history,
                     std::iter::once((&mut request, label)),
                     |_| Some(page()),
-                    &scratch,
+                    Some(&scratch),
                 )
                 .unwrap();
             assert_eq!(input.is_some(), restore && !inline);
@@ -642,6 +642,30 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
         let opened = request(&edits, true);
         assert_eq!(opened["rect"], before["rect"]);
         assert!(opened["originalAppearance"].is_object());
+        if !inline {
+            let prepare = |edits: &PilotEdit| {
+                let mut inputs = vec![edits.source.clone()];
+                let mut review = json!({});
+                edits
+                    .output_edits([page()].into())
+                    .scan_input(&mut inputs, &mut review, &crate::jobs::Stop::default())
+                    .unwrap();
+                assert_eq!(review["editBatches"][0]["appearances"], 1);
+                assert_eq!(inputs.len(), 2);
+                inputs.pop().unwrap()
+            };
+            let first = prepare(&edits);
+            assert_eq!(std::fs::read(&first).unwrap(), b"%PDF-1.7\nsource");
+            // A second copy would either choose another path or fail the
+            // writer's create_new at the occupied path.
+            assert_eq!(prepare(&edits), first);
+            let frozen = edits.output_edits([page()].into());
+            edits.close(true).unwrap();
+            drop(edits);
+            assert!(first.exists(), "admitted readers still hold the original");
+            drop(frozen);
+            assert!(!first.exists(), "the last reader releases the original");
+        }
     }
 }
 

@@ -1010,10 +1010,9 @@ pub fn preview_cleaned(
         request.detail,
     );
     let review = &mut job["options"]["review"];
-    let _sources = edits
-        .map(|edits| edits.scan_input(&mut inputs, review, stop))
-        .transpose()
-        .map_err(Some)?;
+    if let Some(edits) = edits {
+        edits.scan_input(&mut inputs, review, stop).map_err(Some)?;
+    }
     let mut signature = matched_size_signature(request.options);
     if let Some(batches) = review.get("editBatches") {
         signature.push_str(&jobs::checkpoint::key(batches, &[]));
@@ -1218,10 +1217,11 @@ pub fn convert(
     crate::store::drill::point("scan-input-checked").unwrap();
     let mut inputs = vec![input, records.path().to_path_buf()];
     let mut job = convert_job(options, records, pages);
-    let _sources = output_edits
-        .map(|edits| edits.scan_input(&mut inputs, &mut job["options"]["review"], stop))
-        .transpose()
-        .map_err(unless_stopped)?;
+    if let Some(edits) = output_edits {
+        edits
+            .scan_input(&mut inputs, &mut job["options"]["review"], stop)
+            .map_err(unless_stopped)?;
+    }
     let (output, report) = supervisor.run_with_progress(
         Spec {
             owner,

@@ -4006,7 +4006,7 @@ fn shape_label(
         history,
         std::iter::once((&mut editor, note)),
         |_| Some(page),
-        &scratch,
+        Some(&scratch),
     )?;
     let mut input = json!({"textBox": editor});
     if let Some(source) = note.fields.get("source")
@@ -5006,7 +5006,7 @@ fn batch_payload(
     batch: kinds::Batch<'_>,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    scratch: &Scratch,
+    scratch: Option<&Scratch>,
 ) -> Result<(Value, Option<PathBuf>), Error> {
     let written = batch.written;
     let mut payload = kinds::payload(written, batch.deletes, pages)?;
@@ -5039,7 +5039,7 @@ fn write_batch(
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
     let written = batch.written;
-    let (mut payload, source) = batch_payload(batch, pages, slot, &scratch)?;
+    let (mut payload, source) = batch_payload(batch, pages, slot, Some(&scratch))?;
     let mut inputs = vec![input];
     inputs.extend(source.as_deref());
     payload["modifiedAt"] = modified_at().into();

@@ -586,15 +586,9 @@ impl SharedDocument {
         &self,
         edits: u64,
     ) -> Option<(Basis, OcrBasis, crate::pilot_edit::OutputEdits)> {
-        if self.scan_edit_generation() != edits {
-            return None;
-        }
+        let edit = self.edits.as_ref().filter(|e| e.generation() == edits)?;
         let (basis, lease) = self.scan_basis()?;
-        Some((
-            basis,
-            lease,
-            self.edits.as_ref()?.output_edits(self.pages.clone()),
-        ))
+        Some((basis, lease, edit.output_edits(self.pages.clone())))
     }
 
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
@@ -1981,14 +1975,13 @@ mod tests {
         let prepare = |snapshot: crate::pilot_edit::OutputEdits| {
             let mut inputs = vec![pdf.clone()];
             let mut job = json!({"kind":"scan-convert","options":{"review":{}}});
-            let scratch = snapshot
+            snapshot
                 .scan_input(
                     &mut inputs,
                     &mut job["options"]["review"],
                     &crate::jobs::Stop::default(),
                 )
                 .unwrap();
-            assert!(scratch.is_empty());
             assert_eq!(inputs, [pdf.clone()]);
             (jobs::checkpoint::key(&job, &inputs), job)
         };
