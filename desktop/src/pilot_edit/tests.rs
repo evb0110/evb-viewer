@@ -2475,6 +2475,7 @@ fn disk_retry_allows_save_after_an_identical_replacement_or_attribute_change() {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable"]
 fn save_checks_the_selected_file_and_keeps_opening_evidence_on_a_weak_clock() {
     use store::drill::testing;
     for swap in [true, false] {
@@ -2531,6 +2532,7 @@ fn save_checks_the_selected_file_and_keeps_opening_evidence_on_a_weak_clock() {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable"]
 fn save_as_refuses_an_engine_result_after_the_original_returns_with_another_time() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
