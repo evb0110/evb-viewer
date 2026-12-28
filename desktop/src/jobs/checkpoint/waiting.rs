@@ -147,10 +147,24 @@ impl Output {
         store: &Store,
         adoptions: &mut std::collections::BTreeSet<String>,
     ) -> Vec<Entry> {
-        let slots = DirCheckpoints::new(&profile.join(RESULTS));
+        let results_dir = profile.join(RESULTS);
+        let slots = DirCheckpoints::new(&results_dir);
         let entries = match fs::read_dir(&slots.root) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return vec![],
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Windows maps ERROR_PATH_NOT_FOUND to NotFound even when an ancestor
+                // or target path is a regular file rather than a directory.
+                let blocked = [profile, &results_dir, &slots.root]
+                    .into_iter()
+                    .find_map(|dir| match fs::metadata(dir) {
+                        Ok(meta) if !meta.is_dir() => {
+                            Some(io::Error::new(io::ErrorKind::NotADirectory, e.to_string()))
+                        }
+                        Err(err) if err.kind() != io::ErrorKind::NotFound => Some(err),
+                        _ => None,
+                    });
+                return blocked.map_or_else(Vec::new, |err| vec![(slots.root, Err(err))]);
+            }
             Err(e) => return vec![(slots.root, Err(e))],
         };
         let mut results = vec![];

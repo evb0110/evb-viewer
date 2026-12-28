@@ -199,3 +199,22 @@ fn a_refresh_only_offers_the_scan_after_its_owner_gives_it_up() {
     act::<()>(&store, &dir, entry.unwrap(), true, |_| panic!()).unwrap();
     assert!(Output::recover(root, &store).is_empty());
 }
+
+#[test]
+fn a_file_blocking_the_results_folder_reports_an_error() {
+    for target in [
+        PathBuf::from(RESULTS),
+        Path::new(RESULTS).join(CHECKPOINTS_DIR),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let store = Store::open(&root.path().join("store")).unwrap();
+        assert!(Output::recover(&profile, &store).is_empty());
+        let blocked = profile.join(target);
+        fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        fs::write(&blocked, b"blocked").unwrap();
+        let mut results = Output::recover(&profile, &store);
+        assert_eq!(results.len(), 1);
+        assert!(results.pop().unwrap().1.is_err());
+    }
+}

@@ -815,7 +815,14 @@ fn apply_review_correction(pdf: &Path, correction: &serde_json::Value, out: &Pat
 /// R3.1: editing the second of two identical words after a line-end hyphen must rewrite the
 /// physical word at x=259 and leave the first word at x=176 untouched.
 #[test]
-#[ignore = "requires evb-engine beside the test executable and pdftotext"]
+#[cfg_attr(
+    not(windows),
+    ignore = "requires evb-engine beside the test executable and Poppler pdftotext"
+)]
+#[cfg_attr(
+    windows,
+    ignore = "requires Poppler pdftotext -bbox (Windows runner ships Xpdf)"
+)]
 fn text_review_correction_after_hyphen_updates_exact_word_position() {
     use super::{
         catalog::{Read, read_page},

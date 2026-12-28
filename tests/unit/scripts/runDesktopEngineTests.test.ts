@@ -3,7 +3,13 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ranOneTest, readIgnoreNotes, readTestNames, selectEngineTests } from '../../../scripts/ci/run-desktop-engine-tests.mjs';
+import {
+    planEngineTests,
+    ranOneTest,
+    readIgnoreNotes,
+    readTestNames,
+    selectEngineTests,
+} from '../../../scripts/ci/run-desktop-engine-tests.mjs';
 
 const SCRIPT = path.resolve(process.cwd(), 'scripts/ci/run-desktop-engine-tests.mjs');
 const roots: string[] = [];
@@ -34,6 +40,10 @@ fn child() {}
     ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"
 )]
 fn ends_its_child() {}
+#[test]
+#[cfg_attr(not(windows), ignore = "requires evb-engine beside the test executable")]
+#[cfg_attr(windows, ignore = "requires a headless picture renderer")]
+fn draws_a_page() {}
 #[test]
 #[ignore]
 fn silent() {}
@@ -75,10 +85,18 @@ describe('desktop engine tests', () => {
         const names = readTestNames(
             'a::combines: test\r\nb::saves: test\nb::scans_a_book: test\nc::child: test\nd: benchmark\n\n4 tests\n',
         );
-        expect(selectEngineTests(names, notes)).toEqual(['a::combines', 'b::saves']);
-        expect(selectEngineTests(['c::ends_its_child'], notes)).toEqual(['c::ends_its_child']);
-        expect(() => selectEngineTests([...names, 'd::silent'], notes)).toThrow('d::silent');
-        expect(() => selectEngineTests(['c::child'], notes)).toThrow('no engine tests');
+        expect(selectEngineTests(names, notes, 'linux')).toEqual(['a::combines', 'b::saves']);
+        expect(selectEngineTests(['c::ends_its_child'], notes, 'win32')).toEqual(['c::ends_its_child']);
+        expect(planEngineTests([...names, 'd::draws_a_page'], notes, 'linux')).toEqual({
+            selected: ['a::combines', 'b::saves', 'd::draws_a_page'],
+            omitted: [],
+        });
+        expect(planEngineTests([...names, 'd::draws_a_page'], notes, 'win32')).toEqual({
+            selected: ['a::combines', 'b::saves'],
+            omitted: [{ name: 'd::draws_a_page', note: 'requires a headless picture renderer' }],
+        });
+        expect(() => selectEngineTests([...names, 'd::silent'], notes, 'linux')).toThrow('d::silent');
+        expect(() => selectEngineTests(['c::child'], notes, 'linux')).toThrow('no engine tests');
     });
 
     it('counts a program that ran no test as red', () => {

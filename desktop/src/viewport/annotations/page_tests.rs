@@ -246,7 +246,14 @@ fn tile(engine: &mut Session, doc: &Document, key: &crate::tiles::TileKey) -> im
 }
 
 #[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+#[cfg_attr(
+    not(windows),
+    ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"
+)]
+#[cfg_attr(
+    windows,
+    ignore = "requires a headless picture renderer (unavailable on Windows)"
+)]
 fn an_unsaved_highlight_looks_like_the_saved_one() {
     let line = |top: f64| [70., top, 440., top, 70., top - 32., 440., top - 32.];
     let highlight = |edits: &mut PilotEdit| {
@@ -291,7 +298,14 @@ fn an_unsaved_highlight_looks_like_the_saved_one() {
 }
 
 #[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+#[cfg_attr(
+    not(windows),
+    ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"
+)]
+#[cfg_attr(
+    windows,
+    ignore = "requires a headless picture renderer (unavailable on Windows)"
+)]
 fn a_dragged_label_shows_its_text() {
     let path = sample("label");
     let edited = edits(&path);

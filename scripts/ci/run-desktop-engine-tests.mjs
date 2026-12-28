@@ -33,20 +33,27 @@ export function readTestNames(listing) {
     return listing.split(/\r?\n/u).flatMap((line) => (line.endsWith(': test') ? [line.slice(0, -': test'.length)] : []));
 }
 
+/** @typedef {{target: 'all' | 'windows' | 'not-windows', note: string}} IgnoreNote */
+
 /**
- * The ignore note of every test, by function name. The program lists no notes, so they are read from the sources.
- * @param {string} folder @returns {Map<string, Set<string>>}
+ * The ignore notes of every test, by function name. The program lists no notes, so they are read from the sources.
+ * @param {string} folder @returns {Map<string, IgnoreNote[]>}
  */
 export function readIgnoreNotes(folder) {
-    /** @type {Map<string, Set<string>>} */
+    /** @type {Map<string, IgnoreNote[]>} */
     const notes = new Map();
+    const pattern =
+        /#\[\s*(?:cfg_attr\(\s*(not\(\s*windows\s*\)|windows)\s*,\s*)?ignore\s*=\s*"([^"]+)"\s*,?\s*\)?\s*\](?=[^;{}]*?\bfn (\w+))/gu;
     for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith('.rs')) {
             continue;
         }
         const source = readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
-        for (const [, note = '', name = ''] of source.matchAll(/\bignore = "([^"]+)"\s*\)?\][^;{}]*?\bfn (\w+)/gu)) {
-            notes.set(name, (notes.get(name) ?? new Set()).add(note));
+        for (const [, condition, note = '', name = ''] of source.matchAll(pattern)) {
+            const target = !condition ? 'all' : condition.startsWith('not') ? 'not-windows' : 'windows';
+            const list = notes.get(name) ?? [];
+            list.push({ target, note });
+            notes.set(name, list);
         }
     }
     return notes;
@@ -58,21 +65,33 @@ export function runsHere(note) {
 }
 
 /**
- * The tests of this lane. A test whose note is missing would otherwise run nowhere, unseen.
- * @param {string[]} names @param {Map<string, Set<string>>} notes @returns {string[]}
+ * The tests of this lane, and any engine tests left out on this platform.
+ * @param {string[]} names @param {Map<string, IgnoreNote[]>} notes @param {string} [platform]
+ * @returns {{selected: string[], omitted: Array<{name: string, note: string}>}}
  */
-export function selectEngineTests(names, notes) {
+export function planEngineTests(names, notes, platform = process.platform) {
     /** @param {string} name */
-    const notesOf = (name) => [...(notes.get(name.split('::').at(-1) ?? '') ?? [])];
-    const silent = names.filter((name) => new Set(notesOf(name).map(runsHere)).size !== 1);
+    const allOf = (name) => notes.get(name.split('::').at(-1) ?? '') ?? [];
+    /** @param {string} name */
+    const activeOf = (name) =>
+        allOf(name).filter(({ target }) => target === 'all' || (platform === 'win32' ? target === 'windows' : target === 'not-windows'));
+    const silent = names.filter((name) => new Set(activeOf(name).map((entry) => runsHere(entry.note))).size !== 1);
     if (silent.length > 0) {
         throw new Error(`Write what these ignored tests need into #[ignore = "..."], under a name of their own: ${silent.join(', ')}`);
     }
-    const chosen = names.filter((name) => notesOf(name).every(runsHere));
-    if (chosen.length === 0) {
+    const selected = names.filter((name) => activeOf(name).every((entry) => runsHere(entry.note)));
+    if (selected.length === 0) {
         throw new Error('The test program has no engine tests');
     }
-    return chosen;
+    const omitted = names
+        .filter((name) => !selected.includes(name) && allOf(name).some((entry) => runsHere(entry.note)))
+        .map((name) => ({ name, note: [...new Set(activeOf(name).map((entry) => entry.note))].join('; ') }));
+    return { selected, omitted };
+}
+
+/** @param {string[]} names @param {Map<string, IgnoreNote[]>} notes @param {string} [platform] */
+export function selectEngineTests(names, notes, platform = process.platform) {
+    return planEngineTests(names, notes, platform).selected;
 }
 
 /** @param {{status: number | null, stdout: string}} result */
@@ -109,7 +128,7 @@ export function runEngineTests({ program, tools, work, sources }) {
     if (listing.error || listing.status !== 0) {
         throw new Error(`Cannot list the engine tests: ${listing.error?.message ?? listing.stderr}`);
     }
-    const names = selectEngineTests(readTestNames(listing.stdout), notes);
+    const { selected: names, omitted } = planEngineTests(readTestNames(listing.stdout), notes);
 
     const failed = [];
     for (const [index, name] of names.entries()) {
@@ -145,7 +164,11 @@ export function runEngineTests({ program, tools, work, sources }) {
             process.stdout.write(`FAILED ${name} (${seconds} s)\n${output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`);
         }
     }
-    process.stdout.write(`${names.length - failed.length} of ${names.length} engine tests passed\n`);
+    for (const entry of omitted) {
+        process.stdout.write(`omitted ${entry.name}: ${entry.note}\n`);
+    }
+    const omittedNote = omitted.length > 0 ? ` (${omitted.length} omitted)` : '';
+    process.stdout.write(`${names.length - failed.length} of ${names.length} engine tests passed${omittedNote}\n`);
     if (failed.length > 0) {
         throw new Error(`Engine tests failed:\n${failed.join('\n')}`);
     }
