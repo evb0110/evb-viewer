@@ -4461,10 +4461,14 @@ impl WorkspaceWindow {
         {
             return crate::viewport::RestartState::Busy;
         }
+        self.tab_restart_state(cx)
+    }
+
+    pub(super) fn tab_restart_state(&self, cx: &App) -> crate::viewport::RestartState {
         self.tabs
             .values()
             .fold(crate::viewport::RestartState::Ready, |state, viewer| {
-                state.combine(viewer.read(cx).restart_state(cx))
+                state.max(viewer.read(cx).restart_state(cx))
             })
     }
 

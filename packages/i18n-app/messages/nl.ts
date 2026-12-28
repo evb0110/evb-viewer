@@ -782,6 +782,14 @@ export default {
         noModelsFound: 'Geen modellen gevonden',
         showMore: 'Meer tonen',
         showLess: 'Minder tonen',
+        effortNone: 'Geen',
+        effortOff: 'Uit',
+        effortMinimal: 'Minimaal',
+        effortLow: 'Laag',
+        effortMedium: 'Gemiddeld',
+        effortHigh: 'Hoog',
+        effortExtraHigh: 'Zeer hoog',
+        effortMax: 'Maximaal',
         effortDefault: 'Standaard',
         noEffortLevels: 'Geen redeneerniveaus',
         selectInstance: 'Instantie selecteren',
@@ -2803,8 +2811,15 @@ export default {
         restartingStatus: 'Herstarten om bij te werken...',
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
-        restartHeldDescription:
-            'EVB Viewer is open gebleven omdat een deel van uw werk niet kon worden opgeslagen. Sla uw documenten op en herstart dan om bij te werken.',
+        restartHeldDescription: 'Er waren nog andere taken bezig. Sluit dit bericht zodra ze klaar zijn en start het programma opnieuw.',
+        draftPending:
+            'In EVB Assistant stond nog een niet-verzonden bericht. Verstuur of verwijder het, sluit deze melding en start het programma opnieuw.',
+        draftOff:
+            'EVB Assistant staat uit, maar er stond nog een niet-verzonden bericht. Zet EVB Assistant aan om het te versturen of te verwijderen. Sluit daarna deze melding en start het programma opnieuw.',
+        combinePending:
+            'Er stonden nog bestanden in de lijst. Voeg ze samen of maak de lijst leeg, sluit deze melding en start het programma opnieuw.',
+        draftNotKept:
+            'Sommige wijzigingen konden niet worden opgeslagen. Sla het document op, sluit deze melding en start het programma opnieuw.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },
@@ -3097,6 +3112,8 @@ export default {
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
             lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
+            unmatchedNote: 'Deze notitie kon niet meer worden herkend en is daarom niet verwijderd.',
+            keptThread: 'Bij het herstellen is een opmerking behouden omdat een antwoord het verwijderen ervan verhindert.',
             lockedReply: 'Deze opmerking heeft een vergrendeld antwoord in het bestand en kan daarom niet worden verwijderd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',

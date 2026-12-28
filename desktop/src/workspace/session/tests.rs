@@ -389,7 +389,7 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
         test_support::set_state(
             StateSummary::Held {
                 version: "0.2.1".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             cx,
         );
@@ -3414,10 +3414,10 @@ fn a_cancelled_preservation_receipt_cannot_settle_a_new_restart(cx: &mut gpui::T
     let second = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let old = first.clone();
-        begin_update_restart(move |written, _| old.set(Some(written)), cx);
+        begin_update_restart(move |written, _| old.set(Some(written.is_ok())), cx);
         clear_update_restart(cx);
         let new = second.clone();
-        begin_update_restart(move |written, _| new.set(Some(written)), cx);
+        begin_update_restart(move |written, _| new.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(first.get(), None);
@@ -3484,7 +3484,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     for _ in 0..10 {
         cx.run_until_parked();
@@ -3732,7 +3732,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
     assert_eq!(ready.get(), None, "dirty tab must wait on ConfirmClose");
@@ -3756,7 +3756,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     //    while keeping the disk-backed tab clean at page 2 / zoom 1.25.
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
     assert_eq!(
@@ -3814,7 +3814,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let save_ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let save_ready = save_ready.clone();
-        begin_update_restart(move |written, _| save_ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| save_ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
     let gen_viewer = gen_handle
@@ -3865,6 +3865,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         draft.text = "Dirty edit".into();
         edits.accept_sticky(draft).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         window::open(options, vec![seed], None, cx);
@@ -3881,7 +3882,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         let ready = std::rc::Rc::new(std::cell::Cell::new(None));
         cx.update(|cx| {
             let ready = ready.clone();
-            begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+            begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
         });
         cx.run_until_parked();
         assert_eq!(ready.get(), Some(false), "{label}: restart must be refused");
@@ -3900,6 +3901,8 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         });
     });
     assert_refused("running OCR", cx);
+    assert!(cx.read(unsaved));
+    assert_eq!(cx.read(restart_hold_key), "updates.restartHeldDescription");
     cx.update(|cx| {
         shared.update(cx, |doc, _| {
             doc.ocr.status = crate::ocr::session::Status::Idle;
@@ -7973,7 +7976,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         test_support::set_state(
             StateSummary::Held {
                 version: "0.0.1-nightly.20261222.3".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             cx,
         );
@@ -9584,7 +9587,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     for _ in 0..10 {
         cx.run_until_parked();
@@ -9672,7 +9675,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     for _ in 0..10 {
         cx.run_until_parked();
@@ -9751,7 +9754,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     let ready_a = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_a.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle_a.window(), "down enter");
@@ -9788,7 +9791,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     let ready_b = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_b.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle_a.window(), "down enter");
@@ -9835,7 +9838,7 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
     let ready_fail = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_fail.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down enter");
@@ -9898,7 +9901,7 @@ fn w45_update_restart_holds_on_reopen_timeout(cx: &mut gpui::TestAppContext) {
     let ready_timeout = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_timeout.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down enter");
@@ -9943,7 +9946,7 @@ fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -10311,7 +10314,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let ready_clean = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_clean.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(ready_clean.get(), Some(true));
@@ -10329,7 +10332,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let ready_dirty = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_dirty.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(ready_dirty.get(), Some(false));
@@ -16780,6 +16783,8 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
+    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 2 }));
+    assert!(cx.read(can_restart));
     handle
         .update(cx, |w, _, cx| {
             let viewer = w.active_viewer().unwrap().clone();
@@ -16789,6 +16794,11 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
         })
         .unwrap();
     move_shown_tab(handle, cx);
+    assert!(
+        !cx.read(can_restart),
+        "the idle list in another window would be lost"
+    );
+    assert_eq!(cx.read(restart_hold_key), "updates.combinePending");
     cx.read(|cx| {
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 2);
@@ -17451,7 +17461,7 @@ fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::
     });
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
     cx.run_until_parked();
     assert_eq!(ready.get(), Some(true));
     cx.update(clear_update_restart);
@@ -17490,7 +17500,7 @@ const ALLOWED: &str =
 fn restart_goes_on(cx: &mut gpui::TestAppContext) -> bool {
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
     cx.run_until_parked();
     cx.update(clear_update_restart);
     ready.get().expect("the restart gets an answer")
