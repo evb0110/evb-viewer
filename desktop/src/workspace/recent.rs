@@ -744,7 +744,7 @@ pub(super) fn availability(path: &Path) -> Availability {
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
 /// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
-fn is_gone(path: &Path) -> bool {
+pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
     }
