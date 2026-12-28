@@ -263,7 +263,7 @@ fn run<W: Write>(
         let mut source_text_lost_pages = Vec::new();
         let mut pdf = pdf::Pdf::new(BufWriter::new(&mut *output), options.max_output_bytes)?;
         let subsample = options.subsample.max(1);
-        let sub = u64::from(subsample);
+
         run_ordered_batch(
             pages.iter().copied().enumerate(),
             workers,
@@ -280,6 +280,14 @@ fn run<W: Write>(
                 }
                 let page = Box::new(doc.page(number, &mut read)?.clone());
                 let (w, h, _) = crate::dimensions(&page);
+                // A compact foreground may need compositing at the native text grid.
+                let sub = if strategy == PdfStrategy::CompactDjvuAware
+                    && layers::has_masked_foreground(&page)
+                {
+                    1
+                } else {
+                    u64::from(subsample)
+                };
                 let weight = (w as u64)
                     .div_ceil(sub)
                     .saturating_mul((h as u64).div_ceil(sub))

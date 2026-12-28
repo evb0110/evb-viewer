@@ -53,38 +53,18 @@ fn flat(rgb: &[u8]) -> bool {
     nonwhite * 500 <= total || (low >= 220 && high - low <= 20 && colored * 50 <= total)
 }
 
-// PDF stencils paint every covered pixel black. Inspect the actual ink,
-// since averaging a reduced foreground can hide even a whole white glyph.
-fn black_ink(page: &DjVuPage) -> Result<bool> {
-    if page.raw_chunk(b"FG2k").is_some() {
-        return Ok(false);
-    }
-    if let Some(data) = page.raw_chunk(b"FGbz") {
-        // The palette precedes the compressed blit indices. Preserve compact
-        // dark neutral scans without decoding the index stream twice.
-        let [0 | 128, hi, lo, rest @ ..] = data else {
-            return Ok(false);
-        };
-        let count = usize::from(u16::from_be_bytes([*hi, *lo]));
-        if count == 0
-            || !rest.get(..count * 3).is_some_and(|palette| {
-                palette
-                    .chunks_exact(3)
-                    .all(|c| c[0] == c[1] && c[1] == c[2] && c[0] < 40)
-            })
-        {
-            return Ok(false);
+// Only covered pixels can change the black stencil. Ignore unused palette
+// entries, off-mask fill and small channel differences in near-black ink.
+fn needs_color(mask: &Raster, rgb: &Raster) -> bool {
+    let stride = mask.width.div_ceil(8);
+    rgb.bytes.chunks_exact(3).enumerate().any(|(i, c)| {
+        let (x, y) = (i % mask.width, i / mask.width);
+        if mask.bytes[y * stride + x / 8] & (128 >> (x % 8)) == 0 {
+            return false;
         }
-    }
-    if page.raw_chunk(b"FG44").is_some() {
-        return Ok(page
-            .decoded_fg44()
-            .is_some_and(|fg| fg.data.chunks_exact(4).all(|pixel| pixel[..3] == [0; 3])));
-    }
-    if let Some(bytes) = page.raw_chunk(b"FGjp") {
-        return Ok(render::jpeg_layer(bytes)?.data().iter().all(|&v| v == 0));
-    }
-    Ok(true)
+        let high = c[0].max(c[1]).max(c[2]);
+        high >= 40 || high - c[0].min(c[1]).min(c[2]) > 12
+    })
 }
 
 fn background(page: &DjVuPage) -> Result<Option<Raster>> {
@@ -110,11 +90,15 @@ fn background(page: &DjVuPage) -> Result<Option<Raster>> {
     )
 }
 
-fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
+pub(super) fn has_masked_foreground(page: &DjVuPage) -> bool {
+    mask_bytes(page).is_some()
+        && [b"FG44", b"FGjp", b"FGbz", b"FG2k"]
+            .iter()
+            .any(|id| page.raw_chunk(id).is_some())
+}
+
+fn compact_layers(page: &DjVuPage, quality: u8, photo: u8) -> Result<Option<Vec<Image>>> {
     if mask_bytes(page).unwrap_or(0) < 128 {
-        return Ok(None);
-    }
-    if !black_ink(page)? {
         return Ok(None);
     }
     let Some(mask) = render(
@@ -128,6 +112,14 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
     else {
         return Ok(None);
     };
+    if has_masked_foreground(page) {
+        // Preserve the native text grid at every preset when compositing.
+        let rgb = render(page, &RenderOptions::default())?
+            .ok_or(Error::Invalid("Missing DjVu page image"))?;
+        if needs_color(&mask, &rgb) {
+            return Ok(Some(vec![jpeg(rgb, photo)?]));
+        }
+    }
     let mut images = Vec::new();
     if let Some(bg) = background(page)? {
         if !flat(&bg.bytes) {
@@ -162,7 +154,7 @@ pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> 
             _ => (180., 75, 70),
         };
         if rotation == 0 {
-            if let Some(images) = compact_layers(page, background)? {
+            if let Some(images) = compact_layers(page, background, photo)? {
                 return Ok(Page {
                     points: [points(w, dpi).max(1.), points(h, dpi).max(1.)],
                     images,
@@ -170,7 +162,12 @@ pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> 
                 });
             }
         }
-        ((dpi / cap).max(1.), photo, true)
+        let scale = if has_masked_foreground(page) {
+            1.
+        } else {
+            (dpi / cap).max(1.)
+        };
+        (scale, photo, true)
     } else {
         (f64::from(subsample), 92, false)
     };
