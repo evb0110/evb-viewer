@@ -6310,21 +6310,41 @@ pub(crate) fn despeckle_connected_calibrated(
     dpi: f64,
     calibration: PageCalibration,
 ) -> BinaryImage {
-    let outcome =
-        despeckle_connected_impl(source, None, dpi, calibration, DespeckleLevel::Normal, true);
+    despeckle_connected_calibrated_with_map(source, dpi, calibration).0
+}
+
+pub(crate) fn despeckle_connected_calibrated_with_map(
+    source: &BinaryImage,
+    dpi: f64,
+    calibration: PageCalibration,
+) -> (BinaryImage, Option<ComponentMap>) {
+    let components = ComponentMap::from_binary(source);
+    let outcome = despeckle_connected_impl_with_map(
+        source,
+        &components,
+        None,
+        None,
+        dpi,
+        calibration,
+        DespeckleLevel::Normal,
+        true,
+    );
     // Content-box preprocessing has no grayscale evidence and treats an all-small
     // page as potential marginalia/photo structure. Keep its historical fail-open
     // behavior; output despeckling still uses the required top-decile anchors.
-    if outcome.fallback {
+    let unchanged = outcome.fallback || outcome.all_kept;
+    let image = if outcome.fallback {
         source.clone()
     } else {
         outcome.image
-    }
+    };
+    (image, unchanged.then_some(components))
 }
 
 struct DespeckleOutcome {
     image: BinaryImage,
     fallback: bool,
+    all_kept: bool,
 }
 
 fn rule_scale_component_flags_with_map(
@@ -6428,6 +6448,7 @@ fn despeckle_connected_impl_with_map(
         return DespeckleOutcome {
             image: source.clone(),
             fallback: false,
+            all_kept: true,
         };
     }
     let component_radii = component_maximum_inscribed_radius_squared(source, components);
@@ -6487,6 +6508,7 @@ fn despeckle_connected_impl_with_map(
     DespeckleOutcome {
         image: components.retain(|component| keep[component.label as usize]),
         fallback,
+        all_kept: components.components().iter().all(|component| keep[component.label as usize]),
     }
 }
 
@@ -8045,6 +8067,60 @@ mod tests {
         );
         assert!(outcome.fallback);
         assert!(black_count(&outcome.image) > 0);
+        // Historical content fallback is the unmodified input. Its first
+        // component map is exactly the map the old semantic pass relabelled.
+        let (cleaned, map) =
+            despeckle_connected_calibrated_with_map(&image, 300.0, calibration);
+        assert_eq!(cleaned, image);
+        let map = map.expect("fallback must hand on the existing component map");
+        let relabelled = ComponentMap::from_binary(&cleaned);
+        assert_eq!(map.components(), relabelled.components());
+        for y in 0..cleaned.height() {
+            for x in 0..cleaned.width() {
+                assert_eq!(map.label_at(x, y), relabelled.label_at(x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_despeckle_reuses_only_an_unchanged_component_map() {
+        let mut image = BinaryImage::new(100, 55);
+        for y in 20..32 {
+            for x in 8..20 {
+                image.set(x, y, true);
+            }
+        }
+        for with_speck in [false, true] {
+            if with_speck {
+                // Existing default-despeckle speck-chain fixture.
+                for (left, top) in [(25, 23), (39, 23), (53, 23), (67, 23), (81, 23), (95, 23)] {
+                    for y in top..top + 2 {
+                        for x in left..left + 2 {
+                            image.set(x, y, true);
+                        }
+                    }
+                }
+            }
+            let calibration =
+                PageCalibration::estimate_from_binary(&image, 300.0, CalibrationConfig::default());
+            let old = despeckle_connected_impl(
+                &image, None, 300.0, calibration, DespeckleLevel::Normal, true,
+            );
+            let expected = if old.fallback { image.clone() } else { old.image };
+            let (cleaned, map) =
+                despeckle_connected_calibrated_with_map(&image, 300.0, calibration);
+            assert_eq!(cleaned, expected);
+            assert_eq!(map.is_some(), !with_speck);
+            if let Some(map) = map {
+                let relabelled = ComponentMap::from_binary(&expected);
+                assert_eq!(map.components(), relabelled.components());
+                for y in 0..expected.height() {
+                    for x in 0..expected.width() {
+                        assert_eq!(map.label_at(x, y), relabelled.label_at(x, y));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

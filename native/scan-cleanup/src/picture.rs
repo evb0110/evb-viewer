@@ -8,11 +8,78 @@ use scan_primitives::{
         close, dilate, dilate_gray, erode_gray, fill_gray_holes, reconstruct_gray_by_erosion,
     },
     threshold::{
-        mokji_threshold, otsu_threshold, threshold_global, DEFAULT_MOKJI_MAX_EDGE_WIDTH,
+        mokji_threshold, otsu_threshold, threshold_global, threshold_local, LocalThreshold, DEFAULT_MOKJI_MAX_EDGE_WIDTH,
         DEFAULT_MOKJI_MIN_EDGE_MAGNITUDE,
     },
     BinaryImage, ComponentMap, GrayImage,
 };
+
+use std::cell::OnceCell;
+
+pub(crate) fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'a BinaryImage {
+    cell.get_or_init(|| {
+        threshold_local(
+            image,
+            25,
+            LocalThreshold::Wolf {
+                k: 0.5,
+                deviation_floor: 3.0,
+                minimum_percentile: 0.01,
+                hard_ink: 48,
+                hard_paper: 248,
+            },
+        )
+    })
+}
+
+/// Raw edge evidence belongs to one immutable rotated leaf. Candidate and
+/// protection-dependent ownership decisions still run independently.
+pub(crate) struct LeafPictureEvidence<'a> {
+    source: &'a GrayImage,
+    wolf: &'a OnceCell<BinaryImage>,
+    borders: OnceCell<BinaryImage>,
+    gutter: OnceCell<Option<GutterShadow>>,
+    #[cfg(test)]
+    border_passes: std::cell::Cell<u32>,
+}
+
+impl<'a> LeafPictureEvidence<'a> {
+    pub(crate) fn new(source: &'a GrayImage, wolf: &'a OnceCell<BinaryImage>) -> Self {
+        Self {
+            source, wolf, borders: OnceCell::new(), gutter: OnceCell::new(),
+            #[cfg(test)]
+            border_passes: std::cell::Cell::new(0),
+        }
+    }
+
+    pub(crate) fn detect(&self, dpi: f64, calibration: PageCalibration, tone: &BinaryImage) -> BinaryImage {
+        detect_picture_mask_with_continuous_tone_using(
+            self.source, dpi, calibration, tone,
+            |candidate| self.qualify(candidate, None, None),
+        )
+    }
+
+    pub(crate) fn qualify(
+        &self,
+        candidate: &BinaryImage,
+        text: Option<(&BinaryImage, &BinaryImage, &BinaryImage)>,
+        fold: Option<LeafFoldContext<'_>>,
+    ) -> BinaryImage {
+        debug_assert_eq!((self.source.width(), self.source.height()), (candidate.width(), candidate.height()));
+        if candidate.count_black() == 0 {
+            return BinaryImage::new(candidate.width(), candidate.height());
+        }
+        let borders = self.borders.get_or_init(|| {
+            #[cfg(test)]
+            self.border_passes.set(self.border_passes.get() + 1);
+            crate::edge_artifacts::border_artifact_mask_from_binary(
+                self.source, resolve_wolf_25(self.wolf, self.source),
+            )
+        });
+        let gutter = *self.gutter.get_or_init(|| gutter_shadow(self.source));
+        qualify_picture_owner_using_edges(self.source, candidate, text, fold, borders, gutter)
+    }
+}
 
 const DETECTOR_DPI: f64 = 300.0;
 const CONTRAST_TAIL_FRACTION: f64 = 0.01;
@@ -71,12 +138,26 @@ pub(crate) fn detect_picture_mask_with_continuous_tone(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn detect_picture_mask_with_continuous_tone_with_wolf(
     source: &GrayImage,
     raster_dpi: f64,
     calibration: PageCalibration,
     continuous_tone: &BinaryImage,
     precomputed_wolf: Option<&BinaryImage>,
+) -> BinaryImage {
+    detect_picture_mask_with_continuous_tone_using(
+        source, raster_dpi, calibration, continuous_tone,
+        |candidate| qualify_picture_owner_with_wolf(source, candidate, None, precomputed_wolf),
+    )
+}
+
+fn detect_picture_mask_with_continuous_tone_using(
+    source: &GrayImage,
+    raster_dpi: f64,
+    calibration: PageCalibration,
+    continuous_tone: &BinaryImage,
+    qualify: impl Fn(&BinaryImage) -> BinaryImage,
 ) -> BinaryImage {
     if source.width() == 0 || source.height() == 0 {
         return BinaryImage::new(source.width(), source.height());
@@ -147,14 +228,13 @@ pub(crate) fn detect_picture_mask_with_continuous_tone_with_wolf(
     } else {
         corroborated
     };
-    let qualified =
-        qualify_picture_owner_with_wolf(source, &owned_candidates, None, precomputed_wolf);
+    let qualified = qualify(&owned_candidates);
     if qualified.count_black() > 0 {
         qualified
     } else {
         let full_bleed = crate::tonal_evidence::detect_full_bleed_tonal_plate_mask(source);
         if full_bleed.count_black() > 0 {
-            qualify_picture_owner_with_wolf(source, &full_bleed, None, precomputed_wolf)
+            qualify(&full_bleed)
         } else {
             qualified
         }
@@ -1272,6 +1352,7 @@ pub(crate) fn qualify_picture_owner(
     qualify_picture_owner_with_wolf(source, candidate, text_evidence, None)
 }
 
+#[cfg(test)]
 pub(crate) fn qualify_picture_owner_with_wolf(
     source: &GrayImage,
     candidate: &BinaryImage,
@@ -1301,6 +1382,19 @@ pub(crate) fn qualify_picture_owner_for_leaf(
         None => crate::edge_artifacts::border_artifact_mask(source),
     };
     let measured_gutter = gutter_shadow(source);
+    qualify_picture_owner_using_edges(
+        source, candidate, text_evidence, leaf_fold, &border_artifacts, measured_gutter,
+    )
+}
+
+fn qualify_picture_owner_using_edges(
+    source: &GrayImage,
+    candidate: &BinaryImage,
+    text_evidence: Option<(&BinaryImage, &BinaryImage, &BinaryImage)>,
+    leaf_fold: Option<LeafFoldContext<'_>>,
+    border_artifacts: &BinaryImage,
+    measured_gutter: Option<GutterShadow>,
+) -> BinaryImage {
     let picture_map = ComponentMap::from_binary(candidate);
     let raw_text = text_evidence.map(|(text, _, _)| text);
     let raw_text_vicinity = text_evidence.map(|(text, vicinity, _)| text.or(vicinity));
@@ -2231,6 +2325,37 @@ mod tests {
             }
         }
         image
+    }
+
+    #[test]
+    fn repeated_raw_picture_qualification_builds_one_border_mask() {
+        let page = glyph_page(true);
+        let calibration = PageCalibration::estimate(&page, 300.0, CalibrationConfig::default());
+        let tone = detect_continuous_tone_mask(&page, 300.0);
+        let wolf = OnceCell::new();
+        let raw = LeafPictureEvidence::new(&page, &wolf);
+        let old_wolf = resolve_wolf_25(&wolf, &page);
+        let automatic = raw.detect(300.0, calibration, &tone);
+        assert_eq!(automatic, detect_picture_mask_with_continuous_tone_with_wolf(
+            &page, 300.0, calibration, &tone, Some(old_wolf),
+        ));
+        let candidate = BinaryImage::from_fn_parallel(page.width(), page.height(), |x, y| {
+            (15..105).contains(&x) && (18..116).contains(&y)
+                || (185..250).contains(&x) && (35..155).contains(&y)
+        });
+        let ink = threshold_global(&page, 50);
+        let fold = LeafFoldContext {
+            half: PageHalf::Right,
+            physical_fold_x: None,
+            acquisition_edge_mask: None,
+        };
+        for text in [None, Some((&ink, &ink, &tone))] {
+            assert_eq!(
+                raw.qualify(&candidate, text, Some(fold)),
+                qualify_picture_owner_for_leaf(&page, &candidate, text, Some(old_wolf), Some(fold)),
+            );
+        }
+        assert_eq!(raw.border_passes.get(), 1);
     }
 
     #[test]

@@ -1,5 +1,8 @@
 use crate::{
-    bw::{despeckle_connected_calibrated, rescue_component_scoped_faint_strokes},
+    bw::{
+        despeckle_connected_calibrated, despeckle_connected_calibrated_with_map,
+        rescue_component_scoped_faint_strokes,
+    },
     calibration::{CalibrationConfig, PageCalibration},
     edge_artifacts::{
         border_artifact_mask_from_binary, is_scanner_border_shadow, scanner_bed_labels,
@@ -196,6 +199,19 @@ fn detect_content_at_analysis_scale(
     purpose: ContentAnalysisPurpose<'_>,
     calibration: PageCalibration,
     precomputed_wolf: Option<&BinaryImage>,
+) -> ContentScan {
+    detect_content_at_analysis_scale_with_reuse(
+        working, picture_mask, purpose, calibration, precomputed_wolf, true,
+    )
+}
+
+fn detect_content_at_analysis_scale_with_reuse(
+    working: &GrayImage,
+    picture_mask: Option<&BinaryImage>,
+    purpose: ContentAnalysisPurpose<'_>,
+    calibration: PageCalibration,
+    precomputed_wolf: Option<&BinaryImage>,
+    reuse_semantic_map: bool,
 ) -> ContentScan {
     let (manual_picture_authority, [preserved_strokes, rejected_strokes], acquisition_artifacts) =
         match purpose {
@@ -631,11 +647,22 @@ fn detect_content_at_analysis_scale(
     if let Some(qualification) = early_picture_qualification.as_ref() {
         artifact_free_binary = artifact_free_binary.or(&qualification.structured_text);
     }
-    let despeckled = despeckle_connected_calibrated(
-        &artifact_free_binary,
-        calibration.content_despeckle_dpi(),
-        calibration,
-    );
+    let (despeckled, semantic_map) = if reuse_semantic_map && matches!(purpose, ContentAnalysisPurpose::Semantic) {
+        despeckle_connected_calibrated_with_map(
+            &artifact_free_binary,
+            calibration.content_despeckle_dpi(),
+            calibration,
+        )
+    } else {
+        (
+            despeckle_connected_calibrated(
+                &artifact_free_binary,
+                calibration.content_despeckle_dpi(),
+                calibration,
+            ),
+            None,
+        )
+    };
     let cleaned = match purpose {
         ContentAnalysisPurpose::Semantic => despeckled,
         ContentAnalysisPurpose::Crop { .. } => {
@@ -687,7 +714,7 @@ fn detect_content_at_analysis_scale(
     } else {
         cleaned
     };
-    let map = ComponentMap::from_binary(&cleaned);
+    let map = semantic_map.unwrap_or_else(|| ComponentMap::from_binary(&cleaned));
     let rejected_overlap = rejected_strokes.map(|mask| map.mask_counts_by_component(mask));
     let preserved_overlap = preserved_strokes.map(|mask| map.mask_counts_by_component(mask));
     let distance_to_white = map.squared_euclidean_distance_to_white(&cleaned);
@@ -7243,6 +7270,32 @@ mod tests {
             }
         }
         image
+    }
+
+    #[test]
+    fn shared_semantic_map_matches_the_two_pass_scan() {
+        let mut page = draw_synthetic_body_page(640, 800);
+        for with_dust in [false, true] {
+            if with_dust {
+                page.set(610, 20, 0);
+            }
+            let calibration = PageCalibration::estimate(&page, 300.0, CalibrationConfig::default());
+            let scan = |reuse| {
+                let ContentScan::Semantic(evidence) = detect_content_at_analysis_scale_with_reuse(
+                    &page, None, ContentAnalysisPurpose::Semantic, calibration, None, reuse,
+                ) else {
+                    unreachable!()
+                };
+                evidence
+            };
+            let old = scan(false);
+            let new = scan(true);
+            assert_eq!(old.text_line_count, new.text_line_count);
+            assert_eq!(old.median_line_height, new.median_line_height);
+            assert_eq!(old.text_mask, new.text_mask);
+            assert_eq!(old.text_vicinity_mask, new.text_vicinity_mask);
+            assert_eq!(format!("{:?}", old.protected_blocks), format!("{:?}", new.protected_blocks));
+        }
     }
 
     #[test]

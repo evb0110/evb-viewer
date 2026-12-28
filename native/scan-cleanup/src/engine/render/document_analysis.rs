@@ -4,7 +4,7 @@ use super::*;
 use crate::background::IlluminationPreparation;
 use crate::edge_artifacts::drop_acquisition_owned_components;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
-use scan_primitives::threshold::{threshold_local, LocalThreshold};
+use crate::picture::{resolve_wolf_25, LeafPictureEvidence};
 use std::cell::OnceCell;
 
 pub(crate) struct PageAnalysisInput<'a, 'p> {
@@ -116,10 +116,7 @@ pub(crate) fn analyze_page(
             source_cleanup_geometry: prepared.source_cleanup_geometry.clone(),
         });
     }
-    let support_source = match options.rotation {
-        OrthogonalRotation::None => Cow::Borrowed(source),
-        rotation => Cow::Owned(rotate_orthogonal(source, rotation)),
-    };
+    let support_source = prepared.canonical_routing_source.as_ref();
     let content_started = Instant::now();
     let manual_picture_crop_authority = manual_picture_crop_authority(
         options,
@@ -220,7 +217,7 @@ pub(crate) fn analyze_page(
                         region.width,
                         region.height,
                         SourceContentSupport::Rectilinear {
-                            image: &support_source,
+                            image: support_source,
                             sample_scale: options.dpi / options.source_dpi(),
                             to_source: Affine::translation(region.x, region.y),
                             acquisition_excluded: prepared
@@ -857,22 +854,6 @@ fn resolve_bed_mask<'a>(
     })
 }
 
-fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'a BinaryImage {
-    cell.get_or_init(|| {
-        threshold_local(
-            image,
-            25,
-            LocalThreshold::Wolf {
-                k: 0.5,
-                deviation_floor: 3.0,
-                minimum_percentile: 0.01,
-                hard_ink: 48,
-                hard_paper: 248,
-            },
-        )
-    })
-}
-
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
         half,
@@ -905,6 +886,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     } else {
         &layout_wolf_storage
     };
+    let raw_picture_evidence = LeafPictureEvidence::new(rotated, &rotated_wolf);
     let picture_mask_started = Instant::now();
     let continuous_tone_mask = compute_picture_mask.then(|| {
         Arc::new(if blank_scan_candidate {
@@ -924,14 +906,12 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
         } else {
-            let mut base = detect_picture_mask_with_continuous_tone_with_wolf(
-                rotated,
+            let mut base = raw_picture_evidence.detect(
                 effective_dpi,
                 calibration,
                 continuous_tone_mask
                     .as_deref()
                     .expect("layout analysis must prepare continuous-tone evidence"),
-                Some(resolve_wolf_25(&rotated_wolf, rotated)),
             );
             if let Some(ptone) = perception_tone_mask {
                 let leaf_area = rotated.width() * rotated.height();
@@ -1020,7 +1000,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         half,
         physical_fold_x,
         rotated,
-        rotated_wolf: &rotated_wolf,
+        raw_picture_evidence: &raw_picture_evidence,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
         trusted_mrc_owned_tone_mask: trusted_mrc_owned_tone_mask.as_deref(),
         text_mask: text_mask.as_deref(),
@@ -1057,7 +1037,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         physical_fold_x,
         rotated,
         layout_normalized: layout_plane,
-        rotated_wolf: &rotated_wolf,
+        raw_picture_evidence: &raw_picture_evidence,
         layout_wolf,
         text_vicinity_mask: text_vicinity_mask.as_deref(),
         bed: &bed,
@@ -1076,6 +1056,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         compute_picture_mask,
         compute_soft_edge_ratio: measure_text_fidelity,
     });
+    drop(raw_picture_evidence);
     let mode_masks = ModeMaskRequest {
         // Concrete tonal modes discard faint-stroke masks in `resolve_mode_and_preservation`.
         faint_strokes: matches!(options.output_mode, OutputMode::Auto | OutputMode::Bw),
@@ -1251,7 +1232,7 @@ struct FinalPictureOwnershipInput<'a> {
     half: PageHalf,
     physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
-    rotated_wolf: &'a OnceCell<BinaryImage>,
+    raw_picture_evidence: &'a LeafPictureEvidence<'a>,
     /// The detector's owner, already through the artifact qualifier.
     automatic_picture_mask: Option<&'a BinaryImage>,
     trusted_mrc_owned_tone_mask: Option<&'a BinaryImage>,
@@ -1279,7 +1260,7 @@ fn finalize_picture_ownership(
         half,
         physical_fold_x,
         rotated,
-        rotated_wolf,
+        raw_picture_evidence,
         automatic_picture_mask,
         trusted_mrc_owned_tone_mask,
         text_mask,
@@ -1303,14 +1284,12 @@ fn finalize_picture_ownership(
         let mut owner = automatic_picture_mask.map_or_else(
             || BinaryImage::new(rotated.width(), rotated.height()),
             |candidate| {
-                qualify_picture_owner_for_leaf(
-                    rotated,
+                raw_picture_evidence.qualify(
                     candidate,
                     text_mask
                         .zip(text_vicinity_mask)
                         .zip(permissive_tone_mask)
                         .map(|((text, vicinity), tone)| (text, vicinity, tone)),
-                    (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
                     Some(LeafFoldContext {
                         half,
                         physical_fold_x,
@@ -1380,7 +1359,7 @@ struct TonalEvidenceInput<'a> {
     physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
-    rotated_wolf: &'a OnceCell<BinaryImage>,
+    raw_picture_evidence: &'a LeafPictureEvidence<'a>,
     layout_wolf: &'a OnceCell<BinaryImage>,
     text_vicinity_mask: Option<&'a BinaryImage>,
     bed: &'a OnceCell<BinaryImage>,
@@ -1420,7 +1399,7 @@ struct TonalCandidateInput<'a> {
     physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
-    rotated_wolf: &'a OnceCell<BinaryImage>,
+    raw_picture_evidence: &'a LeafPictureEvidence<'a>,
     layout_wolf: &'a OnceCell<BinaryImage>,
     text_vicinity_mask: Option<&'a BinaryImage>,
     bed: &'a OnceCell<BinaryImage>,
@@ -1446,7 +1425,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         physical_fold_x,
         rotated,
         layout_normalized,
-        rotated_wolf,
+        raw_picture_evidence,
         layout_wolf,
         text_vicinity_mask,
         bed,
@@ -1523,11 +1502,9 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         .filter(|mask| mask.count_black() > 0)
         .map(|mask| dilate(mask, 1, 1));
     let spatial_tone_mask = flat_graphic_picture_mask.as_deref().and_then(|candidate| {
-        let mut qualified = qualify_picture_owner_for_leaf(
-            rotated,
+        let mut qualified = raw_picture_evidence.qualify(
             candidate,
             None,
-            (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
             Some(LeafFoldContext {
                 half,
                 physical_fold_x,
@@ -1553,11 +1530,9 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         // other automatic owner crosses. A flat-shaded plate is a dense,
         // page-interior component and clears it unchanged.
         let qualified_tone_mask = structural_tone_mask.as_deref().and_then(|tone| {
-            let mut qualified = qualify_picture_owner_for_leaf(
-                rotated,
+            let mut qualified = raw_picture_evidence.qualify(
                 tone,
                 None,
-                (tone.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
                 Some(LeafFoldContext {
                     half,
                     physical_fold_x,
@@ -1587,7 +1562,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         physical_fold_x,
         rotated,
         layout_normalized,
-        rotated_wolf,
+        raw_picture_evidence,
         layout_wolf,
         text_vicinity_mask,
         bed,
@@ -1617,7 +1592,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         physical_fold_x,
         rotated,
         layout_normalized,
-        rotated_wolf,
+        raw_picture_evidence,
         layout_wolf,
         text_vicinity_mask,
         bed,
