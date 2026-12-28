@@ -170,6 +170,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
     let (lines, received) = mpsc::channel();
     let provider = Provider::spawn(
         Spec {
+            diagnostics: start.launch.diagnostics.clone(),
             program: &start.launch.program,
             args,
             env,
@@ -244,11 +245,10 @@ fn pump(
                     && let Some(waiter) = state.lock().unwrap().pending.remove(id)
                 {
                     let _ = waiter.send(if message["success"] == false {
-                        Err(crate::assistant::sanitize(
-                            message["error"]
-                                .as_str()
-                                .unwrap_or("Pi RPC request failed."),
-                        ))
+                        Err(message["error"]
+                            .as_str()
+                            .unwrap_or("Pi RPC request failed.")
+                            .to_owned())
                     } else {
                         Ok(message["data"].clone())
                     });
@@ -360,7 +360,10 @@ fn pump(
 }
 
 fn model_error(detail: &Value) -> String {
-    crate::assistant::sanitize(detail.as_str().unwrap_or("Pi reported a model error."))
+    detail
+        .as_str()
+        .unwrap_or("Pi reported a model error.")
+        .to_owned()
 }
 
 impl Pi {
@@ -465,6 +468,7 @@ pub fn probe(
     let (lines, received) = mpsc::channel();
     let mut provider = Provider::spawn(
         Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args,
             env: launch.env.clone(),
@@ -490,11 +494,10 @@ pub fn probe(
             };
             if message["type"] == "response" && message["id"] == id {
                 if message["success"] == false {
-                    return Err(crate::assistant::sanitize(
-                        message["error"]
-                            .as_str()
-                            .unwrap_or("Pi RPC request failed."),
-                    ));
+                    return Err(message["error"]
+                        .as_str()
+                        .unwrap_or("Pi RPC request failed.")
+                        .to_owned());
                 }
                 return Ok(message["data"].clone());
             }

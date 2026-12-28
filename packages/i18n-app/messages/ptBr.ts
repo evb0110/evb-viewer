@@ -931,6 +931,7 @@ export default {
             inspectActive: 'Verificando o texto do documento',
             inspectDone: 'Texto do documento verificado',
             readActive: 'Lendo o documento',
+            readFailed: 'Não foi possível ler o documento',
             readDone: 'Documento lido',
             searchActive: 'Pesquisando no documento',
             searchDone: 'Pesquisa no documento concluída',
@@ -1128,6 +1129,8 @@ export default {
         auto: 'Auto',
         reset: 'Redefinir',
         paragraph: 'Parágrafo {number}',
+        previousCorrection:
+            'O texto ou o layout desta página mudou. Sua correção anterior está salva aqui e você pode copiá-la. Descarte-a para editar o novo texto.',
         copyParagraph: 'Copiar parágrafo atual',
         lines: 'Copiar com quebras de linha',
         paragraphs: 'Copiar como parágrafos',
@@ -1857,6 +1860,7 @@ export default {
             claudeMissing:
                 'O Claude Code não foi encontrado. Instale o Claude Code ou defina o executável claude desta instância nas Configurações.',
             piMissing: 'O Pi não foi encontrado. Instale o Pi ou defina o executável pi desta instância nas Configurações.',
+            signInConfiguredFolder: 'Entre usando a pasta da conta configurada para este provedor e atualize o status.',
             codexSignIn: 'O Codex CLI não está autenticado. Execute `{command} login` e atualize o status.',
             codexSignInHome:
                 'O Codex CLI não está autenticado. Execute `{command} login` com CODEX_HOME definido como {home} e atualize o status.',

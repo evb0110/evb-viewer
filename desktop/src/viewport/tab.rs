@@ -1937,6 +1937,13 @@ impl Viewer {
                 shared.edits.clone()
             } else {
                 self.cancel_annotation();
+                if let Some(before) = self.document.as_ref().and_then(|doc| doc.edits.as_ref()) {
+                    self.editor.follow_page_targets(
+                        before,
+                        shared.edits.as_ref(),
+                        moved.as_ref().ok().and_then(Option::as_ref),
+                    );
+                }
                 None
             };
             (edits, shared.generation, shared.view_source(), moved)
@@ -2375,6 +2382,7 @@ impl Viewer {
             [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
         });
         navigation::Position {
+            zoom: self.displayed_held_view().map_or(self.zoom, |v| v.zoom),
             page,
             sheet,
             point,
@@ -2499,6 +2507,7 @@ impl Viewer {
         self.position_anchor(
             super::NavigationTarget {
                 page: target.page,
+                zoom: Some(target.zoom),
                 ..anchor.into()
             },
             None,

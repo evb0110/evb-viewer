@@ -70,6 +70,8 @@ struct StoredEnv {
     secret: bool,
     value: Option<String>,
     encrypted: Option<String>,
+    #[serde(default)]
+    needs_reauthorization: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -204,7 +206,8 @@ impl Instance {
             });
             environment.push(EnvEntry {
                 value: (!entry.secret).then_some(entry.value).flatten(),
-                legacy_blob: entry.secret && entry.encrypted.is_some(),
+                legacy_blob: entry.secret
+                    && (entry.encrypted.is_some() || entry.needs_reauthorization),
                 name: entry.name,
                 secret: entry.secret,
             });
@@ -372,7 +375,7 @@ const STRIPPED: &[&str] = &[
     "EVB_MCP_URL",
 ];
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Blocked {
     /// The CLI is not installed or not executable.
     Missing,
@@ -390,6 +393,7 @@ pub enum Blocked {
 }
 
 pub struct Launch {
+    pub(super) diagnostics: super::Diagnostics,
     pub program: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub launch_args: Vec<String>,
@@ -407,6 +411,17 @@ pub(crate) fn executable(path: &Path) -> bool {
     }
 }
 
+/// npm also installs a Unix script under the bare name, which Windows cannot run.
+fn bare_names(path: &Path, windows: bool) -> Vec<PathBuf> {
+    if !windows || path.extension().is_some() {
+        return vec![path.to_owned()];
+    }
+    [".exe", ".cmd"]
+        .into_iter()
+        .map(|ext| OsString::from_iter([path.as_os_str(), std::ffi::OsStr::new(ext)]).into())
+        .collect()
+}
+
 /// The installed CLI: the instance's path, the driver's variable, `PATH`,
 /// then `~/.local/bin`. Nothing is installed or downloaded.
 fn resolve(instance: &Instance, vars: &Vars) -> Option<PathBuf> {
@@ -419,7 +434,9 @@ fn resolve(instance: &Instance, vars: &Vars) -> Option<PathBuf> {
     if let Some(path) = &instance.binary_path {
         // A bare name is looked up as a shell does.
         if path.components().count() == 1 && path.is_relative() {
-            return on_path(path);
+            return bare_names(path, cfg!(windows))
+                .into_iter()
+                .find_map(|name| on_path(&name));
         }
         return executable(path).then(|| path.clone());
     }
@@ -490,6 +507,7 @@ fn launch(instance: &Instance, launch_args: Vec<String>, mut env: Vars) -> Optio
         }
     }
     Some(Launch {
+        diagnostics: Default::default(),
         program,
         env,
         launch_args,
@@ -546,10 +564,12 @@ pub fn prepare(
     instance: &Instance,
     secrets: &Store,
     shell: &ShellEnvironment,
+    cwd: &Path,
 ) -> Result<Launch, Blocked> {
     if !instance.enabled {
         return Err(Blocked::Disabled);
     }
+    let mut configured_secrets = Vec::new();
     let arguments = if instance.launch_args_secret {
         match secrets.get(&instance.id, store::LAUNCH_ARGS, instance.launch_args_blob) {
             Secret::Value(value) => value,
@@ -571,7 +591,10 @@ pub fn prepare(
                 &store::env_field(&entry.name),
                 entry.legacy_blob,
             ) {
-                Secret::Value(value) => value,
+                Secret::Value(value) => {
+                    configured_secrets.push(value.clone());
+                    value
+                }
                 Secret::NotConfigured => continue,
                 Secret::NeedsReauthorization | Secret::Revoked => {
                     return Err(Blocked::Reauthorize(entry.name.clone()));
@@ -591,12 +614,18 @@ pub fn prepare(
         };
         set_env(&mut env, &key, value.into());
     }
-    home::apply(instance, shell, &mut env)?;
+    home::apply(instance, shell, cwd, &mut env)?;
+    if account::has_secret_home(instance)
+        && let Some(expanded) = value(&env, account::home_var(instance.driver))
+    {
+        configured_secrets.push(expanded.to_string_lossy().into_owned());
+    }
     let mut instance = instance.clone();
     if let Some(path) = &instance.binary_path {
         instance.binary_path = Some(home::expand(path, shell)?);
     }
-    let cli = launch(&instance, arguments, env).ok_or(Blocked::Missing)?;
+    let mut cli = launch(&instance, arguments, env).ok_or(Blocked::Missing)?;
+    cli.diagnostics = super::Diagnostics::new(configured_secrets, instance.launch_args_secret);
     if cli.missing_node() {
         return Err(Blocked::MissingNode);
     }

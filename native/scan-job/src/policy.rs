@@ -86,8 +86,13 @@ pub fn override_for(settings: &V, page: usize) -> V {
     }
     value
 }
-pub fn effective(input: &V) -> V {
-    let o = &input["options"];
+#[cfg(test)]
+fn effective(input: &V) -> V {
+    effective_for(&input["options"], input)
+}
+
+// Borrow the book separately. Serializing it into each page copies every override.
+pub fn effective_for(o: &V, input: &V) -> V {
     let p = &input["pageOverride"];
     let lossless = input["qualityPath"] == "lossless";
     let configured = match p["layoutOverride"].as_str() {

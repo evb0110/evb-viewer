@@ -84,6 +84,7 @@ pub mod testing {
     thread_local! {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
+        static SYNC_FILE: Cell<Option<(u64, u64, i128)>> = const { Cell::new(None) };
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
         static READ: Cell<u64> = const { Cell::new(0) };
         static FILE_ID: Cell<Option<u64>> = const { Cell::new(None) };
@@ -224,8 +225,18 @@ pub mod testing {
         CLOCK_IS_SLOW.set(true);
     }
 
+    pub fn sync_file(file: super::super::witness::Stat) {
+        SYNC_FILE.set(Some((file.dev, file.ino, 1)));
+    }
+
     /// The change time a file shows by this clock.
-    pub fn clock(told: i128) -> i128 {
+    pub fn clock(told: i128, file: &super::super::witness::Stat) -> i128 {
+        if let Some((dev, ino, time)) = SYNC_FILE.get()
+            && (dev, ino) == (file.dev, file.ino)
+        {
+            SYNC_FILE.set(Some((dev, ino, time + 1)));
+            return time;
+        }
         // The system tells the time in units of 100 ns on Windows, of 1 ns elsewhere.
         const STEP: i128 = if cfg!(windows) { 100_000 } else { 10_000_000 };
         if CLOCK_STANDS.get() {
@@ -240,6 +251,7 @@ pub mod testing {
     }
 
     pub fn clear() {
+        SYNC_FILE.set(None);
         CLOCK_STANDS.set(false);
         FILE_ID.set(None);
         NAME_LIMIT.set(usize::MAX);

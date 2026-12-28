@@ -55,6 +55,7 @@ fn expired_deadline_does_not_read_queued_output() {
 }
 
 pub struct Spec<'a> {
+    pub(crate) diagnostics: super::Diagnostics,
     pub program: &'a Path,
     pub args: Vec<OsString>,
     /// The complete environment; nothing else is inherited.
@@ -190,17 +191,37 @@ impl Provider {
         let stderr_reader = thread::Builder::new()
             .name("evb-provider-err".into())
             .spawn(move || {
-                let mut stderr = stderr;
-                let mut buffer = [0u8; 4096];
-                while let Ok(n) = stderr.read(&mut buffer) {
-                    if n == 0 {
-                        break;
+                // Never cut through an unfiltered value. Drain oversized lines
+                // without retaining a suffix that might be part of a secret.
+                let mut reader = BufReader::new(stderr);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    match reader
+                        .by_ref()
+                        .take(STDERR_TAIL as u64 + 1)
+                        .read_until(b'\n', &mut line)
+                    {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
                     }
+                    let clean = if line.len() > STDERR_TAIL {
+                        if !line.ends_with(b"\n") && reader.skip_until(b'\n').is_err() {
+                            break;
+                        }
+                        String::new()
+                    } else {
+                        spec.diagnostics.filter(&String::from_utf8_lossy(&line))
+                    };
                     let mut tail = sink.lock().unwrap();
-                    tail.extend(&buffer[..n]);
-                    while tail.len() > STDERR_TAIL {
-                        tail.pop_front();
-                    }
+                    tail.extend(if clean.is_empty() {
+                        b"[redacted]".as_slice()
+                    } else {
+                        clean.as_bytes()
+                    });
+                    tail.push_back(b'\n');
+                    let excess = tail.len().saturating_sub(STDERR_TAIL);
+                    tail.drain(..excess);
                 }
             })?;
         Ok(Self {
@@ -483,6 +504,7 @@ mod tree_process_tests {
         let children = Children::default();
         let mut provider = Provider::spawn(
             Spec {
+                diagnostics: Default::default(),
                 program: Path::new(program),
                 args: args.iter().map(Into::into).collect(),
                 env: std::env::vars_os().collect(),
@@ -525,6 +547,7 @@ mod tests {
     fn sleeper(dir: &Path, within: Option<&Children>) -> io::Result<Provider> {
         Provider::spawn(
             Spec {
+                diagnostics: Default::default(),
                 program: Path::new("/bin/sleep"),
                 args: vec!["300".into()],
                 env: Vec::new(),
@@ -564,6 +587,7 @@ mod tests {
             let (dir, children) = (dir.path().to_owned(), children.clone());
             move || {
                 let spec = Spec {
+                    diagnostics: Default::default(),
                     program: Path::new("/bin/sleep"),
                     args: vec!["300".into()],
                     env: Vec::new(),
@@ -609,6 +633,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let provider = Provider::spawn(
             Spec {
+                diagnostics: Default::default(),
                 program: Path::new("/bin/sh"),
                 args: vec!["-c".into(), "sleep 300 & echo $!; wait".into()],
                 env: vec![("PATH".into(), "/bin:/usr/bin".into())],

@@ -276,11 +276,16 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                     index + 1,
                     options.settings["autoDewarp"] != true,
                 );
-                let media = record["alternateView"] == true;
                 let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
                 if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
-                    let page = chunk[i].page(index, &options.settings, &record, false)?;
-                    let check = chunk[i].plain_perimeter(host, &mut source, &page, media, a);
+                    let check = chunk[i].plain_perimeter(
+                        host,
+                        &mut source,
+                        index,
+                        &options.settings,
+                        &record,
+                        a,
+                    );
                     if !check.unwrap_or(false) {
                         record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
                     }

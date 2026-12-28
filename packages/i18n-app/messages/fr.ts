@@ -934,6 +934,7 @@ export default {
             inspectActive: 'Vérification du texte du document',
             inspectDone: 'Texte du document vérifié',
             readActive: 'Lecture du document',
+            readFailed: 'Impossible de lire le document',
             readDone: 'Document lu',
             searchActive: 'Recherche dans le document',
             searchDone: 'Recherche dans le document terminée',
@@ -1133,6 +1134,8 @@ export default {
         auto: 'Auto',
         reset: 'Réinitialiser',
         paragraph: 'Paragraphe {number}',
+        previousCorrection:
+            'Le texte ou la mise en page a changé. Votre correction précédente est conservée ici et vous pouvez la copier. Supprimez-la pour modifier le nouveau texte.',
         copyParagraph: 'Copier le paragraphe actif',
         lines: 'Copier avec les sauts de ligne',
         paragraphs: 'Copier en paragraphes',
@@ -1865,6 +1868,7 @@ export default {
             claudeMissing:
                 'Claude Code est introuvable. Installez Claude Code ou indiquez l’exécutable claude de cette instance dans les paramètres.',
             piMissing: 'Pi est introuvable. Installez Pi ou indiquez l’exécutable pi de cette instance dans les paramètres.',
+            signInConfiguredFolder: 'Connectez-vous à l’aide du dossier de compte configuré pour ce fournisseur, puis actualisez l’état.',
             codexSignIn: 'Codex CLI n’est pas authentifié. Exécutez `{command} login` puis actualisez l’état.',
             codexSignInHome:
                 'Codex CLI n’est pas authentifié. Exécutez `{command} login` avec CODEX_HOME défini sur {home} puis actualisez l’état.',

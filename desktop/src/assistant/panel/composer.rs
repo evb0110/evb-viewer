@@ -10,9 +10,10 @@ use crate::{
     application::update,
     assistant::{
         attachments,
-        chat::{DocumentTab, Outgoing, Status},
+        chat::{DocumentTab, Key, Outgoing, Status},
         mcp,
         runtime::{self, Assistant, Catalog, DraftSnapshot, Panel, PendingSend},
+        workspace::Guard,
     },
     field::Field,
     shell::{
@@ -118,49 +119,62 @@ pub(super) fn sync_composer_width(field: &Entity<Field>, panel_width: f32, cx: &
     field.update(cx, |field, _| field.set_composer_width(width));
 }
 
+fn guard_of(target: &Target, cx: &App) -> Option<Guard> {
+    let state = target.viewer.read(cx).agent_tab(cx);
+    (state.path.is_some() && state.instance == target.owner.document).then(|| Guard {
+        tab_id: target.owner.tab.clone(),
+        instance: state.instance,
+        content: state.content,
+    })
+}
+
 /// Sends `outgoing` for the tab's document; a refusal stays in the composer.
 pub(super) fn deliver_in_window(
-    target: &Target,
+    owner: &DocumentTab,
     window_id: u64,
+    guard: Guard,
     outgoing: Outgoing,
     cx: &mut App,
 ) -> bool {
     if !update::accepting(cx) {
         return false;
     }
-    let Some((key, guard)) = key_of(target, cx) else {
-        return false;
-    };
-    let Some(instance) = selected_instance(&target.owner, cx).filter(|i| {
+    let Some(instance) = selected_instance(owner, cx).filter(|i| {
         i.enabled
             && sign_in_needed(i, cx).is_none()
-            && !matches!(
-                cx.global::<Assistant>().catalogs.get(&i.id),
-                Some(Catalog::Failed(_))
-            )
+            && !cx
+                .global::<Assistant>()
+                .catalogs
+                .get(&i.id)
+                .is_some_and(Catalog::is_failed)
     }) else {
         return false;
     };
+    let live = runtime::live_window(owner, window_id, cx);
+    let key = Key {
+        instance: instance.id.clone(),
+        owner: owner.clone(),
+    };
+    let strings = cx.global::<Settings>().active.strings.clone();
     let Some(chats) = runtime::chats(cx) else {
         return false;
     };
-    let result = chats.send(&key, &instance, window_id, guard, outgoing);
-    let strings = cx.global::<Settings>().active.strings.clone();
-    let sent = match result {
-        Ok(()) => {
-            // The conversation stays with its provider, whatever is switched on later.
-            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
-                panel.instance = Some(key.instance);
-            }
-            true
-        }
-        Err(refused) => {
-            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
-                panel.error = Some(refused.render(&strings));
-            }
-            false
-        }
+    let error = match live {
+        Some(live_window) => chats
+            .send(&key, &instance, live_window, guard, outgoing)
+            .err()
+            .map(|refused| refused.render(&strings)),
+        None => Some(strings.text("dialogs.agentAssistant.noDocumentTab").into()),
     };
+    let sent = error.is_none();
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        if let Some(message) = error {
+            panel.error = Some(message);
+        } else {
+            // The conversation stays with its provider, whatever is switched on later.
+            panel.instance = Some(key.instance);
+        }
+    }
     runtime::trace(cx);
     cx.refresh_windows();
     sent
@@ -172,9 +186,13 @@ pub(super) fn deliver(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    let Some(guard) = guard_of(target, cx) else {
+        return false;
+    };
     deliver_in_window(
-        target,
+        &target.owner,
         window.window_handle().window_id().as_u64(),
+        guard,
         outgoing,
         cx,
     )
@@ -227,13 +245,16 @@ fn queue_pending(
     if !waiting {
         return Some(outgoing);
     }
+    let Some(guard) = guard_of(target, cx) else {
+        return Some(outgoing);
+    };
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
         && panel.open
         && panel.pending_send.is_none()
     {
         panel.pending_send = Some(PendingSend {
             instance,
-            viewer: target.viewer.clone(),
+            guard,
             window_id: window.window_handle().window_id().as_u64(),
             outgoing,
             draft,
@@ -266,18 +287,19 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
     if sign_in_needed(&instance, cx).is_some()
         || matches!(
             cx.global::<Assistant>().catalogs.get(&instance.id),
-            Some(Catalog::Checking | Catalog::Failed(_))
+            Some(Catalog::Checking | Catalog::Blocked(_) | Catalog::Failed(_))
         )
     {
         return;
     }
     pending.outgoing.settings = runtime::settings_for(&owner, &instance, cx);
-    let target = Target {
-        owner: owner.clone(),
-        viewer: pending.viewer,
-    };
-    if deliver_in_window(&target, pending.window_id, pending.outgoing, cx)
-        && let Some(snap) = pending.draft.as_ref()
+    if deliver_in_window(
+        &owner,
+        pending.window_id,
+        pending.guard,
+        pending.outgoing,
+        cx,
+    ) && let Some(snap) = pending.draft.as_ref()
     {
         clear_composer_after_send(&owner, Some(snap), cx);
     }
@@ -687,8 +709,13 @@ pub(super) fn provider_disabled_reason(
     if sign_in_needed(&instance, cx).is_some() {
         return Some(text(cx, "assistant.signInRequired"));
     }
-    if let Some(Catalog::Failed(why)) = cx.global::<Assistant>().catalogs.get(&instance.id) {
-        return Some(why.clone());
+    if let Some(reason) = cx
+        .global::<Assistant>()
+        .catalogs
+        .get(&instance.id)
+        .and_then(|c| c.reason(&instance, &cx.global::<Settings>().active.strings))
+    {
+        return Some(reason);
     }
     None
 }

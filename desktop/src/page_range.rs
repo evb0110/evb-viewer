@@ -5,10 +5,9 @@
 /// The two ends in the order typed, each within `1..=total`.
 pub fn ends(text: &str, total: u32) -> Option<(u32, u32)> {
     let page = |text: &str| {
-        let text = text.trim();
-        // `parse` alone also takes a plus sign.
-        let page = text.bytes().all(|byte| byte.is_ascii_digit());
-        let page = page.then(|| text.parse().ok()).flatten()?;
+        let page = crate::ui::number_field::page_digits(text.trim())?
+            .parse()
+            .ok()?;
         (1..=total).contains(&page).then_some(page)
     };
     let text = text.replace(['–', '—'], "-").replace("..", "-");

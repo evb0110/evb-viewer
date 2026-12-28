@@ -56,6 +56,7 @@ enum FinishNote {
 struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
+    focus: Option<gpui::Subscription>,
     blur: Option<gpui::Subscription>,
     note: NoteDraft,
     window: note::Position,
@@ -287,6 +288,7 @@ fn pen_touches(cx: &gpui::App) -> PenTouches {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) announce_saved: bool,
     pub(super) pending_agent_save: Option<SaveReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
@@ -321,6 +323,7 @@ pub(super) struct Editor {
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
+    refused_label: Option<gpui::EntityId>,
     notice_warning: bool,
     /// The failed Save that `notice` tells of.
     failed: Option<SaveFailure>,
@@ -385,6 +388,23 @@ impl Editor {
         self.active = self.active().map(Draft::id);
     }
 
+    pub(super) fn follow_page_targets(
+        &mut self,
+        before: &PilotEdit,
+        after: Option<&PilotEdit>,
+        map: Option<&crate::history::pages::PageMap>,
+    ) {
+        let kept = |id: &String| {
+            map.is_some()
+                && before
+                    .get(id)
+                    .zip(after.and_then(|a| a.get(id)))
+                    .is_some_and(|(old, new)| new.follows(old, map))
+        };
+        self.selected.retain(kept);
+        self.note_placements.retain(|id, _| kept(id));
+    }
+
     pub(super) fn reset_tools(&mut self) {
         if !self.busy() && !self.composing() && self.picture_lease.is_none() {
             *self = Self::default();
@@ -436,6 +456,7 @@ impl Editor {
     }
     pub(super) fn feedback_key(&mut self, key: &'static str) {
         self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
+        self.refused_label = None;
         self.detail = None;
         self.notice_warning = false;
         self.failed = None;
@@ -474,6 +495,7 @@ impl Editor {
         persistent_warning: bool,
     ) {
         self.notice = Some(notice);
+        self.refused_label = None;
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
         self.failed = None;
@@ -627,6 +649,7 @@ impl Draft {
         Self {
             field,
             note,
+            focus: None,
             blur: None,
             window: note::Position::default(),
             session_undo_key: None,
@@ -694,7 +717,7 @@ impl Viewer {
     }
 
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
-        if let Some(note) = self.editor.label_draft() {
+        if let Some(note) = self.editor.selected_label() {
             return note.label_field("color")?.as_str();
         }
         if let Some(draft) = self.editor.active()
@@ -733,7 +756,7 @@ impl Viewer {
         {
             return self.recolor_sticky_draft(color, cx);
         }
-        if self.editor.label_draft().is_some() {
+        if self.editor.selected_label().is_some() {
             return self.restyle_label("color", json!(color), cx);
         }
         if self.editor_busy(cx) {
@@ -1023,10 +1046,12 @@ impl Viewer {
                                 viewer.tab.changed_places =
                                     Some((generation, edits.stepped_places()));
                             }
-                            viewer.drop_missing(&edits);
                             viewer.rested = false;
-                            if let Some(document) = &mut viewer.document {
-                                document.set_edits(edits);
+                            if !viewer.note_waits_for_pages(cx) {
+                                viewer.drop_missing(&edits);
+                                if let Some(document) = &mut viewer.document {
+                                    document.set_edits(edits);
+                                }
                             }
                         }
                         viewer.stepped(redo, cx);
@@ -1053,7 +1078,10 @@ impl Viewer {
     }
 
     fn stepped(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.follow_note_draft(None, cx);
+        // A file step will reconcile the cards with the page map on reopen.
+        if !self.note_waits_for_pages(cx) {
+            self.follow_note_draft(None, cx);
+        }
         self.editor.feedback_key("");
         self.record(json!({"event": if redo { "redo" } else { "undo" }}));
     }
@@ -1582,18 +1610,31 @@ impl Viewer {
         let Some(edits) = doc.edits.as_ref() else {
             return;
         };
+        let label = self.editor.label_draft().is_some();
         let mut follow = |draft: &mut Draft| {
             if edits.ready()
                 && draft.note.is_recovered()
                 && let Some(&page) = doc.pages.get(draft.note.annotation().page_index as usize)
             {
+                let selected = self
+                    .editor
+                    .selected
+                    .iter_mut()
+                    .find(|id| id.as_str() == draft.note.id());
                 edits.reconcile_recovered_note(&mut draft.note, page);
+                if let Some(id) = selected {
+                    draft.note.id().clone_into(id);
+                }
             }
             if edits.last_command_key() != draft.session_undo_key {
                 draft.session_undo_key = None;
             }
             let snapshot = draft.snapshot(cx);
-            let entity = edits.get(snapshot.id());
+            let entity = edits.get(snapshot.id()).filter(|entity| match moved {
+                Some(Err(_)) => false,
+                Some(Ok(map)) => entity.follows(snapshot.annotation(), map.as_ref()),
+                None => entity.follows(snapshot.annotation(), None),
+            });
             if snapshot.has_local_changes() || (snapshot.touched() && entity.is_some()) {
                 if let Some(Ok(Some(map))) = moved
                     && let Some(page) = map.map(snapshot.annotation().page_index)
@@ -1637,7 +1678,6 @@ impl Viewer {
                 _ => true,
             }
         };
-        let label = self.editor.label_draft().is_some();
         self.editor.cards.retain_mut(&mut follow);
         if self.editor.active.is_some() && self.editor.active().is_none() {
             self.editor.active = None;
@@ -1781,6 +1821,7 @@ impl Viewer {
             return false;
         };
         self.editor.active = Some(d.id());
+        self.editor.select(Some(d.note.id().to_owned()));
         true
     }
     pub(super) fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1840,10 +1881,8 @@ impl Viewer {
             match edits.accept_sticky_session(note, draft.session_undo_key) {
                 Ok(key) => keys.push(key),
                 Err(error) => {
-                    self.editor.notice = Some(NoticeText::from_error(
-                        &error,
-                        "errors.annotation.draftKept",
-                    ));
+                    self.editor
+                        .feedback_error("errors.annotation.draftKept", &error);
                     return false;
                 }
             }
@@ -1887,7 +1926,9 @@ impl Viewer {
                 return;
             }
             if let Some(label) = self.editor.label() {
-                self.editor.active = Some(label.id());
+                if matches!(intent, FinishNote::Then(_)) {
+                    self.editor.active = Some(label.id());
+                }
             } else {
                 if let FinishNote::Then(run) | FinishNote::KeepOpenThen(run) = intent {
                     run(self, window, cx);
@@ -1895,31 +1936,33 @@ impl Viewer {
                 return;
             }
         }
+        // Saving a background label must not change the keyboard or inspector target.
+        let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
+        let draft = if keep_open {
+            self.editor.label()
+        } else {
+            self.editor.active()
+        };
         if matches!(intent, FinishNote::Leave | FinishNote::Share)
-            && self.editor.active().is_some_and(|d| {
+            && draft.is_some_and(|d| {
                 crate::workspace::session::discards_note(&self.tab.id, &d.snapshot(cx), cx)
             })
         {
             return;
         }
-        let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
-        if self
-            .editor
-            .active()
-            .is_none_or(|d| !d.snapshot(cx).has_local_changes())
-        {
-            if matches!(intent, FinishNote::Leave | FinishNote::Then(_)) {
-                self.cancel_note(window, cx)
-            }
+        if draft.is_none_or(|d| !d.snapshot(cx).has_local_changes()) {
             match intent {
-                FinishNote::Then(run) | FinishNote::KeepOpenThen(run) => {
+                FinishNote::Then(run) => {
+                    self.cancel_note(window, cx);
                     return run(self, window, cx);
                 }
-                FinishNote::Leave | FinishNote::Share => return,
+                FinishNote::KeepOpenThen(run) => return run(self, window, cx),
+                FinishNote::Leave => return self.cancel_note(window, cx),
+                FinishNote::Share => return,
                 FinishNote::Commit | FinishNote::DeleteComment => {}
             }
         }
-        let Some(draft) = self.editor.active() else {
+        let Some(draft) = draft else {
             return;
         };
         let Some((doc, edits)) = self
@@ -2013,8 +2056,8 @@ impl Viewer {
                         field.update(cx, |field, cx| field.finish_commit(true, cx));
                     }
                     if keep_open {
-                        if let Some(draft) = viewer.editor.active_mut()
-                            && draft.id() == field_id
+                        if let Some(draft) =
+                            viewer.editor.cards.iter_mut().find(|d| d.id() == field_id)
                         {
                             draft.session_undo_key = next_key;
                             if let Some(entity) = committed_entity.as_ref() {
@@ -2026,6 +2069,7 @@ impl Viewer {
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
                     } else {
+                        viewer.editor.active = Some(field_id);
                         viewer.cancel_note(window, cx);
                         if let Some(digest) = sticky {
                             viewer.record(json!({"event":"note-added","page":number,"kind":"note","draft":digest}));
@@ -2044,7 +2088,9 @@ impl Viewer {
                     viewer
                         .editor
                         .feedback_error("errors.annotation.draftKept", &error);
-                    if !sharing {
+                    if keep_open {
+                        viewer.editor.refused_label = Some(field_id);
+                    } else {
                         window.focus(&field.focus_handle(cx), cx);
                     }
                     let kept = field.read(cx).text().to_owned();
@@ -2077,7 +2123,6 @@ impl Viewer {
                 if !viewer.editor.cards.iter().any(|d| d.id() == field_id) {
                     return;
                 }
-                viewer.editor.active = Some(field_id);
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 let result = result.and_then(|note| {
@@ -2782,6 +2827,7 @@ impl Viewer {
             Some(Ok(ticket)) => ticket,
         };
         self.editor.busy = Some(BusyKind::Saving);
+        self.editor.announce_saved = false;
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
         // Never behind other work on a drive that does not answer: Save As to another one is the way out.
@@ -2890,6 +2936,10 @@ impl Viewer {
                             "repair": repair,
                             "partial": partial,
                         }));
+                        viewer.editor.announce_saved = matches!(intent, FailedSave::Save)
+                            && matches!(saved, Saved::Done)
+                            && !partial
+                            && !later;
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),

@@ -109,6 +109,7 @@ impl Viewer {
         &mut self,
         id: &str,
         input: &Map<String, Value>,
+        dry_run: bool,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         let items = self.agent_outline_items()?;
@@ -145,6 +146,9 @@ impl Viewer {
             }
             _ => {
                 let write = bookmarks::write(&outline, id, input)?;
+                if dry_run {
+                    return Ok(Value::Null);
+                }
                 let mut answer = match write.next {
                     Some(next) => {
                         let mut metadata = self.agent_metadata()?.clone();
@@ -312,4 +316,37 @@ impl Viewer {
         }
         Ok(Value::Object(out))
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn style_preview_checks_the_same_bookmark_revision_without_editing(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-style", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let items = vec![json!({"title":"Original","pageIndex":0,"items":[]})];
+            let revision = bookmarks::revision(&items);
+            let mut meta = viewer.agent_metadata().unwrap().clone();
+            meta.bookmarks = Some(items.clone());
+            viewer.agent_set_metadata("bookmarks", meta, cx).unwrap();
+            let id = "bookmarks.set_style";
+            for input in [
+                json!({"path":[0],"bold":true}),
+                json!({"path":[0],"bold":true,"revision":revision+1}),
+            ] {
+                for dry in [true, false] {
+                    let result =
+                        viewer.agent_action(id, input.as_object().unwrap(), dry, window, cx);
+                    assert!(result.err().unwrap().contains("revision"));
+                }
+            }
+            let input = json!({"path":[0],"bold":true,"revision":revision});
+            let input = input.as_object().unwrap();
+            viewer.agent_action(id, input, true, window, cx).unwrap();
+            assert_eq!(viewer.agent_outline_items().unwrap(), items);
+            viewer.agent_action(id, input, false, window, cx).unwrap();
+            assert_eq!(viewer.agent_outline_items().unwrap()[0]["bold"], true);
+        });
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

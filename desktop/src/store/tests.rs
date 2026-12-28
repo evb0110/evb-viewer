@@ -2987,7 +2987,8 @@ fn exchange_supported() -> bool {
     let (left, right) = (dir.join("left"), dir.join("right"));
     fs::write(&left, b"l").unwrap();
     fs::write(&right, b"r").unwrap();
-    let supported = replace::exchange(&left, &right) == replace::Exchange::Swapped;
+    let supported =
+        replace::exchange(&left, &right, &|| Ok(())).unwrap() == replace::Exchange::Swapped;
     fs::remove_dir_all(&dir).unwrap();
     supported
 }
@@ -3024,7 +3025,7 @@ fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
     let backup = volume.join("backup.tmp");
     fs::write(&temp, b"new").unwrap();
     fs::write(&book, b"old").unwrap();
-    let target = replace::Target::BackUp(&backup);
+    let target = replace::Target::BackUp(&backup, &|| Ok(()));
     let replaced = replace::atomic_replace(&temp, &book, target, &mut || Ok(()));
     let found = (fs::read(&book), fs::read(&backup), temp.exists());
 

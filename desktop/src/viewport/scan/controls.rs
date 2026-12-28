@@ -2752,6 +2752,28 @@ impl Viewer {
             ));
 
         let body_content = match self.scan.settings_tab {
+            _ if self.shared().is_some_and(|d| d.read(cx).scan_verifying()) => {
+                let reason = if self
+                    .shared()
+                    .is_some_and(|d| d.read(cx).scan_verification_failed())
+                {
+                    Some("scanCleanup.detectAll.failed")
+                } else {
+                    self.scan_choices_loading
+                        .is_shown()
+                        .then_some("scanCleanup.runDisabled.loadingChoices")
+                };
+                div()
+                    .id("scan-review-wait")
+                    .text_color(theme.muted)
+                    .when_some(reason, |el, key| {
+                        let notice = strings.text(key).to_owned();
+                        el.debug_selector(|| "scan-review-wait".into())
+                            .message(Voice::Status, notice.clone())
+                            .child(notice)
+                    })
+                    .into_any_element()
+            }
             SettingsTab::Document => {
                 self.scan_document_tab(&options, &handles, &strings, theme, dark, scale, cx)
             }
@@ -6157,6 +6179,110 @@ mod tests {
                 "scan rail paint must drain viewer.closing caches"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn restoring_a_review_offers_navigation_before_edits(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-review-wait", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        cx.run_until_parked();
+        crate::viewport::NO_LOADING_INDICATORS.set(true);
+        for (step, state) in [
+            LoadState::Loading,
+            LoadState::Failed,
+            LoadState::Failed,
+            LoadState::Loaded,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ready = state == LoadState::Loaded;
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.shared().unwrap().clone().update(cx, |doc, _| {
+                        doc.start_scan_review((!ready).then(|| ("digest".into(), "{}".into())), "");
+                        doc.scan.load_state = state;
+                    });
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("scan-row-label-1").is_some());
+            if state == LoadState::Loading {
+                assert!(cx.debug_bounds("scan-review-wait").is_none());
+                crate::viewport::NO_LOADING_INDICATORS.set(false);
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer
+                            .scan_choices_loading
+                            .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+            }
+            assert_eq!(cx.debug_bounds("scan-review-wait").is_some(), !ready);
+            for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
+                assert_eq!(
+                    cx.debug_bounds(control).is_some(),
+                    ready,
+                    "{state:?} {control}"
+                );
+            }
+            if state == LoadState::Failed {
+                let revision = |cx: &mut gpui::VisualTestContext| {
+                    cx.read(|cx| {
+                        view.read(cx)
+                            .shared()
+                            .unwrap()
+                            .read(cx)
+                            .scan
+                            .state_revision()
+                    })
+                };
+                let before = revision(cx);
+                let retry = cx.debug_bounds("scan-retry").unwrap();
+                if step == 1 {
+                    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+                } else {
+                    cx.update(|window, cx| {
+                        let handle = view
+                            .read(cx)
+                            .scan
+                            .toolbar_focus
+                            .as_ref()
+                            .unwrap()
+                            .inline_retry
+                            .clone();
+                        window.focus(&handle, cx);
+                    });
+                    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                    cx.simulate_event(gpui::KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    });
+                    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                }
+                cx.run_until_parked();
+                assert_ne!(revision(cx), before);
+            }
+        }
+        for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
+            let pos = cx.debug_bounds(control).unwrap().center();
+            cx.simulate_click(pos, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        let options = cx.read(|cx| view.read(cx).scan_options(cx));
+        assert!(options.page(1).excluded);
+        assert_eq!(
+            options.reading_order,
+            crate::scan::settings::ReadingOrder::Rtl
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

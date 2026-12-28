@@ -9,7 +9,7 @@
 //! kills the provider's process tree and closes its server.
 use super::{
     bridge::{Bridge, Job},
-    chat::{Chats, DocumentTab, Environment, Tagged},
+    chat::{self, Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
     http::Cancel,
     models::{self, Choice, Model},
@@ -24,7 +24,10 @@ use super::{
     shell_environment::ShellEnvironment,
     usage,
 };
-use crate::{field::Field, shell::settings::Settings};
+use crate::{
+    field::Field,
+    shell::{catalog::Strings, settings::Settings},
+};
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
@@ -50,7 +53,7 @@ pub struct DraftSnapshot(pub String, pub Vec<u64>);
 /// A send or preset waiting for provider choice (`instance: None`) or a hidden check (`Some(id)`).
 pub struct PendingSend {
     pub instance: Option<String>,
-    pub viewer: Entity<crate::viewport::Viewer>,
+    pub guard: super::workspace::Guard,
     pub window_id: u64,
     pub outgoing: super::chat::Outgoing,
     pub draft: Option<DraftSnapshot>,
@@ -100,7 +103,28 @@ pub struct Panel {
 pub enum Catalog {
     Checking,
     Ready(Vec<Model>),
+    Blocked(providers::Blocked),
     Failed(String),
+}
+
+impl Catalog {
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Self::Blocked(_) | Self::Failed(_))
+    }
+
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Blocked(providers::Blocked::Missing))
+    }
+
+    pub fn reason(&self, instance: &Instance, strings: &Strings) -> Option<String> {
+        match self {
+            Self::Blocked(blocked) => {
+                Some(chat::Notice::from_blocked(instance, blocked).render(strings))
+            }
+            Self::Failed(why) => Some(why.clone()),
+            Self::Checking | Self::Ready(_) => None,
+        }
+    }
 }
 
 pub struct Assistant {
@@ -483,12 +507,38 @@ fn install_inner(
     let apply_events = cx.spawn(async move |cx| {
         while let Some(event) = event_stream.next().await {
             cx.update(|cx| {
-                if let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
-                    && chats.apply(event)
-                {
-                    trace(cx);
-                    cx.refresh_windows();
+                let key = event.key.clone();
+                let Some(queued) = cx
+                    .global_mut::<Assistant>()
+                    .chats
+                    .as_mut()
+                    .and_then(|c| c.apply_event(event).then(|| c.take_ready_queued(&key)))
+                else {
+                    return;
+                };
+                if let Some(queued) = queued {
+                    let live = live_window(&key.owner, queued.window, cx);
+                    let strings = cx.global::<Settings>().active.strings.clone();
+                    let a = cx.global_mut::<Assistant>();
+                    match (live, a.chats.as_mut()) {
+                        (Some(window), Some(chats)) => {
+                            chats.dispatch_queued(&key, window, queued);
+                        }
+                        (None, chats) => {
+                            let notice =
+                                chat::Notice::new("dialogs.agentAssistant.noDocumentTab", &[]);
+                            if let Some(p) = a.panels.get_mut(&key.owner) {
+                                p.error = Some(notice.render(&strings));
+                            }
+                            if let Some(chats) = chats {
+                                chats.refuse_queued(&key, queued, notice);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
+                trace(cx);
+                cx.refresh_windows();
             });
         }
     });
@@ -1065,7 +1115,7 @@ pub fn trace(cx: &App) {
         .map(|(id, c)| {
             let value = match c {
                 Catalog::Checking => serde_json::json!("checking"),
-                Catalog::Failed(_) => serde_json::json!("failed"),
+                Catalog::Blocked(_) | Catalog::Failed(_) => serde_json::json!("failed"),
                 Catalog::Ready(models) => {
                     serde_json::json!(models.iter().map(|m| &m.id).collect::<Vec<_>>())
                 }
@@ -1234,13 +1284,13 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
             panel.checking_requested = false;
             panel.focus_chooser = false;
         } else if panel.instance.is_none()
+            && !panel.choose_again
             && !panel
                 .pending_send
                 .as_ref()
                 .is_some_and(|p| p.instance.is_none())
         {
             if prior.is_none() {
-                panel.choose_again = false;
                 panel.focus_chooser = false;
             } else {
                 panel.instance = prior.clone();
@@ -1624,32 +1674,12 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load_resolved(&profile) {
         Ok((instances, remapped)) => {
+            // A remapped ID always also names its driver's own default slot.
             if !assistant.selected_confirmed
                 && let Some(sel) = assistant.selected.clone()
+                && remapped.iter().any(|(old, _)| old == &sel)
             {
-                let mut targets: Vec<String> = remapped
-                    .into_iter()
-                    .filter(|(f, _)| f == &sel)
-                    .map(|(_, t)| t)
-                    .collect();
-                if !targets.is_empty() {
-                    if instances.iter().any(|i| i.id == sel) {
-                        targets.push(sel.clone());
-                    }
-                    if targets.len() == 1 {
-                        let target = targets.remove(0);
-                        assistant.selected = Some(target.clone());
-                        assistant.selected_confirmed = true;
-                        if !assistant.choices.contains_key(&target)
-                            && let Some(choice) = assistant.choices.get(&sel).cloned()
-                        {
-                            assistant.choices.insert(target, choice);
-                        }
-                        persist_preferences(assistant);
-                    } else {
-                        assistant.forget_choice(|used| used == sel);
-                    }
-                }
+                assistant.forget_choice(|used| used == sel);
             }
             // Also one that left the file in another way.
             assistant.forget_choice(|used| !instances.iter().any(|i| i.id == used));
@@ -1681,7 +1711,7 @@ pub fn load_instances(cx: &mut App) {
 
 /// Reloads providers and clears stale failure/sign-out caches on panel open or return from Settings.
 pub fn recheck_on_return(cx: &mut App) {
-    if !cx.has_global::<Assistant>() {
+    if !enabled(cx) {
         return;
     }
     load_instances(cx);
@@ -1695,7 +1725,7 @@ pub fn recheck_on_return(cx: &mut App) {
         .flatten()
         .filter(|i| {
             i.enabled
-                && (matches!(a.catalogs.get(&i.id), Some(Catalog::Failed(_)))
+                && (a.catalogs.get(&i.id).is_some_and(Catalog::is_failed)
                     || a.statuses
                         .get(&i.id)
                         .is_some_and(|s| s.auth == Auth::SignedOut))
@@ -1709,6 +1739,34 @@ pub fn recheck_on_return(cx: &mut App) {
     #[cfg(not(test))]
     probe_enabled(cx);
     cx.refresh_windows();
+}
+
+/// Relocates the live window owning `owner` immediately before dispatch,
+/// without replacing the content guard captured at submission.
+pub(super) fn live_window(owner: &DocumentTab, fallback: u64, cx: &App) -> Option<u64> {
+    let workspaces = crate::workspace::session::workspaces(cx);
+    if workspaces.is_empty() {
+        return cx
+            .windows()
+            .iter()
+            .any(|w| w.window_id().as_u64() == fallback)
+            .then_some(fallback);
+    }
+    let mut borrowed = false;
+    for handle in workspaces {
+        let wid = handle.window_id().as_u64();
+        let Ok(ws) = handle.read(cx) else {
+            borrowed |= fallback == wid;
+            continue;
+        };
+        for (tab, _, _, viewer) in ws.agent_tabs().1 {
+            let s = viewer.read(cx).agent_tab(cx);
+            if *tab == owner.tab && s.instance == owner.document {
+                return s.path.is_some().then_some(wid);
+            }
+        }
+    }
+    borrowed.then_some(fallback)
 }
 
 /// The instance's models: what it reported, its custom models, less hidden ones.
@@ -1840,55 +1898,58 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     let children = assistant.probing.clone();
     sync_checking_delay(cx);
     let instance = instance.clone();
-    let strings = cx.global::<Settings>().active.strings.clone();
     crate::worker::run("evb-assistant-probe", move |refused| {
         let cwd = profile.join("assistant").join("cwd");
         let mut status = Status {
             version: None,
             auth: Auth::Unknown,
             email: None,
+            program: None,
             home: None,
             checked: Instant::now(),
         };
         let driver = instance.driver;
-        let launch = match refused {
-            Some(error) => Err(error.to_string()),
+        let catalog = match refused {
+            Some(error) => Catalog::Failed(super::sanitize(&error.to_string())),
             None => {
                 let _ = std::fs::create_dir_all(&cwd);
-                Ok(providers::prepare(&instance, &store(&profile), &shell))
+                match providers::prepare(&instance, &store(&profile), &shell, &cwd) {
+                    Err(blocked) => Catalog::Blocked(blocked),
+                    Ok(launch) => {
+                        status.program = Some(launch.program.clone());
+                        status.version = account::version(driver, &launch, &cwd, &children);
+                        status.home = account::home(&instance, &launch);
+                        let diagnostics = launch.diagnostics.clone();
+                        match providers::probe(driver, launch, &cwd, &children) {
+                            Ok(report) => {
+                                status.email = report.email;
+                                status.auth = report.auth;
+                                Catalog::Ready(report.models)
+                            }
+                            Err(error) => {
+                                if account::is_signed_out(driver, &error) {
+                                    status.auth = Auth::SignedOut;
+                                }
+                                let detail = diagnostics.filter(&error);
+                                if detail.is_empty() {
+                                    Catalog::Blocked(providers::Blocked::Refused(
+                                        "dialogs.agentAssistant.providerFailureFallback",
+                                    ))
+                                } else {
+                                    Catalog::Failed(detail)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         };
-        let result = launch.and_then(|launch| match launch {
-            Ok(launch) => {
-                status.version = account::version(driver, &launch, &cwd, &children);
-                status.home = account::home(driver, &launch);
-                providers::probe(driver, launch, &cwd, &children)
-            }
-            Err(providers::Blocked::MissingNode) => {
-                Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
-            }
-            Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
-            Err(blocked) => Err(format!("{blocked:?}")),
-        });
         if children.ended() {
             return;
         }
         status.checked = Instant::now();
-        status.email = match &result {
-            Ok(report) => report.email.clone(),
-            Err(_) => None,
-        };
-        status.auth = match &result {
-            Ok(report) => report.auth.clone(),
-            Err(error) if account::is_signed_out(driver, error) => Auth::SignedOut,
-            Err(_) => Auth::Unknown,
-        };
         let id = instance.id;
         let _ = jobs.unbounded_send(Box::new(move |cx: &mut App| {
-            let catalog = match result {
-                Ok(report) => Catalog::Ready(report.models),
-                Err(error) => Catalog::Failed(super::sanitize(&error)),
-            };
             let assistant = cx.global::<Assistant>();
             if assistant.probes.get(&id) != Some(&run) {
                 return;
@@ -1899,8 +1960,8 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     trace(cx);
 }
 
-pub(super) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut App) {
-    let failed = matches!(catalog, Catalog::Failed(_)) || status.auth == Auth::SignedOut;
+pub(crate) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut App) {
+    let failed = catalog.is_failed() || status.auth == Auth::SignedOut;
     let pending: Vec<(DocumentTab, PendingSend)> = {
         let assistant = cx.global_mut::<Assistant>();
         assistant.statuses.insert(id.to_owned(), status);

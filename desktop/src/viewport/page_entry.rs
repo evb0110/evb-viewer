@@ -31,24 +31,24 @@ impl PageEntry {
 impl Viewer {
     /// A key of the page number: a digit, and once there is one, Backspace, Enter and Escape.
     pub(super) fn page_entry_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        match key.as_bytes() {
-            [digit] if digit.is_ascii_digit() => {
+        match key.parse::<char>().map(crate::ui::number_field::digit) {
+            Ok(digit) if digit.is_ascii_digit() => {
                 if self.entry.digits.len() < LONGEST {
-                    self.entry.digits.push_str(key);
+                    self.entry.digits.push(digit);
                 }
             }
             _ if self.entry.digits.is_empty() => return false,
-            b"backspace" => {
+            _ if key == "backspace" => {
                 self.entry.digits.pop();
             }
-            b"enter" => {
+            _ if key == "enter" => {
                 let page = self.entry.digits.parse();
                 self.entry.clear();
                 if let Ok(page) = page {
                     self.explicit_jump(page, cx);
                 }
             }
-            b"escape" => self.entry.clear(),
+            _ if key == "escape" => self.entry.clear(),
             _ => return false,
         }
         self.entry.ends = (!self.entry.digits.is_empty()).then(|| {

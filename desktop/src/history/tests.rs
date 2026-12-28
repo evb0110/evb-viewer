@@ -408,7 +408,9 @@ fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
     assert!(store.has_changes_since_saved_baseline());
     store.replay(&later, true);
     assert!(!store.has_changes_since_saved_baseline());
-    let mut previous = store.take_pages(Vec::new(), None, &[]).unwrap();
+    let mut previous = store
+        .take_pages(Vec::new(), None, &[], &super::pages::PageMap::identity(1))
+        .unwrap();
     assert!(store.has_changes_since_saved_baseline());
     let empty = store.begin_save(None);
     store.mark_persisted(&empty, &[], None, false).unwrap();
