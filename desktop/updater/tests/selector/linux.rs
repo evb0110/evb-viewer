@@ -428,6 +428,20 @@ fn an_interrupted_install_is_finished_by_the_next_one() {
 }
 
 #[test]
+fn an_interrupted_package_database_never_reaches_ready_or_install() {
+    let release = Release::new(LINUX, TAG);
+    let mut dpkg = Dpkg::new();
+    dpkg.settled = Err("dpkg was interrupted");
+    for end in [b"".as_slice(), COMMIT] {
+        let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, end));
+        assert_eq!(refusal(&replies).0, Problem::Dependencies);
+        assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+        assert_eq!(dpkg.installed(), Ok(Some(complete(OLD))));
+    }
+    assert!(release.server.requests().is_empty());
+}
+
+#[test]
 fn an_install_that_still_runs_is_left_alone() {
     let release = Release::new(LINUX, TAG);
     for output in [

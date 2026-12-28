@@ -67,7 +67,7 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
     app
 }
 
-fn eventually(what: &str, done: impl Fn() -> bool) {
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -322,6 +322,34 @@ fn cancelling_ends_the_password_dialog_and_never_commits() {
     let process = Path::new("/proc").join(fs::read_to_string(&pid).unwrap().trim());
     eventually("the dialog stayed", || !process.exists());
     probe.uncharged();
+}
+
+#[test]
+fn a_shortened_package_closes_the_pipe_without_waiting_for_cancel() {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+
+    let deb = tempfile::tempfile().unwrap();
+    deb.set_len(4096).unwrap();
+    let size = deb.metadata().unwrap().len();
+    deb.set_len(17).unwrap();
+    let mut helper = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = helper.stdin.take().unwrap();
+    let result = send(pipe, deb.take(size), || false);
+    // Keep the sender result alive just as the app does until Ready.
+    eventually("the helper never saw EOF", || {
+        helper.try_wait().unwrap().is_some()
+    });
+    let output = helper.wait_with_output().unwrap();
+    assert_eq!(output.stdout, vec![0; 17]);
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
 }
 
 /// Root's half cannot be killed. While it is busy with dpkg it reads nothing,
