@@ -38,7 +38,15 @@ type TDatedReleaseAsset = IGithubReleaseAsset & { updated_at: TIsoTimestamp };
 const RELEASE_COHORT_COOKIE = 'evb_release_cohort';
 const RELEASE_COHORT_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 const channelQuery = v.optional(v.picklist(RELEASE_CHANNELS), 'stable');
-const loadStableCatalog = createReleaseCatalogLoader<TPublishedGithubRelease[]>();
+const stableTarget = v.object({
+    os: v.picklist(['macos', 'windows', 'linux']),
+    arch: v.picklist(['x64', 'arm64']),
+});
+
+// The loader retains one catalog and one in-flight request. Keep a bounded
+// partition per build target so alternating clients retain their stale fallback.
+const createLoader = () => createReleaseCatalogLoader<TPublishedGithubRelease[]>();
+const stableLoaders = new Map<string, ReturnType<typeof createLoader>>();
 const RECENT_RELEASE_COUNT = 5;
 const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
@@ -256,7 +264,8 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const config = useRuntimeConfig(event);
     setHeader(event, 'cache-control', 'private, no-store, max-age=0');
 
-    const parsed = v.safeParse(channelQuery, getQuery(event).channel);
+    const query = getQuery(event);
+    const parsed = v.safeParse(channelQuery, query.channel);
     if (!parsed.success) {
         throw createError({ statusCode: 400, statusMessage: 'Expected a single stable or nightly release channel' });
     }
@@ -374,6 +383,13 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     };
     try {
         const cacheKey = JSON.stringify([githubApiBase, githubOwner, githubRepo, configuredTags, [...withdrawnTags]]);
+        const target = v.safeParse(stableTarget, query);
+        const key = target.success ? `${target.output.os}-${target.output.arch}` : 'common';
+        let loadStableCatalog = stableLoaders.get(key);
+        if (!loadStableCatalog) {
+            loadStableCatalog = createLoader();
+            stableLoaders.set(key, loadStableCatalog);
+        }
         catalogResult = await loadStableCatalog({
             cacheKey,
             fetchCatalog: async () => {

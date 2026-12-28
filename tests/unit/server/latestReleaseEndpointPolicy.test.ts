@@ -419,6 +419,39 @@ describe('latest release endpoint policy', () => {
         }
     });
 
+    it('keeps the common Stable answer and isolates known build targets without caching arbitrary input', async () => {
+        const fetchGithub = vi.fn().mockResolvedValue([release]);
+        vi.stubGlobal('$fetch', fetchGithub);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+        vi.stubGlobal('getCookie', () => '12345678-1234-4321-8321-123456789abc');
+        const setCookie = vi.fn();
+        vi.stubGlobal('setCookie', setCookie);
+        const handler = await channelHandler();
+        const common = await handler(eventStub);
+        const mac = { os: 'macos', arch: 'arm64' };
+        for (const query of [
+            mac,
+            { os: 'windows', arch: 'arm64' },
+            { os: 'macos', arch: 'x64' },
+            mac,
+            { os: 'unknown', arch: 'arm64' },
+            { os: 'linux' },
+            { os: ['linux'], arch: 'x64' },
+            {},
+        ]) {
+            vi.stubGlobal('getQuery', () => query);
+            expect(await handler(eventStub)).toEqual(common);
+        }
+        expect(fetchGithub).toHaveBeenCalledTimes(4);
+        expect(setCookie).toHaveBeenLastCalledWith({}, 'evb_release_cohort', '', expect.objectContaining({ maxAge: 0 }));
+        expect(setCookie).toHaveBeenCalledWith(
+            {},
+            'evb_release_cohort',
+            '12345678-1234-4321-8321-123456789abc',
+            expect.objectContaining({ path: '/' }),
+        );
+    });
+
     it('uses a small cached prefix for automatic rollout and refreshes the newest release', async () => {
         vi.useFakeTimers();
         try {
@@ -495,6 +528,8 @@ describe('latest release endpoint policy', () => {
         );
         const handler = await channelHandler();
         const response = await handler(eventStub);
+        vi.stubGlobal('getQuery', () => ({ os: 'windows', arch: 'x64' }));
+        expect((await handler(eventStub)).updateFiles).toEqual(response.updateFiles);
         expect(response.updateFiles).toEqual(
             ['latest-win-x64.yml', 'EVB-Viewer-2.0.0-x64-setup.exe', 'EVB-Viewer-2.0.0-arm64.zip', 'EVB-Viewer-2.0.0-amd64.deb'].map(
                 (name) => ({
