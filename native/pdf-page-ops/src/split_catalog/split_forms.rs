@@ -141,7 +141,7 @@ fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
 pub(crate) struct FieldWalk {
     pub(crate) original: Vec<ObjectId>,
     pub(crate) kept: HashMap<ObjectId, ObjectId>,
-    pub(crate) affected: Vec<(ObjectId, bool)>,
+    pub(crate) affected: Vec<(ObjectId, bool, bool)>,
     pub(crate) dropped: usize,
     state: CatalogWalkState,
     /// The fields from the root down to the one being read.
@@ -304,7 +304,8 @@ fn split_form_field(
             }
             if walk.dropped != before {
                 let radio = field_type == Some(b"Btn") && flags & 32768 != 0;
-                walk.affected.push((id, radio));
+                let unique = radio && unique_radio_value(source, source_field, kids) == Some(true);
+                walk.affected.push((id, radio, unique));
             }
             field.set("Kids", kept);
         }
@@ -320,4 +321,21 @@ fn split_form_field(
     }
     target.set_object(id, field);
     Ok(vec![id])
+}
+
+/// A missing /AS can only be inferred before pruning the competing choices.
+fn unique_radio_value(source: &Document, field: &Dictionary, kids: &[Object]) -> Option<bool> {
+    let answer = field.get_deref(b"V", source).ok()?.as_name().ok()?;
+    let mut found = false;
+    for kid in kids {
+        let widget = source.resolved(kid).ok()?.as_dict().ok()?;
+        let ap = widget.get_deref(b"AP", source).ok()?.as_dict().ok()?;
+        if ap.get_deref(b"N", source).ok()?.as_dict().ok()?.has(answer) {
+            if found {
+                return Some(false);
+            }
+            found = true;
+        }
+    }
+    Some(found)
 }

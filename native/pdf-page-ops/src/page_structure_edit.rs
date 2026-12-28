@@ -2267,8 +2267,8 @@ impl crate::split_catalog::split_forms::FieldWalk {
         copy: impl FnMut(ObjectId) -> Option<ObjectId>,
     ) -> Result<HashSet<ObjectId>> {
         // Check ancestors before clearing any child overrides.
-        for (id, radio) in self.affected.into_iter().rev() {
-            reconcile_answers(target, id, radio)?;
+        for (id, radio, unique) in self.affected.into_iter().rev() {
+            reconcile_answers(target, id, radio, unique)?;
         }
         let retained = answer_objects(target, self.kept.values().copied())?;
         Ok(self
@@ -2289,7 +2289,7 @@ pub(crate) fn verify_omitted_answers(target: &Document, omitted: &HashSet<Object
     Ok(())
 }
 
-fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()> {
+fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool, unique: bool) -> Result<()> {
     for key in [b"V".as_slice(), b"DV", b"RV"] {
         let field = doc.get_dictionary(id)?;
         let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
@@ -2324,18 +2324,20 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
             // Several widgets can offer the same export. Only the selected one
             // proves a current answer. Defaults need only an available option.
             let state = child.get_deref(b"AS", doc).and_then(Object::as_name).ok();
-            let matches = if key == b"V" {
-                state == Some(answer)
-            } else if let Some(normal) =
-                action_dictionary(doc, child, b"AP").and_then(|ap| action_dictionary(doc, ap, b"N"))
-            {
-                normal.has(answer)
-            } else if let Some(state) = state {
-                unknown |= state == b"Off";
-                state == answer
-            } else {
-                unknown = true;
-                false
+            let normal = action_dictionary(doc, child, b"AP")
+                .and_then(|ap| action_dictionary(doc, ap, b"N"));
+            let matches = match (key, state, normal) {
+                (b"V", Some(state), _) => state == answer,
+                (b"V", None, Some(options)) if !unique && options.has(answer) => {
+                    unknown = true;
+                    false
+                }
+                (_, _, Some(options)) => options.has(answer),
+                (_, Some(state), _) if state != b"Off" => state == answer,
+                _ => {
+                    unknown = true;
+                    false
+                }
             };
             if matches || answer == b"Off" {
                 used = true;
