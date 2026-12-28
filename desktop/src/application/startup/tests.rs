@@ -39,6 +39,7 @@ fn a_forwarded_file_stays_pending_through_quit_and_handover(cx: &mut gpui::TestA
             assert!(handle_activation(rx.try_recv().unwrap(), cx));
             assert!(rx.try_recv().is_err());
         });
+        rx
     });
     view.run_until_parked();
     view.update(|window, cx| {
@@ -57,9 +58,21 @@ fn a_forwarded_file_stays_pending_through_quit_and_handover(cx: &mut gpui::TestA
     });
     view.simulate_keystrokes("escape");
     view.run_until_parked();
-    assert!(ready.now_or_never().is_some());
+    let mut rx = ready.now_or_never().expect("Quit was cancelled");
     assert_eq!(cx.read(pending), 1);
     assert!(!tx.is_closed());
+    let later = dir.path().join("later.pdf");
+    fs::write(&later, b"%PDF-1.4\n").unwrap();
+    assert!(
+        Instance::claim(dir.path(), std::slice::from_ref(&later), false, tx)
+            .unwrap()
+            .is_none()
+    );
+    cx.update(|cx| {
+        assert!(handle_activation(rx.try_recv().unwrap(), cx));
+        assert_eq!(crate::application::queued_for_test(cx), [path, later]);
+    });
+    assert!(rx.try_recv().is_err());
 }
 
 #[gpui::test]
