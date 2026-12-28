@@ -185,6 +185,7 @@ fn sample_layer(text: &str) -> Layer {
                 text_angle: None,
                 paragraph_break: None,
                 words: vec![LayerWord {
+                    confidence: 95.,
                     text: text.to_owned(),
                     bbox: [100.0, 120.0, 480.0, 160.0],
                     direction: Direction::Ltr,

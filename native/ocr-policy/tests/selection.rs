@@ -342,3 +342,22 @@ fn a_scan_beside_typed_text_needs_the_positions_of_the_existing_words() {
         assert!(result.warnings[0].contains("painted-text geometry probe was unavailable"));
     }
 }
+
+#[test]
+fn only_newly_selected_picture_pages_need_the_stricter_reading() {
+    for (text, strict) in [
+        ("Typed commentary ".repeat(30), true),
+        ("Caption".into(), false),
+    ] {
+        let mut input: SelectionInput = serde_json::from_value(json!({
+            "pages": [{"pageNumber": 1, "languages": ["eng"]}],
+            "supersessionPolicy": "missing-only",
+            "visibility": {"1": {"paintedText": true, "imageCoverage": 0.5}},
+            "texts": {"1": text},
+            "textBoxes": {"1": [[0.1, 0.1, 0.6, 0.2]]}
+        }))
+        .unwrap();
+        input.visibility.get_mut(&1).unwrap().uncovered_scan = true;
+        assert_eq!(select(input).pages[0].picture_only, strict);
+    }
+}

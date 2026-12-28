@@ -1039,8 +1039,7 @@ fn expand_selection(
                 .map(|page_number| PolicyPageRequest {
                     page_number,
                     languages: languages.clone(),
-                    painted_text_boxes: Vec::new(),
-                    partly_readable: false,
+                    ..Default::default()
                 })
                 .collect())
         }
@@ -1063,8 +1062,7 @@ fn expand_selection(
                 .map(|page_number| PolicyPageRequest {
                     page_number,
                     languages: languages.clone(),
-                    painted_text_boxes: Vec::new(),
-                    partly_readable: false,
+                    ..Default::default()
                 })
                 .collect())
         }
@@ -1103,8 +1101,7 @@ fn expand_selection(
                     pages.push(PolicyPageRequest {
                         page_number,
                         languages: languages.clone(),
-                        painted_text_boxes: Vec::new(),
-                        partly_readable: false,
+                        ..Default::default()
                     });
                 }
             }
@@ -1140,8 +1137,7 @@ fn expand_selection(
                 out.push(PolicyPageRequest {
                     page_number: page.page_number,
                     languages: page.languages,
-                    painted_text_boxes: Vec::new(),
-                    partly_readable: false,
+                    ..Default::default()
                 });
             }
             Ok(out)

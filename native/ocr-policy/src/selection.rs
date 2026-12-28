@@ -132,9 +132,7 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
     if v.painted_text
         && !v.hidden_text
         && v.uncertain.is_none()
-        && (v.uncovered_scan
-            || (v.bitonal_image_coverage >= 0.15 && n <= 40)
-            || (v.image_coverage >= 0.45 && n <= 300))
+        && ((v.bitonal_image_coverage >= 0.15 && n <= 40) || (v.image_coverage >= 0.45 && n <= 300))
     {
         NoText
     } else {
@@ -152,7 +150,8 @@ pub fn recognizes(
     languages: &[String],
 ) -> bool {
     let class = classify(text, v, languages);
-    if class.should_ocr(policy, v, text, languages)
+    if v.uncovered_scan && v.uncertain.is_none()
+        || class.should_ocr(policy, v, text, languages)
         || policy == Policy::ReplaceAll && v.hidden_text && v.uncertain.is_none()
     {
         return true;
@@ -178,7 +177,7 @@ pub fn needs_boxes(v: &Visibility, unreadable: Option<usize>) -> bool {
     v.painted_text || unreadable.is_some() && !v.evb_ocr_layer && !v.foreign()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub page_number: u32,
@@ -188,6 +187,8 @@ pub struct Request {
     /// The boxes can cover single letters of words nobody can read whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partly_readable: bool,
+    #[serde(skip)]
+    pub picture_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,6 +264,10 @@ pub fn select(mut input: SelectionInput) -> Selection {
                         if !b.is_empty() {
                             page.painted_text_boxes = b;
                             page.partly_readable = unreadable.is_some();
+                            if v.uncovered_scan {
+                                let class = classify(text, v, &page.languages);
+                                page.picture_only = matches!(class, Classification::NativeText);
+                            }
                         }
                         out.pages.push(page);
                         continue;
