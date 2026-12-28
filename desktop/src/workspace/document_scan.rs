@@ -141,6 +141,9 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         return key;
     }
     match error.code.as_str() {
+        _ if error.message.contains("Cannot omit form answers") => {
+            "scanCleanup.errors.omittedAnswers"
+        }
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
         "io" => "scanCleanup.errors.io",
         "exited" | "panic" => "scanCleanup.errors.panic",

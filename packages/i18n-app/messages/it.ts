@@ -488,6 +488,8 @@ export default {
             io: 'Non è stato possibile leggere il PDF o scrivere il risultato pulito.',
             timeout: 'La pulizia della scansione ha superato il tempo limite. Riprova.',
             panic: 'Il motore nativo di pulizia della scansione ha avuto un errore imprevisto.',
+            omittedAnswers:
+                'La pulizia della scansione è stata interrotta perché il PDF potrebbe conservare le risposte dei moduli delle pagine escluse.',
             nativeFailure: 'Il motore nativo di pulizia della scansione non ha potuto completare l’operazione.',
             toolsUnavailable: 'Gli strumenti necessari per la pulizia della scansione non sono disponibili su questo sistema.',
             temporaryFolderUnavailable:

@@ -371,9 +371,8 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
     })
 }
 
-/// Host-file `split-pages`: below `MAX_ENCODED_PDF_BYTES` writes the pruned
-/// full rewrite to `sink`; above the budget appends an incremental page-tree
-/// revision to `sink` starting at `len` (reporting `incrementalRevision: true`).
+/// Large inputs normally append a revision. A published form subset needs a
+/// full rewrite so that omitted answers cannot survive in the original bytes.
 pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -382,8 +381,24 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>)> {
     let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
-    if len <= MAX_ENCODED_PDF_BYTES as u64 {
-        let pdf = SourcePdf::open_plaintext(source, len).map_err(parse_err)?;
+    let large = len > MAX_ENCODED_PDF_BYTES as u64;
+    let mut pdf = if large {
+        SourcePdf::open_append_base(source, len)
+    } else {
+        SourcePdf::open_plaintext(source, len)
+    }
+    .map_err(parse_err)?;
+    if !large
+        || (matches!(instructions.catalog, SplitCatalog::Source)
+            && pdf.document.catalog()?.has(b"AcroForm")
+            && instructions
+                .pages
+                .iter()
+                .map(|page| page.source_page_index)
+                .collect::<HashSet<_>>()
+                .len()
+                < pdf.document.get_pages().len())
+    {
         let (pages, accessibility_tags_removed, sink) =
             crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
         sink.flush().map_err(io_domain_error)?;
@@ -393,7 +408,6 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         ));
     }
 
-    let mut pdf = SourcePdf::open_append_base(source, len).map_err(parse_err)?;
     let mut incremental = pdf.take_append_base().map_err(parse_err)?;
     split_pages_incremental(
         &mut incremental,

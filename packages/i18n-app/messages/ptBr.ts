@@ -487,6 +487,8 @@ export default {
             io: 'Não foi possível ler o PDF ou gravar o resultado limpo.',
             timeout: 'A limpeza da digitalização excedeu o tempo limite. Tente novamente.',
             panic: 'O mecanismo nativo de limpeza da digitalização falhou inesperadamente.',
+            omittedAnswers:
+                'A limpeza da digitalização foi interrompida porque o PDF poderia manter respostas de formulários das páginas excluídas.',
             nativeFailure: 'O mecanismo nativo de limpeza da digitalização não conseguiu concluir a operação.',
             toolsUnavailable: 'As ferramentas necessárias para a limpeza da digitalização não estão disponíveis neste sistema.',
             temporaryFolderUnavailable:

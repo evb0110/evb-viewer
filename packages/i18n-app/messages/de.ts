@@ -491,6 +491,7 @@ export default {
             io: 'Die PDF-Datei konnte nicht gelesen oder das bereinigte Ergebnis nicht geschrieben werden.',
             timeout: 'Die Scanbereinigung hat das Zeitlimit überschritten. Versuchen Sie es erneut.',
             panic: 'Die native Scanbereinigungs-Engine ist unerwartet fehlgeschlagen.',
+            omittedAnswers: 'Die Scanbereinigung wurde gestoppt, weil das PDF Antworten von ausgelassenen Formularseiten enthalten könnte.',
             nativeFailure: 'Die native Scanbereinigungs-Engine konnte den Vorgang nicht abschließen.',
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
             temporaryFolderUnavailable:

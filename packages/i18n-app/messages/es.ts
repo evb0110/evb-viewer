@@ -487,6 +487,7 @@ export default {
             io: 'No se pudo leer el PDF o escribir el resultado limpio.',
             timeout: 'La limpieza del escaneo agotó el tiempo de espera. Vuelve a intentarlo.',
             panic: 'El motor nativo de limpieza del escaneo falló inesperadamente.',
+            omittedAnswers: 'Se detuvo la limpieza del escaneo porque el PDF podría conservar respuestas de las páginas omitidas.',
             nativeFailure: 'El motor nativo de limpieza del escaneo no pudo completar la operación.',
             toolsUnavailable: 'Las herramientas necesarias para limpiar el escaneo no están disponibles en este sistema.',
             temporaryFolderUnavailable:

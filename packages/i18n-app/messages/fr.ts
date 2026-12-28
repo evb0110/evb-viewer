@@ -487,6 +487,8 @@ export default {
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',
             timeout: 'Le nettoyage du scan a dépassé le délai. Réessayez.',
             panic: 'Le moteur natif de nettoyage du scan a échoué de manière inattendue.',
+            omittedAnswers:
+                'Le nettoyage du scan a été interrompu car le PDF pourrait conserver des réponses aux formulaires des pages exclues.',
             nativeFailure: 'Le moteur natif de nettoyage du scan n’a pas pu terminer l’opération.',
             toolsUnavailable: 'Les outils nécessaires au nettoyage du scan ne sont pas disponibles sur ce système.',
             temporaryFolderUnavailable:

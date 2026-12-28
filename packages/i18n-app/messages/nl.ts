@@ -490,6 +490,7 @@ export default {
             io: 'De PDF kon niet worden gelezen of het opgeschoonde resultaat kon niet worden geschreven.',
             timeout: 'Het opschonen van de scan duurde te lang. Probeer het opnieuw.',
             panic: 'De native engine voor het opschonen van scans is onverwacht mislukt.',
+            omittedAnswers: 'Het opschonen is gestopt omdat de pdf formulierantwoorden van weggelaten pagina’s kan bewaren.',
             nativeFailure: 'De native engine voor het opschonen van scans kon de bewerking niet voltooien.',
             toolsUnavailable: 'De benodigde hulpprogramma’s voor het opschonen van scans zijn niet beschikbaar op dit systeem.',
             temporaryFolderUnavailable:
