@@ -2343,6 +2343,54 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_late_copy_cannot_adopt_a_same_time_replacement(cx: &mut TestAppContext) {
+    use crate::store::{ROOM, fsio::NO_CLONE, manifest};
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    NO_CLONE.set(true);
+    ROOM.set(Some(false));
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+    let dir = disk.store.root().join(manifest::DOCUMENTS_DIR).join(id);
+    let record =
+        || manifest::decode_bytes(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(record().current.is_none());
+    let known = record().opened_content().unwrap().to_owned();
+    let drafts = dir.join(record().drafts.unwrap());
+    let note = std::fs::read(&drafts).unwrap();
+    let source = root.path().join("Book.pdf");
+    let modified = source.metadata().unwrap().modified().unwrap();
+    std::fs::write(&source, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    ROOM.set(Some(true));
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    ROOM.set(None);
+    NO_CLONE.set(false);
+    let after = record();
+    assert!(after.current.is_none(), "the retry adopted another book");
+    assert_eq!(after.opened_content(), Some(known.as_str()));
+    assert_eq!(dir.join(after.drafts.unwrap()), drafts);
+    assert_eq!(std::fs::read(drafts).unwrap(), note);
+    assert_eq!(
+        cx.read(|cx| shared
+            .read(cx)
+            .note(seed.tab.tab_id.as_ref().unwrap())
+            .unwrap()
+            .text
+            .clone()),
+        "Mine"
+    );
+}
+
+#[gpui::test]
 fn an_open_tab_can_finish_a_copy_without_another_edit(cx: &mut TestAppContext) {
     use crate::store::{ROOM, fsio::NO_CLONE, manifest};
     let root = tempfile::tempdir().unwrap();

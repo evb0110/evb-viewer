@@ -2289,6 +2289,46 @@ fn disk_retry_mid_copy_capacity_loss_keeps_the_note_and_its_pages_after_a_crash(
 }
 
 #[test]
+fn disk_retry_recommits_a_description_that_landed_without_a_directory_flush() {
+    use store::drill::testing;
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    let mut progress = CopyProgress::default();
+    progress.description_only = true;
+    testing::on("atomic-directory-sync", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    let run = |progress: &mut CopyProgress| {
+        edits.keep_copy_with(
+            progress,
+            |_, _| panic!("no transfer"),
+            |i| (i < 2).then(page),
+        )
+    };
+    assert!(run(&mut progress));
+    assert!(
+        edits
+            .document
+            .directory
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .opened_pages()
+            .is_some()
+    );
+    testing::take_read();
+    assert!(
+        run(&mut progress),
+        "a landed description still needs a sync"
+    );
+    testing::clear();
+    assert!(!run(&mut progress));
+    assert_eq!(testing::take_read(), 0);
+}
+
+#[test]
 fn disk_retry_can_finish_a_page_record_without_reading_the_pdf_again() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
