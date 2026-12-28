@@ -4424,6 +4424,8 @@ fn ocr_cannot_replace_a_different_first_revision_that_arrived_during_handover() 
     std::fs::copy(basis.pin(|| true).unwrap(), &candidate).unwrap();
     let mut other = std::fs::read(&source).unwrap();
     other[10] ^= 1;
+    let during = DuringSave::new(edits.clone());
+    let side = during.clone();
     let result = edits.apply_ocr(
         &basis,
         &revision,
@@ -4435,11 +4437,19 @@ fn ocr_cannot_replace_a_different_first_revision_that_arrived_during_handover() 
             std::fs::write(&staged, &other).unwrap();
             doc.adopt_copy(&staged).unwrap();
             drop(slot);
-            Some(DuringSave::new(edits.clone()))
+            store::drill::testing::on("whole-read", move || {
+                assert!(
+                    side.is_written(),
+                    "handover left notes without crash recovery"
+                );
+                Ok(())
+            });
+            Some(during)
         },
         None,
         &|| false,
     );
+    store::drill::testing::clear();
     assert_eq!(result.unwrap_err().code, "file-changed");
     assert_eq!(
         std::fs::read(edits.ocr_basis().unwrap().input).unwrap(),
