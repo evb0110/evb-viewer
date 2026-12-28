@@ -235,8 +235,6 @@ struct Slot {
     /// The destination's bytes were compared and are another version's, or could not be read after a crash.
     /// That it has the baseline's size, time and id then proves nothing until a comparison agrees.
     disproved: AtomicBool,
-    /// Whether a private copy was tried since the directory was made; one try is enough.
-    copied: AtomicBool,
     /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
     uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
@@ -645,20 +643,17 @@ impl Slot {
 
     /// Gives the directory the private copy a disk that cannot share bytes did not give it at once, if
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
-    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
+    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<CopyAttempt, Error> {
         let (id, destination, baseline, copy) = {
             let slot = self.hold();
-            let Some(directory) = slot.as_ref() else {
-                return Ok(());
+            let Some(directory) = slot.as_ref().filter(|d| d.snapshot().current.is_none()) else {
+                return Ok(CopyAttempt::Stopped);
             };
-            if directory.snapshot().current.is_some() {
-                return Ok(());
-            }
             let manifest = directory.snapshot();
             let (Some(destination), Some(baseline)) =
                 (manifest.destination.clone(), manifest.baseline.clone())
             else {
-                return Ok(());
+                return Ok(CopyAttempt::Stopped);
             };
             (
                 directory.id().to_owned(),
@@ -669,7 +664,9 @@ impl Slot {
         };
         let mine = |slot: &Option<DocumentDirectory>| {
             slot.as_ref().is_some_and(|directory| {
-                directory.id() == id && directory.snapshot().current.is_none()
+                directory.id() == id
+                    && directory.snapshot().current.is_none()
+                    && directory.snapshot().baseline.as_ref() == Some(&baseline)
             })
         };
         // A close removes the directory, and a Save leaves a copy of its own: both end this one.
@@ -678,7 +675,8 @@ impl Slot {
             Err(_) => true,
         };
         let kept = (|| {
-            if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
+            let attempt = copy_version(Path::new(&destination), &baseline, &copy, room, wanted)?;
+            if attempt == CopyAttempt::Copied {
                 let mut slot = self.hold();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
@@ -686,22 +684,36 @@ impl Slot {
                     directory.adopt_copy(&copy).map_err(store_error)?;
                 }
             }
-            Ok(())
+            Ok(attempt)
         })();
         let _ = store::fsio::remove(&copy);
         kept
     }
 }
 
-/// Copies the file at `source` to the new file `target` while it is the version `baseline` names;
-/// false when it is not, when it stops being `wanted`, or without `room` for it.
+#[derive(Debug, Eq, PartialEq)]
+enum CopyAttempt {
+    NoRoom,
+    Stopped,
+    Copied,
+}
+
+/// Kept by one draft task. A failed manifest write needs only the verified
+/// description, never another pass over the PDF.
+#[derive(Default)]
+pub struct CopyProgress {
+    reads: u8,
+    pending: Option<(Option<String>, Option<String>)>,
+}
+
+/// Only a capacity refusal before the first byte is worth trying again.
 fn copy_version(
     source: &Path,
     baseline: &str,
     target: &Path,
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
-) -> Result<bool, Error> {
+) -> Result<CopyAttempt, Error> {
     use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
@@ -710,27 +722,27 @@ fn copy_version(
         store::witness::metadata_fact(file)
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
-    let folder = target.parent().unwrap_or(target);
     if !same(&source) {
-        return Ok(false);
+        return Err(changed());
     }
+    let folder = target.parent().unwrap_or(target);
     let mut left = source.metadata()?.len();
     let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
-        return Ok(false);
+        return Ok(CopyAttempt::NoRoom);
     };
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
     loop {
         if !wanted() {
-            return Ok(false);
+            return Ok(CopyAttempt::Stopped);
         }
         let read = source.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         let Some(remaining) = left.checked_sub(read as u64) else {
-            return Ok(false);
+            return Ok(CopyAttempt::Stopped);
         };
         left = remaining;
         space.write(&mut target, &buffer[..read])?;
@@ -738,13 +750,16 @@ fn copy_version(
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             if !space.fits(folder, room) {
-                return Ok(false);
+                return Ok(CopyAttempt::Stopped);
             }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    Ok(left == 0 && same(&source))
+    if left != 0 || !same(&source) {
+        return Err(changed());
+    }
+    Ok(CopyAttempt::Copied)
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -1676,7 +1691,6 @@ impl PilotEdit {
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
-                copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
                 opened,
@@ -1790,55 +1804,88 @@ impl PilotEdit {
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
     /// cannot share it: call it on a worker.
-    pub fn keep_copy(mut self) {
-        // The copy can take long: the next edit need not copy the history for it.
+    pub fn keep_copy(mut self, progress: &mut CopyProgress) -> bool {
         self.history = Arc::default();
         let source = self.source.clone();
-        self.keep_copy_with(store::leaves_room, recovery::pages(&source));
+        self.keep_copy_with(progress, store::leaves_room, recovery::pages(&source))
     }
 
-    fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
+    /// Whether the same draft should try again when space may have returned.
+    fn keep_copy_with(
+        &self,
+        progress: &mut CopyProgress,
+        room: fn(&Path, u64) -> bool,
+        page: impl Fn(u32) -> Option<PageBox>,
+    ) -> bool {
         let slot = &self.document;
-        // The next start would take a file that nobody compared for the opened one.
         if slot.changed_since_crash {
-            return;
+            return false;
         }
-        let copied = || {
-            slot.hold()
-                .as_ref()
-                .is_none_or(|directory| directory.snapshot().current.is_some())
+        let retry = match slot.keep_copy(room) {
+            Ok(CopyAttempt::NoRoom) => true,
+            Ok(_) => return false,
+            Err(error) => {
+                stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
+                false
+            }
         };
-        if copied() || slot.copied.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        if let Err(error) = slot.keep_copy(room) {
-            stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-        }
-        if copied() {
-            return;
-        }
-        self.remember_content(u64::MAX);
-        let Some(content) = slot.content.get() else {
-            return;
+        let (id, baseline, known) = {
+            let held = slot.hold();
+            let Some(directory) = held.as_ref().filter(|d| d.snapshot().current.is_none()) else {
+                return false;
+            };
+            if directory.snapshot().opened_pages().is_some() {
+                return retry;
+            }
+            (
+                directory.id().to_owned(),
+                directory.snapshot().baseline.clone(),
+                slot.opened_content(directory),
+            )
         };
-        // The pages are read from the path. Another file there, even of the same size and time, has other ones.
-        let is_opened = || {
-            slot.fact.is_some()
-                && store::witness::path_fact(&self.source).ok().flatten() == slot.fact
+        if progress.pending.is_none() {
+            if progress.reads >= 2 {
+                return retry;
+            }
+            progress.reads += 1;
+            if known.is_none() {
+                self.remember_content(u64::MAX);
+            }
+        }
+        let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
+            return retry;
         };
-        let described = is_opened()
-            .then(|| page_fingerprint(page, u32::MAX))
+        let (pages, marks) = progress.pending.take().unwrap_or_else(|| {
+            // The engine reads by name. A replacement must not describe the opened pages.
+            let mut reader = Some(page);
+            store::witness::read_once(&self.source, |file, length| {
+                let Some(pages) = reader
+                    .take()
+                    .and_then(|read| page_fingerprint(read, u32::MAX))
+                else {
+                    return Ok(None);
+                };
+                let marks = page_marks(&self.source);
+                let matches = store::witness::content_of_file(file, length)? == *content;
+                Ok(matches.then_some((Some(pages), marks)))
+            })
+            .ok()
             .flatten()
-            .map(|pages| (pages, page_marks(&self.source)))
-            .filter(|_| is_opened());
-        let (pages, marks) = described.unzip();
+            .and_then(|(result, _)| result)
+            .unwrap_or_default()
+        });
         if let Some(directory) = slot.hold().as_mut()
+            && directory.id() == id
             && directory.snapshot().current.is_none()
+            && directory.snapshot().baseline == baseline
+            && (pages.is_some() || directory.snapshot().opened_content().is_none())
             && let Err(error) =
-                directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
+                directory.describe_opened(content, pages.as_deref(), marks.as_deref())
         {
+            progress.pending = Some((pages, marks));
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
+        retry
     }
 
     #[cfg(test)]
@@ -3404,7 +3451,6 @@ impl PilotEdit {
             .is_some_and(|document| document.may_go(discarded))
             && let Some(document) = held.take()
         {
-            slot.copied.store(false, Ordering::Relaxed);
             if document.snapshot().is_settled() {
                 return Ok((document.remove().map_err(store_error)?, None));
             }
