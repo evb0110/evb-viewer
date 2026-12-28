@@ -1585,6 +1585,13 @@ impl Geometry {
         let top = scroll.top + self.physical_scroll_origin;
         let right = left + self.viewport_width;
         let bottom = top + self.viewport_height;
+        if top > 0.0
+            && self.content_height > self.viewport_height
+            && bottom >= self.content_height - 0.5
+            && !self.page_rects.is_empty()
+        {
+            return self.page_rects.len();
+        }
         let viewport_area = self.viewport_width * self.viewport_height;
         let mut page = previous;
         let mut fraction = -1.0;
@@ -2471,6 +2478,40 @@ mod tests {
             checked += check_queries(&geometry, case, name);
         }
         checked
+    }
+
+    #[test]
+    fn page_indicator_at_the_document_edges() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/page-indicator-edges.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let geometry = Geometry::layout(&LayoutInput {
+                pages: vec![(180., 100.); 10],
+                scale: 1.,
+                target_row_height: None,
+                gap: 0.,
+                scale_row_gap: false,
+                padding: 0.,
+                round_step: None,
+                viewport_width: 180.,
+                viewport_height: number(&case["height"]),
+                padding_inline: 0.,
+                navigation_top_inset: 0.,
+                view_mode: ViewMode::Single,
+                right_to_left: false,
+            });
+            let at = Scroll {
+                top: number(&case["top"]),
+                ..Default::default()
+            };
+            assert_eq!(
+                geometry.page_indicator(at, 9) as u64,
+                case["page"],
+                "{case}"
+            );
+        }
     }
 
     /// R01 of section 5.1: two 100×100 pages at x=0 and 120 in a 500 wide
