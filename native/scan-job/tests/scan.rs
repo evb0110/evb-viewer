@@ -991,6 +991,154 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+// A one-shot failure of the actual host byte source, after inspection. The
+// reader's optional image-resource proof reads the encoded page stream; on a
+// failed read it declines pruning and the ordinary slice copies it again.
+struct OptionalDecodeReadFault {
+    files: Files,
+    stream: (u64, usize),
+    arm_on_analysis: bool,
+    armed: std::cell::Cell<bool>,
+    failures: std::cell::Cell<usize>,
+    retries: std::cell::Cell<usize>,
+}
+
+const UNUSED_IMAGE_SAMPLES: &[u8] = b"unused-image-samples";
+
+impl OptionalDecodeReadFault {
+    fn new(dir: PathBuf, arm_on_analysis: bool) -> io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        let content = "q 120 0 0 120 0 0 cm /Used Do Q";
+        let mut encoded = content.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().concat();
+        encoded.push('>');
+        let image = |width: usize, height: usize, samples: &[u8]| {
+            let mut bytes = format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Length {} >>\nstream\n", samples.len()).into_bytes();
+            bytes.extend_from_slice(samples);
+            bytes.extend_from_slice(b"\nendstream");
+            bytes
+        };
+        let mut samples = vec![245; 120 * 120];
+        for y in 20..80 {
+            samples[y * 120 + 20..y * 120 + 100].fill(20);
+        }
+        let pdf = write_pdf_objects(&[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << /XObject << /Used 4 0 R /Unused 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, image(120, 120, &samples)),
+            (5, image(UNUSED_IMAGE_SAMPLES.len(), 1, UNUSED_IMAGE_SAMPLES)),
+            (6, format!("<< /Length {} /Filter /ASCIIHexDecode >>\nstream\n{encoded}\nendstream", encoded.len()).into_bytes()),
+            (7, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << /XObject << /Used 4 0 R >> >> /Contents 8 0 R >>".to_vec()),
+            (8, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()),
+        ], 1);
+        let offset = pdf.windows(encoded.len()).position(|bytes| bytes == encoded.as_bytes()).unwrap();
+        let src = dir.join("source.pdf");
+        fs::write(&src, pdf)?;
+        Ok(Self {
+            files: Files { dir, src },
+            stream: (offset as u64, encoded.len()),
+            arm_on_analysis,
+            armed: false.into(),
+            failures: 0.into(),
+            retries: 0.into(),
+        })
+    }
+}
+
+impl Host for OptionalDecodeReadFault {
+    fn input_len(&self, i: usize) -> io::Result<u64> {
+        self.files.input_len(i)
+    }
+    fn read_at(&self, i: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let target = i == 0 && (offset, buffer.len()) == self.stream;
+        if target && self.armed.replace(false) {
+            self.failures.set(self.failures.get() + 1);
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.files.read_at(i, offset, buffer)?;
+        if target && self.failures.get() > 0 {
+            self.retries.set(self.retries.get() + 1);
+        }
+        Ok(())
+    }
+    fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        self.files.create(name)
+    }
+    fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        if self.arm_on_analysis && name == "analysis-false-0-false-false" && self.failures.get() == 0 {
+            self.armed.set(true);
+        }
+        self.files.scratch(name)
+    }
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.files.rename(from, to)
+    }
+    fn remove(&self, name: &str) -> io::Result<()> {
+        self.files.remove(name)
+    }
+    fn progress(&self, completed: u32, total: u32) -> io::Result<()> {
+        self.files.progress(completed, total)
+    }
+    fn workers(&self) -> usize {
+        1
+    }
+}
+
+#[test]
+fn host_read_failure_swallowed_by_scan_slice_fallback_stops_detection() -> Result<(), Box<dyn std::error::Error>> {
+    use evb_native_support::job::is_io_failure;
+    let dir = std::env::temp_dir().join(format!("scan-fallback-reader-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let host = OptionalDecodeReadFault::new(dir.clone(), true)?;
+    let options = DetectOptions { settings: serde_json::json!({"layoutMode":"force-single","outputMode":"auto","crop":true,"matchPageSize":false,"pageOverrides":{}}) };
+    let error = detect(&host, &options).err().expect("a swallowed host read must abort detection");
+    assert_eq!(host.failures.get(), 1, "the actual source fault was injected");
+    assert!(host.retries.get() > 0, "the fallback read the stream again");
+    assert!(is_io_failure(error.as_ref()), "{error}");
+    assert!(!dir.join("output").exists());
+    assert!(!dir.join("record-0").exists());
+    assert!(!dir.join("analysis-false-0-false-false").exists());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn swallowed_read_fault_is_consumed_before_the_next_page_of_the_same_source() -> Result<(), Box<dyn std::error::Error>> {
+    use evb_native_support::job::{is_io_failure, StorageFault};
+    use evb_pdf_page_ops::ScanSource;
+    let dir = std::env::temp_dir().join(format!("scan-fallback-next-page-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let host = OptionalDecodeReadFault::new(dir.clone(), false)?;
+    let has_unused = |bytes: &[u8]| bytes.windows(UNUSED_IMAGE_SAMPLES.len()).any(|part| part == UNUSED_IMAGE_SAMPLES);
+    {
+        let mut clean = ScanSource::snapshot(&host)?;
+        let slice = clean.slice(1, 1 << 20)?;
+        assert!(slice.complete && !has_unused(&slice.bytes), "the ordinary resource proof prunes the unused image");
+    }
+    let fault = StorageFault::default();
+    {
+        let mut source = ScanSource::snapshot_tracked(&host, &fault)?;
+        fault.finish(source.inspect(1, 2))?;
+        host.armed.set(true);
+        let raw = source.slice(1, 1 << 20);
+        let fallback = raw.as_ref().expect("the reader declined its proof and successfully fell back");
+        assert!(fallback.complete && has_unused(&fallback.bytes), "the full resource graph survived fallback");
+        assert_eq!(host.failures.get(), 1);
+        let error = fault.finish(raw).unwrap_err();
+        assert!(is_io_failure(error.as_ref()), "{error}");
+
+        // Do not recreate the host, source, reader session or latch.
+        let next = fault.finish(source.slice(2, 1 << 20))?;
+        assert!(next.complete);
+        let pixels = fault.finish(source.raster(2, 72., false, 100_000))?
+            .expect("the healthy next page is rendered");
+        assert!(pixels.starts_with(b"P6\n120 120\n255\n"));
+        assert_eq!(host.failures.get(), 1);
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[test]
 fn optional_wide_analysis_io_failure_aborts_and_is_retried(
 ) -> Result<(), Box<dyn std::error::Error>> {
