@@ -1565,21 +1565,29 @@ jobs:
           run_install: false
       - name: Install locked packaging dependencies without lifecycle scripts
         run: node scripts/ci-install-dependencies.mjs --frozen-lockfile --ignore-scripts
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - id: fetch_app
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: mac-app-${{ github.run_attempt }}
           path: ${{ runner.temp }}/parts/app
           digest-mismatch: error
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - id: fetch_engine
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: mac-engine-${{ github.run_attempt }}
           path: ${{ runner.temp }}/parts/engine
           digest-mismatch: error
-      - name: Verify both builder digests against the approved commit and version
+      - id: verify_parts
+        name: Verify both builder digests against the approved commit and version
         env:
           MAC_APP_DIGEST: ${{ needs.build_mac_parts.outputs.app }}
           MAC_ENGINE_DIGEST: ${{ needs.build_mac_parts.outputs.engine }}
         run: node desktop/scripts/mac-release-parts.mjs assemble "$RUNNER_TEMP/parts"
+      - name: Explain how to recover missing or mismatched Mac inputs
+        if: ${{ failure() && (steps.fetch_app.outcome == 'failure' || steps.fetch_engine.outcome == 'failure' || steps.verify_parts.outcome == 'failure') }}
+        run: |
+          echo '::error::Both Mac parts must come from this attempt. To retry, re-run all jobs. Re-running only failed jobs cannot reuse earlier builds.'
+          exit 1
       - *mac_import
       - *mac_stapler
       - name: Package and notarize the verified binaries
