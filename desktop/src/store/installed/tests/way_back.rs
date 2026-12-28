@@ -626,7 +626,7 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
             let day = |text: &str| text.to_owned();
             Settings::record_usage((day("2026-12-25"), day("2026-W52"), day("2026-12")), cx);
             let skipped = ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap();
-            drop(Settings::save_update(UpdateEdit(skipped), cx));
+            drop(Settings::save_update(UpdateEdit::Skip(skipped), cx));
             let placement = Placement::decode(&json!({"display": null, "mode": "maximized",
                 "bounds": {"origin": {"x": 10., "y": 20.}, "size": {"width": 800., "height": 600.}}}));
             Settings::remember_placement(&placement.unwrap(), cx);

@@ -415,6 +415,7 @@ struct Engine {
     installer: Arc<dyn Installer>,
     running: ReleaseTag,
     channel: Channel,
+    native_nightly: Option<bool>,
     cohort: Option<String>,
     /// Where the silence of this app's own feed is noted. Another app's has none.
     silence: Option<Arc<HealthStore>>,
@@ -427,6 +428,7 @@ impl Engine {
         CheckRequest {
             running: &self.running,
             channel: self.channel,
+            native_nightly: self.native_nightly,
             cohort: self.cohort.as_deref(),
         }
     }
@@ -767,6 +769,7 @@ impl Updates {
                     installer,
                     running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
+                    native_nightly: None,
                     cohort: None,
                     silence: None,
                     way: Way::Itself,
@@ -805,6 +808,12 @@ impl Updates {
     }
 
     /// Call before [`Self::check`].
+    pub fn set_native_nightly(&mut self, choice: Option<bool>) {
+        if let Some(engine) = &mut self.engine {
+            engine.native_nightly = choice;
+        }
+    }
+
     pub fn set_skipped(&mut self, version: Option<String>) {
         self.skipped = version;
     }
@@ -942,6 +951,7 @@ impl Updates {
                     installer,
                     running,
                     channel: settings.channel,
+                    native_nightly: None,
                     cohort: settings.cohort,
                     silence: Some(store.clone()),
                     way: Way::Itself,

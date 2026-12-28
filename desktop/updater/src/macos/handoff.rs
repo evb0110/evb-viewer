@@ -63,6 +63,8 @@ pub struct HandoffManifest {
     pub version: String,
     pub channel: HandoffChannel,
     pub cohort: Option<String>,
+    #[serde(default)]
+    pub native_nightly: Option<bool>,
     /// The running app, if it is not the one at `target`. That one can be older.
     #[serde(default)]
     pub app: Option<u32>,

@@ -2258,10 +2258,16 @@ impl Viewer {
         // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
         let updates_title = t("settings.updates");
         let check_updates_label = t("settings.checkForUpdates");
+        let nightly = update::nightly_choice(cx);
         if update::supported(cx)
             && matches_query(
                 &query,
-                &[&updates_title, &check_updates_label, &t("updates.channel")],
+                &[
+                    &updates_title,
+                    &check_updates_label,
+                    &t("updates.channel"),
+                    &nightly.map(|_| t("updates.getNightly")).unwrap_or_default(),
+                ],
             )
         {
             let offer = update::offer(cx);
@@ -2466,6 +2472,17 @@ impl Viewer {
                 ));
             }
             update_rows.push(actions.into_any_element());
+            if let Some(on) = nightly {
+                update_rows.push(switch_row(
+                    ui::Switch::new("settings-get-nightly", on)
+                        .size(SwitchSize::Sm)
+                        .label(t("updates.getNightly"))
+                        .description(t("updates.channelHelp"))
+                        .disabled(!update::can_choose(cx))
+                        .on_change(|on, _, cx| update::choose_nightly(on, cx)),
+                    false,
+                ));
+            }
 
             sections.push(section_band(
                 "settings-section-updates",
@@ -3890,6 +3907,7 @@ mod tests {
             "settings.updates",
             "settings.checkForUpdates",
             "updates.nightly",
+            "updates.getNightly",
             "settings.aboutTitle",
             "settings.openAbout",
             "settings.aboutDescription",
