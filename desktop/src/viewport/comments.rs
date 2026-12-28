@@ -399,12 +399,18 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
             .trim()
             .to_owned()
     };
-    // Replies live in the file under the saved object: an annotation without one (new, or brought back
-    // after a saved deletion took its replies) has none.
+    // Undo can restore the thread before Save assigns the parent a new PDF object.
     let replies = entity
         .fields
         .get("replies")
-        .filter(|_| entity.identity.pdf_ref.is_some())
+        .filter(|_| {
+            entity.identity.pdf_ref.is_some()
+                || matches!(entity.kind, Kind::Note | Kind::TextMarkup)
+                    && entity
+                        .fields
+                        .get("recoveryData")
+                        .is_some_and(Value::is_string)
+        })
         .and_then(Value::as_array)
         .map(|replies| {
             replies
@@ -2817,6 +2823,11 @@ mod tests {
             row(&restored, &strings).replies.is_empty(),
             "no object, no replies"
         );
+        let mut recovered = restored;
+        recovered
+            .fields
+            .insert("recoveryData".into(), json!("deadbeef"));
+        assert_eq!(row(&recovered, &strings).replies, found.replies);
         let ink = entity(
             "b",
             2,

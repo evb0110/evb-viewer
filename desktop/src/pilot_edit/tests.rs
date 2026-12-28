@@ -1452,6 +1452,7 @@ fn new_annotations_carry_the_configured_author_into_save_payload() {
     let pending: Vec<Entity> = edits.pending().cloned().collect();
     let payload = kinds::payload(&pending, &[], &[page()]).unwrap();
     assert_eq!(payload["markup"]["hints"][0]["author"], "Alice Reader");
+    assert_eq!(payload["markup"]["hints"][0]["createOnly"], true);
     assert_eq!(payload["shapes"]["shapes"][0]["author"], "Alice Reader");
     assert_eq!(payload["notes"][0]["author"], "Alice Reader");
 }
@@ -5153,7 +5154,7 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
 fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
         let removal = Removal {
-            bound_note: false,
+            bound_kind: None,
             identity: Identity {
                 name: "shared".into(),
                 page_index: 2,
@@ -5399,5 +5400,100 @@ fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_st
     assert_eq!(
         edit.get(&imported_id).unwrap().fields["contents"],
         "legacy\u{200B}note\u{FEFF}"
+    );
+}
+
+#[test]
+fn comment_thread_reaches_the_writer_only_after_a_saved_deletion() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let mut source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let markup = source.last_mut().unwrap();
+    markup["recoveryData"] = json!("deadbeef");
+    markup["replies"] = json!([{"contents": "Reply"}, {"contents": "Nested"}]);
+    let imported = kinds::from_parse(markup).unwrap();
+    let id = imported.identity.id.clone();
+    let hint = |entity: &Entity| {
+        kinds::payload(std::slice::from_ref(entity), &[], &[page()]).unwrap()["markup"]["hints"][0]
+            .clone()
+    };
+    assert!(hint(&imported).get("recoveryData").is_none());
+    edits.import(vec![imported], "1").unwrap();
+    edits.remove(&id).unwrap();
+    let history = Arc::make_mut(&mut edits.history);
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(edits.undo());
+    let restored = edits.get(&id).unwrap();
+    assert!(restored.identity.pdf_ref.is_none());
+    assert_eq!(restored.fields["replies"], markup["replies"]);
+    assert_eq!(hint(restored)["recoveryData"], markup["recoveryData"]);
+}
+
+#[test]
+fn comment_thread_removal_uses_the_bound_markup_even_when_a_reply_has_its_name() {
+    let mut mark = entity(Kind::TextMarkup, 1, None, json!({}));
+    mark.identity.id = "N".into();
+    mark.identity.pdf_ref = Some("8 2 R".into());
+    let chunk = json!({"entries":[
+        {"name":"N", "pageIndex":1, "objectNumber":5, "generationNumber":0, "subtype":"Text"},
+        {"name":"N-1", "pageIndex":1, "objectNumber":8, "generationNumber":2, "subtype":"Highlight"}
+    ]});
+    let targets =
+        match_removals([Ok(chunk.to_string())].into_iter(), &[Removal::of(mark)]).unwrap();
+    assert_eq!(
+        targets,
+        [Target {
+            page_index: 1,
+            object_number: 8,
+            generation_number: 2
+        }]
+    );
+}
+
+#[test]
+fn comment_thread_keeps_its_binding_after_two_reads_without_an_undo_graph() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let mark = |name: &str, object: u32, admitted: bool| {
+        let mut entry = source.last().unwrap().clone();
+        entry["name"] = json!(name);
+        entry["objectNumber"] = json!(object);
+        entry["replies"] = json!([{"contents": object.to_string()}]);
+        if admitted {
+            entry["recoveryData"] = json!("deadbeef");
+        }
+        kinds::from_parse(&entry).unwrap()
+    };
+    edits
+        .import(vec![mark("N", 19, true), mark("other", 7, true)], "1")
+        .unwrap();
+    for revision in ["2", "3"] {
+        edits
+            .import(vec![mark("N", 7, true), mark("N-1", 19, false)], revision)
+            .unwrap();
+        edits.set_locked_reply_refs(BTreeSet::from(["19 0 R".into()]));
+        let restored = edits.get("N").unwrap();
+        assert_eq!(restored.identity.pdf_ref.as_deref(), Some("19 0 R"));
+        assert!(!restored.fields.contains_key("recoveryData"));
+    }
+    edits
+        .update(
+            "N",
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    assert_eq!(
+        edits.get("N").unwrap().identity.pdf_ref.as_deref(),
+        Some("19 0 R")
+    );
+    assert!(edits.remove("N").is_err());
+    edits
+        .import(vec![mark("N", 7, true), mark("N-1", 19, true)], "4")
+        .unwrap();
+    edits.set_locked_reply_refs(BTreeSet::new());
+    edits.remove("N").unwrap();
+    assert_eq!(
+        edits.live().next().unwrap().identity.pdf_ref.as_deref(),
+        Some("7 0 R")
     );
 }
