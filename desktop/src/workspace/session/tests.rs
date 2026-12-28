@@ -19557,7 +19557,7 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
             }
             // Privileged test runners and Windows may still read the file.
             if fs::File::open(&file).is_ok() {
