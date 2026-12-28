@@ -7444,7 +7444,7 @@ mod tests {
                 .1
                 .center()
         });
-        cx.simulate_click(button, Modifiers::none());
+        cx.simulate_click(button, gpui::Modifiers::none());
         cx.run_until_parked();
         cx.simulate_keystrokes("up up enter");
         cx.run_until_parked();
@@ -7664,7 +7664,7 @@ mod tests {
         );
 
         let seen = refusals(&view, cx);
-        cx.simulate_click(bounds_100ms["print"].center(), Modifiers::none());
+        cx.simulate_click(bounds_100ms["print"].center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(&*seen.borrow(), &["errors.annotation.historyBusy"]);
 
