@@ -1237,9 +1237,7 @@ fn recover_one(
                 .as_ref()
                 .is_none_or(|(_, copy)| copy.receipt_id().is_none_or(visible))
         });
-        notice
-            .batches
-            .retain(|(_, batch)| visible(&batch.receipt));
+        notice.batches.retain(|(_, batch)| visible(&batch.receipt));
         recovered.extend(notice);
     }
     let Some(settled) = result else {

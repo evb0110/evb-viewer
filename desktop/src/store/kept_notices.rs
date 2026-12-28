@@ -1448,7 +1448,10 @@ pub(crate) fn record_batch(folder: &Path, batch: &mut ExportBatch) -> io::Result
     batch.receipt.clear();
     if batch.paths.iter().any(|p| !p.is_empty()) {
         batch.receipt = format!("batch-{}", fsio::random_hex(8));
-        list.insert(key_of("", BATCH_RECEIPT, &batch.receipt), batch.receipt.clone());
+        list.insert(
+            key_of("", BATCH_RECEIPT, &batch.receipt),
+            batch.receipt.clone(),
+        );
     }
     for (kind, paths) in OUTCOMES.into_iter().zip(&batch.paths) {
         for path in paths {

@@ -1404,7 +1404,11 @@ impl Cut {
         let recovered = recover([store]);
         assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
         let mut files = self.files();
-        for path in recovered.batches.iter().flat_map(|(_, batch)| &batch.paths[2]) {
+        for path in recovered
+            .batches
+            .iter()
+            .flat_map(|(_, batch)| &batch.paths[2])
+        {
             let name = Path::new(path).file_name().unwrap().to_str().unwrap();
             assert!(matches!(
                 files.remove(name).as_deref(),
