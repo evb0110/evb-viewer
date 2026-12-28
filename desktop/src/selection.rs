@@ -61,7 +61,12 @@ pub(crate) struct TextFlags {
     has_unmapped_text: bool,
     has_unsupported_actual_text: bool,
     has_uncounted_text: bool,
-    unmapped_glyphs: Option<u64>,
+    #[serde(rename = "unmappedGlyphs", deserialize_with = "has_glyphs")]
+    has_unmapped_glyphs: bool,
+}
+
+fn has_glyphs<'de, D: serde::Deserializer<'de>>(data: D) -> Result<bool, D::Error> {
+    Ok(Option::<u64>::deserialize(data)?.is_some_and(|n| n > 0))
 }
 
 impl TextFlags {
@@ -69,7 +74,7 @@ impl TextFlags {
         self.has_unmapped_text
             || self.has_unsupported_actual_text
             || self.has_uncounted_text
-            || self.unmapped_glyphs.is_some_and(|n| n > 0)
+            || self.has_unmapped_glyphs
     }
 }
 
