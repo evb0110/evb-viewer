@@ -841,6 +841,10 @@ describe('release policy', () => {
                 : 'refused';
         };
         expect(outputs({})).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
+        expect(outputs({ MAC_COMMON: 'v1.2.3' })).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
+        expect(outputs({ MAC_COMMON: 'v1.2.3', DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe('refused');
+        expect(outputs({ MAC_COMMON: 'v1.2.3', STABLE_DESKTOP: 'electron' })).toBe('refused');
+        expect(outputs({ MAC_COMMON: 'latest' })).toBe('refused');
         expect(outputs({ DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe(
             'desktop=native complete=true tag=v1.2.4 version=1.2.4 drill=false',
         );

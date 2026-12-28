@@ -223,17 +223,16 @@ async function verifyMirrorObjects({
         if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
             throw new Error('Mirror channel has no release asset');
         }
+        const files = manifest.assets;
         if (
             common &&
             (!sums ||
                 channel !== 'stable' ||
                 drillRunId ||
-                manifest.assets.length !== sums.length + 1 ||
-                !manifest.assets.some((/** @type {{name:string}} */ asset) => asset.name === 'SHA256SUMS') ||
+                files.length !== sums.length + 1 ||
+                !files.some((/** @type {{name:string}} */ asset) => asset.name === 'SHA256SUMS') ||
                 !sums.every(({ name, sha256 }) =>
-                    manifest.assets.some(
-                        (/** @type {{name:string, sha256:string}} */ asset) => asset.name === name && asset.sha256 === sha256,
-                    ),
+                    files.some((/** @type {{name:string, sha256:string}} */ asset) => asset.name === name && asset.sha256 === sha256),
                 ))
         ) {
             throw new Error('Mac mirror differs from the release checksums');

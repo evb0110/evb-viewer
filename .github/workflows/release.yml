@@ -32,6 +32,10 @@ on:
         type: choice
         default: electron
         options: [electron, native]
+      stable_mac_common:
+        description: Common fallback tag for a native Mac-only Stable dry run. Leave empty for all systems.
+        type: string
+        default: ''
       dry_run:
         description: Package and publish to an isolated draft and mirror namespace, then clean up.
         required: false
@@ -115,6 +119,7 @@ jobs:
           PLATFORMS: ${{ inputs.platforms }}
           PUBLISH_NEXT: ${{ inputs.publish_next }}
           STABLE_DESKTOP: ${{ inputs.desktop }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
           ANDROID_DRILL: ${{ inputs.android }}
           # D29. Existing Nightly installers stay on Electron.
           NIGHTLY_DESKTOP: electron
@@ -156,6 +161,14 @@ jobs:
               exit 1
             fi
             desktop=native
+          fi
+          # Live activation is locked until real old clients have passed the private drill.
+          if [[ -n "${MAC_COMMON:-}" ]]; then
+            if [[ "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable || "$DRY_RUN" != true ||
+                  ! "$MAC_COMMON" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo '::error::Mac-only Stable is available for a native dry run with a common fallback tag only.'
+              exit 1
+            fi
           fi
           complete=false
           if [[ "$desktop" == electron || ( "$desktop" == native && "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" != true ) ]]; then
@@ -1283,7 +1296,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.native_nightly && inputs.platforms == 'mac' &&
+          ${{ fromJSON((inputs.stable_mac_common != '' || (inputs.native_nightly && inputs.platforms == 'mac')) &&
             '[{"os":"macos-15","platform":"mac","arch":"arm64"}]' ||
             '[{"os":"macos-15","platform":"mac","arch":"arm64"},
               {"os":"windows-2022","platform":"win","arch":"x64"},
@@ -1617,6 +1630,8 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
+      EVB_STABLE_MAC_COMMON: ${{ inputs.stable_mac_common }}
+      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
     steps:
@@ -1629,14 +1644,15 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Require five distinct native artifacts
+      - name: Require distinct artifacts for every selected system
         id: select
         env:
           MATRIX: ${{ toJSON(needs.package_native.outputs) }}
         run: |
           node -e '
             const matrix = JSON.parse(process.env.MATRIX);
-            const ids = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"].map(key => matrix[key]);
+            const keys = process.env.EVB_STABLE_MAC_COMMON ? ["mac_arm64"] : ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"];
+            const ids = keys.map(key => matrix[key]);
             if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== ids.length) {
               throw new Error("Missing or duplicated native artifact ID");
             }
@@ -1646,10 +1662,10 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ steps.select.outputs.ids }}
-          path: ${{ runner.temp }}/native-release/legs
+          path: ${{ runner.temp }}/native-release/legs${{ inputs.stable_mac_common != '' && '/stable-mac-arm64-single' || '' }}
           merge-multiple: false
           digest-mismatch: error
-      - name: Verify all five bindings and the nine public files
+      - name: Verify every selected binding and its public files
         run: |
           node scripts/release/verify-native-stable.mjs "$RUNNER_TEMP/native-release"
           node scripts/release/assert-final-release-assets.mjs "$RUNNER_TEMP/native-release/assets" "$EVB_RELEASE_VERSION" true
@@ -1815,6 +1831,11 @@ jobs:
     timeout-minutes: 60
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     env:
+      NUXT_RELEASE_STABLE_TAGS: ${{ vars.NUXT_RELEASE_STABLE_TAGS }}
+      NUXT_RELEASE_CANARY_TAG: ${{ vars.NUXT_RELEASE_CANARY_TAG }}
+      NUXT_RELEASE_MAC_CANARY_TAG: ${{ vars.NUXT_RELEASE_MAC_CANARY_TAG }}
+      NUXT_RELEASE_WINDOWS_TAG: ${{ vars.NUXT_RELEASE_WINDOWS_TAG }}
+      NUXT_RELEASE_LINUX_TAG: ${{ vars.NUXT_RELEASE_LINUX_TAG }}
       EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ needs.package_android.outputs.trusted_keys || vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
       EVB_ANDROID_SIGNING_CERT_SHA256: ${{ needs.package_android.outputs.certificate || vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
       EVB_ANDROID_WEB_BLOBS: .tmp/android-release-blobs
