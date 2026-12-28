@@ -4168,7 +4168,7 @@ impl SaveTicket {
                 Some(earlier) if during.write_anew() => earlier.remove(),
                 Some(_) => Ok(()),
                 None => {
-                    during.write();
+                    let _ = during.write();
                     Ok(())
                 }
             };
@@ -4629,8 +4629,11 @@ fn publish(
     let drafts = match &output {
         Some(_) => {
             let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok((drafts, outgrown)) => {
+            match during.settle(
+                during_save::Change::Save(Box::new(pending.clone()), bindings.clone()),
+                next,
+            ) {
+                Ok((drafts, outgrown, _)) => {
                     keep_outgrown(slot, document, &outgrown);
                     DraftsAfter::Replace(drafts)
                 }

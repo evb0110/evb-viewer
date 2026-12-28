@@ -3761,10 +3761,25 @@ pub(super) mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    // The file worker can ask the window for a handover. Draining GPUI
+    // once does not establish that the worker has answered.
+    fn wait_for_apply(left: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if cx.read(|cx| left.read(cx).review.applying.is_none()) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "Apply did not settle");
+            std::thread::yield_now();
+        }
+    }
+
     #[gpui::test]
     fn applying_a_correction_locks_the_other_review_until_the_answer(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler;
 
+        cx.executor().allow_parking();
         let (pair, cx) = tab::tests::linked(cx, "review-linked-apply");
         let page = seeded_paragraphs_page(&["Helo Wold"]);
         let (left, right, dir) = pair.read_with(cx, |pair, _| {
@@ -3798,7 +3813,7 @@ pub(super) mod tests {
             });
         });
         // The test document has no OCR layer. A refused correction releases both views.
-        cx.run_until_parked();
+        wait_for_apply(&left, cx);
         right.read_with(cx, |viewer, cx| {
             let field = paragraph_fields(viewer)[0].clone();
             assert!(!field.read(cx).is_read_only());
@@ -5118,6 +5133,7 @@ pub(super) mod tests {
     ) {
         use gpui::EntityInputHandler;
 
+        cx.executor().allow_parking();
         let (pair, cx) = tab::tests::linked(cx, "review-created-during-other-apply");
         let page = seeded_paragraphs_page(&["Helo Wold"]);
         let (left, right, dir) = pair.read_with(cx, |pair, _| {
@@ -5182,7 +5198,7 @@ pub(super) mod tests {
         });
 
         // Left's Apply settles (refused on the inert PDF without an OCR layer), clearing correcting.
-        cx.run_until_parked();
+        wait_for_apply(&left, cx);
 
         // Right's fields must NOT stay permanently read-only: they unlock, replay the shared
         // direction update, and accept new typing that propagates to left.

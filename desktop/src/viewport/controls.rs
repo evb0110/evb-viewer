@@ -1466,11 +1466,10 @@ impl Viewer {
                     chosen,
                     ..
                 },
-            previous,
             ..
         }) = self.controls.dialog.take()
         {
-            window.focus(&previous, cx);
+            crate::workspace::window::focus_after_question(self, window, cx);
             let queue = queues.get(chosen).cloned();
             #[cfg(test)]
             {
@@ -1908,6 +1907,13 @@ impl Viewer {
         self.saved_path(cx).map(std::path::Path::to_path_buf)
     }
 
+    pub(crate) fn has_job_question(&self) -> bool {
+        matches!(
+            self.controls.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::Password(_) | Panel::PrintConfirm { .. })
+        )
+    }
+
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog takes over from an open menu or inline editor after committing it.
         self.commit_inline_editors(window, cx);
@@ -1928,20 +1934,19 @@ impl Viewer {
             .map(|dialog| dialog.previous)
             .or_else(|| window.focused(cx))
             .unwrap_or_else(|| self.focus.clone());
-        let modal = cx.focus_handle();
-        let focus = match &panel {
-            Panel::Ocr(dialog) => dialog.focus(cx).unwrap_or_else(|| modal.clone()),
-            _ => modal.clone(),
-        };
         self.controls.dialog = Some(Dialog {
             panel,
-            focus: modal,
+            focus: cx.focus_handle(),
             previous,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             deferred: None,
         });
-        window.focus(&focus, cx);
+        if self.has_job_question() {
+            crate::workspace::window::focus_after_question(self, window, cx);
+        } else {
+            window.focus(&self.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -1987,8 +1992,11 @@ impl Viewer {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let job_question = self.has_job_question();
         if let Some(dialog) = self.controls.dialog.take() {
-            if self.pane_visible {
+            if job_question {
+                crate::workspace::window::focus_after_question(self, window, cx);
+            } else if self.pane_visible {
                 window.focus(&dialog.previous, cx);
             }
             match dialog.panel {

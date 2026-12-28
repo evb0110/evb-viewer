@@ -1260,8 +1260,8 @@ impl SharedDocument {
             self.pictures[index].placed = placed;
         } else {
             self.pictures.remove(index);
-            cx.notify();
         }
+        cx.notify();
         self.persist_drafts(cx);
     }
 
@@ -1479,41 +1479,22 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> futures::channel::oneshot::Receiver<bool> {
         let (sender, receiver) = futures::channel::oneshot::channel();
-        self.persist_drafts(cx);
-        let Some(during) = self.during_save.clone() else {
-            self.drafts.flushes.push(sender);
+        // A refusal may be visible before its receipt reaches the window.
+        // Answer existing requests first, then retry under a new state number.
+        if self.during_save.is_some() {
             self.settle_flushes();
-            return receiver;
-        };
-        // The Save can wait for its drive for good, and what is written beside it is as safe.
-        let written = files::run_apart(cx.background_executor(), move || during.write());
-        cx.spawn(async move |this, cx| {
-            if written.await {
-                let _ = this.update(cx, |document, _| {
-                    let partial = document
-                        .drafts
-                        .queued
-                        .as_ref()
-                        .map_or(document.drafts.partial, |queued| queued.partial);
-                    let complete = !partial
-                        && !document
-                            .edits
-                            .as_ref()
-                            .is_some_and(PilotEdit::recovering_drafts);
-                    let _ = sender.send(complete);
-                });
-                return;
-            }
-            let _ = this.update(cx, |document, _| {
-                if document.save_hangs() {
-                    let _ = sender.send(false);
-                    return;
-                }
-                document.drafts.flushes.push(sender);
-                document.settle_flushes();
-            });
-        })
-        .detach();
+        }
+        self.write_drafts(cx, true);
+        self.drafts.flushes.push(sender);
+        self.settle_flushes();
+        if let Some(during) = self.during_save.clone()
+            && !self.drafts.flushes.is_empty()
+        {
+            // Register before starting the write so even an immediate refusal
+            // answers this request through the numbered receipt.
+            let task = files::run_apart(cx.background_executor(), move || during.write());
+            cx.background_executor().spawn(task).detach();
+        }
         receiver
     }
 
@@ -1536,10 +1517,36 @@ impl SharedDocument {
                 .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)))
     }
 
-    /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
-    fn settle_flushes(&mut self) {
-        if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
+    pub(crate) fn settle_flushes(&mut self) {
+        if self.drafts.flushes.is_empty() {
             return;
+        }
+        let Some(written) = self.flush_result() else {
+            return;
+        };
+        for flush in self.drafts.flushes.drain(..) {
+            let _ = flush.send(written);
+        }
+    }
+
+    /// A handover keeps its waiters until the latest side receipt arrives or
+    /// the ordinary writer takes them back. A current refusal answers immediately.
+    fn flush_result(&self) -> Option<bool> {
+        if let Some(during) = &self.during_save {
+            let Some(written) = during.write_result() else {
+                return (self.save_hangs() && during.waiting_for_place()).then_some(false);
+            };
+            if !written {
+                return Some(false);
+            }
+            return self
+                .drafts
+                .queued
+                .is_none()
+                .then(|| self.is_kept_beside_save());
+        }
+        if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
+            return None;
         }
         // The old crash checkpoint stays intact until its working baseline
         // arrives. Never acknowledge a newer composition as already stored.
@@ -1549,29 +1556,26 @@ impl SharedDocument {
                     && self.drafts.stored.as_ref() != Some(&self.drafting(edits))
             });
         if deferred && self.importing.is_some() {
-            return;
+            return None;
         }
-        let written = !deferred && self.drafts.failure.is_none();
-        for flush in self.drafts.flushes.drain(..) {
-            let _ = flush.send(written);
-        }
+        Some(!deferred && !self.drafts.partial && self.drafts.failure.is_none())
     }
 
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
-        self.write_drafts(cx);
+        self.write_drafts(cx, false);
         self.settle_flushes();
     }
 
-    fn write_drafts(&mut self, cx: &mut Context<Self>) {
+    fn write_drafts(&mut self, cx: &mut Context<Self>, flushing: bool) {
         let Some(edits) = &self.edits else {
             return;
         };
         if !self.persist || self.paging {
             return;
         }
-        if self.saving {
+        if self.during_save.is_some() {
             if !edits.recovering_drafts() {
-                self.write_during_save(cx);
+                self.write_during_save(cx, flushing);
             }
             return;
         }
@@ -1621,14 +1625,16 @@ impl SharedDocument {
 
     /// The Save's worker holds the directory: the latest state goes beside its drafts, and into the
     /// revision the Save commits.
-    fn write_during_save(&mut self, cx: &mut Context<Self>) {
+    fn write_during_save(&mut self, cx: &mut Context<Self>, flushing: bool) {
         let (Some(during), Some(edits)) = (self.during_save.clone(), &self.edits) else {
             return;
         };
         let wanted = self.drafting(edits);
         let is_queued = self.drafts.failure.is_none()
             && matches!(&self.drafts.queued, Some(queued) if queued.content == wanted);
-        if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
+        if (is_queued || self.drafts.stored.as_ref() == Some(&wanted))
+            && (!flushing || during.is_written())
+        {
             return;
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
@@ -1642,7 +1648,8 @@ impl SharedDocument {
         if dropped_stored {
             cx.notify();
         }
-        if needs_writer {
+        // A flush launches its own write outside the file lanes.
+        if needs_writer && !flushing {
             cx.background_executor()
                 .spawn(async move { during.write() })
                 .detach();
@@ -1759,7 +1766,7 @@ impl SharedDocument {
             Err(error) => self.draft_refused(error, cx),
         }
         if std::mem::take(&mut self.drafts.again) {
-            self.write_drafts(cx);
+            self.write_drafts(cx, false);
         }
         self.settle_flushes();
         if switched_working || metadata_changed {
@@ -1903,41 +1910,58 @@ impl SharedDocument {
             self.chooser_turns += 1;
             self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
-            let stored = self.drafts.stored.take();
-            let partial = self.drafts.partial;
-            self.drafts.reset();
             self.know_scan_source(cx);
-            if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
-                let wanted = self.drafting(edits);
-                let during = ticket.during();
-                // The Save's worker writes it as soon as it has the directory.
-                let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
-                let (number, _) = during.update(edits, wanted.notes.clone());
-                if !partial && complete && stored.as_ref() == Some(&wanted) {
-                    during.mark_stored();
-                    self.drafts.stored = stored;
-                } else {
-                    self.drafts.queued = Some(Queued {
-                        number,
-                        content: wanted,
-                        partial: !complete,
-                    });
-                }
-                let mut receipts = during.receipts();
-                self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
-                    while let Some(receipt) = receipts.next().await {
-                        let settled = this
-                            .update(cx, |document, cx| document.settle_side_receipt(receipt, cx));
-                        if settled.is_err() {
-                            break;
-                        }
-                    }
-                }));
-                self.during_save = Some(during);
+            if let Ok(ticket) = &ticket {
+                self.handover(ticket.during(), cx);
             }
         }
         cx.notify();
         Some(ticket)
+    }
+
+    pub(super) fn handover(&mut self, during: DuringSave, cx: &mut Context<Self>) {
+        let stored = self.drafts.stored.take();
+        let can_inherit = !self.drafts.partial && !self.drafts.writing;
+        self.drafts.reset();
+        if let Some(edits) = &self.edits {
+            let wanted = self.drafting(edits);
+            // The Save's worker writes it as soon as it has the directory.
+            let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
+            let (number, _) = during.update(edits, wanted.notes.clone());
+            if can_inherit && complete && stored.as_ref() == Some(&wanted) {
+                during.mark_stored();
+                self.drafts.stored = stored;
+            } else {
+                self.drafts.queued = Some(Queued {
+                    number,
+                    content: wanted,
+                    partial: !complete,
+                });
+            }
+            let mut receipts = during.receipts();
+            self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
+                while let Some(receipt) = receipts.next().await {
+                    let settled = this.update(cx, |document, cx| {
+                        document.settle_side_receipt(receipt, cx);
+                        document.settle_flushes();
+                    });
+                    if settled.is_err() {
+                        break;
+                    }
+                }
+            }));
+            self.during_save = Some(during);
+        }
+    }
+
+    pub(super) fn end_handover(&mut self, cx: &mut Context<Self>, failed: bool) {
+        if let Some(during) = self.during_save.take() {
+            during.end();
+            self.drafts.reset();
+            if failed {
+                self.persist_drafts(cx);
+            }
+        }
     }
 
     /// S5: settles the Save on the history as it is now. Views reopen at the bytes that hold the edits.
