@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(feature = "fixture")]
 thread_local! {
+    pub(super) static UNREADABLE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
     pub(super) static TIMEOUT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
@@ -32,6 +33,20 @@ pub(crate) fn run_tool(
     if program == "/usr/bin/codesign" && TIMEOUT.get().is_some_and(|op| args[0] == OsStr::new(op)) {
         TIMEOUT.set(None);
         return Err(io::ErrorKind::TimedOut.into());
+    }
+    #[cfg(feature = "fixture")]
+    if program == "/usr/bin/plutil"
+        && UNREADABLE.with_borrow(|path| {
+            path.as_ref()
+                .is_some_and(|p| args.last() == Some(&p.as_os_str()))
+        })
+    {
+        use std::os::unix::process::ExitStatusExt;
+        return Ok(ToolOutput {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: String::new(),
+            stderr: "could not read file".into(),
+        });
     }
     debug_assert!(program.starts_with('/'));
     let mut child = Command::new(program)

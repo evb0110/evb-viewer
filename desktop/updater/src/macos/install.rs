@@ -1497,6 +1497,14 @@ pub mod fixture {
         }
     }
 
+    pub fn recover_with_unreadable_plist(dir: &Path, plist: &Path) -> super::Recovery {
+        let fault = &super::super::process::UNREADABLE;
+        fault.set(Some(plist.to_owned()));
+        let result = recover(dir);
+        fault.set(None);
+        result.unwrap()
+    }
+
     pub fn recover_with_codesign_timeout(dir: &Path, operation: &'static str) -> super::Recovery {
         let fault = &super::super::process::TIMEOUT;
         fault.set(Some(operation));

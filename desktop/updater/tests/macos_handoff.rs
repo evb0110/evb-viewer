@@ -1575,3 +1575,18 @@ fn malformed_receipt_does_not_authorize_rollback() {
     case.version(&case.target, NEW);
     case.version(&case.stage.join("swap.app"), OLD);
 }
+
+#[test]
+fn transient_plutil_read_failure_keeps_both_bundles() {
+    let case = interrupted_launch();
+    let plist = case.target.join("Contents/Info.plist");
+    let bytes = fs::read(&plist).unwrap();
+    assert!(report_launch(&case.stage, &case.target, NEW).unwrap());
+    assert!(matches!(
+        fixture::recover_with_unreadable_plist(&case.stage, &plist),
+        Recovery::Obstructed(_)
+    ));
+    assert_eq!(fs::read(plist).unwrap(), bytes);
+    case.version(&case.target, NEW);
+    case.version(&case.stage.join("swap.app"), OLD);
+}
