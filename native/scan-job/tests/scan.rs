@@ -805,6 +805,64 @@ fn render_pdf_page_dark_pixels(
 }
 
 #[test]
+fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-inspection-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir: dir.clone(),
+    };
+    let page = (144., 216., "0 g 30 30 60 90 re f".to_owned());
+    let mut pdf =
+        lopdf::Document::load_mem(&build_vector_pages_pdf(&[page.clone(), page.clone(), page]))?;
+    let bad = pdf.get_pages()[&2];
+    pdf.get_object_mut(bad)?.as_dict_mut()?.set("Annots", 42);
+    pdf.save(&host.src)?;
+    let settings =
+        serde_json::json!({"layoutMode":"auto","outputMode":"color","matchPageSize":false});
+    let mut options = ConvertOptions {
+        settings: settings.clone(),
+        pages: Some(vec![1, 3]),
+        ..Default::default()
+    };
+    assert_eq!(convert(&host, &options)?.summary.unwrap().output_pages, 2);
+    detect(&host, &DetectOptions { settings })?;
+    host.rename("output", "records")?;
+    let record = |i| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_slice(
+            &host.scratch(&format!("record-{i}"))?.unwrap(),
+        )?)
+    };
+    let failed = record(1)?;
+    assert_eq!(failed["pageNumber"], 2);
+    let reason = failed["inspectionError"].as_str().unwrap();
+    assert!(
+        reason.contains("Page 2") && reason.contains("/Annots"),
+        "{reason}"
+    );
+    assert_eq!(record(2)?["pageNumber"], 3);
+    options.detection = Some(true);
+    options.settings["matchPageSize"] = true.into();
+    assert_eq!(convert(&host, &options)?.summary.unwrap().output_pages, 2);
+    options.pages = None;
+    let error = convert(&host, &options).err().unwrap().to_string();
+    assert!(
+        error.contains("Page 2") && error.contains("/Annots"),
+        "{error}"
+    );
+    options.settings["pageOverrides"]["2"]["excluded"] = true.into();
+    let summary = convert(&host, &options)?.summary.unwrap();
+    assert_eq!((summary.output_pages, summary.excluded_pages), (2, 1));
+    options.settings["preserveOriginalQuality"] = true.into();
+    let report = convert(&host, &options)?;
+    assert_eq!(report.summary.unwrap().output_pages, 2);
+    assert_eq!(report.output_mappings[1]["excluded"], true);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let png_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -873,7 +931,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
     );
     let _ = fs::remove_file(dir.join("output"));
 
-    // Auto detection must pick the wider MediaBox spread.
+    // Auto detection may propose the wider spread, but cannot accept it.
     let _det = detect(
         &host,
         &DetectOptions {
@@ -884,9 +942,23 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
     let record_bytes = host.input(1)?;
     let offset = u64::from_le_bytes(record_bytes[..8].try_into()?) as usize;
     let record: serde_json::Value = serde_json::from_slice(&record_bytes[offset..])?;
-    assert_eq!(record["classification"], "two-page-spread");
-    assert_eq!(record["alternateView"], true);
-    assert_eq!(record["sourcePageMetadata"]["renderBox"], "mediabox");
+    let mut automatic = ConvertOptions {
+        settings: settings.clone(),
+        detection: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(convert(&host, &automatic)?.summary.unwrap().output_pages, 1);
+    automatic.preview = Some(1);
+    let preview = convert(&host, &automatic)?.preview.unwrap();
+    assert_eq!(preview["rawWidthPx"], crop_raw_w);
+    assert_eq!(preview["outputs"].as_array().unwrap().len(), 1);
+    assert_eq!(record["alternateView"], false);
+    assert_eq!(record["sourcePageMetadata"]["renderBox"], "cropbox");
+    let proposal = &record["alternateViewProposal"];
+    assert_eq!(proposal["classification"], "two-page-spread");
+    assert_eq!(proposal["alternateView"], true);
+    assert_eq!(proposal["sourcePageMetadata"]["renderBox"], "mediabox");
+    let accept = serde_json::json!({"1":{"renderBox":"mediabox"}});
 
     // Base preview right leaf must contain substantial printed ink (not white).
     let base_preview = convert(
@@ -895,6 +967,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
             settings: settings.clone(),
             detection: Some(true),
             preview: Some(1),
+            review: Some(serde_json::json!({"sourcePageMetadataByPage":accept})),
             ..Default::default()
         },
     )?
@@ -920,6 +993,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
             preview: Some(1),
             preview_dpi: Some(75),
             review: Some(serde_json::json!({
+                "sourcePageMetadataByPage":accept,
                 "detail": {
                     "outputMode": "color",
                     "viewports": {
@@ -955,6 +1029,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
         &ConvertOptions {
             settings,
             detection: Some(true),
+            review: Some(serde_json::json!({"sourcePageMetadataByPage":accept})),
             ..Default::default()
         },
     )?;
