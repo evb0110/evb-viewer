@@ -145,6 +145,8 @@ pub struct Message {
     pub notice: Option<Notice>,
     /// The names of a user message's images.
     pub images: Vec<String>,
+    /// Exact provider text of a preset, distinct from its displayed label.
+    pub preset_text: Option<String>,
     /// Provider item identifier (C9 §7 Second review): prevents a second
     /// assistant message in the same turn from overwriting the first.
     pub item_id: Option<String>,
@@ -173,6 +175,7 @@ impl PartialEq for Message {
             && self.text == other.text
             && self.notice == other.notice
             && self.images == other.images
+            && self.preset_text == other.preset_text
             && self.item_id == other.item_id
             && self.finalized == other.finalized
             && self.turn == other.turn
@@ -198,6 +201,7 @@ impl Message {
             text,
             notice: None,
             images: Vec::new(),
+            preset_text: None,
             item_id: None,
             finalized: true,
             turn: None,
@@ -238,6 +242,7 @@ impl Message {
             text: String::new(),
             notice: None,
             images: Vec::new(),
+            preset_text: None,
             item_id,
             finalized: false,
             turn,
@@ -395,11 +400,23 @@ pub struct Outgoing {
     pub settings: Settings,
 }
 
+type TranscriptLine = (String, Vec<String>, Option<String>);
+
+impl Outgoing {
+    fn transcript_line(&self) -> TranscriptLine {
+        (
+            self.shown.clone(),
+            self.images.iter().map(|i| i.name.clone()).collect(),
+            self.leave_unsaved.then(|| self.text.clone()),
+        )
+    }
+}
+
 /// A message that goes once the running turn has settled: a steer, or one to repeat.
 struct Queued {
     outgoing: Outgoing,
     /// Each submission's own transcript line, in order.
-    shown: Vec<(String, Vec<String>)>,
+    shown: Vec<TranscriptLine>,
     instance: Instance,
     window: u64,
     guard: Guard,
@@ -506,7 +523,7 @@ impl Conversation {
     pub fn queued(&self) -> Vec<&str> {
         self.queued
             .iter()
-            .flat_map(|q| q.shown.iter().map(|(text, _)| text.as_str()))
+            .flat_map(|q| q.shown.iter().map(|(text, _, _)| text.as_str()))
             .collect()
     }
 
@@ -643,10 +660,7 @@ impl Chats {
             self.dispatch(key, instance.clone(), window, guard, outgoing);
             return Ok(());
         }
-        let line = (
-            outgoing.shown.clone(),
-            outgoing.images.iter().map(|i| i.name.clone()).collect(),
-        );
+        let line = outgoing.transcript_line();
         match conversation.queued.as_mut() {
             Some(queued) => {
                 if queued.outgoing.images.len() + outgoing.images.len() > MAX_IMAGES {
@@ -699,25 +713,21 @@ impl Chats {
         window: u64,
         guard: Guard,
         outgoing: Outgoing,
-        lines: Option<Vec<(String, Vec<String>)>>,
+        lines: Option<Vec<TranscriptLine>>,
     ) {
         let scopes = self.scopes.clone();
         let environment = self.environment.clone();
         let events = self.events.clone();
         let started = self.next_generation + 1;
         let conversation = self.open(key, instance.driver);
-        let lines = lines.unwrap_or_else(|| {
-            vec![(
-                outgoing.shown.clone(),
-                outgoing.images.iter().map(|i| i.name.clone()).collect(),
-            )]
-        });
+        let lines = lines.unwrap_or_else(|| vec![outgoing.transcript_line()]);
         let turn = scopes.next_turn();
         conversation.turn = Some(turn);
         conversation.turn_started_at = Some(std::time::Instant::now());
-        for (text, images) in lines {
+        for (text, images, preset_text) in lines {
             conversation.messages.push(Message {
                 images,
+                preset_text,
                 turn: Some(turn),
                 ..Message::says(Role::User, text)
             });
@@ -850,9 +860,10 @@ impl Chats {
             return;
         };
         if let Some(queued) = conversation.queued.take() {
-            for (text, images) in queued.shown {
+            for (text, images, preset_text) in queued.shown {
                 conversation.messages.push(Message {
                     images,
+                    preset_text,
                     ..Message::says(Role::User, text)
                 });
             }
