@@ -645,12 +645,8 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
         .collect()
 }
 
-/// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
-/// cannot open leaves the tabs as they are.
-pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, None, Origin::Ordinary, cx);
-}
-
+/// Opens a recent file. With `new_tab` its tab appears only once there is a document for it: a file
+/// that cannot open leaves the tabs as they are.
 pub(crate) fn submit_recent(path: PathBuf, new_tab: bool, cx: &mut App) {
     submit_with(vec![path], None, new_tab, None, Origin::Recent, cx);
 }
