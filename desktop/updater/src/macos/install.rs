@@ -186,14 +186,78 @@ fn same_version(left: &str, right: &str) -> bool {
     }
 }
 
-/// The version at `target`, if exactly that bundle has reported its own start.
-fn reported_start(dir: &Path, target: &Path) -> Option<String> {
-    let ack: Ack = serde_json::from_slice(&fs::read(dir.join(ACK_FILE)).ok()?).ok()?;
-    let installed = installed_version(target)?;
-    (same_version(&ack.version, &installed)
-        && ack.code_hash.is_some()
-        && ack.code_hash == code_hash(target))
-    .then_some(installed)
+enum Start {
+    Reported(String),
+    Absent,
+    Unknown(String),
+}
+
+fn reported_start(dir: &Path, target: &Path) -> Start {
+    let path = dir.join(ACK_FILE);
+    let unknown = |why: String| Start::Unknown(format!("{}: {why}", path.display()));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(is_left(&path), Ok(false)) => {
+            return Start::Absent;
+        }
+        Err(e) => return unknown(e.to_string()),
+    };
+    let ack = match serde_json::from_slice::<Ack>(&bytes) {
+        Ok(ack) if ReleaseTag::parse_version(&ack.version).is_some() => ack,
+        Ok(_) => return unknown("invalid version".into()),
+        Err(e) => return unknown(e.to_string()),
+    };
+    let Some(installed) = installed_version(target) else {
+        return unknown("cannot read installed version".into());
+    };
+    if !same_version(&ack.version, &installed) {
+        return Start::Absent;
+    }
+    match (ack.code_hash, code_hash(target)) {
+        (Some(given), Some(found)) if given == found => Start::Reported(installed),
+        (Some(given), Some(found))
+            if given.len() == found.len() && given.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            Start::Absent
+        }
+        _ => unknown("code hash unavailable".into()),
+    }
+}
+
+/// Tool failures and access errors are not evidence of damage.
+fn broken(target: &Path) -> bool {
+    use core_foundation::{data::CFData, dictionary::CFDictionary, propertylist as plist};
+    let contents = target.join("Contents");
+    let bytes = match fs::read(contents.join("Info.plist")) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return e.kind() == io::ErrorKind::NotFound
+                && fs::read_dir(target).is_ok()
+                && fs::read_dir(contents).is_ok();
+        }
+    };
+    let data = CFData::from_buffer(&bytes);
+    let raw = match plist::create_with_data(data, plist::kCFPropertyListImmutable) {
+        Ok((raw, _)) => raw,
+        Err(error) => return error.code() == plist::kCFPropertyListReadCorruptError,
+    };
+    // SAFETY: create_with_data transfers one owned property list on success.
+    let value = unsafe { plist::CFPropertyList::wrap_under_create_rule(raw) };
+    if !value.instance_of::<CFDictionary>() {
+        return true;
+    }
+    let flags = ["--verify", "--verbose=1", "--strict", "--deep"].map(std::ffi::OsStr::new);
+    let args = [flags.as_slice(), &[target.as_os_str()]].concat();
+    let invalid = [
+        "a sealed resource is missing or invalid",
+        "invalid signature (code or signature have been modified)",
+        "code object is not signed at all",
+    ];
+    run_tool("/usr/bin/codesign", &args, Duration::from_secs(120)).is_ok_and(|output| {
+        let lines = output.stderr.lines();
+        let mut reasons = lines.filter_map(|line| line.rsplit_once(": "));
+        output.status.code() == Some(1) && reasons.any(|(_, reason)| invalid.contains(&reason))
+    })
 }
 
 fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -303,7 +367,7 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
     match fs::remove_file(dir.join(ACK_FILE)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(Error::io("clearing the old launch acknowledgement", error)),
+        Err(error) => Err(Error::io(&dir.join(ACK_FILE).display().to_string(), error)),
     }
 }
 
@@ -574,6 +638,12 @@ impl Session {
         reason: Option<Reason>,
         detail: Option<String>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "fixture")]
+        if phase == Phase::Committed
+            && std::env::var_os(fixture::STOP_ENV).is_some_and(|value| value == "fail-committed")
+        {
+            return Err(Error::new(Reason::Io, "failed commit write"));
+        }
         let next = Journal {
             phase,
             reason,
@@ -609,7 +679,11 @@ impl Session {
         // Whatever keeps the target from opening says nothing about another app.
         if let Some(launcher) = relaunch
             && (self.asked_by_another()
-                || matches!(outcome, Outcome::NotApplied { .. }) && self.can_replace())
+                || matches!(outcome, Outcome::NotApplied { .. })
+                    && self.can_replace()
+                    && self
+                        .verify_version(&self.journal.target, &self.journal.old_version)
+                        .is_ok())
         {
             self.relaunch(launcher);
         }
@@ -670,11 +744,11 @@ impl Session {
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
-            let other = self.asked_by_another()
-                && wait_until(timeouts.app_exit, timeouts.poll, || {
-                    self.app.and_then(image).is_none()
-                });
-            return self.not_applied(error.reason, error.detail, other.then_some(launcher));
+            let other = self.asked_by_another();
+            let exited = wait_until(timeouts.app_exit, timeouts.poll, || {
+                self.app.and_then(image).is_none() && (other || bundle_idle(&target))
+            });
+            return self.not_applied(error.reason, error.detail, exited.then_some(launcher));
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
@@ -756,8 +830,17 @@ impl Session {
             let elapsed = started.elapsed();
             // First whether it has ended: it can leave its word right before that.
             let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
-            if reported_start(&self.dir, &target)
-                .is_some_and(|started| same_version(&started, &self.journal.new_version))
+            let started = match reported_start(&self.dir, &target) {
+                Start::Reported(version) => same_version(&version, &self.journal.new_version),
+                Start::Absent => false,
+                Start::Unknown(detail) => {
+                    return Outcome::Pending {
+                        phase: self.journal.phase,
+                        detail,
+                    };
+                }
+            };
+            if started
                 || electron
                     .as_mut()
                     .is_some_and(|process| process.has_run_for(timeouts.stays_up))
@@ -864,6 +947,8 @@ pub enum Recovery {
     HelperRunning,
     /// The new version is not confirmed yet; nothing was moved.
     Pending { phase: Phase },
+    /// Pending without a live helper. Retry after the evidence becomes available.
+    Obstructed(String),
     /// The transaction is finished, now or earlier. Discard the directory.
     Resolved(Outcome),
 }
@@ -989,8 +1074,9 @@ impl Kept {
     }
 
     /// Exchanges the bundles, unless the installation is in use.
-    fn put_back(&self, journal: &Journal) -> Result<bool, Error> {
+    fn put_back(&self, journal: &Journal, require_damage: bool) -> Result<bool, Error> {
         if !matches!(shipit_install_running(&self.identifier), Ok(false))
+            || require_damage && !broken(&journal.target)
             || !bundle_idle(&journal.target)
         {
             return Ok(false);
@@ -1034,10 +1120,14 @@ fn recover_with(
             let (settled, other) = settled_versions(journal);
             let version = match installed_version(&journal.target) {
                 Some(found) if !same_version(&found, settled) => {
-                    if reported_start(dir, &journal.target).as_ref() != Some(&found) {
-                        return Ok(Recovery::Pending {
-                            phase: journal.phase,
-                        });
+                    match reported_start(dir, &journal.target) {
+                        Start::Reported(version) if version == found => {}
+                        Start::Unknown(detail) => return Ok(Recovery::Obstructed(detail)),
+                        _ => {
+                            return Ok(Recovery::Pending {
+                                phase: journal.phase,
+                            });
+                        }
                     }
                     found
                 }
@@ -1069,6 +1159,7 @@ fn recover_with(
     };
     let interrupted = Some(Reason::Interrupted);
     let at_target = installed_version(&journal.target);
+    let mut require_damage = false;
     let is = |version: &Option<String>, wanted: &str| {
         version
             .as_deref()
@@ -1079,18 +1170,30 @@ fn recover_with(
     // another version than this transaction brought. In doubt both stay.
     if !matches!(journal.phase, Phase::Verified | Phase::Committed)
         && !is(&at_target, &journal.old_version)
-        && let Some(started) = reported_start(dir, &journal.target)
-        && policy()
-            .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
-            .is_ok()
     {
-        journal.new_version = started;
-        return resolve(
-            &mut journal,
-            Phase::Installed,
-            None,
-            "the installed version acknowledged its launch",
-        );
+        match reported_start(dir, &journal.target) {
+            Start::Reported(started)
+                if policy()
+                    .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
+                    .is_ok() =>
+            {
+                journal.new_version = started;
+                return resolve(
+                    &mut journal,
+                    Phase::Installed,
+                    None,
+                    "the installed version acknowledged its launch",
+                );
+            }
+            Start::Absent => require_damage = at_target.is_none(),
+            _ if broken(&journal.target) => require_damage = true,
+            Start::Unknown(detail) => return Ok(Recovery::Obstructed(detail)),
+            _ => {
+                return Ok(Recovery::Pending {
+                    phase: journal.phase,
+                });
+            }
+        }
     }
     match journal.phase {
         Phase::Verified | Phase::Committed => resolve(
@@ -1149,7 +1252,7 @@ fn recover_with(
                     phase: journal.phase,
                 });
             }
-            if !kept.put_back(&journal)? {
+            if !kept.put_back(&journal, require_damage)? {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
@@ -1171,7 +1274,7 @@ fn recover_with(
         _ => {
             let put_back = check_target(&journal.target, dir)
                 .and_then(|()| Kept::verify(&journal, make_verifier, &policy()?))
-                .and_then(|kept| kept.put_back(&journal));
+                .and_then(|kept| kept.put_back(&journal, require_damage));
             match put_back {
                 Ok(true) => resolve(
                     &mut journal,
@@ -1271,7 +1374,7 @@ pub fn report_launch(dir: &Path, own_bundle: &Path, own_version: &str) -> Result
         })
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)
-            .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
+            .map_err(|error| Error::io(&dir.join(ACK_FILE).display().to_string(), error))?;
         return Ok(true);
     }
     Ok(false)
@@ -1403,6 +1506,22 @@ pub mod fixture {
             }
             Ok(())
         }
+    }
+
+    pub fn recover_with_unreadable_plist(dir: &Path, plist: &Path) -> super::Recovery {
+        let fault = &super::super::process::UNREADABLE;
+        fault.set(Some(plist.to_owned()));
+        let result = recover(dir);
+        fault.set(None);
+        result.unwrap()
+    }
+
+    pub fn recover_with_codesign_timeout(dir: &Path, operation: &'static str) -> super::Recovery {
+        let fault = &super::super::process::TIMEOUT;
+        fault.set(Some(operation));
+        let result = recover(dir);
+        assert_eq!(fault.take(), None, "codesign was never called");
+        result.unwrap()
     }
 
     pub fn recover(dir: &Path) -> Result<super::Recovery, super::Error> {

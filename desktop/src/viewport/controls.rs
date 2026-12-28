@@ -1998,7 +1998,7 @@ impl Viewer {
                 }
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
-                Panel::Unprotected(_) => self.unprotected_cancelled(cx),
+                Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
                 Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);

@@ -266,9 +266,16 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut notices = Vec::new();
-        let refused = frame.refused.iter().map(|notice| (notice, false));
-        let damaged = frame.damaged.iter().map(|notice| (notice, true));
-        for (&(page, paper), painted) in refused.chain(damaged) {
+        let refused = frame
+            .refused
+            .iter()
+            .map(|(key, paper)| (key.page, *paper, Some(key)));
+        let damaged = frame
+            .damaged
+            .iter()
+            .map(|&(page, paper)| (page, paper, None));
+        for (page, paper, key) in refused.chain(damaged) {
+            let painted = key.is_none();
             let Some(visible) = visible_shell_rect(paper, bounds) else {
                 continue;
             };
@@ -277,7 +284,7 @@ impl Viewer {
             let error = self
                 .document
                 .as_ref()
-                .and_then(|document| document.tiles.refusal(page));
+                .and_then(|document| document.tiles.refusal(key?));
             let (message, retry) = notice_text(&settings.strings, painted, error);
             let mut notice = div()
                 .id(("retry-page", page as usize))
