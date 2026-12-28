@@ -26,7 +26,7 @@ record=$4
 patience=$5
 bounded() {
   budget=$1; shift
-  "$@" </dev/null &
+  "$@" <&3 &
   pid=$!
   (
     sleeper=
@@ -51,7 +51,7 @@ run_open() {
   rm -f "$out"
   # A full or locked disk loses only what the opener says, never the start itself.
   (: >"$out") 2>/dev/null || out=/dev/null
-  bounded "$patience" "$opener" "$1" >"$out" 2>&1
+  bounded "$patience" "$opener" "$1" 3</dev/null >"$out" 2>&1
   status=$?
   said=$(cat "$out" 2>/dev/null)
   rm -f "$record.out"
@@ -92,21 +92,32 @@ if [ -n "$6" ]; then run_open "$6"; fi
 
 const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
 image_probe=yes
+observed=no
 probe() {
   remaining=$((deadline - SECONDS))
-  [ "$remaining" -gt 0 ] && bounded "$remaining" "$@"
+  cap=$(((patience + 1) / 2))
+  [ "$remaining" -le "$cap" ] || remaining=$cap
+  [ "$remaining" -gt 0 ] && bounded "$remaining" "$@" 3<&0
+}
+query() {
+  printf '%s' "$plist" | probe /usr/bin/xmllint --nonet --xpath "$1" -
 }
 opened() {
-  plist="$record.out"
-  trap 'rm -f "$plist"' EXIT
-  probe hdiutil info -plist >"$plist" || return 1
-  count=$(probe plutil -extract images raw -o - "$plist") || return 1
-  index=0
-  while [ "$index" -lt "$count" ] && [ "$SECONDS" -lt "$deadline" ]; do
-    path=$(probe plutil -extract "images.$index.image-path" raw -o - "$plist") &&
-      [ "$path" -ef "$1" ] && return 0
+  [ "$observed" = yes ] || failed="Could not confirm that macOS opened the image"
+  plist=$(probe hdiutil info -plist </dev/null) || return 1
+  images='/plist/dict/key[.="images"]/following-sibling::*[1][self::array]'
+  mounted="$images/dict[key[.='system-entities']/following-sibling::*[1]/dict/key[.='mount-point']/following-sibling::*[1][self::string and string-length(.)>0]]"
+  paths="$mounted/key[.='image-path']/following-sibling::*[1][self::string]"
+  count=$(query "concat(name($images), count($paths), count($mounted) = count($paths))") || return 1
+  case "$count" in array*true) count=${count#array}; count=${count%true} ;; *) return 1 ;; esac
+  index=1
+  while [ "$index" -le "$count" ]; do
+    path=$(query "string(($paths)[$index])") || return 1
+    [ "$path" -ef "$1" ] && return 0
     index=$((index + 1))
   done
+  observed=yes
+  failed=$missing
   return 1
 }
 "#;
