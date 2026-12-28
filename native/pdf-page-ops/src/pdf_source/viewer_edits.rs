@@ -9,7 +9,7 @@
 use super::super::viewer_index;
 use crate::load_policy::{MAX_PDF_OBJECTS, MAX_PDF_STRUCTURAL_NESTING};
 use crate::page_geometry::read_normalized_rect;
-use crate::pdf_source::{corrupt, ByteSource, ObjectHeaders, Reader, TargetedLoader, XrefIndex};
+use crate::pdf_source::{corrupt, ByteSource, ReadPolicy, Reader, TargetedLoader, XrefIndex};
 use crate::print_layout::numbers;
 use crate::types::annotation_print_flags;
 use crate::types::{domain_error, PageTreeResolver, PdfObjectSource, PdfRect, Result};
@@ -485,7 +485,7 @@ fn validate_writer_document(
     doc_bytes: &[u8],
     referenced_indices: &HashSet<usize>,
 ) -> Result<HashMap<usize, ValidatedWriterAnnotation>> {
-    let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64, ObjectHeaders::Standard)?;
+    let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64, ReadPolicy::Write)?;
     let mut doc = open_writer_document(&reader, &index)?;
     let mut results = HashMap::with_capacity(referenced_indices.len());
 
@@ -705,8 +705,7 @@ pub(super) fn apply_prepared_edits(
 
     for (doc_idx, entries) in by_doc {
         let doc_bytes = prepared.decoded_documents[doc_idx].as_slice();
-        let (reader, index) =
-            viewer_index(doc_bytes, doc_bytes.len() as u64, ObjectHeaders::Standard)?;
+        let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64, ReadPolicy::Write)?;
         let mut writer_doc = open_writer_document(&reader, &index)?;
 
         let mut pending: Vec<(ObjectId, VisitKind)> = Vec::new();

@@ -771,7 +771,7 @@ fn render_pdf_page_dark_pixels(
     let y_pt = p["yPoints"].as_f64().unwrap_or(0.);
     let w_px = (w_pt * f64::from(dpi) / 72.).round().max(1.) as u32;
     let h_px = (h_pt * f64::from(dpi) / 72.).round().max(1.) as u32;
-    let slice_bytes = src.slice(page_number, evb_pdf_tile::MAX_PDF_BYTES)?;
+    let slice_bytes = src.slice(page_number, evb_pdf_tile::MAX_PDF_BYTES)?.bytes;
     let mut slice = evb_pdf_tile::SinglePageSlice::open(slice_bytes).map_err(|e| e.to_string())?;
     let sx = f64::from(w_px) / w_pt;
     let sy = f64::from(h_px) / h_pt;
@@ -2785,8 +2785,9 @@ fn cleared_manual_crop_and_reincluded_page_match_plain_output(
             let h = p["heightPoints"].as_f64().unwrap();
             let pw = w.round().max(1.0) as u32;
             let ph = h.round().max(1.0) as u32;
-            let mut slice = SinglePageSlice::open(out_src.slice_view(n, false, MAX_PDF_BYTES)?)
-                .map_err(|e| e.to_string())?;
+            let mut slice =
+                SinglePageSlice::open(out_src.slice_view(n, false, MAX_PDF_BYTES)?.bytes)
+                    .map_err(|e| e.to_string())?;
             let sx = pw as f64 / w;
             let sy = ph as f64 / h;
             let rgba = slice

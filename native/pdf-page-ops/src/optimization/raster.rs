@@ -217,7 +217,8 @@ pub(super) fn replace(
                         &ReaderSliceOptions::default(),
                     )
                     .ok()
-                    .map(|slice| (slice, plan))
+                    .filter(|slice| slice.complete)
+                    .map(|slice| (slice.bytes, plan))
                 } else {
                     None
                 }
