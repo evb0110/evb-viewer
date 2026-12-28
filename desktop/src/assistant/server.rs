@@ -93,13 +93,10 @@ impl McpHandler {
             Auth::Bearer(token) => {
                 equal(presented.as_bytes(), token.as_bytes()).then_some(Caller::External)
             }
-            Auth::Scoped(scopes) => {
-                let admitted = scopes.authenticate(presented)?;
-                Some(Caller::Internal {
-                    scopes: scopes.clone(),
-                    admitted,
-                })
-            }
+            Auth::Scoped(scopes) => Some(Caller::Internal(
+                scopes.clone(),
+                scopes.authenticate(presented)?,
+            )),
         }
     }
 }

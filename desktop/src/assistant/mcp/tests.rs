@@ -441,10 +441,7 @@ fn external_callers_see_the_window_and_navigate_by_page() {
 }
 
 fn internal(scopes: &Scopes, session: &str) -> Caller {
-    Caller::Internal {
-        scopes: scopes.clone(),
-        admitted: scopes.current(session),
-    }
+    Caller::Internal(scopes.clone(), scopes.current(session))
 }
 
 fn bound(scopes: &Scopes, guard: Guard) -> Binding {
@@ -943,12 +940,20 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
         Some("r1+annotation.create_note_at_point")
     );
     // The turn's own undo runs against what its note made of the document.
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let undone = tool(&cx, "evb_run_action", json!({"id": "history.undo"}));
     assert_eq!(undone["structuredContent"]["ok"], true);
     // The user edits before the next write lands: it is refused and the tab stays as the user left it.
     *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
         view.tabs[0].content = Some("user-edit".into());
     }));
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let before = fake.applied.lock().unwrap().len();
     let stale = tool(
         &cx,
@@ -968,6 +973,10 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
     );
     assert_eq!(binding.session, "chat-a");
     // Told of the change, the turn repeats the request and it runs: one edit never ends its access.
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let again = tool(
         &cx,
         "evb_run_action",
@@ -1390,6 +1399,10 @@ fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
         "{refused}"
     );
     assert!(fake.applied.lock().unwrap().is_empty());
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let told = tool(&cx, "evb_run_action", write);
     assert_eq!(told["structuredContent"]["ok"], true, "{told}");
 }

@@ -61,11 +61,13 @@ impl Turn {
     }
 
     pub fn over(&self) -> bool {
-        self.0.as_ref().is_some_and(|(scopes, b)| {
-            scopes
-                .current(&b.session)
-                .is_none_or(|live| live.turn != b.turn)
-        })
+        self.0
+            .as_ref()
+            .is_some_and(|(scopes, b)| !scopes.running(b))
+    }
+
+    pub fn guard(&self) -> Option<&Guard> {
+        self.0.as_ref().map(|(_, binding)| &binding.guard)
     }
 
     pub fn leave_unsaved(&self) -> bool {
@@ -147,7 +149,11 @@ impl Scopes {
         Some(state.bindings.get(session).cloned())
     }
 
-    /// The live binding of a request's session, re-read before each step.
+    pub fn running(&self, b: &Binding) -> bool {
+        self.current(&b.session)
+            .is_some_and(|live| live.turn == b.turn)
+    }
+
     pub fn current(&self, session: &str) -> Option<Binding> {
         self.0.lock().unwrap().bindings.get(session).cloned()
     }

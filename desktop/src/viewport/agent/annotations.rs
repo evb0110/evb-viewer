@@ -577,6 +577,11 @@ impl Viewer {
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
+                            if !viewer.agent_current(&turn, cx) {
+                                return Err(
+                                    "The turn or document changed. Read the text box again.".into(),
+                                );
+                            }
                             viewer.admit_note_update(&id, cx)?;
                             let change =
                                 viewer.agent_edit("annotation-note-updated", cx, |edits| {

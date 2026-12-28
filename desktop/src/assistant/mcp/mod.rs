@@ -363,39 +363,33 @@ impl Identity {
     }
 }
 
-/// Who sent the request. An embedded provider's turn is re-read from its
-/// scope before every step, so a turn that ended or moved is seen at once.
+/// The authenticated request keeps its own revision even if a concurrent write
+/// advances the same turn's binding for later requests.
 #[derive(Clone)]
 pub enum Caller {
     External,
-    Internal {
-        scopes: Scopes,
-        admitted: Option<Binding>,
-    },
+    Internal(Scopes, Option<Binding>),
 }
+
+const NO_TURN: &str = "No active assistant turn is bound to the internal EVB MCP session.";
 
 impl Caller {
     fn kind(&self) -> &'static str {
         match self {
             Self::External => "external",
-            Self::Internal { .. } => "internal",
+            Self::Internal(..) => "internal",
         }
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self, Self::Internal(scopes, Some(b)) if !scopes.running(b))
     }
 
     fn binding(&self) -> Result<Option<Binding>, String> {
         match self {
             Self::External => Ok(None),
-            Self::Internal { scopes, admitted } => admitted
-                .as_ref()
-                .and_then(|b| {
-                    scopes
-                        .current(&b.session)
-                        .filter(|live| live.turn == b.turn)
-                })
-                .map(Some)
-                .ok_or_else(|| {
-                    "No active assistant turn is bound to the internal EVB MCP session.".into()
-                }),
+            Self::Internal(scopes, Some(b)) if scopes.running(b) => Ok(Some(b.clone())),
+            Self::Internal(..) => Err(NO_TURN.into()),
         }
     }
 }
@@ -514,11 +508,15 @@ impl Context<'_> {
         (view, tab): (WorkspaceView, TabView),
         command: Command,
     ) -> Result<Value, String> {
-        let binding = self.caller.binding()?;
-        if let Some(binding) = &binding {
+        let mut binding = self.caller.binding()?;
+        if let Some(binding) = &mut binding {
             binding.check_window(Some(view.window))?;
             binding.check_tab_id(Some(&tab.tab_id))?;
             binding.check_tab_id(command.tab())?;
+            // Save starts with the current text, then keeps it through approval.
+            if matches!(command, Command::Save { .. }) {
+                binding.guard = tab.guard();
+            }
         }
         let command = match command {
             Command::Save { tab_id: None } => Command::Save {
@@ -535,14 +533,13 @@ impl Context<'_> {
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
         let edits = command.edits();
         let turn = match (&binding, &self.caller) {
-            (Some(binding), Caller::Internal { scopes, .. }) => Turn::of(scopes, binding),
+            (Some(binding), Caller::Internal(scopes, _)) => Turn::of(scopes, binding),
             _ => Turn::default(),
         };
         let outcome =
             self.workspace
                 .run(Some(view.window), command, Some(guard), &turn, self.cancel);
-        if edits && let (Some(binding), Caller::Internal { scopes, .. }) = (&binding, &self.caller)
-        {
+        if edits && let (Some(binding), Caller::Internal(scopes, _)) = (&binding, &self.caller) {
             let successor = match &outcome {
                 Ok(outcome) => &outcome.successor,
                 Err(failure) => &failure.successor,
@@ -577,7 +574,7 @@ impl Context<'_> {
                 id: id.into(),
                 input,
                 dry_run,
-                scoped: matches!(self.caller, Caller::Internal { .. }),
+                scoped: matches!(self.caller, Caller::Internal(..)),
                 edits: !template(id)
                     .is_some_and(|t| matches!(t["risk"].as_str(), Some("read" | "navigate"))),
             },
@@ -1626,7 +1623,7 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
                 c.internal_overrides
                     .get(tool["name"].as_str().unwrap_or_default()),
             ) {
-                (Caller::Internal { .. }, Some(over)) => {
+                (Caller::Internal(..), Some(over)) => {
                     let mut tool = tool.clone();
                     tool["annotations"] = over["annotations"].clone();
                     tool
@@ -1681,7 +1678,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 // Embedded providers already receive the role prompt, including the safety rules.
                 "instructions": match cx.caller {
                     Caller::External => c.instructions.as_str(),
-                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                    Caller::Internal(..) => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
                 },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
@@ -1701,7 +1698,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
             // An embedded provider is limited to the assistant tools even if
             // its CLI ignored the restriction it was launched with.
-            if matches!(cx.caller, Caller::Internal { .. })
+            if matches!(cx.caller, Caller::Internal(..))
                 && !c.assistant_tools.iter().any(|t| t == name)
             {
                 return Some(result_response(
@@ -1753,16 +1750,11 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
     if notification {
         return None;
     }
-    if matches!(method, "tools/call" | "resources/read" | "resources/list")
-        && let Caller::Internal {
-            admitted: Some(_), ..
-        } = &cx.caller
-        && let Err(message) = cx.caller.binding()
-    {
+    if matches!(method, "tools/call" | "resources/read" | "resources/list") && cx.caller.ended() {
         return Some(if method == "tools/call" {
-            result_response(id, tool_error(&message, &Value::Null))
+            result_response(id, tool_error(NO_TURN, &Value::Null))
         } else {
-            error_response(id, -32603, &message)
+            error_response(id, -32603, NO_TURN)
         });
     }
     Some(match result {
@@ -1798,13 +1790,9 @@ pub fn process_body(body: &[u8], cx: &Context) -> (u16, Option<Value>) {
             let mut responses: Vec<Value> =
                 items.iter().filter_map(|item| process(item, cx)).collect();
             // A later call can outlive the admission of earlier reads in the same batch.
-            if let Caller::Internal {
-                admitted: Some(_), ..
-            } = &cx.caller
-                && let Err(message) = cx.caller.binding()
-            {
+            if cx.caller.ended() {
                 for response in &mut responses {
-                    *response = error_response(response["id"].take(), -32603, &message);
+                    *response = error_response(response["id"].take(), -32603, NO_TURN);
                 }
             }
             if responses.is_empty() {

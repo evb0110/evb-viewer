@@ -16,7 +16,7 @@ pub(in crate::viewport) enum AfterOcr {
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
-        agent: Option<crate::assistant::scope::Turn>,
+        by_agent: bool,
         ticket: Box<StepTicket>,
     },
     Equalize,
@@ -35,6 +35,16 @@ pub(in crate::viewport) struct StopOcrDialog {
 }
 
 impl StopOcrDialog {
+    fn obsolete(&self, viewer: &Viewer, cx: &gpui::App) -> bool {
+        match &self.after {
+            AfterOcr::Pages(_, generation, Some(r)) => {
+                r.stale(viewer, cx) || viewer.shown_generation() != *generation
+            }
+            AfterOcr::Save(_, Some(r)) | AfterOcr::Publish(_, Some(r)) => r.stale(viewer, cx),
+            _ => false,
+        }
+    }
+
     /// The catalog key of what the waiting action does to the result.
     pub(super) fn reason(&self) -> &'static str {
         match self.after {
@@ -49,6 +59,18 @@ impl StopOcrDialog {
 }
 
 impl Viewer {
+    pub(in crate::viewport) fn dismiss_obsolete_ocr(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Panel::StopOcr(q)) = self.controls.dialog.as_ref().map(|d| &d.panel)
+            && q.obsolete(self, cx)
+        {
+            self.dismiss(window, cx);
+        }
+    }
+
     /// OCR reads the bytes of this document now, and its result fits only them.
     pub(crate) fn ocr_reading(&self, cx: &gpui::App) -> bool {
         self.shared().is_some_and(|shared| {
@@ -111,6 +133,9 @@ impl Viewer {
         let Panel::StopOcr(question) = dialog.panel else {
             return;
         };
+        if question.obsolete(self, cx) {
+            return self.stop_ocr_cancelled(question, cx);
+        }
         let document = self.shared().map(|shared| shared.read(cx).key);
         if question
             .run
@@ -145,7 +170,9 @@ impl Viewer {
             AfterOcr::Pages(op, generation, agent) => {
                 self.run_page_op_for(op, generation, agent, cx)
             }
-            AfterOcr::Step { redo, agent, .. } => self.step_history(redo, agent, question.run, cx),
+            AfterOcr::Step { redo, by_agent, .. } => {
+                self.step_history(redo, by_agent, question.run, cx)
+            }
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -280,10 +307,14 @@ mod tests {
         assert!(asking(&view, cx));
         if stop {
             scopes.clear();
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.stop_ocr_and_go_on(window, cx)
+            });
         } else {
             highlight(&view, cx);
+            cx.refresh().unwrap();
+            cx.run_until_parked();
         }
-        click("dialog-button-1", cx);
         assert!(!asking(&view, cx));
         assert!(untouched(&view, cx));
         assert!(commit.get().is_none());

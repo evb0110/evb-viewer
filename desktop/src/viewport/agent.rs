@@ -141,6 +141,10 @@ impl PageReceipt {
         (receipt, wait, commit)
     }
 
+    pub(super) fn stale(&self, view: &Viewer, cx: &App) -> bool {
+        !view.agent_current(&self.turn, cx)
+    }
+
     /// The document took the operation as `change`.
     pub(super) fn committed(mut self, change: Committed) {
         let _ = self.commit.set(change);
@@ -163,8 +167,9 @@ impl PageReceipt {
 
 impl Drop for PageReceipt {
     fn drop(&mut self) {
-        self.answer
-            .finish_if_pending(Err("The page operation did not complete.".into()));
+        self.answer.finish_if_pending(Err(
+            "The page operation did not complete. Read the document again before retrying.".into(),
+        ));
     }
 }
 
@@ -218,6 +223,17 @@ const LOCKED: &[&str] = &[
 ];
 
 impl Viewer {
+    pub(super) fn agent_current(&self, turn: &Turn, cx: &App) -> bool {
+        let Some(guard) = turn.guard() else {
+            return true;
+        };
+        let tab = self.agent_tab(cx);
+        !turn.over()
+            && guard.tab_id == self.tab.id
+            && guard.instance == tab.instance
+            && guard.content == tab.content
+    }
+
     // Dispatch can commit an inline edit before it reaches document history.
     fn agent_history_pending(&self, cx: &App) -> bool {
         self.editor.editing() || self.is_typing_bookmark_title() || self.has_typed_value(cx)
@@ -301,7 +317,9 @@ impl Viewer {
         receipt.turn = turn.clone();
         self.commit_inline_editors(window, cx);
         self.keep_note_open_then(window, cx, move |viewer, _, cx| {
-            viewer.save_with_receipt(Some(receipt), cx)
+            if !receipt.stale(viewer, cx) {
+                viewer.save_with_receipt(Some(receipt), cx);
+            }
         });
         wait
     }
@@ -536,16 +554,11 @@ impl Viewer {
                     .ok_or_else(|| format!("{name} is not currently available."))?
                     .content();
                 let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
-                let action = Action::Reader(if redo { Reader::Redo } else { Reader::Undo });
-                let target = self.agent_enabled(action, window, cx)?;
-                self.dispatch_for(
-                    action,
-                    (Origin::Agent, turn.clone()),
-                    target,
-                    None,
+                self.agent_dispatch(
+                    Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
                     window,
                     cx,
-                );
+                )?;
                 let answer = move |view: &Self, cx: &App| {
                     let edits = view.shared().and_then(|s| s.read(cx).edits.as_ref());
                     // After exactly one replay the opposite cursor names the command just crossed.

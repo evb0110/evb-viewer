@@ -260,7 +260,7 @@ impl Guard {
     pub fn check(&self, tab: Option<&TabView>, command: &Command) -> Result<(), Failure> {
         self.check_document(tab)?;
         match tab {
-            Some(tab) if command.edits() && tab.content != self.content => Err(Failure {
+            Some(tab) if (command.edits() || command.saves_over()) && tab.content != self.content => Err(Failure {
                 message: "The document changed since this was planned, for example by an edit of the user. Nothing was done. Read what you need again, then repeat the request."
                     .into(),
                 successor: Some(tab.guard()),
@@ -306,7 +306,7 @@ impl Command {
         }
     }
 
-    /// A Save has no plan that could be stale: it writes what the document says.
+    /// Whether this action edits the document rather than publishing it.
     pub fn edits(&self) -> bool {
         matches!(
             self,

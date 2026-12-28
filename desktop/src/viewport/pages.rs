@@ -373,7 +373,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         // Callers finish an open note first. One opened since then still names its page by number.
@@ -410,19 +410,15 @@ impl Viewer {
             event["whiteboard"] = json!(whiteboard);
         }
         self.record(event);
-        let turn = agent.as_ref().map(|a| a.turn.clone());
-        if turn.as_ref().is_some_and(|t| t.over()) {
-            return;
-        }
         let started = match &op {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
-                self.start_insert(&shared, (op, files), pages, generation, turn, cx)
+                self.start_insert(&shared, (op, files), pages, generation, agent.is_some(), cx)
                     .map(|(task, stop)| (task, Some(stop)))
             }
             _ => shared
                 .update(cx, |shared, cx| {
-                    shared.run_pages(op, pages, generation, turn, cx)
+                    shared.run_pages(op, pages, generation, agent.is_some(), cx)
                 })
                 .map(|task| (task, None)),
         };
@@ -514,7 +510,7 @@ impl Viewer {
         (op, files): (PageOp, usize),
         pages: Arc<[PageBox]>,
         generation: u64,
-        by_agent: Option<crate::assistant::scope::Turn>,
+        by_agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();
@@ -942,7 +938,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
@@ -980,7 +976,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
@@ -1014,7 +1010,9 @@ impl Viewer {
             };
             let _ = this.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
-                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                if viewer.document.as_ref().map(|doc| doc.id) != id
+                    || agent.as_ref().is_some_and(|r| r.stale(viewer, cx))
+                {
                     return;
                 }
                 let copy = match choice {

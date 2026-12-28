@@ -2729,20 +2729,20 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let origin = (source, Default::default());
+        let origin = (source, None);
         self.dispatch_for(action, origin, target, pages, window, cx);
     }
 
     pub(super) fn dispatch_for(
         &mut self,
         action: Action,
-        (source, turn): (Origin, crate::assistant::scope::Turn),
+        (source, receipt): (Origin, Option<super::editor::SaveReceipt>),
         target: Option<u64>,
         pages: Option<Targets>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if turn.over() {
+        if receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return;
         }
         use Action::*;
@@ -2751,11 +2751,6 @@ impl Viewer {
         let retry = (source == Origin::StatusBar)
             .then(|| self.shared()?.read(cx).failed_save)
             .flatten();
-        let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
-            self.editor.pending_agent_save.take()
-        } else {
-            None
-        };
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
             self.command_event(action, source, "restarting");
             return;
@@ -2832,8 +2827,7 @@ impl Viewer {
             // completion, before recording or running it.
             self.command_event(action, source, "deferred");
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.editor.pending_agent_save = receipt;
-                viewer.dispatch_for(action, (source, turn), target, pages, window, cx);
+                viewer.dispatch_for(action, (source, receipt), target, pages, window, cx);
             });
             return;
         }
@@ -3002,12 +2996,7 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(
-                    action == Reader(Redo),
-                    (source == Origin::Agent).then_some(turn),
-                    None,
-                    cx,
-                )
+                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
             }
             Reader(Save | SaveAs) | RepairAndSave => {
                 use protected::Saving;

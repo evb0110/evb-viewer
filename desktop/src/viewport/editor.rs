@@ -261,14 +261,25 @@ pub(super) struct SaveReceipt {
 impl SaveReceipt {
     pub(super) fn new(unfinished: &'static str) -> (Self, super::agent::Wait) {
         let (answer, wait) = super::agent::later(crate::assistant::limits::SAVE_TIMEOUT);
+        let turn = Default::default();
         (
             Self {
                 answer,
                 unfinished,
-                turn: Default::default(),
+                turn,
             },
             wait,
         )
+    }
+
+    pub(super) fn stale(&self, viewer: &Viewer, cx: &gpui::App) -> bool {
+        if viewer.agent_current(&self.turn, cx) {
+            return false;
+        }
+        self.answer.finish_if_pending(Err(
+            "The turn or document changed. Read it again before saving.".into(),
+        ));
+        true
     }
 
     pub(super) fn finish(self, result: Result<serde_json::Value, String>) {
@@ -295,7 +306,6 @@ fn pen_touches(cx: &gpui::App) -> PenTouches {
 
 #[derive(Default)]
 pub(super) struct Editor {
-    pub(super) pending_agent_save: Option<SaveReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
@@ -913,7 +923,7 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, None, None, cx);
+        self.step_history(redo, false, None, cx);
     }
 
     /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
@@ -921,11 +931,11 @@ impl Viewer {
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        agent: Option<crate::assistant::scope::Turn>,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
-        if agent.as_ref().is_some_and(|turn| turn.over()) || self.editor.busy() {
+        if self.editor.busy() {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
@@ -957,7 +967,7 @@ impl Viewer {
                     self.drop_missing(&edits);
                 }
                 self.stepped(redo, cx);
-                if agent.is_none() {
+                if !by_agent {
                     self.tab.changed_places = Some((self.shown_generation(), places));
                     self.show_changed_places(cx);
                 }
@@ -968,13 +978,13 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        agent,
+                        by_agent,
                         ticket,
                     },
                     cx,
                 );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, agent, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -987,17 +997,15 @@ impl Viewer {
     /// every view follows when it is done.
     fn run_step(
         &mut self,
-        mut ticket: StepTicket,
+        ticket: StepTicket,
         redo: bool,
-        agent: Option<crate::assistant::scope::Turn>,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
-        let by_agent = agent.is_some();
-        ticket.turn = agent.unwrap_or_default();
         let task = match shared.update(cx, |shared, cx| {
             shared.run_step(
                 ticket,
@@ -2499,6 +2507,10 @@ impl Viewer {
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let closed = std::time::SystemTime::now();
+            let choice = match &receipt {
+                Some(r) if this.read_with(cx, |v, cx| r.stale(v, cx)).unwrap_or(true) => Ok(None),
+                _ => choice,
+            };
             let picked = choice.as_ref().ok().cloned().flatten();
             let serial = picked.is_some().then(|| {
                 shared.update(cx, |document, cx| {
@@ -2543,6 +2555,9 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
+                if receipt.as_ref().is_some_and(|r| r.stale(viewer, cx)) {
+                    return viewer.settle_close(false, cx);
+                }
                 if serial.is_some() {
                     viewer.editor.copy_choice = serial;
                 }
@@ -2692,7 +2707,7 @@ impl Viewer {
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if receipt.as_ref().is_some_and(|r| r.turn.over()) || self.editor.busy() {
+        if receipt.as_ref().is_some_and(|r| r.stale(self, cx)) || self.editor.busy() {
             self.settle_close(false, cx);
             return;
         }

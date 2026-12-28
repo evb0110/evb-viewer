@@ -712,7 +712,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !saving.current(self, cx) {
+        if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
         // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
@@ -801,7 +801,7 @@ impl Viewer {
     ) {
         // The questions above resume through the same guard. No asynchronous step remains between this
         // comparison and the write or its chooser.
-        if !saving.current(self, cx) {
+        if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
         match saving {

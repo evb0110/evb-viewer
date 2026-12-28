@@ -178,7 +178,7 @@ pub struct PageTicket {
     kept: BTreeSet<u64>,
     generation: u64,
     /// When the Assistant started this operation, the count of pages it had already removed.
-    assistant_removals: Option<(crate::assistant::scope::Turn, u32)>,
+    assistant_removals: Option<u32>,
 }
 
 /// A committed operation, waiting for the UI thread to record it.
@@ -686,10 +686,7 @@ pub enum PageProgress {
 impl PageTicket {
     /// Marks this operation as started by the Assistant, carrying the count of pages it had
     /// already removed so any deletion is committed with the new revision in one manifest write.
-    pub fn by_agent(
-        mut self,
-        prior_removed_by_assistant: (crate::assistant::scope::Turn, u32),
-    ) -> Self {
+    pub fn by_agent(mut self, prior_removed_by_assistant: u32) -> Self {
         self.assistant_removals = Some(prior_removed_by_assistant);
         self
     }
@@ -740,12 +737,7 @@ impl PageTicket {
             generation,
             assistant_removals,
         } = self;
-        let stopped = || {
-            stop.stopped()
-                || assistant_removals
-                    .as_ref()
-                    .is_some_and(|(turn, _)| turn.over())
-        };
+        let stopped = || stop.stopped();
         let going = || match stopped() {
             true => Err(Error::new("cancelled", "Cancelled")),
             false => Ok(()),
@@ -928,7 +920,7 @@ impl PageTicket {
         if let PageOp::Insert { sources, .. } = &op {
             on_progress(PageProgress::Files(Progress::finishing(sources.len())));
         }
-        let removed_by_assistant = assistant_removals.as_ref().and_then(|&(_, prior)| {
+        let removed_by_assistant = assistant_removals.and_then(|prior| {
             let removed = map.removed_count();
             (removed > 0).then(|| prior.saturating_add(removed))
         });

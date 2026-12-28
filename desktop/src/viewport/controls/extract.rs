@@ -123,6 +123,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if agent.as_ref().is_some_and(|r| r.stale(self, cx)) {
+            return;
+        }
         self.confirm_pdf_copy(window, cx, move |viewer, accepted, _, cx| {
             if accepted {
                 viewer.extract_pages_with_options(targets, options, agent, cx);

@@ -29,7 +29,6 @@ pub struct Place {
 }
 
 pub struct StepTicket {
-    pub(crate) turn: crate::assistant::scope::Turn,
     edits: PilotEdit,
     direction: Direction,
     checkpoint: FileCheckpoint,
@@ -122,7 +121,6 @@ impl PilotEdit {
             edits: self.clone(),
             direction,
             checkpoint,
-            turn: Default::default(),
             removed_by_assistant: None,
         })))
     }
@@ -212,7 +210,6 @@ impl StepTicket {
             mut edits,
             direction,
             checkpoint,
-            turn,
             removed_by_assistant,
         } = self;
         let shared = edits.document.clone();
@@ -268,12 +265,6 @@ impl StepTicket {
         let drafts = recovery::encode(&edits, &NoteDrafts::new(), document.id(), revision)?
             .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let current = document.state().current.map(|current| current.id);
-        if turn.over() {
-            return Err(Error::new(
-                "cancelled",
-                "The turn ended before the history step.",
-            ));
-        }
         match document
             .restore(current, revision, drafts, removed_by_assistant)
             .map_err(|error| match error {
