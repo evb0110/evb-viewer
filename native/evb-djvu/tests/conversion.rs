@@ -629,6 +629,7 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
         "Հատոր"
     );
     assert!(heading.get(b"Dest").is_err());
+    assert_eq!(result.unresolved_bookmarks, 1);
     assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), 2);
     assert_eq!(heading.get(b"Count").unwrap().as_i64().unwrap(), 1);
     let child = dictionary(&pdf, reference(heading, b"First"));

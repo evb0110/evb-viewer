@@ -72,6 +72,7 @@ pub struct ConversionResult<T = Vec<u8>> {
     pub source_text_not_preserved: bool,
     /// The DjVu's own numbers of the selected pages whose text the PDF does not hold in full.
     pub source_text_lost_pages: Vec<u32>,
+    pub unresolved_bookmarks: u32,
 }
 
 /// The PDF holds no text: `convert_job` and `convert_part` take what draws it.
@@ -120,6 +121,7 @@ pub fn convert_with_resolver(
         strategy: result.strategy,
         source_text_not_preserved: result.source_text_not_preserved,
         source_text_lost_pages: result.source_text_lost_pages,
+        unresolved_bookmarks: result.unresolved_bookmarks,
     })
 }
 
@@ -274,7 +276,7 @@ fn run<W: Write>(
             workers,
             budget_bytes,
             |(index, number)| -> Result<_> {
-                let key = format!("djvu-layers-{strategy:?}-{number}");
+                let key = format!("djvu-layers-v2-{strategy:?}-{number}");
                 if let Some(data) = scratch
                     .map(|host| host.scratch(&key))
                     .transpose()?
@@ -323,7 +325,7 @@ fn run<W: Write>(
                 Ok(())
             },
         )?;
-        pdf.finish(&doc, &metadata, options.preserve_bookmarks)?;
+        let unresolved_bookmarks = pdf.finish(&doc, &metadata, options.preserve_bookmarks)?;
         checkpoint(total)?;
         if !options.report_source_text {
             source_text_lost_pages.clear();
@@ -335,6 +337,7 @@ fn run<W: Write>(
             strategy,
             source_text_not_preserved: !source_text_lost_pages.is_empty(),
             source_text_lost_pages,
+            unresolved_bookmarks,
         })
     };
     if options.pdf_strategy == PdfStrategy::CompactDjvuAware {

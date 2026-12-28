@@ -44,20 +44,29 @@ fn jpeg(raster: Raster, quality: u8) -> Result<Image> {
     })
 }
 
-fn flat(rgb: &[u8]) -> bool {
-    let (mut low, mut high, mut nonwhite, mut colored) = (255, 0, 0u64, 0u64);
-    for c in rgb.chunks_exact(3) {
-        let min = c[0].min(c[1]).min(c[2]);
-        let max = c[0].max(c[1]).max(c[2]);
-        low = low.min(min);
-        high = high.max(max);
-        if min < 245 {
-            nonwhite += 1;
-            colored += u64::from(max - min > 12);
+// Overlap the windows so a stroke on a tile boundary still meets the paper.
+// Allow small IW44 fluctuations and gradual shading, regardless of page size.
+fn flat(bg: &Raster) -> bool {
+    let rows = bg.bytes.as_chunks::<3>().0;
+    for y in (0..bg.height).step_by(4) {
+        for x in (0..bg.width).step_by(4) {
+            let mut low = [255; 3];
+            let mut high = [0; 3];
+            for row in y..(y + 8).min(bg.height) {
+                let start = row * bg.width + x;
+                for pixel in &rows[start..start + (bg.width - x).min(8)] {
+                    for i in 0..3 {
+                        low[i] = low[i].min(pixel[i]);
+                        high[i] = high[i].max(pixel[i]);
+                    }
+                }
+            }
+            if (0..3).any(|i| low[i] < 210 || high[i] - low[i] > 8) {
+                return false;
+            }
         }
     }
-    let total = (rgb.len() / 3) as u64;
-    nonwhite * 500 <= total || (low >= 220 && high - low <= 20 && colored * 50 <= total)
+    true
 }
 
 fn stencil(mask: &Bitmap, paint: Paint) -> Result<Image> {
@@ -76,41 +85,10 @@ fn stencil(mask: &Bitmap, paint: Paint) -> Result<Image> {
     })
 }
 
-fn colored_ink(rgb: &[u8]) -> bool {
-    let (mut nonwhite, mut colored, mut weight) = (0u64, 0u64, 0u64);
-    let mut sums = [0u64; 3];
-    for c in rgb.chunks_exact(3) {
-        let min = c[0].min(c[1]).min(c[2]);
-        let max = c[0].max(c[1]).max(c[2]);
-        if min < 245 {
-            nonwhite += 1;
-            colored += u64::from(max - min > 12);
-        }
-        if max < 230 {
-            let w = u64::from(255 - max);
-            weight += w;
-            for (sum, &v) in sums.iter_mut().zip(c) {
-                *sum += u64::from(v) * w;
-            }
-        }
-    }
-    if weight == 0 || colored * 20 <= nonwhite {
-        return false;
-    }
-    let [r, g, b] = sums.map(|v| (v + weight / 2) / weight);
-    let max = r.max(g).max(b);
-    max >= 80 && max - r.min(g).min(b) > 24
-}
-
-fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
+fn background(page: &DjVuPage) -> Result<Option<Raster>> {
     let (w, h, _) = dimensions(page);
-    let (id, default) = if mode == Mode::Background {
-        (b"BG44", 1)
-    } else {
-        (b"FG44", 12)
-    };
     let (width, height) = page
-        .raw_chunk(id)
+        .raw_chunk(b"BG44")
         .and_then(|b| b.get(4..8))
         .map(|b| {
             (
@@ -118,11 +96,11 @@ fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
                 u16::from_be_bytes([b[2], b[3]]) as usize,
             )
         })
-        .unwrap_or((w.div_ceil(default), h.div_ceil(default)));
+        .unwrap_or((w, h));
     render(
         page,
         &RenderOptions {
-            mode,
+            mode: Mode::Background,
             target_width: Some(width),
             target_height: Some(height),
             ..Default::default()
@@ -135,7 +113,7 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
         return Ok(None);
     }
     let mut images = Vec::new();
-    if let Some(bg) = layer(page, Mode::Background)?.filter(|bg| !flat(&bg.bytes)) {
+    if let Some(bg) = background(page)?.filter(|bg| !flat(bg)) {
         images.push(jpeg(bg, quality)?);
     }
     let Some(mask) = page.extract_mask()? else {
@@ -179,12 +157,7 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
         } else {
             bands.push([x, y, x + 1, y + 1]);
             if inks.len() > 6 {
-                // Continuous-tone foregrounds keep the previous compact policy.
-                if layer(page, Mode::Foreground)?.is_some_and(|fg| colored_ink(&fg.bytes)) {
-                    return Ok(None);
-                }
-                images.push(stencil(&mask, Paint::Ink([0; 3], full))?);
-                return Ok(Some(images));
+                return Ok(None);
             }
         }
     }
