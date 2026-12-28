@@ -40,7 +40,7 @@ pub struct OcrBasis {
 
 impl OcrBasis {
     /// Workers reopen the same private bytes for every engine phase.
-    pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<&Path, Error> {
+    pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<&PathBuf, Error> {
         if self.lease.is_some() {
             return Ok(&self.input);
         }

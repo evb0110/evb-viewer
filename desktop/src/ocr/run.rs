@@ -381,7 +381,7 @@ fn recognize(
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &[], true),
-            inputs: vec![input.to_owned()],
+            inputs: vec![input.clone()],
             resumable: false,
         },
         &mut |_, _| {},
@@ -461,7 +461,7 @@ fn recognize(
         return Finish::Cancelled;
     }
     let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
-    let mut inputs = vec![input.to_owned()];
+    let mut inputs = vec![input.clone()];
     inputs.extend(all.iter().map(|code| models.path(code)));
     events(Event::Phase(Phase::Processing {
         done: 0,
