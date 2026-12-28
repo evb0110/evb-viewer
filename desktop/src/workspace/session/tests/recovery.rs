@@ -2864,11 +2864,7 @@ fn retry_drive_click(cx: &mut TestAppContext, linked: bool) {
     let root = crate::store::testing::scratch("drive-click");
     let disk = Disk::open(&root, cx);
     let file = root.join("Far.pdf");
-    std::fs::write(
-        &file,
-        include_bytes!("../../../../tests/fixtures/print/marked-two-page.pdf"),
-    )
-    .unwrap();
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &file).unwrap();
     cx.update(|cx| {
         let far = disk.seed("Far.pdf", Some(written("On the drive")), cx);
         let mut seeds = vec![far, disk.seed("Plain.pdf", None, cx)];
