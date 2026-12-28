@@ -287,6 +287,7 @@ fn pen_touches(cx: &gpui::App) -> PenTouches {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) announce_saved: bool,
     pub(super) pending_agent_save: Option<SaveReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
@@ -2739,6 +2740,10 @@ impl Viewer {
                             "repair": repair,
                             "partial": partial,
                         }));
+                        viewer.editor.announce_saved = matches!(intent, FailedSave::Save)
+                            && matches!(saved, Saved::Done)
+                            && !partial
+                            && !later;
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
