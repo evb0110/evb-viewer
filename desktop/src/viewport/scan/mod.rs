@@ -18,7 +18,7 @@ use crate::{
         job::Summary,
         settings::{
             Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
-            PictureZoneLayer, Rect,
+            PictureZoneLayer, ReadingOrder, Rect,
         },
     },
     shell::{settings::Settings, theme::Theme},
@@ -908,6 +908,16 @@ impl Viewer {
             let scan = &shared.read(cx).scan;
             scan.run.is_some() || scan.has_queued_run()
         })
+    }
+
+    fn scan_display_order(&self, choice: ReadingOrder, cx: &App) -> ReadingOrder {
+        match choice {
+            ReadingOrder::Auto => self
+                .scan_preview_records(cx)
+                .and_then(|r| r.book_order)
+                .unwrap_or(ReadingOrder::Ltr),
+            explicit => explicit,
+        }
     }
 
     fn scan_options(&self, cx: &App) -> Options {

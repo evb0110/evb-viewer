@@ -95,6 +95,17 @@ struct PendingDocumentWrite {
     pre_load: bool,
 }
 
+fn notify_order_failure(error: &std::io::Error, cx: &mut gpui::App) {
+    if let Some(settings) = cx.try_global::<crate::shell::settings::Settings>() {
+        let title = settings
+            .active
+            .strings
+            .text("scanCleanup.choicesNotStored.title")
+            .to_owned();
+        session::add_error_notice(title, Some(error.to_string()), cx);
+    }
+}
+
 fn notify_choices_not_stored(
     write_id: u64,
     path: std::path::PathBuf,
@@ -1577,7 +1588,12 @@ impl SharedDocument {
                             document.settle_prefs_flushes_after_writes(cx);
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        if patch.reading_order.is_some()
+                            && document.scan.prefs_retries == PREFS_RETRY_MAX
+                        {
+                            notify_order_failure(&error, cx);
+                        }
                         // Keep `prefs_dirty > prefs_saved` and preserve unwritten fields under any
                         // newer edits so retries never lose a field.
                         let mut combined = patch;
@@ -1642,15 +1658,18 @@ impl SharedDocument {
         let target = self.scan.prefs_dirty;
         let patch = std::mem::take(&mut self.scan.pending_prefs_patch);
         let written = preferences::update_patch(&profile, &patch, preferences::now_ms());
-        if written.is_ok() {
-            self.scan.prefs_saved = self.scan.prefs_saved.max(target);
-            self.scan.prefs_retries = 0;
-            self.settle_prefs_flushes_after_writes(cx);
-        } else {
+        if let Err(error) = written {
+            if patch.reading_order.is_some() {
+                notify_order_failure(&error, cx);
+            }
             let mut combined = patch;
             combined.merge_from(&self.scan.pending_prefs_patch);
             self.scan.pending_prefs_patch = combined;
             self.scan.settle_prefs_flushes(false);
+        } else {
+            self.scan.prefs_saved = self.scan.prefs_saved.max(target);
+            self.scan.prefs_retries = 0;
+            self.settle_prefs_flushes_after_writes(cx);
         }
     }
 
