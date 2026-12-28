@@ -704,8 +704,8 @@ describe('release policy', () => {
         );
         expect(packer.steps.find((step) => step.run?.includes('nativeDrill.ts'))?.env?.EVB_MAC_VERIFIED_PARTS).toBe('true');
         expect(packer.steps.find((step) => step.run?.includes('mac-release-parts.mjs assemble'))?.env).toEqual({
-            MAC_APP_DIGEST: '${{ needs.build_mac_parts.outputs.app }}',
-            MAC_ENGINE_DIGEST: '${{ needs.build_mac_parts.outputs.engine }}',
+            MAC_APP_DIGEST: "${{ needs[format('{0}build_mac_parts', env.JOB_PREFIX)].outputs.app }}",
+            MAC_ENGINE_DIGEST: "${{ needs[format('{0}build_mac_parts', env.JOB_PREFIX)].outputs.engine }}",
         });
         const assemble = packer.steps.findIndex((step) => step.run?.includes('mac-release-parts.mjs assemble'));
         const retry = packer.steps.find((step) => step.run?.includes('re-run all jobs'));
@@ -911,6 +911,35 @@ ${publicationCheck?.run}`,
                       .join(' ')
                 : 'refused';
         };
+        const pair = { PAIRED_STABLE: 'true', INPUT_CANDIDATE_SHA: '1'.repeat(40) };
+        expect(outputs(pair)).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
+        for (const patch of [
+            { DRY_RUN: 'false' },
+            { STABLE_DESKTOP: 'electron' },
+            { INPUT_VERSION: '0.1.999' },
+            { INPUT_CANDIDATE_SHA: '' },
+            { GITHUB_REF_PROTECTED: 'false' },
+            { EVB_RELEASE_CHANNEL: 'nightly' },
+        ]) {
+            expect(outputs({ ...pair, ...patch }), JSON.stringify(patch)).toBe('refused');
+        }
+        const jobs = cast<{ jobs: Record<string, IJob> }>(parseYaml(source)).jobs;
+        for (const id of ['package_native', 'build_mac_parts', 'package_mac_stable', 'check_mac_stable', 'native_release']) {
+            const normal = jobs[id]!;
+            const low = jobs['low_' + id]!;
+            expect(low.steps).toEqual(normal.steps);
+            expect(low.permissions).toEqual(normal.permissions);
+            expect(low.strategy).toEqual(normal.strategy);
+            expect(low.environment).toBe(id.startsWith('package_') ? 'release' : undefined);
+            expect(low.needs).toEqual(normal.needs?.map((key) => (key === 'gate' ? key : 'low_' + key)));
+            expect(low.env).toEqual({ ...normal.env, JOB_PREFIX: 'low_', EVB_RELEASE_VERSION: '0.1.999' });
+            if (normal.needs?.length === 1) {
+                expect(low.if).toContain('inputs.paired_stable');
+                expect(low.if).toContain('github.ref_protected');
+            }
+        }
+        expect(packages?.with?.name).toContain('${{ env.JOB_PREFIX }}${{ github.run_attempt }}');
+        expect(nativeRelease.steps.find((step) => step.id === 'upload')?.with?.name).toContain('${{ env.EVB_RELEASE_VERSION }}');
         expect(outputs({})).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
         expect(outputs({ DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe(
             'desktop=native complete=true tag=v1.2.4 version=1.2.4 drill=false',
