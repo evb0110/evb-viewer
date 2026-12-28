@@ -897,7 +897,7 @@ fn validate_native_mutation_identity_budget(mutations: &NativeMutationsFile) -> 
         .iter()
         .chain(mutations.free_text_notes.iter())
     {
-        if is_new_native_text_note(&note.stable_key) {
+        if note.create_only || is_new_native_text_note(&note.stable_key) {
             budget.consume(Some(&note.stable_key))?;
         }
     }

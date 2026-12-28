@@ -580,26 +580,32 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
         let id = label.identity.id.clone();
         let mut edits = PilotEdit::new(source, None);
         edits.import(vec![label], "1").unwrap();
-        let request = |edits: &PilotEdit| {
+        let request = |edits: &PilotEdit, restore: bool| {
             let label = edits.get(&id).unwrap();
             let mut request = kinds::text_box(label, page()).unwrap();
             let scratch = Scratch::create().unwrap();
-            edits
+            // No space for a second PDF. The reserved name cannot be created.
+            if !restore {
+                std::fs::create_dir(scratch.path().join("original-labels.pdf")).unwrap();
+            }
+            let input = edits
                 .document
                 .restore_labels(
+                    &edits.history,
                     std::iter::once((&mut request, label)),
                     |_| Some(page()),
                     &scratch,
                 )
                 .unwrap();
+            assert_eq!(input.is_some(), restore && !inline);
             request
         };
-        let before = request(&edits);
-        assert!(before["originalAppearance"].is_object());
+        let before = request(&edits, false);
+        assert!(before.get("originalAppearance").is_none());
         assert!(edits.move_by(&id, 0.1, -0.2).unwrap());
-        let moved = request(&edits);
+        let moved = request(&edits, false);
         assert_ne!(moved["rect"], before["rect"]);
-        assert_eq!(moved["originalAppearance"], before["originalAppearance"]);
+        assert!(moved.get("originalAppearance").is_none());
         for change in [
             json!({"text":"Replacement"}),
             json!({"fontSize":16}),
@@ -609,12 +615,33 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
             edits
                 .update(&id, change.as_object().unwrap().clone())
                 .unwrap();
-            assert!(request(&edits).get("originalAppearance").is_none());
+            assert!(request(&edits, false).get("originalAppearance").is_none());
             assert!(edits.undo());
-            let restored = request(&edits);
+            let restored = request(&edits, false);
             assert_eq!(restored["rect"], moved["rect"]);
             assert_eq!(restored["originalAppearance"], moved["originalAppearance"]);
         }
+        edits
+            .update(&id, json!({"text":"Saved"}).as_object().unwrap().clone())
+            .unwrap();
+        let history = Arc::make_mut(&mut edits.history);
+        let save = history.begin_save(Some("1".into()));
+        history.settle(save, Settled::Published(&[])).unwrap();
+        assert!(edits.undo());
+        let undone = request(&edits, false);
+        assert_eq!(undone["rect"], moved["rect"]);
+        if inline {
+            assert_eq!(
+                undone["originalAppearance"]["recoveryData"],
+                "original-appearance"
+            );
+        } else {
+            assert!(undone.get("originalAppearance").is_none());
+        }
+        assert!(edits.undo());
+        let opened = request(&edits, true);
+        assert_eq!(opened["rect"], before["rect"]);
+        assert!(opened["originalAppearance"].is_object());
     }
 }
 
@@ -3814,6 +3841,67 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
 }
 
 #[test]
+fn assistant_delayed_label_update_cannot_restore_a_deleted_box() {
+    delayed_agent_label(true);
+}
+
+#[test]
+fn assistant_delayed_label_update_cannot_overwrite_newer_text() {
+    delayed_agent_label(false);
+}
+
+fn delayed_agent_label(delete: bool) {
+    let mut edits = PilotEdit::new("sample.pdf".into(), None);
+    let mut saved = entity(
+        Kind::TextBox,
+        0,
+        None,
+        json!({"text":"Original","rect":{"left":0.1,"top":0.2,"width":0.4,"height":0.3},"fontSize":14,"rotation":0,"color":"#000000"}),
+    );
+    saved.identity.pdf_ref = Some("12 0 R".into());
+    saved.persisted_revision = 0;
+    let id = saved.identity.id.clone();
+    edits.import(vec![saved], "rev-1").unwrap();
+    let original = edits.get(&id).unwrap().clone();
+    let mut proposal = original.clone();
+    proposal.fields["text"] = "Assistant".into();
+    let prepare = || PreparedNote {
+        document: edits.document.clone(),
+        byte_revision: edits.bytes,
+        entity: proposal.clone(),
+        style: Default::default(),
+        rect_before: None,
+        appearance: Arc::new(Appearance {
+            digest: "held".into(),
+            document: "held".into(),
+        }),
+        bytes: vec![],
+    };
+    let mut live = edits.clone();
+    live.accept_agent_note(prepare(), &original).unwrap();
+    assert_eq!(live.get(&id).unwrap().fields["text"], "Assistant");
+    let held = prepare();
+    if delete {
+        edits.remove(&id).unwrap();
+    } else {
+        edits
+            .update(&id, json!({"text":"Reader"}).as_object().unwrap().clone())
+            .unwrap();
+    }
+    let before = edits.content();
+    let result = edits.accept_agent_note(held, &original);
+    if delete {
+        assert!(edits.get(&id).is_none(), "deleted text box returned");
+    } else {
+        assert_eq!(edits.get(&id).unwrap().fields["text"], "Reader");
+    }
+    assert!(result.is_err());
+    assert_eq!(edits.content(), before);
+    assert!(edits.undo());
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Original");
+}
+
+#[test]
 fn late_label_text_does_not_republish_paint_in_the_old_color() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let original = entity(
@@ -4756,7 +4844,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
     let mut slot = edits.document.directory.lock().unwrap();
     let (_, result, _) = publish(
         slot.as_mut().unwrap(),
-        &edits.document,
+        (&edits.document, &history),
         save_as,
         Expected::Any,
         &[],
@@ -4939,6 +5027,7 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
 fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
         let removal = Removal {
+            bound_note: false,
             identity: Identity {
                 name: "shared".into(),
                 page_index: 2,
@@ -4957,7 +5046,7 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     };
     let entry = |name: &str, page: u32, object: u32| {
         serde_json::json!({
-            "name": name, "pageIndex": page, "objectNumber": object, "generationNumber": 0,
+            "name": name, "pageIndex": page, "objectNumber": object, "generationNumber": 0, "subtype": "Text",
         })
     };
     let twins = serde_json::json!([
@@ -4977,6 +5066,49 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     // A name on another page is no twin, and a name found once needs no object.
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
+}
+
+#[test]
+fn a_new_sticky_deleted_before_save_sends_no_removal() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(Vec::new(), "1").unwrap();
+    let mut draft = NoteDraft::sticky(0, page(), [40., 40.], "#ffcc00").unwrap();
+    draft.text = "temporary".into();
+    let id = draft.id().to_owned();
+    edits.accept_sticky(draft).unwrap();
+    edits.remove(&id).unwrap();
+    assert!(edits.history.pending_plan().expected.is_empty());
+}
+
+#[test]
+fn a_bound_sticky_deletion_never_falls_back_to_its_history_name() {
+    let mut note = entity(Kind::Note, 1, None, json!({}));
+    note.identity.id = "N".into();
+    note.identity.pdf_ref = Some("8 2 R".into());
+    let removal = Removal::of(note);
+    let find = |page: u32, generation: u16, subtype: &str| {
+        let chunk = json!({"entries": [
+            {"name":"N", "pageIndex":1, "objectNumber":5, "generationNumber":0, "subtype":"Text"},
+            {"name":"N-1", "pageIndex":page, "objectNumber":8, "generationNumber":generation, "subtype":subtype}
+        ]});
+        match_removals(
+            [Ok(chunk.to_string())].into_iter(),
+            std::slice::from_ref(&removal),
+        )
+    };
+    for subtype in ["Text", "FreeText", "Unknown"] {
+        assert_eq!(
+            find(1, 2, subtype).unwrap(),
+            [Target {
+                page_index: 1,
+                object_number: 8,
+                generation_number: 2
+            }]
+        );
+    }
+    for result in [find(0, 2, "Text"), find(1, 0, "Text"), find(1, 2, "Square")] {
+        assert_eq!(result.unwrap_err().code, "revision");
+    }
 }
 
 #[test]

@@ -39,7 +39,7 @@ mod pages;
 mod protected;
 pub(crate) use pages::EXTRACTION_WAIT;
 pub use pages::Forgotten;
-pub use protected::{find_prepared, prepared};
+pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
@@ -704,12 +704,17 @@ impl SharedDocument {
         let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
             edits.set_locked_reply_refs(locked_reply_refs);
-            let kept_thread = edits.import_with_pages(entities, &revision, &pages)?;
+            let withdrawn = edits.import_with_pages(entities, &revision, &pages)?;
             let strings = &cx.global::<Settings>().active.strings;
             edits.set_untitled(strings.text("bookmarks.untitled"));
-            if kept_thread {
-                let notice = strings.text("errors.annotation.keptThread");
-                session::add_lasting_notice(notice.to_owned(), cx);
+            let unmatched = withdrawn
+                .unmatched
+                .then(|| strings.text("errors.annotation.unmatchedNote").to_owned());
+            let locked = withdrawn
+                .locked
+                .then(|| strings.text("errors.annotation.keptThread").to_owned());
+            for notice in [unmatched, locked].into_iter().flatten() {
+                session::add_lasting_notice(notice, cx);
             }
             edits.import_metadata(metadata);
             let report = inventory.to_json();
