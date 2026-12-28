@@ -41,7 +41,7 @@ use crate::{
         LayeredImagePayload, LayeredPdfImage, LayeredPdfPage, MaskPdfPage, PdfWriter,
         SoftLayeredPdfPage, SoftMaskStream,
     },
-    tiff_io::{visit_tiff_pdf_pages_from_file_budgeted, TiffBudget},
+    tiff_io::{visit_tiff_pdf_pages_from_reader, TiffBudget},
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -894,7 +894,7 @@ fn load_open_file_source(
             if auto_unprocessed && path_has_extension(&label, &["tif", "tiff"]) {
                 let source_label = label.display().to_string();
                 let mut first = None;
-                let page_count = visit_tiff_pdf_pages_from_file_budgeted(
+                let page_count = visit_tiff_pdf_pages_from_reader(
                     file,
                     &source_label,
                     options.max_pixels,
@@ -4145,9 +4145,6 @@ mod tests {
         )
         .expect_err("the 16-bit second frame is rejected");
 
-        assert!(error.to_string().contains("frames.tiff"), "{error}");
-        assert!(error.to_string().contains("frame 2"), "{error}");
-
         assert!(
             error.to_string().contains("Only 8-bit TIFF samples"),
             "{error}"
@@ -4156,6 +4153,8 @@ mod tests {
             contains_bytes(&output, b"<< /Type /Page /Parent"),
             "the first frame's page must be written before the second frame is decoded"
         );
+        assert!(error.to_string().contains("frames.tiff"), "{error}");
+        assert!(error.to_string().contains("frame 2"), "{error}");
     }
 
     #[test]
