@@ -3701,6 +3701,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn returning_the_original_to_the_path_cannot_authorize_the_open_replacement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let original = dir.path().join("original.pdf");
+        fs::write(&original, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        let checkpoint = excluded_checkpoint(&original);
+        let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
+        fs::rename(&pdf, dir.path().join("opened.pdf")).unwrap();
+        fs::rename(original, &pdf).unwrap();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint), &revision);
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.scan.load_state, LoadState::Loaded);
+            assert!(!d.scan.options.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
+    fn a_checkpoint_after_save_follows_the_moved_page_on_reopen(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
+        let checkpoint = excluded_checkpoint(&pdf);
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint), &revision);
+                d.know_scan_source(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.commit_moved(
+                    crate::history::pages::PageMap::move_pages(3, &[2], 0).unwrap(),
+                    cx,
+                );
+                fs::write(
+                    &pdf,
+                    [fs::read(&pdf).unwrap().as_slice(), b"% reordered"].concat(),
+                )
+                .unwrap();
+                d.advance_generation(None);
+                d.scan_file_saved(
+                    Receipt {
+                        witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                        sha256: crate::preview_cache::hash_file(&pdf).ok(),
+                    },
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let next = cx.update(|cx| {
+            let saved = doc.read(cx).scan_checkpoint().unwrap();
+            let next = opened(&pdf, cx);
+            next.update(cx, |d, cx| {
+                d.start_scan_review(Some(saved), "");
+                d.open_scan(3, cx);
+            });
+            next
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let o = &next.read(cx).scan.options;
+            assert!(o.page(1).excluded);
+            assert!(!o.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
     fn a_readable_replacement_after_open_releases_the_pending_review(
         cx: &mut gpui::TestAppContext,
     ) {
