@@ -34,7 +34,7 @@ struct Latest {
     written: u64,
     /// A `write` is on its way that will take the latest state.
     writer_waits: bool,
-    partial: bool,
+    previous: Option<Arc<()>>,
     place: Option<Place>,
     settling: Option<Arc<Settling>>,
 }
@@ -66,7 +66,7 @@ impl DuringSave {
                 state: 1,
                 written: 0,
                 writer_waits: false,
-                partial: false,
+                previous: None,
                 place: None,
                 settling: None,
             }),
@@ -92,21 +92,19 @@ impl DuringSave {
     /// The reader went on. Gives the number of the state, and whether the caller has to start a `write` for
     /// it: one that waits already brings it to the disk too, and on a slow disk each would hold a worker
     /// thread.
-    #[cfg(test)]
     #[must_use]
     pub fn update(&self, edits: PilotEdit, notes: NoteDrafts) -> (u64, bool) {
-        self.capture(edits, notes, true)
-    }
-
-    #[must_use]
-    pub fn capture(&self, edits: PilotEdit, notes: NoteDrafts, complete: bool) -> (u64, bool) {
         let mut latest = self.0.latest.lock().unwrap();
-        latest.partial = !complete;
         latest.edits = edits;
         latest.notes = notes;
         latest.state += 1;
         let needs_writer = !std::mem::replace(&mut latest.writer_waits, true);
         (latest.state, needs_writer)
+    }
+
+    /// Keep the queued ordinary write valid through the first durable side write.
+    pub fn keep_writer(&self, permit: Arc<()>) {
+        self.0.latest.lock().unwrap().previous = Some(permit);
     }
 
     /// Whether the disk has exactly the present state.
@@ -130,13 +128,6 @@ impl DuringSave {
         loop {
             let (edits, notes, state, place, settling) = {
                 let latest = self.0.latest.lock().unwrap();
-                if latest.partial {
-                    self.report(
-                        latest.state,
-                        Err(Error::new("drafts", "Cannot protect the placed picture")),
-                    );
-                    return false;
-                }
                 if latest.written == latest.state {
                     return true;
                 }
@@ -179,7 +170,11 @@ impl DuringSave {
                 self.report(state, Err(error));
                 return false;
             }
-            self.0.latest.lock().unwrap().written = state;
+            {
+                let mut latest = self.0.latest.lock().unwrap();
+                latest.written = state;
+                latest.previous = None;
+            }
             self.report(state, Ok(()));
         }
     }

@@ -294,7 +294,18 @@ impl SharedDocument {
                 };
                 // A Save started during recognition may still own the side writer.
                 while let Ok(Some((_watch, mut changes))) = this.update(cx, |doc, cx| {
-                    (doc.saving || doc.paging).then(|| {
+                    if handle.cancelled() {
+                        return None;
+                    }
+                    let picture = doc.edits.as_ref().is_some_and(|edits| {
+                        let placed = doc.placed_pictures().cloned().collect::<Vec<_>>();
+                        !super::with_drafts(edits, &placed, &doc.review, cx).1
+                    });
+                    if picture && doc.ocr.status != Status::Running(run::Phase::FinishPicture) {
+                        doc.ocr.status = Status::Running(run::Phase::FinishPicture);
+                        cx.notify();
+                    }
+                    (doc.saving || doc.paging || picture).then(|| {
                         let (tx, rx) = futures::channel::mpsc::unbounded();
                         let watch = cx.observe(&cx.entity(), move |_, _, _| {
                             let _ = tx.unbounded_send(());
@@ -305,6 +316,10 @@ impl SharedDocument {
                     changes.next().await;
                 }
                 let Ok(Some((edits, revision, during, place))) = this.update(cx, |document, cx| {
+                    if handle.cancelled() {
+                        document.finish_ocr(&run, Outcome::Cancelled, cx);
+                        return None;
+                    }
                     let edits = document.edits.clone()?;
                     let during = DuringSave::new(edits.clone());
                     document.handover(during.clone(), cx);

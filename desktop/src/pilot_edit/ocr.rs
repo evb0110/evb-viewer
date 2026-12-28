@@ -7,10 +7,11 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{DuringSave, Error, PilotEdit, during_save, ensure_directory, store_error};
+use super::{DuringSave, Error, PilotEdit, during_save, ensure_draft_directory, store_error};
 use crate::{
-    engine,
+    engine, jobs,
     store::{
+        self,
         directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         lease::ReadLease,
     },
@@ -29,7 +30,7 @@ pub struct Adopted {
 /// What an OCR run reads, and what must still hold when its result is adopted.
 pub struct OcrBasis {
     pub input: PathBuf,
-    pinned: std::sync::OnceLock<(engine::Scratch, PathBuf)>,
+    pinned: std::sync::OnceLock<jobs::Output>,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
@@ -44,23 +45,49 @@ impl OcrBasis {
         if self.lease.is_some() {
             return Ok(&self.input);
         }
-        if let Some((_, path)) = self.pinned.get() {
-            return Ok(path);
+        if let Some(copy) = self.pinned.get() {
+            return Ok(&copy.path);
         }
-        let scratch = engine::Scratch::create()?;
-        let path = scratch.path().join("input.pdf");
-        let fact = crate::store::witness::path_fact(&self.input)?.unwrap_or_default();
-        if !super::copy_version(&self.input, &fact, &path, crate::store::leaves_room, wanted)? {
-            return Err(Error::new("input", "Cannot keep a private copy for OCR"));
+        let changed = || Error::new("revision", "The file changed before OCR");
+        let fact = store::witness::path_fact(&self.input)?.ok_or_else(changed)?;
+        if engine::witness_revision(&fact) != self.file_revision {
+            return Err(changed());
         }
-        Ok(&self.pinned.get_or_init(|| (scratch, path)).1)
+        let (length, _) = store::witness::size_and_mtime(&fact).ok_or_else(changed)?;
+        let scratch = match jobs::Output::scratch(&jobs::root(), "input.pdf") {
+            Err(e) if e.kind() == std::io::ErrorKind::StorageFull => return Ok(&self.input),
+            result => result?,
+        };
+        let path = &scratch.path;
+        let copied = store::fsio::clone_new_working(&self.input, path).is_ok()
+            || match super::copy_version(&self.input, &fact, path, store::leaves_room, &wanted) {
+                Ok(false) if store::leaves_room(&jobs::root(), length) => return Err(changed()),
+                Err(e) if super::is_full_disk(&e.message) => false,
+                result => result?,
+            };
+        if !wanted() || Some(engine::file_revision(&self.input)?) != self.file_revision {
+            return Err(changed());
+        }
+        if !copied {
+            return Ok(&self.input);
+        }
+        if std::fs::metadata(path)?.len() != length {
+            return Err(changed());
+        }
+        Ok(&self.pinned.get_or_init(|| scratch).path)
     }
 
     fn unchanged(&self, path: &Path) -> bool {
-        self.pinned.get().is_none_or(|(_, copy)| {
-            std::fs::metadata(copy)
-                .and_then(|m| crate::store::witness::same_bytes(copy, path, m.len()))
-                .unwrap_or(false)
+        self.pinned.get().is_none_or(|copy| {
+            std::fs::metadata(&copy.path).is_ok_and(|m| {
+                let Ok(Some(before)) = store::witness::path_fact(path) else {
+                    return false;
+                };
+                store::witness::size_and_mtime(&before).is_some_and(|(len, _)| len == m.len())
+                    && store::witness::same_bytes(&copy.path, path, m.len()).unwrap_or(false)
+                    && engine::witness_revision(&before) == self.file_revision
+                    && store::witness::path_fact(path).ok().flatten() == Some(before)
+            })
         })
     }
 
@@ -150,47 +177,47 @@ impl PilotEdit {
         };
         let mut slot = self.document.hold();
         // The first view may have opened a different file even before OCR started.
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)
-            .map_err(|error| match error.code.as_str() {
+        ensure_draft_directory(&mut slot, &self.document, &self.source, revision).map_err(
+            |error| match error.code.as_str() {
                 "revision" => file_changed(),
                 _ => error,
-            })?;
+            },
+        )?;
+        let document = slot.as_mut().unwrap();
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
         if expected.unwrap_or(1) != basis.revision() {
             return Err(changed());
         }
-        if let Some(read) = &basis.file_revision {
-            let destination = state
-                .destination
-                .map_or_else(|| self.source.clone(), PathBuf::from);
-            if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
-                || !basis.unchanged(&destination)
-                || self.document.destination_by_content(document)?.is_none()
-            {
-                return Err(file_changed());
-            }
-            self.document.describe_opened(document)?;
-        }
-        crate::store::drill::delay_at("ocr-adoption");
-        let cancelled = || {
-            Error::new(
-                "cancelled",
-                "OCR was stopped before its result was applied.",
-            )
-        };
-        if stopped() {
-            return Err(cancelled());
-        }
         let next = document.snapshot().next;
         let (files, _) = document.begin_meanwhile();
         during.begin(files.clone(), document.id(), basis.revision());
         let result = (|| {
-            let (drafts, _) = during.settle(during_save::Change::Ocr(review), next)?;
-            if !during.write_anew() {
-                return Err(Error::new("drafts", "Cannot protect edits during OCR"));
+            let protect = || {
+                during
+                    .write_anew()
+                    .then_some(())
+                    .ok_or_else(|| Error::new("drafts", "Cannot protect edits during OCR"))
+            };
+            protect()?;
+            #[cfg(test)]
+            store::drill::point("ocr-before-source-check")?;
+            if let Some(read) = &basis.file_revision {
+                let destination = state
+                    .destination
+                    .map_or_else(|| self.source.clone(), PathBuf::from);
+                if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
+                    || !basis.unchanged(&destination)
+                    || self.document.destination_by_content(document)?.is_none()
+                {
+                    return Err(file_changed());
+                }
+                self.document.describe_opened(document)?;
             }
+            store::drill::delay_at("ocr-adoption");
+            let (drafts, _) = during.settle(during_save::Change::Ocr(review), next)?;
+            protect()?;
             let mutation = Mutation {
                 change: Change::Rewrite {
                     source: Source::Path(candidate),
@@ -203,7 +230,7 @@ impl PilotEdit {
                 inherit_text_identity: false,
             };
             if stopped() {
-                return Err(cancelled());
+                return Err(Error::new("cancelled", "OCR stopped before adoption"));
             }
             document.mutate(expected, mutation).map_err(store_error)
         })();

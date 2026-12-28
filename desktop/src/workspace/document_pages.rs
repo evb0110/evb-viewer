@@ -1310,6 +1310,136 @@ mod draft_receipts {
     }
 
     #[test]
+    fn shorter_valid_prefix_is_not_the_admitted_pdf() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("incremental.pdf");
+        let prefix = crate::whiteboard::build_blank_pdf(1);
+        let mut original = prefix.clone();
+        original.extend_from_slice(b"\n% saved revision\n");
+        fs::write(&input, &original).unwrap();
+        let stamp = fs::metadata(&input).unwrap().modified().unwrap();
+        let edits = PilotEdit::new(input.clone(), None);
+        let basis = edits.ocr_basis().unwrap();
+        fs::write(&input, &prefix).unwrap();
+        let refused = basis.pin(|| true).is_err();
+        fs::write(&input, &original).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&input)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        assert!(refused);
+        let basis = edits.ocr_basis().unwrap();
+        let copy = basis.pin(|| true).unwrap();
+        assert_ne!(copy, &input);
+        fs::write(copy, prefix).unwrap();
+        assert!(!edits.ocr_holds(&basis));
+    }
+
+    #[gpui::test]
+    fn stop_releases_a_finished_candidate_while_save_is_stuck(cx: &mut TestAppContext) {
+        use crate::ocr::{chooser::Pages, run, session::Outcome};
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let output = crate::jobs::Output::for_test(root.path());
+        let path = output.path.clone();
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        run::NEXT_WRITTEN.with(|slot| {
+            *slot.borrow_mut() = Some((run::Candidate { output }, Default::default()))
+        });
+        let run = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let run = doc.start_ocr(Pages::All { count: 2 }, cx).unwrap();
+                doc.saving = true;
+                run
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while (run.outcome().is_none() || path.exists()) && std::time::Instant::now() < until {
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
+        assert!(!path.exists());
+        assert!(cx.read(|cx| shared.read(cx).during_save.is_none()));
+    }
+
+    #[test]
+    fn ocr_without_copy_room_reads_in_place_and_refuses_a_changed_book() {
+        let root = tempfile::tempdir().unwrap();
+        let input = recognized(root.path());
+        let edits = PilotEdit::new(input.clone(), None);
+        let basis = edits.ocr_basis().unwrap();
+        crate::store::ROOM.set(Some(false));
+        crate::store::fsio::NO_CLONE.set(true);
+        let read = basis.pin(|| true);
+        crate::store::fsio::NO_CLONE.set(false);
+        crate::store::ROOM.set(None);
+        assert_eq!(read.unwrap(), &input);
+        std::fs::write(&input, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        assert!(!edits.ocr_holds(&basis));
+    }
+
+    #[gpui::test]
+    fn a_picture_waits_with_the_candidate_until_removed(cx: &mut TestAppContext) {
+        use crate::ocr::{
+            chooser::Pages,
+            run,
+            session::{Outcome, Status},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([7, 42, 90, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
+        let output = crate::jobs::Output::for_test(root.path());
+        let path = output.path.clone();
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        run::NEXT_WRITTEN.with(|slot| {
+            *slot.borrow_mut() = Some((run::Candidate { output }, Default::default()))
+        });
+        let (run, lease) = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .accept_image(picture.clone())
+                    .unwrap();
+                doc.set_picture(&lease, Some(picture), cx);
+                (doc.start_ocr(Pages::All { count: 2 }, cx).unwrap(), lease)
+            })
+        });
+        let waiting = || Status::Running(run::Phase::FinishPicture);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while cx.read(|cx| shared.read(cx).ocr.status != waiting())
+            && std::time::Instant::now() < until
+        {
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert!(path.exists());
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                assert_eq!(doc.ocr.status, waiting());
+                assert!(doc.during_save.is_none());
+                doc.set_picture(&lease, None, cx);
+            })
+        });
+        while run.outcome().is_none() && std::time::Instant::now() < until {
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+    }
+
+    #[test]
     fn published_ocr_source_cannot_switch_between_engine_phases() {
         let root = tempfile::tempdir().unwrap();
         let input = root.path().join("source.pdf");
@@ -1339,7 +1469,7 @@ mod draft_receipts {
             .unwrap();
         let mut picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
         let Some(root) = std::env::var_os(CHILD) else {
-            for expected in ["ABC", "A", ""] {
+            for expected in ["ABC", "A", "", "before-check"] {
                 let root = tempfile::tempdir().unwrap();
                 let output = process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "workspace::document::pages::draft_receipts::ocr_interrupted_after_the_second_pane_writes", "--nocapture"])
@@ -1347,6 +1477,10 @@ mod draft_receipts {
                     .output().unwrap();
                 assert_eq!(output.status.code(), Some(73), "{output:?}");
                 let id = fs::read_to_string(root.path().join("id")).unwrap();
+                if expected == "before-check" {
+                    assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("A"));
+                    continue;
+                }
                 assert_eq!(
                     recovered_note(root.path(), &id).as_deref(),
                     (!expected.is_empty()).then_some(expected)
@@ -1395,6 +1529,9 @@ mod draft_receipts {
         let worker = during.clone();
         let limit = Duration::from_secs(15);
         let task = std::thread::spawn(move || {
+            if std::env::var("EVB_TEST_OCR_NOTE").unwrap() == "before-check" {
+                crate::store::drill::testing::on("ocr-before-source-check", || process::exit(73));
+            }
             crate::store::drill::testing::on("s2-drafts-written", move || {
                 ready.send(()).unwrap();
                 written.recv_timeout(limit).unwrap();
@@ -1456,6 +1593,7 @@ mod draft_receipts {
             let during = crate::pilot_edit::DuringSave::new(edits.clone());
             cx.update(|cx| shared.update(cx, |doc, cx| doc.handover(during.clone(), cx)));
             change(expected, cx);
+            assert!(queued.permit.upgrade().is_some());
             let _held = queued.run();
             let candidate = recognized(root.path());
             let adopt = || {

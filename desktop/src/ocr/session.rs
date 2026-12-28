@@ -280,6 +280,10 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
         _ => return (String::new(), None),
     };
     match phase {
+        Phase::FinishPicture => (
+            strings.text("errors.annotation.finishPicture").to_owned(),
+            None,
+        ),
         Phase::Preparing => (strings.text("ocr.preparing").to_owned(), None),
         Phase::Models(None) => (strings.text("ocr.progressStage.modelPrep").to_owned(), None),
         Phase::Models(Some(download)) => {

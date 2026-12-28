@@ -1168,8 +1168,8 @@ impl SharedDocument {
             self.pictures[index].placed = placed;
         } else {
             self.pictures.remove(index);
-            cx.notify();
         }
+        cx.notify();
         self.persist_drafts(cx);
     }
 
@@ -1497,8 +1497,7 @@ impl SharedDocument {
             return;
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
-        let (number, needs_writer) =
-            during.capture(edits, wanted.notes.clone(), self.saving || complete);
+        let (number, needs_writer) = during.update(edits, wanted.notes.clone());
         let dropped_stored = self.drafts.stored.take().is_some();
         self.drafts.queued = Some(Queued {
             number,
@@ -1742,6 +1741,9 @@ impl SharedDocument {
     }
 
     pub(super) fn handover(&mut self, during: DuringSave, cx: &mut Context<Self>) {
+        if !self.saving {
+            during.keep_writer(self.drafts.permit.clone());
+        }
         let stored = self.drafts.stored.take();
         let partial = self.drafts.partial;
         self.drafts.reset();
@@ -1749,7 +1751,7 @@ impl SharedDocument {
             let wanted = self.drafting(edits);
             // The Save's worker writes it as soon as it has the directory.
             let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
-            let (number, _) = during.capture(edits, wanted.notes.clone(), self.saving || complete);
+            let (number, _) = during.update(edits, wanted.notes.clone());
             if !partial && complete && stored.as_ref() == Some(&wanted) {
                 during.mark_stored();
                 self.drafts.stored = stored;

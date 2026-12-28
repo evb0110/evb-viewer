@@ -40,6 +40,7 @@ pub enum Phase {
     },
     /// The candidate is checked before the document may adopt it.
     Validating,
+    FinishPicture,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
