@@ -662,6 +662,8 @@ pub enum NotStored {
     /// The file is no longer the one the choices were made for.
     FileChanged,
     TooManyPages,
+    ArchiveFailed,
+    NoRoom,
     Failed,
 }
 
@@ -670,6 +672,8 @@ impl NotStored {
         match self {
             Self::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
             Self::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+            Self::ArchiveFailed => "scanCleanup.choicesNotStored.archive",
+            Self::NoRoom => "scanCleanup.choicesNotStored.noRoom",
             Self::Failed => "scanCleanup.choicesNotStored.failed",
         }
     }
@@ -793,6 +797,50 @@ fn strip_legacy_detections(entries: &mut Unknown) -> bool {
     changed
 }
 
+/// None means absent or wholly unreadable. Some means complete or partial.
+#[derive(Default)]
+pub struct Choices {
+    pub options: Option<Options>,
+    pub unreadable: bool,
+}
+
+fn archive(profile: &Path, hash: &str, raw: &RawValue) -> std::io::Result<()> {
+    use std::{fs, io::Write as _};
+    let _write = gate::write()?;
+    let dir = profile.join("scan-choices-archive");
+    fs::create_dir_all(&dir)?;
+    let bytes = raw.get().as_bytes();
+    let digest = crate::preview_cache::hash_reader(bytes)?;
+    let path = dir.join(format!("{hash}-{digest}.json"));
+    match fs::File::create_new(&path) {
+        Ok(mut file) => {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(&path)?.is_file() || fs::read(&path)? != bytes {
+                return Err(e);
+            }
+            fs::File::options().write(true).open(&path)?.sync_all()?;
+        }
+        Err(e) => return Err(e),
+    }
+    fsio::sync_dir(&dir)?;
+    fsio::sync_dir(profile)
+}
+
+// Serde accepts unknown fields. A later write must preserve even nested ones.
+fn omitted(raw: &Value, known: &Value) -> bool {
+    match raw {
+        Value::Object(fields) => fields.iter().any(|(k, v)| match known.get(k) {
+            Some(field) => omitted(v, field),
+            None => true,
+        }),
+        Value::Array(items) => items.iter().enumerate().any(|(i, v)| omitted(v, &known[i])),
+        _ => false,
+    }
+}
+
 impl Saved {
     /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
     /// none. Beyond 50 the entry written longest ago makes room. An entry that cannot be read is
@@ -822,6 +870,14 @@ impl Saved {
                 _ => None,
             })
             .unwrap_or_default();
+        if entries
+            .keys()
+            .filter(|key| key.eq_ignore_ascii_case(sha256))
+            .nth(1)
+            .is_some()
+        {
+            return false;
+        }
         entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
         let mut own = false;
         for (key, value) in [
@@ -865,11 +921,15 @@ impl Saved {
                 return false;
             };
             while entries.len() >= MAX_DOCUMENTS {
-                let oldest = entries
+                let mut candidates: Vec<_> = entries
                     .iter()
-                    .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1));
-                let Some((oldest, _)) = oldest else {
+                    .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?, entry)))
+                    .collect();
+                candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let oldest = candidates
+                    .into_iter()
+                    .find(|(_, _, raw)| !self.choices(raw).unreadable);
+                let Some((oldest, _, _)) = oldest else {
                     return false;
                 };
                 entries.remove(&oldest);
@@ -900,14 +960,18 @@ impl Saved {
         }
     }
 
-    /// The old app's entry for the document with this SHA-256.
-    fn document_entry(&self, sha256: &str) -> Option<Value> {
+    fn raw_entry(&self, sha256: &str) -> Option<Box<RawValue>> {
         let entries: Unknown =
             serde_json::from_str(self.other_blocks.get(DOCUMENTS)?.get()).ok()?;
-        let (_, entry) = entries
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))?;
-        serde_json::from_str(entry.get()).ok()
+        entries
+            .into_iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
+            .map(|(_, raw)| raw)
+    }
+
+    #[cfg(test)]
+    fn document_entry(&self, sha256: &str) -> Option<Value> {
+        serde_json::from_str(self.raw_entry(sha256)?.get()).ok()
     }
 
     /// Whether the old app left choices for any document, so that hashing one can find something.
@@ -918,43 +982,102 @@ impl Saved {
             .is_some_and(|entries| !entries.is_empty())
     }
 
-    /// The preferences with what the old app saved for the document with this SHA-256. `None`: it
-    /// saved nothing for it, or part of the entry is damaged; the old app too drops such an entry as
-    /// a whole.
+    #[cfg(test)]
     pub fn document_options(&self, sha256: &str) -> Option<Options> {
-        let entry = self.document_entry(sha256)?;
+        self.read_choices(sha256).options
+    }
+
+    pub fn read_choices(&self, hash: &str) -> Choices {
+        self.raw_entry(hash)
+            .map(|raw| self.choices(&raw))
+            .unwrap_or_default()
+    }
+
+    fn choices(&self, raw: &RawValue) -> Choices {
+        let entry = serde_json::from_str::<Value>(raw.get()).unwrap_or_default();
         if detection_only(&entry) {
-            return None;
+            return Choices::default();
         }
-        entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
         let mut options = self.preferences.clone();
-        if entry["marginsMm"].is_object() {
-            options.margins_mm = margins(&entry["marginsMm"], Margins::default());
+        let mut good = false;
+        let mut bad = entry["lastUsedAtMs"].as_f64().is_none_or(|v| v < 0.0)
+            || entry.as_object().is_some_and(|fields| {
+                fields.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "lastUsedAtMs"
+                            | "overrides"
+                            | "pageOverrideDefaults"
+                            | "marginsMm"
+                            | "layoutMode"
+                            | "outputMode"
+                            | LEGACY_DETECTION
+                    )
+                })
+            });
+        if let Some(value) = entry.get("marginsMm") {
+            options.margins_mm = margins(value, Margins::default());
+            good |= value.is_object();
+            bad |= serde_json::from_value::<Margins>(value.clone()).ok()
+                != Some(options.margins_mm)
+                || omitted(value, &json!(options.margins_mm));
         }
-        options.layout_mode = choice(&entry["layoutMode"], LayoutMode::Auto);
-        options.output_mode = match choice(&entry["outputMode"], OutputMode::Auto) {
-            // The old app opens a stored `mixed` as Auto.
-            OutputMode::Mixed => OutputMode::Auto,
-            mode => mode,
+        if let Some(value) = entry.get("layoutMode") {
+            match serde_json::from_value(value.clone()) {
+                Ok(mode) => {
+                    options.layout_mode = mode;
+                    good = true;
+                }
+                Err(_) => bad = true,
+            }
+        }
+        if let Some(value) = entry.get("outputMode") {
+            match serde_json::from_value(value.clone()) {
+                Ok(mode) => {
+                    good = true;
+                    if mode != OutputMode::Mixed {
+                        options.output_mode = mode;
+                    }
+                }
+                Err(_) => bad = true,
+            }
+        }
+        let mut page = |value: &Value| {
+            let decoded = stored_page(value);
+            good |= decoded.is_some();
+            bad |= decoded.as_ref().is_none_or(|v| omitted(value, &json!(v)));
+            decoded
         };
-        if let Some(defaults) = entry.get("pageOverrideDefaults") {
-            let mut defaults = stored_page(defaults)?;
+        if let Some(mut defaults) = entry.get("pageOverrideDefaults").and_then(&mut page) {
             if defaults.margins_mm == Some(options.margins_mm) {
                 defaults.margins_mm = None;
             }
             options.page_override_defaults = defaults;
         }
+        let mut invalid_key = false;
         if let Some(pages) = entry.get("overrides") {
-            let pages = pages.as_object()?;
-            if pages.len() > DOCUMENT_MAX_PAGES {
-                return None;
-            }
-            for (key, value) in pages {
-                let page: u32 = key.parse().ok().filter(|page| *page > 0)?;
-                options.set_page(page, stored_page(value)?);
+            if let Some(pages) = pages.as_object().filter(|p| p.len() <= DOCUMENT_MAX_PAGES) {
+                for (key, value) in pages {
+                    if let Ok(n) = key.parse::<u32>()
+                        && n > 0
+                        && n.to_string() == *key
+                    {
+                        if let Some(choice) = page(value) {
+                            options.set_page(n, choice);
+                        }
+                    } else {
+                        invalid_key = true;
+                    }
+                }
+            } else {
+                invalid_key = true;
             }
         }
-        Some(options)
+        bad |= invalid_key;
+        Choices {
+            options: (good || !bad).then_some(options),
+            unreadable: bad,
+        }
     }
 
     /// Records `options`' document-wide preferences for every document. Per-document choices
@@ -1137,6 +1260,7 @@ pub struct DocumentStored {
     pub file: FileId,
     pub sha256: String,
     pub previous: Option<Options>,
+    pub unreadable: bool,
 }
 
 /// Prepared choices and reconciliation inputs built under `WRITE` once the actual on-disk entry
@@ -1173,7 +1297,7 @@ pub fn write_document_with<T>(
     sha256: Option<&String>,
     content: Option<&OpenedContent>,
     now_ms: f64,
-    prepare: impl FnOnce(Option<&Options>) -> (PreparedDocumentWrite, T),
+    prepare: impl FnOnce(Option<&Options>, bool) -> (PreparedDocumentWrite, T),
     settle: impl FnOnce(T, &DocumentWriteOutcome),
 ) -> DocumentWriteOutcome {
     // Hashing can take long. Other documents may write meanwhile.
@@ -1186,8 +1310,15 @@ pub fn write_document_with<T>(
         Ok(saved) => saved,
         Err(error) => return DocumentWriteOutcome::Failed(error),
     };
-    let previous = saved.document_options(&sha256);
-    let (prepared, context) = prepare(previous.as_ref());
+    let raw = saved.raw_entry(&sha256);
+    let Choices {
+        options: previous,
+        unreadable,
+    } = raw
+        .as_deref()
+        .map(|raw| saved.choices(raw))
+        .unwrap_or_default();
+    let (prepared, context) = prepare(previous.as_ref(), unreadable);
     let options = match (&prepared.base, &previous) {
         (Some(base), Some(stored)) => {
             merge_edits_with_uncertain(base, &prepared.uncertain, stored, &prepared.options)
@@ -1201,9 +1332,15 @@ pub fn write_document_with<T>(
         return outcome;
     }
     if !saved.record_document(&sha256, &options, now_ms) {
-        let outcome = DocumentWriteOutcome::Failed(std::io::Error::other(
-            "no room for the document's choices",
-        ));
+        let outcome = DocumentWriteOutcome::Refused(NotStored::NoRoom);
+        settle(context, &outcome);
+        return outcome;
+    }
+    if unreadable
+        && let Some(raw) = raw
+        && archive(profile, &sha256, &raw).is_err()
+    {
+        let outcome = DocumentWriteOutcome::Refused(NotStored::ArchiveFailed);
         settle(context, &outcome);
         return outcome;
     }
@@ -1212,6 +1349,7 @@ pub fn write_document_with<T>(
             file,
             sha256,
             previous,
+            unreadable,
         }),
         Err(fsio::AtomicWriteError::AfterReplace(error)) => {
             DocumentWriteOutcome::Uncertain { previous, error }
@@ -1237,7 +1375,7 @@ pub fn write_document(
         document.sha256.as_ref(),
         document.content.as_ref(),
         now_ms,
-        |_| {
+        |_, _| {
             (
                 PreparedDocumentWrite {
                     options: document.options.clone(),
@@ -1761,7 +1899,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_entry_is_not_used() {
+    fn damaged_pages_are_not_used() {
         let page = |changed: Value| {
             let mut page = json!({"rotationDegrees": 0, "layoutOverride": "auto",
                 "excluded": true, "manualSplit": null});
@@ -1775,10 +1913,8 @@ mod tests {
         assert!(used(json!({"lastUsedAtMs": 5, "overrides": {"1": good}})));
         for bad in [
             json!("text"),
-            json!({"overrides": {"1": good}}),
             json!({"lastUsedAtMs": 5, "overrides": []}),
             json!({"lastUsedAtMs": 5, "overrides": {"0": good}}),
-            json!({"lastUsedAtMs": 5, "overrides": {"1": good, "x": good}}),
         ] {
             assert!(!used(bad.clone()), "{bad}");
         }
@@ -1793,7 +1929,10 @@ mod tests {
             json!({"marginsMm": {"leftMm": -1, "topMm": 0, "rightMm": 0, "bottomMm": 0}}),
         ] {
             let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": good, "2": page(changed)}});
-            assert!(!used(entry.clone()), "{entry}");
+            let read = saved_with(entry).read_choices(BOOK);
+            assert!(read.unreadable);
+            let options = read.options.unwrap();
+            assert!(options.page(1).excluded && !options.page(2).excluded);
         }
         assert!(!Saved::default().has_documents());
     }
@@ -1832,7 +1971,8 @@ mod tests {
             Ok(DocumentStored {
                 file: document.file.clone(),
                 sha256: sha256.clone(),
-                previous: None
+                previous: None,
+                unreadable: false,
             })
         );
         let saved = load(&dir, 11.0).unwrap();

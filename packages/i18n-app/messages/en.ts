@@ -1395,7 +1395,10 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         settingsReset: 'We could not read the saved cleanup settings. We used the defaults.',
+        unreadableChoices: 'Some saved cleanup settings could not be read and were left out.',
         choicesNotStored: {
+            archive: 'We could not keep a backup of the unreadable settings. The original settings are unchanged.',
+            noRoom: 'There is no room for another book without losing unreadable settings.',
             close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',
             fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',

@@ -527,7 +527,10 @@ export default {
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         settingsReset:
             'Die gespeicherten Einstellungen für die Bereinigung konnten nicht gelesen werden. Die Standardeinstellungen wurden verwendet.',
+        unreadableChoices: 'Einige gespeicherte Bereinigungseinstellungen waren nicht lesbar und wurden ausgelassen.',
         choicesNotStored: {
+            archive: 'Die unlesbaren Einstellungen konnten nicht gesichert werden. Das Original bleibt unverändert.',
+            noRoom: 'Für ein weiteres Buch müssten unlesbare Einstellungen gelöscht werden.',
             close: 'Beim Schließen von „{name}“ gehen die nicht gespeicherten Bereinigungseinstellungen verloren.',
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
             fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',

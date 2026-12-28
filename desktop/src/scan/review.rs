@@ -815,6 +815,8 @@ pub struct Review {
     pub pending_prefs_patch: preferences::GeneralPatch,
     /// Why the last write left the document's own choices out, until one stores them.
     pub not_stored: Option<preferences::NotStored>,
+    pub unreadable: std::sync::Arc<std::sync::OnceLock<()>>,
+    pub warned_unreadable: bool,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.

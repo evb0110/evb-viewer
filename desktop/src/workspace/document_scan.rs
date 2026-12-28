@@ -162,6 +162,21 @@ fn store_failure_key(error: &crate::engine::Error) -> &'static str {
 }
 
 impl SharedDocument {
+    fn warn_unreadable(&mut self, cx: &mut Context<Self>) {
+        if !self.scan.warned_unreadable
+            && self.scan.unreadable.get().is_some()
+            && let Some(settings) = cx.try_global::<crate::shell::settings::Settings>()
+        {
+            let text = settings
+                .active
+                .strings
+                .text("scanCleanup.unreadableChoices")
+                .to_owned();
+            self.scan.warned_unreadable = true;
+            session::add_lasting_notice(text, cx);
+        }
+    }
+
     /// Starts cleanup of every page, or of `pages`, with the review's records. If detection has not
     /// finished for the current document bytes and choices yet, queues the cleanup and ensures
     /// detection runs so cleanup starts automatically once detection settles (PR-S04). Its output
@@ -938,14 +953,14 @@ impl SharedDocument {
                         }
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                     };
-                    let own = saved.document_options(&sha256);
+                    let own = saved.read_choices(&sha256);
                     Some((own, file.map(|file| (file, sha256))))
                 });
             drop(lease);
             let (own, found) = found.unzip();
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed))
+            Ok::<_, std::io::Error>((general, own.unwrap_or_default(), hashed))
         };
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
@@ -973,6 +988,11 @@ impl SharedDocument {
                     return;
                 }
                 let read = read.map(|(general, own, hashed)| {
+                    if own.unreadable {
+                        let _ = document.scan.unreadable.set(());
+                        document.warn_unreadable(cx);
+                    }
+                    let own = own.options;
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
@@ -1139,6 +1159,7 @@ impl SharedDocument {
             .as_ref()
             .zip(self.scan.on_disk.as_ref())
             .map(|(general, file)| (file.before_edits.clone(), general.clone()));
+        let warning = self.scan.unreadable.clone();
         let write = move || {
             let outcome = preferences::write_document_with(
                 &profile,
@@ -1147,7 +1168,10 @@ impl SharedDocument {
                 own.sha256.as_ref(),
                 own.content.as_ref(),
                 preferences::now_ms(),
-                |previous| {
+                |previous, unreadable| {
+                    if unreadable {
+                        let _ = warning.set(());
+                    }
                     let (base, uncertain, options, rebased) =
                         own.stored
                             .prepare(&own.options, &own.preserved, own.pre_load, previous);
@@ -1252,7 +1276,8 @@ impl SharedDocument {
         });
         cx.spawn(async move |this, cx| {
             let (written, replaced) = work.await;
-            let _ = this.update(cx, |document, _| {
+            let _ = this.update(cx, |document, cx| {
+                document.warn_unreadable(cx);
                 if document.scan.on_disk.as_ref().is_some_and(|file| {
                     file.file.revision == revision && Some(file.generation) == generation
                 }) && !matches!(written, Some(Err(_)))
@@ -1407,6 +1432,7 @@ impl SharedDocument {
             base: None,
         };
         let path = to.path.clone();
+        let warning = self.scan.unreadable.clone();
         let write = move || {
             let now = preferences::now_ms();
             let saved = preferences::load(&profile, now)?;
@@ -1419,7 +1445,13 @@ impl SharedDocument {
                     .or(source.before_save.get())
                     .cloned()
                     .or_else(|| opened.as_ref()?(&source.file.revision))
-                    .and_then(|sha256| saved.document_options(&sha256))
+                    .and_then(|sha256| {
+                        let read = saved.read_choices(&sha256);
+                        if read.unreadable {
+                            let _ = warning.set(());
+                        }
+                        read.options
+                    })
             } else {
                 None
             };
@@ -1440,6 +1472,9 @@ impl SharedDocument {
             };
             let written = preferences::write_document(&profile, &target, now)?;
             Ok(Some(written.map(|stored| {
+                if stored.unreadable {
+                    let _ = warning.set(());
+                }
                 let _ = original.set(pending);
                 (stored.file, stored.sha256)
             })))

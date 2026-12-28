@@ -523,7 +523,10 @@ export default {
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         settingsReset: 'Não foi possível ler as definições de limpeza guardadas. Foram usadas as predefinições.',
+        unreadableChoices: 'Algumas definições de limpeza guardadas estavam ilegíveis e foram ignoradas.',
         choicesNotStored: {
+            archive: 'Não foi possível copiar as definições ilegíveis. As originais não foram alteradas.',
+            noRoom: 'Adicionar outro livro implicaria perder definições ilegíveis.',
             close: 'Ao fechar «{name}», perderá as definições de limpeza não guardadas.',
             title: 'Estas definições de limpeza não são guardadas',
             fileChanged: 'O ficheiro foi alterado depois de aberto. As suas definições aplicam-se até o fechar.',

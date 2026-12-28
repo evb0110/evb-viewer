@@ -524,7 +524,10 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         settingsReset: 'De opgeslagen instellingen voor opschonen waren onleesbaar. De standaardinstellingen zijn gebruikt.',
+        unreadableChoices: 'Sommige opgeslagen instellingen voor opschonen waren onleesbaar en zijn overgeslagen.',
         choicesNotStored: {
+            archive: 'De onleesbare instellingen konden niet worden gekopieerd. De oorspronkelijke instellingen zijn ongewijzigd.',
+            noRoom: 'Een extra boek zou onleesbare instellingen verdringen.',
             close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',

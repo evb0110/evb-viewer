@@ -520,7 +520,10 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         settingsReset: 'Impossible de lire les réglages de nettoyage enregistrés. Les réglages par défaut ont été utilisés.',
+        unreadableChoices: 'Certains réglages de nettoyage enregistrés étaient illisibles et ont été ignorés.',
         choicesNotStored: {
+            archive: 'Impossible de sauvegarder les réglages illisibles. Les originaux restent inchangés.',
+            noRoom: 'Ajouter un livre ferait perdre des réglages illisibles.',
             close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',
             fileChanged: 'Le fichier a été modifié après son ouverture. Vos réglages s’appliquent jusqu’à sa fermeture.',
