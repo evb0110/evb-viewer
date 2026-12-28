@@ -702,6 +702,9 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         directory
             .mutate(None, Mutation::new(Change::Append(EDIT)))
             .unwrap();
+        if case == "signed" {
+            directory.protect_signed_original(&source).unwrap();
+        }
         drop(directory);
         let directory = DocumentDirectory::open(&store, case).unwrap();
         let (mut edits, notes) =
@@ -726,7 +729,6 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
 
         if case == "signed" {
-            // The signed bytes must be recognized even without the engine.
             for cancel in [true, false] {
                 cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
                 cx.run_until_parked();

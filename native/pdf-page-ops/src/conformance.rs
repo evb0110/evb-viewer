@@ -594,6 +594,45 @@ fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a
     Err("PDF reference chain exceeded the conformance dereference limit".into())
 }
 
+/// Save needs only the form tree, never page contents or metadata.
+pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool> {
+    let (reader, index) = open_append_base_index(bytes, len)?;
+    let mut loader = TargetedLoader::new(&reader, &index);
+    let root = loader.document.trailer.get(b"Root")?.clone();
+    let catalog = loader.ensure_resolved_object(root)?;
+    let Ok(form) = catalog.as_dict()?.get(b"AcroForm") else {
+        return Ok(false);
+    };
+    let form = loader.ensure_resolved_object(form.clone())?;
+    let mut pending = vec![form.as_dict()?.get(b"Fields")?.clone()];
+    let mut remaining = MAX_ACROFORM_FIELD_NODES;
+    while let Some(array) = pending.pop() {
+        let fields = loader.ensure_resolved_object(array)?;
+        let fields = fields.as_array()?;
+        remaining = remaining
+            .checked_sub(fields.len())
+            .ok_or("Too many form fields")?;
+        for field in fields {
+            let field = loader.ensure_resolved_object(field.clone())?;
+            let dict = field.as_dict()?;
+            if let Ok(kids) = dict.get(b"Kids") {
+                pending.push(kids.clone());
+            }
+            let Ok(value) = dict.get(b"V") else { continue };
+            let Object::Dictionary(sig) = loader.ensure_resolved_object(value.clone())? else {
+                continue;
+            };
+            let empty = matches!(sig.get(b"ByteRange"), Ok(Object::Array(r))
+                if r.len() == 4 && r.iter().all(|n| matches!(n, Object::Integer(0))))
+                && matches!(sig.get(b"Contents"), Ok(Object::String(c, _)) if c.iter().all(|b| *b == 0));
+            if !empty && dictionary_is_signature(&loader.document, &sig) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
     let is_signature_dictionary = |candidate: &Dictionary| {
         candidate

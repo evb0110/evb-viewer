@@ -83,57 +83,13 @@ impl Drop for Secret {
 }
 
 /// The engine resolves compressed objects and indirect signature fields.
-fn signed(path: &Path) -> Option<bool> {
+pub(super) fn signed(path: &Path) -> Option<bool> {
     let scratch = Scratch::create().ok()?;
     let job =
-        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
+        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 8}});
     engine::run(&[path], &scratch, job)
         .ok()
         .and_then(|result| result.report["data"]["isSigned"].as_bool())
-}
-
-/// A working revision can be ready to publish without an engine. If conformance is unavailable,
-/// look for the detached signature's byte ranges and contents in the same object. An empty form
-/// field is not a signature. Save itself reports any failure to read the bytes it needs.
-pub(super) fn signed_for_save(path: &Path) -> bool {
-    signed(path).unwrap_or_else(|| has_signature_bytes(path).unwrap_or(false))
-}
-
-fn has_signature_bytes(path: &Path) -> std::io::Result<bool> {
-    use std::{io::Read, sync::LazyLock};
-    static TOKEN: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-        regex::bytes::Regex::new(
-            r"(?-u)\b(?:endobj|stream|endstream)\b|/Contents\s*[<(]|/ByteRange\s*\[\s*0(?:\s+\d+){3,}\s*\]",
-        )
-        .unwrap()
-    });
-    let mut file = std::fs::File::open(path)?;
-    let mut buffer = vec![0; 64 * 1024];
-    let (mut ranges, mut contents, mut stream) = (false, false, false);
-    let mut kept = 0;
-    loop {
-        let read = file.read(&mut buffer[kept..])?;
-        if read == 0 {
-            return Ok(false);
-        }
-        let end = kept + read;
-        for token in TOKEN.find_iter(&buffer[..end]).filter(|m| m.end() > kept) {
-            match token.as_bytes() {
-                b"endstream" => stream = false,
-                _ if stream => continue,
-                b"stream" => stream = true,
-                b"endobj" => (ranges, contents) = (false, false),
-                name if name.starts_with(b"/ByteRange") => ranges = true,
-                _ => contents = true,
-            }
-            if ranges && contents {
-                return Ok(true);
-            }
-        }
-        // Carry a split token, never a whole stream or a large signature value.
-        kept = end.min(256);
-        buffer.copy_within(end - kept..end, 0);
-    }
 }
 
 /// What one attempt to open a protected PDF found.

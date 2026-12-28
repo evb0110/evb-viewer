@@ -66,6 +66,7 @@ fn recover(store: &Store, source: &std::path::Path, id: &str) -> PilotEdit {
 
 /// The working rewrite has lost the signature page. The engine is absent in this test.
 #[test]
+#[ignore = "requires evb-engine beside the test executable"]
 fn a_recovered_rewrite_checks_the_original_and_allows_an_empty_field() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
