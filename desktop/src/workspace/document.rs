@@ -27,7 +27,7 @@ use crate::{
     shell::settings::Settings,
     store::lease::ReadLease,
 };
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
 
@@ -184,6 +184,7 @@ pub struct SharedDocument {
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
+    opening_witness: Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>>,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -391,6 +392,7 @@ impl SharedDocument {
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
+            opening_witness: None,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -653,8 +655,11 @@ impl SharedDocument {
         if (!ready || self.pending_scan.is_some())
             && let Some(edits) = self.edits.clone()
         {
+            let (done, witness) = futures::channel::oneshot::channel();
+            self.opening_witness = Some(witness.shared());
             files::run_detached(self.destination(), cx.background_executor(), move || {
                 edits.remember_opening(CONTENT_AT_OPEN_BYTES);
+                let _ = done.send(());
             });
         }
         if ready {
