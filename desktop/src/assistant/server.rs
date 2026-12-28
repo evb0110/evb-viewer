@@ -131,9 +131,14 @@ impl Handler for McpHandler {
             workspace: &*self.workspace,
             cancel,
         };
-        match mcp::process_body(&request.body, &cx) {
+        let response = match mcp::process_body(&request.body, &cx) {
             (status, Some(body)) => Response::json(status, &body),
             (_, None) => Response::accepted(),
+        };
+        // A batch may still contain an earlier read when the turn ends during a later one.
+        match cx.check_live() {
+            Ok(()) => response,
+            Err(error) => Response::json(403, &json!({"error": error})),
         }
     }
 }

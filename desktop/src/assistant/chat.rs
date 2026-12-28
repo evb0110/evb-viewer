@@ -476,8 +476,8 @@ pub struct Conversation {
     children: Children,
     /// The message that resumes a Claude session, until the session is known to be there.
     resuming: Option<Queued>,
-    /// Set when the current turn is stopped or steered before it was sent:
-    /// its start then submits nothing, as Electron's start does.
+    /// The conversation owns the only strong reference. Replacing it for a new
+    /// turn invalidates both the old send and its interrupt.
     cancel: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     pub(crate) last_dispatched_window: Option<u64>,
@@ -488,6 +488,20 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    fn interrupt_task(&self) -> impl FnOnce() + use<> {
+        let process = self.process.clone();
+        let turn = Arc::downgrade(&self.cancel);
+        move || {
+            // Check under the send lock. A later turn either waits for this interrupt
+            // or has replaced the cancellation handle already.
+            if let Some((session, _)) = process.lock().unwrap().as_mut()
+                && turn.upgrade().is_some()
+            {
+                let _ = session.interrupt();
+            }
+        }
+    }
+
     pub fn busy(&self) -> bool {
         matches!(
             self.status,
@@ -846,7 +860,7 @@ impl Chats {
         let process = conversation.process.clone();
         let children = conversation.children.clone();
         conversation.cancel = Arc::default();
-        let cancel = conversation.cancel.clone();
+        let cancel = Arc::downgrade(&conversation.cancel);
         // Issue before handing off to the worker. A delayed start cannot mint a grant after Stop.
         let token = needs_start.then(|| scopes.issue(&conversation.session_key));
         let resume = conversation.resumable.clone();
@@ -913,7 +927,13 @@ impl Chats {
             // The lock orders this with an interrupt: a turn cancelled before
             // it was sent ends here, one sent first is interrupted by it.
             let mut running = process.lock().unwrap();
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            let Some(cancelled) = cancel
+                .upgrade()
+                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+            else {
+                return;
+            };
+            if cancelled {
                 let _ = events.unbounded_send(tag(Ok(Event::Interrupted)));
                 return;
             }
@@ -991,13 +1011,8 @@ impl Chats {
                 let _ = events.unbounded_send(expired);
             });
         }
-        let process = conversation.process.clone();
         // If the interrupt cannot start, the turn's deadline still ends its process.
-        let _ = worker::builder("evb-chat-interrupt").spawn(move || {
-            if let Some((session, _)) = process.lock().unwrap().as_mut() {
-                let _ = session.interrupt();
-            }
-        });
+        let _ = worker::builder("evb-chat-interrupt").spawn(conversation.interrupt_task());
     }
 
     /// Discards one conversation: its process, token, grant and transcript.
@@ -1046,7 +1061,9 @@ impl Chats {
         }
         let conversation = self.conversations.get_mut(key).expect("still open");
         conversation.status = Status::Idle;
-        conversation.retire(&self.scopes);
+        if conversation.generation != 0 {
+            conversation.retire(&self.scopes);
+        }
     }
 
     /// Retire every provider instance when its document tab goes away.
@@ -1309,24 +1326,25 @@ impl Chats {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;
             }
-            Ok(Event::Interrupted) => {
+            Ok(event @ (Event::Interrupted | Event::StopUnconfirmed(_))) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
+                let forced = matches!(event, Event::StopUnconfirmed(_));
+                if forced {
+                    // The stop deadline already elapsed. Do not wait for a graceful exit.
+                    conversation.children.end();
+                }
+                // A cancelled start may never have established a session. Pi deliberately
+                // keeps its context in the process and has no session ID.
+                let retire = forced
+                    || (conversation.driver != Driver::Pi && conversation.resumable.is_none());
+                if retire {
+                    conversation.retire(&self.scopes);
+                }
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
-            }
-            Ok(Event::StopUnconfirmed(_)) => {
-                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
-                // The stop deadline already elapsed. Do not wait for a graceful exit.
-                conversation.children.end();
-                conversation.retire(&self.scopes);
-                conversation.status = Status::Idle;
-                conversation
-                    .messages
-                    .push(Message::notice(Notice::new("assistant.interrupted", &[])));
-                // Pi keeps its context only in the process.
-                if conversation.resumable.is_none() {
+                if retire && conversation.resumable.is_none() {
                     fresh(conversation);
                 }
             }
