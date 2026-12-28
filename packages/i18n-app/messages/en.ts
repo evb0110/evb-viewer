@@ -2417,6 +2417,7 @@ export default {
         scriptDisabled: 'Some document scripts were disabled.',
         visibilityDisabled: 'Some field visibility actions were disabled.',
         keystrokeDisabled: 'Some input filters were disabled.',
+        fieldDetached: 'Some form fields can no longer be edited.',
         importDisabled: 'Form data import was disabled.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',

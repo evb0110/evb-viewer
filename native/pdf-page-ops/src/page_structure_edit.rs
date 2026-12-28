@@ -593,6 +593,7 @@ pub enum FormAction {
     Visibility,
     Keystroke,
     Import,
+    Field,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -814,14 +815,12 @@ fn page_subset<S: ByteSource>(
         }
     }
 
-    // Rebuild outlines directly from the PDF outline graph (primary only for
-    // single/insert edits; all contributing sources concatenated in order for merge).
-    let outline_sources: &[usize] = if matches!(edit, PageStructureEdit::Merge) {
-        &contributing_indices
-    } else {
-        &[0]
-    };
-    let deleted_leaves = match edit {
+    let mut insertion = None;
+    let marked_pages = match edit {
+        PageStructureEdit::Insert { after_page } => source_page_lists[0][..after_page as usize]
+            .iter()
+            .copied()
+            .collect(),
         PageStructureEdit::DeleteAndPruneBookmarks(pages) => pages
             .iter()
             .map(|&page| source_page_lists[0][page as usize - 1])
@@ -829,7 +828,7 @@ fn page_subset<S: ByteSource>(
         _ => HashSet::new(),
     };
     let mut outline_trees = Vec::new();
-    for &source_index in outline_sources {
+    for &source_index in &contributing_indices {
         let source_doc = clone_context.sources[source_index];
         let Ok(outlines_obj) = source_doc.catalog()?.get(b"Outlines").cloned() else {
             continue;
@@ -841,43 +840,60 @@ fn page_subset<S: ByteSource>(
             let mut remap_dest = |dest: &Object| -> Result<Option<Object>> {
                 Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), expand_names))
             };
-            let promotes_children = |node: &Dictionary| {
-                if deleted_leaves.is_empty() {
+            let marked = |node: &Dictionary| {
+                if source_index == 0 && marked_pages.is_empty() {
                     return false;
                 }
-                // Only a definite local destination is grounds for removing the heading.
+                // Only a definite local destination identifies a page in this input.
                 let destination = match (node.get(b"Dest").ok(), node.get(b"A").ok()) {
                     (Some(dest), None) => Some(dest),
-                    (None, Some(action)) => deref_local(source_doc, action)
-                        .and_then(|value| value.as_dict().ok())
-                        .filter(|action| {
-                            action
-                                .get(b"S")
-                                .ok()
-                                .and_then(|value| deref_local(source_doc, value))
-                                .and_then(|value| value.as_name().ok())
+                    (None, Some(_)) => action_dictionary(source_doc, node, b"A")
+                        .filter(|a| {
+                            a.get_deref(b"S", source_doc).and_then(Object::as_name).ok()
                                 == Some(b"GoTo")
                         })
-                        .and_then(|action| action.get(b"D").ok()),
+                        .and_then(|a| a.get(b"D").ok()),
                     _ => None,
                 };
-                destination.is_some_and(|dest| {
-                    named
-                        .remap_local_subset(
-                            dest,
-                            &|id| deleted_leaves.contains(&id).then_some(id),
-                            false,
-                        )
-                        .is_some()
-                })
+                let selected = |id| {
+                    let included = if source_index == 0 {
+                        marked_pages.contains(&id)
+                    } else {
+                        retained.contains_key(&id)
+                    };
+                    included.then_some(id)
+                };
+                destination
+                    .is_some_and(|dest| named.remap_local_subset(dest, &selected, false).is_some())
             };
-            collect_remapped_outline(
+            let mut tree = collect_remapped_outline(
                 source_doc,
                 &outlines_obj,
                 &mut remap_dest,
                 &mut |val| Ok(val.clone()),
-                promotes_children,
-            )?
+                |node| {
+                    matches!(edit, PageStructureEdit::DeleteAndPruneBookmarks(_)) && marked(node)
+                },
+            )?;
+            if let (PageStructureEdit::Insert { .. }, Some(tree)) = (edit, &mut tree) {
+                // A heading travels with its children. Parents precede children in the arena.
+                let mut keep = vec![false; tree.nodes.len()];
+                for (i, node) in tree.nodes.iter_mut().enumerate().rev() {
+                    if source_index > 0 {
+                        node.children.retain(|&child| keep[child]);
+                    }
+                    keep[i] = node.children.iter().any(|&child| keep[child])
+                        || marked(source_doc.get_dictionary(node.source_id)?);
+                }
+                let roots = &mut tree.root_children;
+                if source_index > 0 {
+                    roots.retain(|&i| keep[i]);
+                } else {
+                    let at = roots.iter().rposition(|&i| keep[i]).map_or(0, |i| i + 1);
+                    insertion = Some(at..roots.len());
+                }
+            }
+            tree
         };
         if let Some(mut tree) = tree {
             // Clone any indirect references carried inside kept outline values
@@ -1002,7 +1018,9 @@ fn page_subset<S: ByteSource>(
     }
 
     let trees = outline_trees.into_iter().map(|(_, tree)| tree).collect();
-    if let Some(root_id) = emit_remapped_outlines(&mut clone_context.target, trees, false) {
+    if let Some(root_id) =
+        emit_remapped_outlines(&mut clone_context.target, trees, false, insertion)
+    {
         catalog.set("Outlines", Object::Reference(root_id));
     }
 
@@ -1068,6 +1086,28 @@ fn page_subset<S: ByteSource>(
 
     let catalog_id = clone_context.target.add_object(catalog);
     clone_context.target.trailer.set("Root", catalog_id);
+    if sources.len() > 1 {
+        // A /Parent chain alone does not prove the field lists this widget in /Kids.
+        let pdf = &clone_context.target;
+        let attached: HashSet<_> = form_nodes(pdf, |_, _| true).into_iter().collect();
+        for &input in &contributing_indices {
+            for &page in clone_context.retained_pages[input].values() {
+                if crate::split_pages::page_annotation_array(pdf, pdf.get_dictionary(page)?)?
+                    .iter()
+                    .any(|entry| {
+                        is_widget(pdf, entry)
+                            && !entry.as_reference().is_ok_and(|id| attached.contains(&id))
+                    })
+                {
+                    disabled_actions.push(DisabledAction {
+                        input,
+                        action: FormAction::Field,
+                    });
+                    break;
+                }
+            }
+        }
+    }
     set_subset_page_labels(
         &mut clone_context.target,
         sources,
@@ -1359,12 +1399,7 @@ fn detach_document_forms(
             if kind == "hybrid" {
                 for &id in context.retained_pages[input].keys() {
                     let entries = crate::split_navigation::source_annotation_entries(source, id)?;
-                    if entries.iter().any(|item| {
-                        deref_local(source, item)
-                            .and_then(|obj| obj.as_dict().ok())
-                            .and_then(|dict| dict.get(b"Subtype").ok()?.as_name().ok())
-                            == Some(b"Widget")
-                    }) {
+                    if entries.iter().any(|item| is_widget(source, item)) {
                         fallback = true;
                         break;
                     }
@@ -1429,6 +1464,13 @@ struct ResourceNames {
     next_suffix: HashMap<Vec<u8>, u32>,
 }
 
+fn is_widget(pdf: &Document, item: &Object) -> bool {
+    deref_local(pdf, item)
+        .and_then(|obj| obj.as_dict().ok())
+        .and_then(|field| field.get_deref(b"Subtype", pdf).ok()?.as_name().ok())
+        == Some(b"Widget")
+}
+
 /// Adds data fields and fields of widgets on imported pages to the output's
 /// form; an input's own document scripts stay behind, while imported
 /// `/DR` resources (with colliding font names deterministically renamed and
@@ -1455,16 +1497,20 @@ fn add_imported_fields(
         let source_index = page.document_index;
         let source = clone_context.sources[source_index];
         let widgets = crate::split_navigation::source_annotation_entries(source, page.page_id)?;
-        let widgets = widgets.iter().filter_map(|entry| {
-            let id = entry.as_reference().ok()?;
-            let field = source.get_dictionary(id).ok()?;
-            (field.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget"))
-                .then_some((id, true))
-        });
+        let widgets = widgets
+            .iter()
+            .filter(|item| is_widget(source, item))
+            .filter_map(|item| Some((deref_local_with_id(source, item)?.0?, true)));
         let data = if visited_forms.insert(source_index) {
             // Terminal data fields have no annotation in a page's /Annots.
             form_nodes(source, |field, leaf| {
-                leaf && !field.has(b"Subtype") && field.has(b"T")
+                leaf && matches!(
+                    field.get_deref(b"Subtype", source),
+                    Err(_) | Ok(Object::Null)
+                ) && field
+                    .get_deref(b"T", source)
+                    .and_then(Object::as_str)
+                    .is_ok()
             })
         } else {
             Vec::new()
@@ -2411,9 +2457,12 @@ fn field_root_chain(source: &Document, field: ObjectId) -> Option<(ObjectId, Vec
     loop {
         let field = source.get_dictionary(id).ok().filter(|_| seen.insert(id))?;
         chain.push(id);
-        typed |= field.has(b"FT");
+        typed |= field
+            .get_deref(b"FT", source)
+            .and_then(Object::as_name)
+            .is_ok();
         match field.get(b"Parent") {
-            Ok(parent) => id = parent.as_reference().ok()?,
+            Ok(parent) => id = deref_local_with_id(source, parent)?.0?,
             Err(_) => return typed.then_some((id, chain)),
         }
     }

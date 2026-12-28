@@ -275,6 +275,7 @@ pub enum Lost {
     Visibility,
     Keystroke,
     Import,
+    Field,
 }
 
 /// Shared by Combine and the final Insert step, whose input numbers refer
@@ -299,6 +300,7 @@ pub(crate) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (us
                 "visibility" => Lost::Visibility,
                 "keystroke" => Lost::Keystroke,
                 "import" => Lost::Import,
+                "field" => Lost::Field,
                 _ => return None,
             };
             Some((index(&entry["input"])?, lost))

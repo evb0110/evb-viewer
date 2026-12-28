@@ -2448,6 +2448,7 @@ export default {
         scriptDisabled: 'Alcuni script del documento sono stati disattivati.',
         visibilityDisabled: 'Alcune azioni di visibilità dei campi sono state disattivate.',
         keystrokeDisabled: 'Alcuni filtri di immissione sono stati disattivati.',
+        fieldDetached: 'Alcuni campi del modulo non sono più modificabili.',
         importDisabled: 'L’importazione dei dati del modulo è stata disattivata.',
         deletePages: 'Elimina pagine',
         extractPages: 'Estrai in un nuovo PDF',

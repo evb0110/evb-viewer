@@ -2449,6 +2449,7 @@ export default {
         scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',
         visibilityDisabled: 'Sommige acties voor veldzichtbaarheid zijn uitgeschakeld.',
         keystrokeDisabled: 'Sommige invoerfilters zijn uitgeschakeld.',
+        fieldDetached: 'Sommige formuliervelden kunnen niet meer worden bewerkt.',
         importDisabled: 'Het importeren van formuliergegevens is uitgeschakeld.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',

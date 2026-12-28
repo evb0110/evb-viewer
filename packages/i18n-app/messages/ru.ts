@@ -2525,6 +2525,7 @@ export default {
         scriptDisabled: 'Некоторые сценарии документа отключены.',
         visibilityDisabled: 'Некоторые действия показа и скрытия полей отключены.',
         keystrokeDisabled: 'Некоторые фильтры ввода отключены.',
+        fieldDetached: 'Некоторые поля формы больше нельзя редактировать.',
         importDisabled: 'Импорт данных формы отключён.',
         deletePages: 'Удалить страницы',
         extractPages: 'Извлечь в новый PDF',

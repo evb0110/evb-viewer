@@ -1014,6 +1014,7 @@ pub(crate) fn emit_remapped_outlines(
     target: &mut Document,
     trees: Vec<RemappedOutlineTree>,
     reuse_source_ids: bool,
+    insertion: Option<std::ops::Range<usize>>,
 ) -> Option<ObjectId> {
     let mut combined_nodes: Vec<RemappedOutlineNode> = Vec::new();
     let mut combined_roots: Vec<usize> = Vec::new();
@@ -1033,6 +1034,9 @@ pub(crate) fn emit_remapped_outlines(
         combined_roots.extend(tree.root_children.into_iter().map(|idx| idx + base));
     }
 
+    if let Some(tail) = insertion {
+        combined_roots[tail.start..].rotate_left(tail.len());
+    }
     if combined_roots.is_empty() {
         if reuse_source_ids {
             if let Some(root_id) = preserved_root_id {
