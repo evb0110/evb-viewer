@@ -4714,6 +4714,7 @@ fn publish(
             slot.unsigned
                 .store(if checked { revision_id } else { 0 }, Ordering::Relaxed);
             slot.replaced.store(false, Ordering::Relaxed);
+            slot.disproved.store(false, Ordering::Relaxed);
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             if let Some(kept) = kept_original {
                 kept_originals.push(kept);
@@ -4739,6 +4740,10 @@ fn publish(
             )
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
+            if save_as.is_none_or(|path| document.is_destination(path)) {
+                slot.replaced.store(true, Ordering::Relaxed);
+                slot.disproved.store(true, Ordering::Relaxed);
+            }
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             if let Some(kept) = kept_original {
                 kept_originals.push(kept);

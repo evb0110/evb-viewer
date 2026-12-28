@@ -821,6 +821,7 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
         let mut doc = fixture.open_from(&book);
         let local = doc.snapshot().baseline_approval().is_some();
         for edit in [EDIT_A, EDIT_B] {
+            let previous = doc.state().current.map_or(0, |revision| revision.length);
             let length = append(&mut doc, edit).length;
             if !exchange {
                 no_exchange();
@@ -831,10 +832,10 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
                     Ok(())
                 });
                 hooks::on("s4-checked", move || {
-                    // Only the staged revision, never the old destination.
+                    // Opening proof covers the first Save. The next compares the previous revision once.
                     let read = hooks::take_read();
                     eprintln!("Save compared {read} bytes for {length} staged bytes");
-                    assert_eq!(read, length);
+                    assert_eq!(read, length + previous);
                     Ok(())
                 });
             }

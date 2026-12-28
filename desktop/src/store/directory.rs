@@ -243,8 +243,6 @@ struct OpeningDrafts {
 
 pub struct DocumentDirectory {
     first_copy: bool,
-    /// Captured at the swap. A later Save may use it only once the local clock has moved on.
-    published_stamp: Option<super::replace::Stamp>,
     id: String,
     root: PathBuf,
     dir: PathBuf,
@@ -303,7 +301,6 @@ impl DocumentDirectory {
             root: store.root.clone(),
             dir,
             manifest,
-            published_stamp: None,
             damaged: false,
             lost: None,
             byte_revision: 0,
@@ -1502,7 +1499,7 @@ impl DocumentDirectory {
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
     }
 
-    fn is_destination(&self, path: &Path) -> bool {
+    pub(crate) fn is_destination(&self, path: &Path) -> bool {
         self.manifest
             .destination
             .as_deref()
@@ -1522,20 +1519,12 @@ impl DocumentDirectory {
                 return Ok(expected);
             };
             let fact = witness::approved_fact(version).unwrap_or(version);
-            if witness::same(Some(fact), self.manifest.baseline.as_deref()) {
-                if let Some(stamp) = self.manifest.baseline_approval() {
-                    return Ok(Expected::Stamped(fact.into(), stamp.into()));
+            return Ok(match self.manifest.baseline_approval() {
+                Some(stamp) if witness::same(Some(fact), self.manifest.baseline.as_deref()) => {
+                    Expected::Stamped(fact.into(), stamp.into())
                 }
-                if let Some(stamp) = &self.published_stamp
-                    && let Some(now) =
-                        witness::Seen::at_path(target)?.and_then(witness::Seen::lasting)
-                    && witness::same(witness::approved_fact(&now), Some(fact))
-                    && stamp.proves(&now)
-                {
-                    return Ok(Expected::Stamped(fact.into(), now));
-                }
-            }
-            return Ok(Expected::Version(fact.into()));
+                _ => Expected::Version(fact.into()),
+            });
         }
         publication::with_content(target, expected)
     }
@@ -2172,10 +2161,10 @@ impl DocumentDirectory {
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
                 match installed.witness() {
-                    Some(witness) => {
-                        self.published_stamp = Some(installed.stamp);
-                        (Some((witness, sha256, lost_rights)), kept_original)
-                    }
+                    Some(witness) => (
+                        Some((witness, sha256, lost_rights, installed.verified)),
+                        kept_original,
+                    ),
                     None => (None, kept_original),
                 }
             }
@@ -2205,7 +2194,7 @@ impl DocumentDirectory {
                     pending_publish: left_staged,
                 })
             }
-            Some((published, sha256, lost_rights)) => {
+            Some((published, sha256, lost_rights, verified)) => {
                 let revision = Revision {
                     witness: Some(published.clone()),
                     foreign: current.foreign.map(|_| Foreign::Committed),
@@ -2217,6 +2206,7 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
+                next.note_approval(verified);
                 if save_as && let Some(protected) = &self.protected {
                     next.end_protection(protected);
                 }

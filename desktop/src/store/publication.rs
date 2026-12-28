@@ -42,7 +42,9 @@ pub struct Installed {
     length: u64,
     /// The metadata fact of the staged copy.
     staged: String,
-    pub(super) stamp: replace::Stamp,
+    stamp: replace::Stamp,
+    /// Only an observation already lasting before a successful content comparison can survive this Save.
+    pub(super) verified: Option<String>,
     /// The approval of the file when its content was last compared and equal. Where it tells no last change, it
     /// proves nothing later, and the content is compared each time.
     compared: Option<String>,
@@ -66,6 +68,7 @@ impl Installed {
 
     /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
     fn compare(&mut self) -> io::Result<Option<String>> {
+        let lasting = witness::Seen::at_path(&self.destination)?.and_then(witness::Seen::lasting);
         let compared = witness::read_approved(&self.destination, |file, length| {
             drill::point("installed-compare")?;
             let is_same =
@@ -77,6 +80,7 @@ impl Installed {
             return Ok(None);
         };
         let fact = witness::approved_fact(&approval).map(str::to_owned);
+        self.verified = lasting.filter(|stamp| *stamp == approval);
         self.compared = Some(approval);
         Ok(fact)
     }
@@ -118,18 +122,37 @@ impl Expected {
     }
 
     /// At replacement, even matching file numbers cannot overrule known bytes.
-    fn is_at(&self, destination: &Path, original: Option<&Original>) -> io::Result<bool> {
-        if let Self::Stamped(_, stamp) = self
+    fn is_at(
+        &self,
+        destination: &Path,
+        original: Option<&Original>,
+        verified: &mut Option<String>,
+    ) -> io::Result<bool> {
+        if let Some(stamp) = verified.as_deref()
             && witness::is_approved(destination, Some(stamp))?
         {
             return Ok(true);
         }
         let found = witness::path_fact(destination)?;
-        match (self.version(), original) {
-            (Some(_), Some(original)) => Ok(witness::same_length(found.as_deref(), self.version())
-                && original.compare(destination)?),
-            _ => Ok(self.matches(found.as_deref())),
+        let (Some(version), Some(original)) = (self.version(), original) else {
+            return Ok(self.matches(found.as_deref()));
+        };
+        if !witness::same_length(found.as_deref(), Some(version)) {
+            return Ok(false);
         }
+        // One read proves the bytes if the file was already lasting when that read began.
+        if witness::Seen::at_path(destination)?
+            .and_then(witness::Seen::lasting)
+            .is_some()
+        {
+            if !original.compare_once(destination, verified)? {
+                return Ok(false);
+            }
+            if verified.is_some() {
+                return Ok(true);
+            }
+        }
+        original.compare(destination)
     }
 }
 
@@ -1099,12 +1122,16 @@ pub fn publish(
             }
         };
         let mut sha256 = None;
+        let mut verified = match expected {
+            Expected::Stamped(_, approval) => Some(approval.clone()),
+            _ => None,
+        };
         let replaced = replace::atomic_replace(&temp, destination, target, &mut || {
             sha256 = Some(check_staged(&source, &temp, &fact)?);
             if matches!(expected, Expected::Any) {
                 return assert_writable(destination);
             }
-            if !expected.is_at(destination, original)? {
+            if !expected.is_at(destination, original, &mut verified)? {
                 return Err(replace::changed());
             }
             if existing.is_some() {
@@ -1129,6 +1156,7 @@ pub fn publish(
             staged: fact,
             stamp,
             compared: None,
+            verified: None,
         };
         let kept_original = if is_fresh {
             None
