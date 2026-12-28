@@ -1524,6 +1524,13 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
+        // Detection prepares the base on the file lane. While it is being
+        // copied, the original already held by the view remains available.
+        let doc = shared.read(cx);
+        if doc.edits.is_some() && !doc.scan_base_ready() && doc.scan.current(doc.generation).is_none() {
+            self.scan.retire_pending();
+            return;
+        }
         let (records, settings, _) = self.scan_preview_plan(cx);
         let generation = shared.read(cx).generation;
         let records_ptr = records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize);
@@ -1593,7 +1600,9 @@ impl Viewer {
             |viewer| Some(&mut viewer.scan.preview),
             move |viewer, (key, _), cx| {
                 let Some((basis, lease)) =
-                    shared_prepare.update(cx, |document, _| document.scan_basis())
+                    shared_prepare.update(cx, |document, _| {
+                        (document.generation == key.generation).then(|| document.scan_basis()).flatten()
+                    })
                 else {
                     viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
                         "code": "missing-source"}));
@@ -1620,6 +1629,10 @@ impl Viewer {
             move |(basis, lease, raw_key, cached_raw, mut cached_turned, page, finished)| {
                 let mut reused_raw = cached_raw.is_some() || !cached_turned.is_empty();
                 let res = (|| {
+                    let base = lease.pin(|| !run.stopped()).map_err(|error| {
+                        (!run.stopped()).then_some(error)
+                    })?;
+                    let basis = basis.on_base(base.path());
                     let supervisor = jobs::app().map_err(|error| {
                         Some(crate::engine::Error::new("start", error.to_string()))
                     })?;
@@ -1852,14 +1865,20 @@ impl Viewer {
             Some(Box::new(move || cancel_stop.stop())),
             cx,
             |viewer| Some(&mut viewer.scan.detail),
-            move |_, _, cx| {
-                let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
+            move |_, key, cx| {
+                let Some((basis, lease)) = shared.update(cx, |document, _| {
+                    (document.generation == key.base.generation).then(|| document.scan_basis()).flatten()
+                })
                 else {
                     return crate::ui::kept::Stage::Ready(None);
                 };
                 crate::ui::kept::Stage::Read((basis, lease))
             },
             move |(basis, lease)| {
+                let base = lease.pin(|| !run.stopped()).map_err(|error| {
+                    (!run.stopped()).then_some(error)
+                })?;
+                let basis = basis.on_base(base.path());
                 let supervisor = jobs::app().map_err(|error| {
                     Some(crate::engine::Error::new("start", error.to_string()))
                 })?;
@@ -2559,6 +2578,13 @@ impl Viewer {
         let held = running || wait.is_some();
         let waiting_shown = self.scan.preview.waiting_shown();
         let current_error = self.scan.shown_error(page, generation);
+        let failure_key = match current_error.as_deref() {
+            Some("file-changed" | "revision") => "scanCleanup.documentChangedBeforeRun",
+            Some("temporary-disk-full") => "errors.disk.temporaryFull",
+            Some("app-disk-full") => "errors.disk.appFull",
+            Some("disk-full") => "errors.disk.full",
+            _ => "scanCleanup.preview.unavailable",
+        };
         let showing_original = self.scan_showing_original(&options);
         let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
@@ -3290,11 +3316,11 @@ impl Viewer {
                                     .id("scan-preview-refresh-error-text")
                                     .message(
                                         Voice::Alert,
-                                        strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                        strings.text(failure_key).to_owned(),
                                     )
                                     .text_color(theme.error)
                                     .child(
-                                        strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                        strings.text(failure_key).to_owned(),
                                     ),
                             )
                             .child(
@@ -3437,12 +3463,12 @@ impl Viewer {
                                 .id("scan-preview-error-text")
                                 .message(
                                     Voice::Alert,
-                                    strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                    strings.text(failure_key).to_owned(),
                                 )
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.error)
-                                .child(strings.text("scanCleanup.preview.unavailable").to_owned()),
+                                .child(strings.text(failure_key).to_owned()),
                         )
                         .child(
                             div()

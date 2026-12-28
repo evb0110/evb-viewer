@@ -1040,6 +1040,8 @@ impl SharedDocument {
             self.stop_scan_run(cx);
             self.drafts.copy = None;
             self.scan.stop_all();
+            self.scan.retire_base();
+            if let Some(edits) = &self.edits { edits.release_scan_base(); }
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
@@ -1090,6 +1092,8 @@ impl SharedDocument {
         self.cancel_import(cx);
         self.ocr.cancel();
         self.scan.stop_all();
+        self.scan.retire_base();
+        if let Some(edits) = &self.edits { edits.release_scan_base(); }
         self.drafts.reset();
         self.settle_flushes();
         self.notes = NoteDrafts::new();
@@ -1112,6 +1116,8 @@ impl SharedDocument {
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
+        self.scan.retire_base();
+        if let Some(edits) = &self.edits { edits.release_scan_base(); }
         self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
@@ -1155,8 +1161,10 @@ impl SharedDocument {
             .edits
             .as_ref()
             .is_none_or(|old| !edits.shares_store(old));
-        if changed_store && !changed_bytes {
-            self.drafts.reset();
+        let replaced_store = changed_store && self.edits.is_some();
+        if changed_store {
+            if let Some(old) = &self.edits { old.release_scan_base(); }
+            if !changed_bytes { self.drafts.reset(); }
         }
         let mut switched_working = false;
         if changed_bytes || changed_store {
@@ -1173,7 +1181,7 @@ impl SharedDocument {
             edits.keep_saves_of(current);
         }
         self.edits = Some(edits);
-        if changed_bytes || switched_working {
+        if changed_bytes || switched_working || replaced_store {
             let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
             self.advance_generation(map);
         }
@@ -1181,7 +1189,7 @@ impl SharedDocument {
             self.moved(moved, checkpoint);
         }
         self.persist_drafts(cx);
-        if !changed_bytes && !switched_working {
+        if !changed_bytes && !switched_working && !replaced_store {
             self.refresh_previews(cx);
         }
         cx.notify();
@@ -1836,6 +1844,8 @@ impl SharedDocument {
             // The document moved to a working copy (for example after the opened file moved or
             // changed): every view must reopen it without discarding this settled draft receipt.
             self.generation += 1;
+            self.scan.retire_base();
+            if let Some(edits) = &self.edits { edits.release_scan_base(); }
             self.ocr.revised();
             self.scan.expire_queued_run(self.generation);
         }

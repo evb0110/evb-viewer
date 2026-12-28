@@ -4628,6 +4628,66 @@ fn ocr_reads_a_large_book_whose_change_time_alone_moved() {
 }
 
 #[test]
+fn scan_read_leases_one_proven_base_across_requests_and_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let edits = PilotEdit::new(source.clone(), None);
+    edits.remember_content(u64::MAX);
+    let first = edits.scan_read(0);
+    let base = first.pin(|| true).unwrap();
+    let path = base.path().to_owned();
+    let date = source.metadata().unwrap().modified().unwrap();
+    let mut replacement = ORIGINAL.to_vec();
+    replacement[10] ^= 1;
+    std::fs::write(&source, replacement).unwrap();
+    File::options().write(true).open(&source).unwrap().set_modified(date).unwrap();
+
+    // A second view/request of the same generation reads the proved original,
+    // not the same-sized replacement now present at the source name.
+    let next = edits.clone().scan_read(0);
+    let again = next.pin(|| true).unwrap();
+    assert!(Arc::ptr_eq(&base, &again));
+    assert_eq!(std::fs::read(again.path()).unwrap(), ORIGINAL);
+    edits.release_scan_base();
+    drop((first, next, base));
+    assert!(path.exists(), "a late reader still holds the private base");
+    drop(again);
+    jobs::cleanup_done();
+    assert!(!path.exists(), "the last reader released the copy");
+    assert!(edits.scan_read(1).pin(|| true).is_err());
+}
+
+#[test]
+fn scan_read_never_falls_back_to_a_live_file_when_cancelled_or_full() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let edits = PilotEdit::new(source, None);
+    edits.remember_content(u64::MAX);
+    let read = edits.scan_read(0);
+    store::drill::testing::on("ocr-input", || Err(std::io::ErrorKind::StorageFull.into()));
+    let full = read.pin(|| true);
+    store::drill::testing::clear();
+    assert_eq!(full.err().unwrap().code, "temporary-disk-full");
+    assert!(!edits.scan_base_ready(0));
+    crate::store::fsio::NO_CLONE.set(true);
+    crate::store::ROOM.set(Some(true));
+    let calls = std::cell::Cell::new(0);
+    let cancelled = read.pin(|| {
+        let n = calls.get();
+        calls.set(n + 1);
+        n < 2
+    });
+    crate::store::ROOM.set(None);
+    crate::store::fsio::NO_CLONE.set(false);
+    assert!(cancelled.is_err());
+    assert!(calls.get() >= 3);
+    assert!(!edits.scan_base_ready(0));
+    assert_eq!(std::fs::read(read.pin(|| true).unwrap().path()).unwrap(), ORIGINAL);
+}
+
+#[test]
 fn ocr_applies_only_to_the_pinned_bytes_even_when_the_date_changes() {
     for (changed, touched, should_apply) in [
         (false, false, true),

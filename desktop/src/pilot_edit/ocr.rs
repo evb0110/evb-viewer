@@ -53,6 +53,10 @@ struct Pinned {
 impl OcrBasis {
     /// Workers reopen the same private bytes for every engine phase.
     pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<&PathBuf, Error> {
+        self.pin_with(wanted, true)
+    }
+
+    fn pin_with(&self, wanted: impl Fn() -> bool, allow_live: bool) -> Result<&PathBuf, Error> {
         if self.lease.is_some() {
             return Ok(&self.input);
         }
@@ -81,7 +85,7 @@ impl OcrBasis {
             )
         };
         let no_room = || {
-            if trusted_opening && !retimed {
+            if allow_live && trusted_opening && !retimed {
                 Ok(&self.input)
             } else {
                 Err(super::scratch_error(std::io::ErrorKind::StorageFull.into()))
@@ -183,45 +187,157 @@ impl OcrBasis {
     }
 }
 
-impl PilotEdit {
-    /// The bytes an OCR run reads now: what the views show.
-    pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
-        let slot = self.document.hold();
-        let document = slot.as_ref();
-        if let Some(document) = document
-            && let Some(current) = document.state().current
-            && let Some(lease) = document.lease_current()
-        {
-            return Ok(OcrBasis {
-                stop: Default::default(),
-                pinned: Default::default(),
-                opened: self.document.clone(),
-                input: lease.path.clone(),
-                expected: Some(current.id),
-                admitted: None,
-                file_revision: None,
-                lease: Some(lease),
-            });
+/// A scan consumer leases one base of the document's byte generation.
+pub struct ScanBase(ScanBytes);
+
+enum ScanBytes {
+    Working(ReadLease),
+    Private(Pinned),
+}
+
+impl ScanBase {
+    pub fn path(&self) -> &Path {
+        match &self.0 {
+            ScanBytes::Working(lease) => &lease.path,
+            ScanBytes::Private(pin) => &pin.copy.path,
         }
-        let input = document
-            .and_then(|document| document.state().destination)
-            .map_or_else(|| self.source.clone(), PathBuf::from);
-        // The drive is asked without the directory.
-        drop(slot);
-        let admitted = witness::approval(&input)?.ok_or_else(super::changed)?;
-        let revision = witness::approved_fact(&admitted)
-            .and_then(engine::witness_revision)
-            .ok_or_else(super::changed)?;
-        Ok(OcrBasis {
+    }
+}
+
+pub(super) type ScanCache = Arc<std::sync::Mutex<Option<Arc<ScanBase>>>>;
+
+/// Frozen request, acquired without asking the source drive on the window thread.
+pub struct ScanRead {
+    opened: Arc<super::Slot>,
+    source: PathBuf,
+    revision: u64,
+    cache: ScanCache,
+    pub input: PathBuf,
+    pub expected: Option<u64>,
+    pub file_revision: Option<String>,
+    pub lease: Option<ReadLease>,
+}
+
+impl ScanRead {
+    /// One copy at a time. Only workers take this lock; old requests keep their
+    /// cache and bytes when the document retires its owner.
+    pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<Arc<ScanBase>, Error> {
+        let changed = || Error::new("file-changed", "The document changed before Scan Cleanup");
+        let mut cache = self.cache.lock().unwrap();
+        if !wanted() {
+            return Err(changed());
+        }
+        if let Some(base) = cache.as_ref() {
+            return Ok(base.clone());
+        }
+        let bytes = if let Some(lease) = &self.lease {
+            if self.expected.is_some_and(|id| id != self.revision) {
+                return Err(changed());
+            }
+            ScanBytes::Working(lease.again())
+        } else {
+            let read = basis_for(&self.opened, &self.source)?;
+            if read.revision() != self.revision
+                || (read.file_revision.is_some() && read.file_revision != self.file_revision)
+            {
+                return Err(changed());
+            }
+            // Share OCR's opening proof, but Scan Cleanup cannot reopen live
+            // bytes between detection, preview and export, even on full disk.
+            read.pin_with(&wanted, false).map_err(|error| {
+                if error.code == "revision" { changed() } else { error }
+            })?;
+            match read.lease {
+                Some(lease) => ScanBytes::Working(lease),
+                None => ScanBytes::Private(read.pinned.into_inner().ok_or_else(changed)?),
+            }
+        };
+        if !wanted() {
+            return Err(changed());
+        }
+        let base = Arc::new(ScanBase(bytes));
+        *cache = Some(base.clone());
+        Ok(base)
+    }
+}
+
+fn basis_for(opened: &Arc<super::Slot>, source: &Path) -> Result<OcrBasis, Error> {
+    let slot = opened.hold();
+    let document = slot.as_ref();
+    if let Some(document) = document
+        && let Some(current) = document.state().current
+        && let Some(lease) = document.lease_current()
+    {
+        return Ok(OcrBasis {
             stop: Default::default(),
             pinned: Default::default(),
-            opened: self.document.clone(),
-            admitted: Some(admitted),
-            file_revision: Some(revision),
-            input,
-            expected: None,
-            lease: None,
+            opened: opened.clone(),
+            input: lease.path.clone(),
+            expected: Some(current.id),
+            admitted: None,
+            file_revision: None,
+            lease: Some(lease),
+        });
+    }
+    let input = document
+        .and_then(|document| document.state().destination)
+        .map_or_else(|| source.to_owned(), PathBuf::from);
+    // The drive is asked without the directory.
+    drop(slot);
+    let admitted = witness::approval(&input)?.ok_or_else(super::changed)?;
+    let revision = witness::approved_fact(&admitted)
+        .and_then(engine::witness_revision)
+        .ok_or_else(super::changed)?;
+    Ok(OcrBasis {
+        stop: Default::default(),
+        pinned: Default::default(),
+        opened: opened.clone(),
+        admitted: Some(admitted),
+        file_revision: Some(revision),
+        input,
+        expected: None,
+        lease: None,
+    })
+}
+
+impl PilotEdit {
+    pub fn scan_read(&self, generation: u64) -> ScanRead {
+        let shown = self.document.shown();
+        let expected = shown.token.split(':').next()
+            .and_then(|id| id.parse::<u64>().ok()).filter(|id| *id != 0);
+        let lease = shown.working;
+        let input = lease.as_ref().map(|l| l.path.clone())
+            .or(shown.destination).unwrap_or_else(|| self.source.clone());
+        let file_revision = if lease.is_none() {
+            shown.version.as_deref().and_then(engine::witness_revision)
+        } else { None };
+        let originals = self.document.originals.get_or_init(Default::default);
+        let mut owner = originals.scan.lock().unwrap();
+        if owner.as_ref().is_none_or(|(g, _)| *g != generation) {
+            *owner = Some((generation, Default::default()));
+        }
+        ScanRead { opened: self.document.clone(), source: self.source.clone(),
+            revision: self.history.revision(), cache: owner.as_ref().unwrap().1.clone(),
+            input, expected, file_revision, lease }
+    }
+
+    pub fn scan_base_ready(&self, generation: u64) -> bool {
+        self.document.originals.get().is_some_and(|originals| {
+            originals.scan.lock().unwrap().as_ref()
+                .filter(|(g, _)| *g == generation)
+                .is_some_and(|(_, cache)| cache.try_lock().is_ok_and(|base| base.is_some()))
         })
+    }
+
+    pub(crate) fn release_scan_base(&self) {
+        if let Some(originals) = self.document.originals.get() {
+            let _ = originals.scan.lock().unwrap().take();
+        }
+    }
+
+    /// The bytes an OCR run reads now: what the views show.
+    pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
+        basis_for(&self.document, &self.source)
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.

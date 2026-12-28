@@ -171,7 +171,7 @@ pub struct QueuedRun {
     pub options: Options,
     /// Admitted document basis and read lease captured when Run was requested.
     pub basis: Basis,
-    pub lease: crate::pilot_edit::OcrBasis,
+    pub lease: crate::pilot_edit::ScanRead,
     /// Frozen annotation and metadata edits captured when Run was requested.
     pub output_edits: crate::pilot_edit::OutputEdits,
     pub edits: crate::pilot_edit::PilotEdit,
@@ -1567,6 +1567,17 @@ impl Review {
         if let Some(d) = &self.detecting {
             d.stop.stop();
         }
+    }
+
+    /// No measurement or pending detection belongs to the replacement base.
+    pub(crate) fn retire_base(&mut self) {
+        self.stop();
+        self.detecting = None;
+        self.records = None;
+        self.ended = None;
+        self.matched_size_reviews.clear();
+        self.revision = self.revision.wrapping_add(1);
+        self.rebuild_size_warnings();
     }
 
     /// Stops detection and any cleanup: the document's last view closed.

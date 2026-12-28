@@ -6,7 +6,15 @@ use crate::history::semantic::{PageRounding, Snapshot};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs::File, path::PathBuf};
 
+#[derive(Default)]
 pub(super) struct Originals {
+    labels: std::sync::OnceLock<LabelOriginals>,
+    // The window only looks at or retires this owner. Copying holds the inner
+    // worker-only mutex, never this one.
+    pub(super) scan: std::sync::Mutex<Option<(u64, super::ocr::ScanCache)>>,
+}
+
+struct LabelOriginals {
     labels: HashMap<String, (String, Snapshot)>,
     working: Option<store::lease::ReadLease>,
 }
@@ -28,10 +36,11 @@ impl PilotEdit {
             })
             .collect::<HashMap<_, _>>();
         if !labels.is_empty() {
-            self.document.originals.get_or_init(|| Originals {
-                labels,
-                working: self.working(),
-            });
+            self.document.originals.get_or_init(Originals::default)
+                .labels.get_or_init(|| LabelOriginals {
+                    labels,
+                    working: self.working(),
+                });
         }
     }
 }
@@ -46,7 +55,7 @@ impl Slot {
         page: impl Fn(u32) -> Option<PageBox>,
         scratch: &Scratch,
     ) -> Result<Option<PathBuf>, Error> {
-        let originals = self.originals.get();
+        let originals = self.originals.get().and_then(|o| o.labels.get());
         let mut restore = false;
         for (request, entity) in boxes {
             let rounding = page(entity.page_index).map(PageRounding::for_page);

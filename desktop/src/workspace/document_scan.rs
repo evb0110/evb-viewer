@@ -5,7 +5,7 @@ use super::{SharedDocument, session};
 use crate::workspace::checkpoint::ScanCheckpoint;
 use crate::{
     jobs::{self, files},
-    pilot_edit::{OcrBasis, OpenedContent, PilotEdit, Receipt},
+    pilot_edit::{ScanRead, OpenedContent, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
         output,
@@ -75,6 +75,7 @@ impl ProgressThrottle {
 }
 
 enum Event {
+    BaseReady,
     Progress(u32, u32),
     Done(Result<Box<job::Records>, Ended>),
 }
@@ -146,6 +147,7 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
             "scanCleanup.errors.omittedAnswers"
         }
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
+        "file-changed" | "revision" => "scanCleanup.documentChangedBeforeRun",
         "io" => "scanCleanup.errors.io",
         "exited" | "panic" => "scanCleanup.errors.panic",
         _ if options.skip_blank_pages
@@ -267,7 +269,7 @@ impl SharedDocument {
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         mut options: Options,
         basis: Basis,
-        lease: OcrBasis,
+        lease: ScanRead,
         output_edits: crate::pilot_edit::OutputEdits,
         edits: PilotEdit,
         records: std::sync::Arc<job::Records>,
@@ -312,22 +314,28 @@ impl SharedDocument {
             let id = format!("finished-{}", crate::store::fsio::random_uuid());
             let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
                 "generation":generation,"copyOf":basis.copy_of,"partial":partial});
-            let cleaned = job::convert(
-                &supervisor,
-                owner,
-                job::Cleanup {
-                    profile: profile.map(|root| (root, action)),
-                    basis: &basis,
-                    output_edits: Some(&output_edits),
-                    options: &options,
-                    records: &records,
-                    pages: pages.as_deref(),
-                },
-                &stop,
-                &mut |update| {
-                    let _ = progress.unbounded_send(Ran::Progress(update));
-                },
-            );
+            let cleaned = (|| {
+                let base = lease.pin(|| !stop.stopped()).map_err(|error| {
+                    (!stop.stopped()).then_some(error)
+                })?;
+                let basis = basis.on_base(base.path());
+                job::convert(
+                    &supervisor,
+                    owner,
+                    job::Cleanup {
+                        profile: profile.map(|root| (root, action)),
+                        basis: &basis,
+                        output_edits: Some(&output_edits),
+                        options: &options,
+                        records: &records,
+                        pages: pages.as_deref(),
+                    },
+                    &stop,
+                    &mut |update| {
+                        let _ = progress.unbounded_send(Ran::Progress(update));
+                    },
+                )
+            })();
             drop(lease);
             let result = match cleaned {
                 Ok(mut cleaned) => {
@@ -586,14 +594,14 @@ impl SharedDocument {
     }
 
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
-    pub fn scan_basis(&self) -> Option<(Basis, OcrBasis)> {
-        let read = self.edits.as_ref()?.ocr_basis().ok()?;
+    pub fn scan_basis(&self) -> Option<(Basis, ScanRead)> {
+        let read = self.edits.as_ref()?.scan_read(self.generation);
         Some((
             Basis {
                 input: read.input.clone(),
                 file_revision: read.file_revision.clone(),
                 generation: self.generation,
-                copy_of: (read.expected == Some(1) && !self.revision.is_empty())
+                copy_of: (read.lease.is_some() && read.expected == Some(1) && !self.revision.is_empty())
                     .then(|| self.revision.clone()),
             },
             read,
@@ -611,20 +619,8 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
-        let source = self.scan.on_disk.as_ref().and_then(|disk| {
-            if self.protected
-                || disk.generation != basis.generation
-                || basis.file_revision.is_none()
-            {
-                return None;
-            }
-            Some(job::DetectionSource {
-                profile: session::profile(cx)?,
-                count: pages,
-                file: disk.file.clone(),
-                sha256: disk.sha256.clone(),
-            })
-        });
+        // Persistent detection used the live pathname as its proof. The
+        // private base has a separate lifetime; do not restore that cache here.
         let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
@@ -647,17 +643,25 @@ impl SharedDocument {
             // A drill holds detection here so a lane can stop it before the engine starts.
             crate::store::drill::delay_at("scan-detection");
             let progress = tx.clone();
-            let result = job::detect(
-                &supervisor,
-                owner,
-                basis,
-                &options,
-                &stop,
-                source,
-                &mut |d, t| {
-                    let _ = progress.unbounded_send(Event::Progress(d, t));
-                },
-            );
+            let result = (|| {
+                let base = lease.pin(|| !stop.stopped()).map_err(|error| {
+                    (!stop.stopped()).then_some(error)
+                })?;
+                // The base is available to both previews before detection reads
+                // the rest of the book.
+                let _ = progress.unbounded_send(Event::BaseReady);
+                job::detect(
+                    &supervisor,
+                    owner,
+                    basis.on_base(base.path()),
+                    &options,
+                    &stop,
+                    None,
+                    &mut |d, t| {
+                        let _ = progress.unbounded_send(Event::Progress(d, t));
+                    },
+                )
+            })();
             // The lease keeps the bytes until the engine is done with them.
             drop(lease);
             let result = match result {
@@ -682,6 +686,11 @@ impl SharedDocument {
                     let mut done_result = None;
                     for event in events {
                         match event {
+                            Event::BaseReady => {
+                                if document.scan.detecting.as_ref().is_some_and(|d| d.serial == serial) {
+                                    cx.notify();
+                                }
+                            }
                             Event::Progress(done, total) => {
                                 let (step_changed, step_urgent) = document
                                     .apply_scan_detect_progress(
@@ -773,14 +782,6 @@ impl SharedDocument {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
                         let launched = (|| -> Result<(), &'static str> {
-                            if let Some(expected) = queued.basis.file_revision.as_deref()
-                                && crate::engine::file_revision(&queued.basis.input)
-                                    .as_deref()
-                                    .ok()
-                                    != Some(expected)
-                            {
-                                return Err("scanCleanup.documentChangedBeforeRun");
-                            }
                             let supervisor = jobs::app().map_err(|error| {
                                 crate::app_log::error(&format!(
                                     "cannot start queued scan cleanup (job supervisor): {error}"
@@ -817,8 +818,8 @@ impl SharedDocument {
                     }
                     DetectionOutcome::Failed => {
                         crate::app_log::job(cx.entity_id(), "scan-run", "detection-failed");
-                        self.scan
-                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed", None));
+                        let key = self.scan_check_error();
+                        self.scan.set_ran(RunEnd::Failed(key, None));
                     }
                 }
             }
@@ -1793,6 +1794,23 @@ impl SharedDocument {
 
     pub fn scan_verification_failed(&self) -> bool {
         self.scan_verifying() && self.scan.load_state == LoadState::Failed
+    }
+
+    pub fn scan_base_ready(&self) -> bool {
+        self.edits.as_ref().is_some_and(|edits| edits.scan_base_ready(self.generation))
+    }
+
+    pub fn scan_check_error(&self) -> &'static str {
+        if let Some(Ended::Failed(code)) = self.scan.ended(self.generation) {
+            match code.as_str() {
+                "file-changed" | "revision" => return "scanCleanup.documentChangedBeforeRun",
+                "temporary-disk-full" => return "errors.disk.temporaryFull",
+                "app-disk-full" => return "errors.disk.appFull",
+                "disk-full" => return "errors.disk.full",
+                _ => {}
+            }
+        }
+        "scanCleanup.detectAll.failed"
     }
 
     /// Whether turns, cuts, crop boxes and zones wait for the saved choices: a saved turn may still
@@ -3555,18 +3573,9 @@ mod tests {
             })
         });
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
-        document.update(cx, |doc, cx| {
-            assert_eq!(
-                doc.start_scan_run(
-                    None,
-                    [].into(),
-                    gpui::WeakEntity::new_invalid(),
-                    Some(&revision),
-                    cx
-                ),
-                Err("scanCleanup.documentChangedBeforeRun")
-            );
-        });
+        let (_, read) = cx.read(|cx| document.read(cx).scan_basis().unwrap());
+        assert!(read.pin(|| true).is_err(), "the worker must refuse before detection");
+        assert!(!cx.read(|cx| document.read(cx).scan_base_ready()));
     }
 
     #[gpui::test]
@@ -3587,7 +3596,8 @@ mod tests {
             let options = doc.scan.options.clone();
             let detection = options.detection_signature();
             let records = |basis| Records::for_test(dir.path(), basis, detection.clone(), vec![]);
-            let (opened, _) = doc.scan_basis().unwrap();
+            let (opened, read) = doc.scan_basis().unwrap();
+            let base = read.pin(|| true).unwrap();
             let detected = records(opened.clone());
 
             let page = crate::layout::PageBox {
@@ -3610,8 +3620,9 @@ mod tests {
             edits.clone().keep_copy(&mut Default::default());
             crate::store::ROOM.set(None);
 
-            let (copy, _) = doc.scan_basis().unwrap();
-            assert_ne!(copy.input, opened.input, "the note made a private copy");
+            let (copy, read) = doc.scan_basis().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&base, &read.pin(|| true).unwrap()),
+                "the first note must not replace the scan base");
             assert!(detected.fits(&copy, &options));
             // The run that was asked for before the note fits what is detected after it.
             assert!(records(copy.clone()).fits(&opened, &options));
@@ -4739,28 +4750,10 @@ mod tests {
                 assert!(doc.scan.has_queued_run());
                 // Replace the file on disk while detection is held.
                 fs::write(&replaceable, crate::whiteboard::build_blank_pdf(2)).unwrap();
-                let records = Records::for_test(
-                    dir.path(),
-                    basis,
-                    doc.scan.options.detection_signature(),
-                    vec![PageRecord {
-                        page: 1,
-                        layout: Layout::Single,
-                        confidence: 0.95,
-                        recommended: None,
-                        reason: None,
-                        rotation: 0,
-                        content: Default::default(),
-                        cut: None,
-                        conflict: false,
-                        cohort_conflict: None,
-                        decision_basis: None,
-                        text_axis_sideways: false,
-                        suggested_keep_half: None,
-                        alternate_view: false,
-                    }],
-                );
-                assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+                let fault = doc.scan.queued_run.as_ref().unwrap().lease.pin(|| true).err().unwrap();
+                let code = fault.code;
+                assert!(matches!(code.as_str(), "file-changed" | "revision"));
+                assert!(doc.finish_scan_detection(serial, Err(Ended::Failed(code)), cx));
                 assert!(doc.scan.run.is_none());
                 assert_eq!(
                     doc.scan.ran,

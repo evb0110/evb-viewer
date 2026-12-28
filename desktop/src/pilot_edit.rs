@@ -56,7 +56,7 @@ pub mod optimize;
 mod original_labels;
 pub use during_save::{DuringSave, SideWrite};
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
-pub use ocr::{Adopted, OcrBasis};
+pub use ocr::{Adopted, OcrBasis, ScanRead};
 mod metadata;
 mod pages;
 pub use pages::{

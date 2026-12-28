@@ -330,6 +330,13 @@ pub struct Basis {
 }
 
 impl Basis {
+    /// The verified lease, not the original pathname, is the input to the engine.
+    pub fn on_base(&self, input: &Path) -> Self {
+        Self { input: input.to_owned(), file_revision: None,
+            copy_of: self.file_revision.clone().or_else(|| self.copy_of.clone()),
+            generation: self.generation }
+    }
+
     /// Whether both name the same bytes of the document, in its file or in the private copy of it.
     pub fn same_bytes(&self, other: &Self) -> bool {
         let opened = |basis: &Self| basis.file_revision.clone().or(basis.copy_of.clone());
@@ -1236,6 +1243,42 @@ pub fn convert(
 mod tests {
     use super::*;
     use crate::store::drill::testing;
+
+    #[test]
+    fn detection_and_preview_read_the_same_base_after_outside_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.pdf");
+        let original = crate::whiteboard::build_blank_pdf(1);
+        std::fs::write(&path, &original).unwrap();
+        let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+        edits.remember_content(u64::MAX);
+        let read = edits.scan_read(0);
+        let basis = Basis {
+            input: path.clone(), file_revision: read.file_revision.clone(),
+            generation: 0, copy_of: None,
+        };
+        let base = read.pin(|| true).unwrap();
+        let supervisor = jobs::app().unwrap();
+        let options = Options::default();
+        let stop = Stop::default();
+        let pinned = basis.on_base(base.path());
+        let records = detect(&supervisor, 1, pinned.clone(), &options, &stop, None,
+            &mut |_, _| {}).unwrap();
+        let first = preview(&supervisor, 1, &pinned, &options, Some(&records), 1, &stop).unwrap();
+
+        let date = path.metadata().unwrap().modified().unwrap();
+        let mut replacement = original;
+        let at = replacement.windows(b"595 842".len()).position(|p| p == b"595 842").unwrap();
+        replacement[at..at + 3].copy_from_slice(b"842");
+        std::fs::write(&path, replacement).unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(date).unwrap();
+        let next = edits.scan_read(0).pin(|| true).unwrap();
+        let pinned_again = basis.on_base(next.path());
+        assert!(records.fits(&pinned_again, &options));
+        let landed = preview(&supervisor, 1, &pinned_again, &options, Some(&records), 1, &stop).unwrap();
+        assert_eq!(landed.original, first.original);
+        assert_eq!(landed.page_metadata, first.page_metadata);
+    }
 
     #[test]
     fn automatic_paper_rejects_invalid_supplied_formats() {
