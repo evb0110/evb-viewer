@@ -201,7 +201,7 @@ impl DirCheckpoints {
         Ok(current
             .is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino))
             .then_some(owner)
-            .filter(|_| Slot::waiting(dir) == waiting))
+            .filter(|_| waiting || !Slot::waiting(dir)))
     }
 
     /// Discard the contents and unlink the owner while still holding it.

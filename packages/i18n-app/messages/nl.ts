@@ -535,6 +535,7 @@ export default {
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
             failed: 'Deze instellingen konden niet worden opgeslagen. Ze gelden totdat u het document sluit.',
         },
+        waitingCopyKept: 'De wachtende kopie blijft bewaard totdat deze kan worden gecontroleerd.',
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         notSavedYet: 'Nog niet opgeslagen.',
         outputClosedBeforeSaveAs:

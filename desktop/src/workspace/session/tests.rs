@@ -19386,6 +19386,33 @@ fn finished_scan_discard_reopens_the_edited_adoption(cx: &mut gpui::TestAppConte
     recover_waiting_scan("edited-scan", true, cx);
 }
 
+#[gpui::test]
+fn finished_scan_recovers_edits_without_the_waiting_pdf(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("missing-scan", false, cx);
+}
+
+#[gpui::test]
+fn finished_scan_recovers_edits_and_keeps_an_unreadable_waiting_pdf(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("unreadable-scan", false, cx);
+}
+
+#[test]
+fn consumed_scan_without_a_payload_is_not_offered() {
+    use crate::jobs::{Output, checkpoint::waiting::WAITING};
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let dir = root
+        .path()
+        .join("finished-v1/engine-checkpoints")
+        .join("d".repeat(64));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(WAITING), br#"{"id":"finished-done"}"#).unwrap();
+    fs::write(store.root().join(".finished-done"), b"consumed").unwrap();
+    assert!(Output::recover(root.path(), &store).is_empty());
+    assert!(!dir.join(WAITING).exists());
+}
+
 fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppContext) {
     use crate::{
         jobs::{Output, checkpoint::waiting::WAITING},
@@ -19401,14 +19428,17 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let mut bytes = crate::whiteboard::build_blank_pdf(1);
     fs::write(&file, &bytes).unwrap();
+    let original = bytes.clone();
     let id = "finished-made";
+    let unreadable = scratch == "unreadable-scan";
+    let hash = crate::store::witness::content_of_path(&file, bytes.len() as u64).unwrap();
     fs::write(
         dir.join(WAITING),
-        json!({"id":id,"kind":"scan-convert","name":"made.pdf"}).to_string(),
+        json!({"id":id,"content":hash,"kind":"scan-convert","name":"made.pdf"}).to_string(),
     )
     .unwrap();
     let mut doc = DocumentDirectory::generated(&store, "made.pdf", Some(id.into()), &file).unwrap();
-    if discard {
+    if scratch != "offline-scan" {
         let edit = b"\n% second revision\n%%EOF\n";
         doc.mutate(Some(1), Mutation::new(Change::Append(edit)))
             .unwrap();
@@ -19417,12 +19447,28 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
     }
     drop(doc);
     if !discard {
-        fs::rename(dir.join("job"), root.join("offline")).unwrap();
+        if unreadable {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+            }
+            // Privileged test runners and Windows may still read the file.
+            if fs::File::open(&file).is_ok() {
+                fs::rename(&file, root.join("kept")).unwrap();
+                fs::create_dir(&file).unwrap();
+                fs::rename(root.join("kept"), file.join("bytes")).unwrap();
+            }
+        } else {
+            fs::rename(dir.join("job"), root.join("offline")).unwrap();
+        }
         let mut waiting = Waiting::default();
-        assert!(finished::reserve(&root, &store, &mut waiting).is_empty());
+        assert_eq!(finished::reserve(&root, &store, &mut waiting).len(), 1);
         let restore = claim_with(&Checkpoints::new(store.clone()), &waiting).unwrap();
         assert!(restore.recovered.is_empty());
-        fs::rename(root.join("offline"), dir.join("job")).unwrap();
+        if scratch == "offline-scan" {
+            fs::rename(root.join("offline"), dir.join("job")).unwrap();
+        }
     }
     cx.update(|cx| {
         use_profile(Some(root.clone()), cx);
@@ -19458,8 +19504,28 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
             bytes
         );
         assert!(found.next().is_none());
-        assert!(!handle.read(cx).unwrap().toasts().read(cx).contains(&toast));
+        let host = handle.read(cx).unwrap().toasts();
+        if unreadable {
+            let item = host.read(cx).item_for_test(&toast).unwrap();
+            assert!(item.details.as_deref().unwrap().contains("kept"));
+            let kept = if file.is_dir() {
+                file.join("bytes")
+            } else {
+                file.clone()
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            assert_eq!(fs::read(kept).unwrap(), original);
+        } else {
+            assert!(!host.read(cx).contains(&toast));
+        }
     });
-    assert!(Output::recover(&root, &store).is_empty());
+    assert_eq!(
+        Output::recover(&root, &store).len(),
+        usize::from(unreadable)
+    );
     delete_profile(&root, cx);
 }

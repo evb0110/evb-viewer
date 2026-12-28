@@ -535,6 +535,7 @@ export default {
             failed: 'Non è stato possibile salvare queste impostazioni. Valgono finché non chiudi il documento.',
         },
         notSavedYet: 'Non ancora salvato.',
+        waitingCopyKept: 'La copia in attesa viene conservata finché non sarà possibile verificarla.',
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',
         outputClosedBeforeSaveAs:
             'Salva con nome non è più disponibile da questa notifica. Usa Salva con nome nella scheda del PDF pulito oppure riapri il PDF.',

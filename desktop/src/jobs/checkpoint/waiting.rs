@@ -45,22 +45,27 @@ impl Workspace {
 
 // Scan conversion publishes only a checked PDF as <engine key>/output.
 // Even a failed receipt rename must protect that file from the next claim.
-fn payload(dir: &Path) -> io::Result<PathBuf> {
+fn find_payload(dir: &Path) -> io::Result<Option<PathBuf>> {
     for child in fs::read_dir(dir)? {
         let entry = child?;
-        let file = entry.path().join("output");
-        if entry.file_type()?.is_dir() && file.try_exists()? && file.symlink_metadata()?.is_file() {
-            return Ok(PathBuf::from(entry.file_name()).join("output"));
+        let path = PathBuf::from(entry.file_name()).join("output");
+        if entry.file_type()?.is_dir() {
+            match dir.join(&path).symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+                Ok(m) if m.is_file() => return Ok(Some(path)),
+                _ => return Err(fsio::invalid("invalid waiting PDF")),
+            }
         }
     }
-    Err(io::ErrorKind::NotFound.into())
+    Ok(None)
 }
 
 impl Slot {
     pub(crate) fn waiting(dir: &Path) -> bool {
         dir.join(WAITING).try_exists().unwrap_or(true)
             || (dir.join(PREPARED).try_exists().unwrap_or(true)
-                && !matches!(payload(dir),Err(e) if e.kind()==io::ErrorKind::NotFound))
+                && !matches!(find_payload(dir), Ok(None)))
     }
 
     pub(in crate::jobs) fn finish(&self, path: &Path) {
@@ -83,27 +88,23 @@ impl Slot {
 }
 
 fn identity(dir: &Path) -> io::Result<Value> {
-    let waiting = dir.join(WAITING);
-    let file = if waiting.try_exists()? {
-        waiting
-    } else {
-        dir.join(PREPARED)
-    };
+    let mut file = dir.join(WAITING);
+    if !file.try_exists()? {
+        file.set_file_name(PREPARED);
+    }
     let mut receipt: Value = serde_json::from_slice(&fs::read(file)?)?;
     let id = receipt["id"].as_str().unwrap_or_default();
     if !id.starts_with("finished-") || !manifest::is_store_id(id) {
         return Err(fsio::invalid("bad result id"));
     }
     receipt.as_object_mut().unwrap().remove("verify");
+    receipt.as_object_mut().unwrap().remove("file");
     Ok(receipt)
 }
 
-fn read(dir: &Path) -> io::Result<Value> {
-    with_file(dir, identity(dir)?)
-}
-
 fn with_file(dir: &Path, mut receipt: Value) -> io::Result<Value> {
-    receipt["file"] = payload(dir)?.to_string_lossy().as_ref().into();
+    let file = find_payload(dir)?.ok_or(io::ErrorKind::NotFound)?;
+    receipt["file"] = file.to_string_lossy().as_ref().into();
     Ok(receipt)
 }
 
@@ -112,7 +113,7 @@ impl Output {
         let Some(dir) = self.result_dir() else {
             return Ok(());
         };
-        let mut receipt = read(dir)?;
+        let mut receipt = with_file(dir, identity(dir)?)?;
         receipt["summary"] = summary;
         receipt["content"] =
             witness::content_of_path(&self.path, self.path.metadata()?.len())?.into();
@@ -127,8 +128,9 @@ impl Output {
     }
 
     pub fn recover(profile: &Path, store: &Store) -> Vec<Entry> {
+        let entries = Self::list(profile, store, &mut Default::default());
         DirCheckpoints::new(&profile.join(RESULTS)).sweep(super::MAX_AGE);
-        Self::list(profile, store, &mut Default::default())
+        entries
     }
     pub fn list(
         profile: &Path,
@@ -144,21 +146,18 @@ impl Output {
         let mut results = vec![];
         for entry in entries {
             let entry = match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
-                Ok((kind, dir))
-                    if kind.is_dir()
-                        && [WAITING, PREPARED]
-                            .iter()
-                            .any(|n| dir.join(n).try_exists().unwrap_or(true)) =>
-                {
-                    dir
-                }
+                Ok((kind, dir)) if kind.is_dir() => dir,
                 Ok(_) => continue,
                 Err(e) => {
                     results.push((slots.root.clone(), Err(e)));
                     continue;
                 }
             };
-            let result = identity(&entry).and_then(|receipt| {
+            let absent = |name: &str| matches!(entry.join(name).try_exists(), Ok(false));
+            if absent(WAITING) && absent(PREPARED) {
+                continue;
+            }
+            let result = identity(&entry).and_then(|mut receipt| {
                 let id = receipt["id"].as_str().unwrap();
                 let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
                 let exists = doc.try_exists();
@@ -166,14 +165,10 @@ impl Output {
                 if !matches!(exists, Ok(false)) {
                     adoptions.insert(id.to_owned());
                 }
-                let existing = exists?;
-                if !existing && !Slot::waiting(&entry) {
-                    return Ok(None);
-                }
-                let mut r = with_file(&entry, receipt.clone())?;
+
                 let marker = store.root().join(format!(".{id}"));
                 if marker.try_exists()? {
-                    let _owner = claim(&entry, &r)?;
+                    let _owner = claim(&entry, &receipt)?;
                     if fs::read(&marker)? != b"consumed" {
                         return Err(fsio::invalid("invalid result acknowledgement"));
                     }
@@ -182,14 +177,17 @@ impl Output {
                     fsio::remove_on_drive(&marker)?;
                     return Ok(None);
                 }
-                if existing {
+                if exists? {
                     if store.leaves_alone(id) {
                         return Err(fsio::invalid("adoption refused"));
                     }
                     crate::store::meanwhile::read_manifest(&doc)?;
-                    r["verify"] = true.into();
+                    receipt["verify"] = true.into();
+                    return Ok(Some(receipt));
                 }
-                Ok(Some(r))
+                Slot::waiting(&entry)
+                    .then(|| with_file(&entry, receipt))
+                    .transpose()
             });
             if let Some(r) = result.transpose() {
                 results.push((entry, r));
@@ -209,7 +207,11 @@ fn claim(dir: &Path, expected: &Value) -> io::Result<Slot> {
         owner: Some(DirCheckpoints::lock(dir, true)?.ok_or_else(changed)?),
         resumed: false,
     };
-    if read(dir)? != *expected {
+    let mut found = identity(dir)?;
+    if expected["file"].is_string() {
+        found = with_file(dir, found)?;
+    }
+    if found != *expected {
         return Err(changed());
     }
     Ok(slot)
@@ -253,44 +255,54 @@ pub fn act<T>(
     {
         return Err(changed());
     }
-    let made = if discard && !existing {
+    let check = |file: &Path| {
+        let hash = witness::content_of_path(file, file.metadata()?.len())?;
+        if r.get("content").is_some_and(|v| v != &hash) {
+            return Err(changed());
+        }
+        Ok(hash)
+    };
+    let made = if existing {
+        let m = crate::store::meanwhile::read_manifest(&doc)?;
+        if m.current.is_none() && m.baseline.is_none() {
+            return Err(changed());
+        }
+        let original = m
+            .current
+            .filter(|rev| rev.id == 1 && m.next == 2 && m.destination.is_none());
+        if let Some(rev) = &original
+            && let Some(hash) = r["content"].as_str()
+            && !witness::holds(&doc.join(&rev.file), hash)?
+        {
+            return Err(changed());
+        }
+        fsio::sync_dir(doc.parent().unwrap())?;
+        let made = adopt(Selected::AlreadyAdopted(id.to_owned()))?;
+        let verified = match find_payload(dir) {
+            Ok(None) => true,
+            Ok(Some(path)) => check(&dir.join(path)).is_ok_and(|hash| {
+                r.get("content").is_some()
+                    || original.as_ref().is_some_and(|rev| {
+                        witness::holds(&doc.join(&rev.file), &hash).unwrap_or(false)
+                    })
+            }),
+            Err(_) => false,
+        };
+        if !verified {
+            return Ok(Some(made));
+        }
+        Some(made)
+    } else if discard {
         retire(dir)?;
         None
     } else {
         let file = dir.join(r["file"].as_str().unwrap());
-        let original = if existing {
-            let m = crate::store::meanwhile::read_manifest(&doc)?;
-            if m.current.is_none() && m.baseline.is_none() {
-                return Err(changed());
-            }
-            m.current
-                .filter(|rev| rev.id == 1 && m.next == 2 && m.destination.is_none())
-        } else {
-            None
-        };
-        // A later edit belongs to document recovery. Discard applies only
-        // to the waiting PDF, never to the adopted document.
-        if !discard && (!existing || original.is_some()) {
-            let hash = witness::content_of_path(&file, file.metadata()?.len())?;
-            if r.get("content").is_some_and(|v| v != &hash) {
-                return Err(changed());
-            }
-            if let Some(rev) = original
-                && !witness::holds(&doc.join(rev.file), &hash)?
-            {
-                return Err(changed());
-            }
-        }
-        let selected = if existing {
-            fsio::sync_dir(doc.parent().unwrap())?;
-            Selected::AlreadyAdopted(id.to_owned())
-        } else {
-            Selected::Pdf(&file)
-        };
-        let made = adopt(selected)?;
-        consume(dir, store, id)?;
-        Some(made)
+        check(&file)?;
+        Some(adopt(Selected::Pdf(&file))?)
     };
+    if made.is_some() {
+        consume(dir, store, id)?;
+    }
     if !Slot::waiting(dir) {
         let _ = DirCheckpoints::discard(dir, slot.owner.take().unwrap());
     }

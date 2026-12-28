@@ -60,6 +60,9 @@ pub(in crate::workspace) fn items(cx: &App) -> Vec<ui::ToastItem> {
                 let name = r["name"].as_str().unwrap_or_default();
                 let label = name.rsplit(['/', '\\']).next().unwrap_or_default();
                 item = item.description(label.to_owned());
+                if r.get("verify").is_some() {
+                    item = item.details(text("scanCleanup.waitingCopyKept"));
+                }
                 if state.busy.is_none() {
                     for (discard, key) in [
                         (false, "scanCleanup.activity.step.open"),

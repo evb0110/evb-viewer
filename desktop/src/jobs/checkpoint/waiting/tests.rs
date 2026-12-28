@@ -7,7 +7,7 @@ fn a_forked_handle_cannot_keep_a_rejected_result_busy() {
     fs::create_dir(dir.join("job")).unwrap();
     fs::write(dir.join("job/output"), b"pages").unwrap();
     fs::write(dir.join(WAITING), br#"{"id":"finished-fork"}"#).unwrap();
-    let receipt = read(dir).unwrap();
+    let receipt = with_file(dir, identity(dir).unwrap()).unwrap();
     let slot = claim(dir, &receipt).unwrap();
     // Like the descriptor in a child between fork and exec, this is the
     // same open file. A close alone does not release its advisory lock.

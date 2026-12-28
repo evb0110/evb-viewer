@@ -533,6 +533,7 @@ export default {
             failed: 'No se pudieron guardar estos ajustes. Se aplican hasta que cierres el documento.',
         },
         notSavedYet: 'Aún sin guardar.',
+        waitingCopyKept: 'La copia pendiente se conserva hasta que se pueda verificar.',
         openResultFailed: 'El PDF limpio no se pudo abrir',
         outputClosedBeforeSaveAs:
             'Guardar como ya no está disponible desde esta notificación. Usa Guardar como en la pestaña del PDF limpio o vuelve a abrir el PDF.',
