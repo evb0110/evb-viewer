@@ -4514,6 +4514,8 @@ mod tests {
         let win = cx.read(|cx| session::workspaces(cx)[0]);
         let (viewer, doc) = win
             .update(cx, |ws, window, cx| {
+                let first_tab = ws.agent_tabs().1[0].0.clone();
+                ws.activate_tab(&first_tab, window, cx);
                 let tabs = ws.agent_tabs().1;
                 let viewer = tabs[1].3.clone();
                 let doc = viewer.update(cx, |v, _| {

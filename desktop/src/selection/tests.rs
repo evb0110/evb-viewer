@@ -942,6 +942,15 @@ fn an_item_offset_counts_the_utf16_text_before_the_item() {
     }
 }
 
+// Like the engine, include the surrounding text with line breaks shown as spaces.
+fn hit_with_context(page: &str, ordinal: usize, start: usize, matched: &str) -> crate::search::Hit {
+    let mut hit = indexed_hit(ordinal, start, matched);
+    let units: Vec<_> = page.replace('\n', " ").encode_utf16().collect();
+    hit.excerpt.before = String::from_utf16(&units[..start]).unwrap();
+    hit.excerpt.after = String::from_utf16(&units[hit.end_offset..]).unwrap();
+    hit
+}
+
 /// M16: every engine hit of the corpus maps back through the search
 /// projection's source map onto the same logical range of the inventory.
 #[test]
@@ -953,7 +962,7 @@ fn search_hits_map_onto_the_inventory_through_the_projection() {
         page.index_search([0., 0., 612., 792.]);
         let units: Vec<u16> = page.text().encode_utf16().collect();
         let range = |ordinal, start, matched: &str| {
-            let hit = indexed_hit(ordinal, start, matched);
+            let hit = hit_with_context(page.text(), ordinal, start, matched);
             let query = crate::search::Query {
                 text: matched.to_owned(),
                 ..Default::default()
@@ -2749,7 +2758,7 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
     let mut page = Inventory::from_data(data).unwrap();
     page.index_search([0., 0., 400., 300.]);
     let marked = |text: &str| {
-        let hit = indexed_hit(0, "office".find(text).unwrap(), text);
+        let hit = hit_with_context("office", 0, "office".find(text).unwrap(), text);
         let query = crate::search::Query {
             text: text.into(),
             ..Default::default()
