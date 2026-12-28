@@ -6311,7 +6311,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_second_windows_old_download_button_cannot_accept_a_new_offer(cx: &mut gpui::TestAppContext) {
+    fn a_second_windows_old_download_button_cannot_accept_a_new_offer(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::application::update::{Command, StateSummary, UpdateToastKind, test_support};
 
         struct Surface;

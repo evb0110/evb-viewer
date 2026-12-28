@@ -3430,7 +3430,8 @@ impl Viewer {
         if m.control || m.platform || m.alt {
             return true;
         }
-        if matches!(key, "enter" | "space") && self.controls.shown_update != update::offer_frame(cx) {
+        if matches!(key, "enter" | "space") && self.controls.shown_update != update::offer_frame(cx)
+        {
             return true;
         }
         let presentation = update::dialog_presentation(cx);

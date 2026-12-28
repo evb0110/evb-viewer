@@ -2513,9 +2513,14 @@ impl Command {
 
 /// The version and action phase actually painted in this window.
 pub(crate) fn offer_frame(cx: &App) -> Option<StateSummary> {
-    cx.try_global::<Owner>().map(Owner::summary).filter(|state| {
-        matches!(state, StateSummary::Available { .. } | StateSummary::Ready { .. })
-    })
+    cx.try_global::<Owner>()
+        .map(Owner::summary)
+        .filter(|state| {
+            matches!(
+                state,
+                StateSummary::Available { .. } | StateSummary::Ready { .. }
+            )
+        })
 }
 
 pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: &mut App) {
@@ -3801,10 +3806,20 @@ mod tests {
                 cx,
             );
             assert!(test_support::performed(cx).is_empty());
-            assert_eq!(test_support::summary(cx), StateSummary::Available { version: "0.1.639".into() });
-            let stale = Some(StateSummary::Available { version: "0.1.638".into() });
+            assert_eq!(
+                test_support::summary(cx),
+                StateSummary::Available {
+                    version: "0.1.639".into()
+                }
+            );
+            let stale = Some(StateSummary::Available {
+                version: "0.1.638".into(),
+            });
             perform_shown(Command::Download, &stale, cx);
-            assert!(test_support::performed(cx).is_empty(), "stale button in another window");
+            assert!(
+                test_support::performed(cx).is_empty(),
+                "stale button in another window"
+            );
             let current = offer_frame(cx);
             perform_shown(Command::Download, &current, cx);
             assert_eq!(test_support::performed(cx), [Command::Download]);

@@ -2697,7 +2697,10 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
         // replace the newer installed copy with the older offered one.
         assert_eq!(moving.install(), Event::Available);
         moving.stays();
-        assert_eq!(moving.computer.native().unwrap().version, Some(release("0.2.1")));
+        assert_eq!(
+            moving.computer.native().unwrap().version,
+            Some(release("0.2.1"))
+        );
         assert!(!moving.downloaded());
     }
     // It arrives after Next has downloaded the older one.

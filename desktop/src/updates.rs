@@ -1602,7 +1602,9 @@ impl Updates {
                 if let Some(native) = engine.ready_made(&tag) {
                     if !local_offer {
                         match engine.ask() {
-                            Ok(selection) if !selection.selects(&tag) => return Ok(engine.checked(selection)),
+                            Ok(selection) if !selection.selects(&tag) => {
+                                return Ok(engine.checked(selection));
+                            }
                             Err(error) => return Ok(Done::Kept(error)),
                             _ => {}
                         }
@@ -1646,7 +1648,11 @@ impl Updates {
                         },
                     );
                     if let Err(refusal) = staged.map(drop) {
-                        return Ok(if refusal.replaced() { engine.offer_again() } else { Done::Kept(refusal) });
+                        return Ok(if refusal.replaced() {
+                            engine.offer_again()
+                        } else {
+                            Done::Kept(refusal)
+                        });
                     }
                 }
                 // The rights can have changed since the offer.
@@ -1661,8 +1667,10 @@ impl Updates {
                     Ok(stage) => stage,
                     // Never install a replaced release: a withdrawn one looks
                     // the same from here. Offer the current one instead.
-                    Err(refusal) if refusal.replaced()
-                        || matches!(refusal, Refusal::Storage(_)) && Updater::no_stage(engine.installer.dir()) =>
+                    Err(refusal)
+                        if refusal.replaced()
+                            || matches!(refusal, Refusal::Storage(_))
+                                && Updater::no_stage(engine.installer.dir()) =>
                     {
                         return Ok(engine.offer_again());
                     }
