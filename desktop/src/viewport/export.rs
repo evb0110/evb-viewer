@@ -1169,7 +1169,7 @@ impl Viewer {
     pub(super) fn choose_layout(
         &mut self,
         request: output::Export,
-        layout: Option<output::PdfLayout>,
+        clicked: Option<(output::PdfLayout, output::Source)>,
         generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1177,9 +1177,15 @@ impl Viewer {
         if !self.targets_current(generation, cx) {
             return;
         }
-        let Some(source) = self.output_source(cx) else {
-            self.open_error("errors.export.writeFailed", None, cx);
-            return;
+        let (layout, source) = match clicked {
+            Some((layout, source)) => (Some(layout), source),
+            None => {
+                let Some(source) = self.output_source(cx) else {
+                    self.open_error("errors.export.writeFailed", None, cx);
+                    return;
+                };
+                (None, source)
+            }
         };
         let revision = self.pdf_revision(cx);
         let folder = crate::output::folder(&source.destination);
@@ -1274,7 +1280,7 @@ impl Viewer {
 
     fn run_output(
         &mut self,
-        mut source: output::Source,
+        source: output::Source,
         request: output::Export,
         chosen: Result<output::Chosen, output::OutputNotice>,
         window: &mut Window,
@@ -1284,7 +1290,7 @@ impl Viewer {
         let stop = Stop::default();
         let count = request.pages.len() as u32;
         let attempt = matches!(&chosen, Ok(output::Chosen::Layout(..)))
-            .then(|| self.suspend_pdf(&mut source, window, cx))
+            .then(|| self.suspend_pdf(None, window, cx))
             .flatten();
         let pages = request.pages.clone();
         let format = request.format;
@@ -1480,7 +1486,7 @@ impl Viewer {
             return;
         };
         let owner = source.owner;
-        let attempt = self.suspend_pdf(&mut source, window, cx);
+        let attempt = self.suspend_pdf(Some(&mut source), window, cx);
         let count = pages.len() as u32;
         let stop = Stop::default();
         self.export.outcome = None;

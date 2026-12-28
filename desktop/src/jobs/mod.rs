@@ -91,8 +91,17 @@ pub struct Output {
     holder: Option<Workspace>,
 }
 
+impl Output {
+    pub(crate) fn snapshot(folder: OwnedScratch, edits: Option<crate::engine::Scratch>) -> Self {
+        Self {
+            path: folder.path().to_owned(),
+            holder: Some(Workspace::Scratch(folder, edits)),
+        }
+    }
+}
+
 enum Workspace {
-    Scratch(OwnedScratch),
+    Scratch(OwnedScratch, Option<crate::engine::Scratch>),
     Checkpoint(Arc<dyn CheckpointStore>, Slot),
     #[cfg(test)]
     Barrier(mpsc::SyncSender<()>),
@@ -105,7 +114,7 @@ static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLo
     let _ = crate::worker::builder("evb-result-cleanup").spawn(move || {
         for workspace in receive {
             match workspace {
-                Workspace::Scratch(scratch) => drop(scratch),
+                Workspace::Scratch(folder, edits) => drop((edits, folder)),
                 Workspace::Checkpoint(store, slot) => store.settle(slot, false),
                 #[cfg(test)]
                 Workspace::Barrier(done) => {
@@ -132,7 +141,12 @@ impl Drop for Output {
         {
             // With no cleanup thread, leave locked files to the next startup.
             match workspace {
-                Workspace::Scratch(scratch) => scratch.retain(),
+                Workspace::Scratch(folder, edits) => {
+                    folder.retain();
+                    if let Some(edits) = edits {
+                        edits.keep();
+                    }
+                }
                 Workspace::Checkpoint(_, slot) => slot.hold_until_exit(),
                 #[cfg(test)]
                 Workspace::Barrier(_) => unreachable!(),
@@ -148,7 +162,7 @@ impl Output {
         let path = holder.path().join("output");
         Self {
             path,
-            holder: Some(Workspace::Scratch(holder)),
+            holder: Some(Workspace::Scratch(holder, None)),
         }
     }
 }
@@ -606,7 +620,7 @@ impl Supervisor {
         fs::write(&path, bytes)?;
         Ok(Output {
             path,
-            holder: Some(Workspace::Scratch(holder)),
+            holder: Some(Workspace::Scratch(holder, None)),
         })
     }
 
@@ -1326,7 +1340,7 @@ impl Shared {
                         Workspace::Checkpoint(self.checkpoints.clone(), slot)
                     } else {
                         scratch::keep_result(&dir, &path);
-                        Workspace::Scratch(scratch.expect("owned scratch"))
+                        Workspace::Scratch(scratch.expect("owned scratch"), None)
                     };
                     Some(Output {
                         path,

@@ -259,7 +259,6 @@ pub(super) struct OutputDialog {
     sheet: u32,
     picture: Kept<PdfRequest, Preview>,
     frozen: (Revision, crate::output::PreviewSource),
-    executor: gpui::BackgroundExecutor,
     target: Target,
     scope: Row,
     total: u32,
@@ -347,18 +346,7 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
         .replace("{orientation}", orientation)
 }
 
-impl Drop for OutputDialog {
-    fn drop(&mut self) {
-        self.release_preview();
-    }
-}
 impl OutputDialog {
-    fn release_preview(&mut self) {
-        if self.frozen.0.is_some() {
-            let old = std::mem::take(&mut self.frozen);
-            self.executor.spawn(async move { drop(old) }).detach();
-        }
-    }
     fn sheets(&self) -> u32 {
         self.picture
             .wanted_key()
@@ -876,7 +864,6 @@ impl Viewer {
             sheet: 1,
             picture: Kept::new(),
             frozen: Default::default(),
-            executor: cx.background_executor().clone(),
             target,
             scope,
             selection,
@@ -968,7 +955,7 @@ impl Viewer {
     }
     pub(in crate::viewport) fn suspend_pdf(
         &mut self,
-        source: &mut crate::output::Source,
+        print: Option<&mut crate::output::Source>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
@@ -978,7 +965,10 @@ impl Viewer {
         if d.target != Target::File(Format::Pdf) {
             return None;
         }
-        if revision.is_some() && d.frozen.0 == revision {
+        if let Some(source) = print
+            && revision.is_some()
+            && d.frozen.0 == revision
+        {
             d.frozen.1.hand_over(source);
         }
         self.pause_pdf();
@@ -1022,7 +1012,7 @@ impl Viewer {
     pub(in crate::viewport) fn pause_pdf(&mut self) {
         if let Some(d) = self.output_dialog_mut() {
             d.picture.forget();
-            d.release_preview();
+            d.frozen = Default::default();
         }
     }
     pub(in crate::viewport) fn refresh_pdf(&mut self, navigate: bool, cx: &mut Context<Self>) {
@@ -1037,8 +1027,7 @@ impl Viewer {
             return;
         }
         if d.frozen.0 != revision {
-            d.release_preview();
-            d.frozen.0 = revision;
+            d.frozen = (revision, Default::default());
         }
         if d.layout.paper == Paper::Original {
             d.layout.print.orientation = Orientation::Auto;
@@ -1485,6 +1474,12 @@ impl Viewer {
                             );
                         } else {
                             d.picture.cancel_pending();
+                            let mut frozen = d.frozen.1.clone();
+                            let Some(mut source) = self.output_source(cx) else {
+                                self.open_error("errors.export.writeFailed", None, cx);
+                                return;
+                            };
+                            frozen.hand_over(&mut source);
                             let dialog = self.controls.dialog.take();
                             self.confirm_pdf_copy(window, cx, move |v, accepted, w, cx| {
                                 v.controls.dialog = dialog;
@@ -1495,7 +1490,8 @@ impl Viewer {
                                 }
                                 v.refresh_pdf(false, cx);
                                 if accepted && revision == v.pdf_revision(cx) {
-                                    v.choose_layout(request, Some(layout), generation, w, cx)
+                                    let clicked = Some((layout, source));
+                                    v.choose_layout(request, clicked, generation, w, cx)
                                 }
                                 cx.notify();
                             });
@@ -2664,9 +2660,7 @@ mod tests {
             v.shared().unwrap().update(cx, |doc, _| doc.saving = false);
             v.choose_row(Row::Retry, 1, w, cx);
             assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
-            let mut source =
-                crate::output::tests::fixture_source(&_dir, "release/packaged-core-smoke.pdf");
-            let attempt = v.suspend_pdf(&mut source, w, cx);
+            let attempt = v.suspend_pdf(None, w, cx);
             v.close_document(false, cx);
             v.finish_pdf(attempt, true, w, cx);
             assert!(v.output_dialog_mut().is_none());
@@ -2895,9 +2889,7 @@ mod tests {
         cx.simulate_keystrokes("tab right");
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                let mut source =
-                    crate::output::tests::fixture_source(&_dir, "release/packaged-core-smoke.pdf");
-                let attempt = v.suspend_pdf(&mut source, w, cx);
+                let attempt = v.suspend_pdf(None, w, cx);
                 v.finish_pdf(None, true, w, cx);
                 assert!(v.output_dialog_mut().is_none());
                 let active = cx.focus_handle();

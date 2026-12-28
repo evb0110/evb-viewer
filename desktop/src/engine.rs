@@ -1621,7 +1621,7 @@ impl Scratch {
     }
 
     /// Dropping it leaves the files, locked while this process runs.
-    fn keep(&self) {
+    pub(crate) fn keep(&self) {
         self.2.store(true, Ordering::Relaxed);
     }
 }

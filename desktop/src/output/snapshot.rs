@@ -2,7 +2,7 @@
 //! long-running conversion reads a mutable user pathname after the private copy is made.
 use crate::{
     application::grant::Grant,
-    engine::{self, ComponentGrant, Error},
+    engine::{ComponentGrant, Error},
     jobs::{self, Stop, scratch::OwnedScratch},
     pilot_edit::OutputEdits,
     store::{Store, fsio, lease::ReadLease, witness},
@@ -29,8 +29,8 @@ pub struct Source {
 
 const PDF_INPUT: &str = "input.pdf";
 pub(crate) struct Snapshot {
-    _copy: OwnedScratch,
-    pub(super) edited: Option<engine::Scratch>,
+    copy: jobs::Output,
+    pub(super) edited: bool,
     pub(super) inputs: Vec<PathBuf>,
     pub(super) components: Vec<String>,
 }
@@ -45,34 +45,51 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
 
 /// A worker publishes only a completed snapshot. The dialog never waits for a copy.
 #[derive(Clone, Default)]
-pub struct PreviewSource(Arc<std::sync::OnceLock<Arc<Snapshot>>>);
+pub struct PreviewSource(Arc<Freeze>);
+#[derive(Default)]
+struct Freeze {
+    ready: std::sync::OnceLock<Arc<Snapshot>>,
+    making: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+}
 
 impl PreviewSource {
     pub fn hand_over(&mut self, source: &mut Source) {
-        source.preview = std::mem::take(&mut self.0).get().cloned();
+        source.preview = std::mem::take(&mut self.0).ready.get().cloned();
     }
 
     pub fn read(&self, source: &Source, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
-        source.grant.recheck()?;
-        check(stop)?;
-        if let Some(snapshot) = self.0.get() {
+        let state = &self.0;
+        let mut making = state.making.lock().unwrap();
+        while *making {
+            check(stop)?;
+            making = state
+                .changed
+                .wait_timeout(making, std::time::Duration::from_millis(25))
+                .unwrap()
+                .0;
+        }
+        if let Some(snapshot) = state.ready.get() {
+            drop(making);
+            source.recheck(stop)?;
             return Ok(snapshot.clone());
         }
-        let snapshot = Arc::new(source.snapshot(stop)?);
-        Ok(self.0.get_or_init(|| snapshot).clone())
+        *making = true;
+        drop(making);
+        let result = source
+            .snapshot(stop)
+            .map(|snapshot| state.ready.get_or_init(|| Arc::new(snapshot)).clone());
+        *state.making.lock().unwrap() = false;
+        state.changed.notify_all();
+        result
     }
 }
 
 impl Snapshot {
-    #[cfg(test)]
-    pub(crate) fn preview_path_for_test(&self) -> PathBuf {
-        self.inputs[0].clone()
-    }
-
     /// Probe the same frozen PDF, before any unsaved edits rewrite its signature fields.
     pub(super) fn signature_warning(&self, stop: &Stop) -> Result<bool, Error> {
         let signed =
-            crate::pilot_edit::signed_or_inconclusive(&self._copy.path().join(PDF_INPUT), &|| {
+            crate::pilot_edit::signed_or_inconclusive(&self.copy.path.join(PDF_INPUT), &|| {
                 stop.stopped()
             });
         if stop.stopped() {
@@ -110,11 +127,28 @@ impl Source {
 
     pub(super) fn layout_input(&self, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
         if let Some(held) = &self.preview {
-            check(stop)?;
-            self.grant.recheck()?;
+            self.recheck(stop)?;
             return Ok(held.clone());
         }
         self.snapshot(stop).map(Arc::new)
+    }
+
+    fn check_component((component, expected): &(ComponentGrant, String)) -> Result<(), Error> {
+        fsio::assert_no_symlink(&component.path)?;
+        if witness::path_fact(&component.path)?.as_ref() != Some(expected) {
+            return Err(Error::new("revision", "A DjVu component changed"));
+        }
+        Ok(())
+    }
+
+    fn recheck(&self, stop: &Stop) -> Result<(), Error> {
+        check(stop)?;
+        self.grant.recheck()?;
+        for entry in self.components.as_deref().unwrap_or_default() {
+            check(stop)?;
+            Self::check_component(entry)?;
+        }
+        Ok(())
     }
 
     pub(super) fn snapshot(&self, stop: &Stop) -> Result<Snapshot, Error> {
@@ -139,24 +173,18 @@ impl Source {
             None => (None, main),
         };
         let mut snapshot = Snapshot {
-            _copy: scratch,
-            edited,
+            edited: edited.is_some(),
+            copy: jobs::Output::snapshot(scratch, edited),
             inputs: vec![input],
             components: Vec::new(),
         };
         if let Some(components) = &self.components {
-            for (i, (component, expected)) in components.iter().enumerate() {
+            for (i, entry @ (component, _)) in components.iter().enumerate() {
                 check(stop)?;
-                let path = &component.path;
-                fsio::assert_no_symlink(path)?;
-                if witness::path_fact(path)?.as_ref() != Some(expected) {
-                    return Err(Error::new("revision", "A DjVu component changed"));
-                }
-                let copy = snapshot._copy.path().join(format!("component-{i}"));
-                fsio::copy_working_while(path, &copy, &|| check(stop))?;
-                if witness::path_fact(path)?.as_ref() != Some(expected) {
-                    return Err(Error::new("revision", "A DjVu component changed"));
-                }
+                Self::check_component(entry)?;
+                let copy = snapshot.copy.path.join(format!("component-{i}"));
+                fsio::copy_working_while(&component.path, &copy, &|| check(stop))?;
+                Self::check_component(entry)?;
                 snapshot.inputs.push(copy);
                 snapshot.components.push(component.name.clone());
             }

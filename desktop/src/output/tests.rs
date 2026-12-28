@@ -692,6 +692,7 @@ fn successive_previews_share_one_private_file_and_release_it_on_close() {
     fs::write(&path, b"replacement").unwrap();
     assert!(frozen.read(&source, &stop).is_err());
     drop(frozen);
+    jobs::cleanup_done();
     assert!(!first.exists());
 }
 
@@ -719,6 +720,7 @@ fn handing_over_an_unchanged_preview_uses_only_one_copy() {
     assert_eq!(input.inputs[0], path);
     drop(input);
     drop(source);
+    jobs::cleanup_done();
     assert!(
         !path.exists(),
         "the preview still held the transferred file"
@@ -746,11 +748,13 @@ fn cancelling_a_snapshot_stops_at_the_next_copy_block() {
         trigger.stop();
         Ok(())
     });
-    let result = source.snapshot(&stop);
+    let preview = PreviewSource::default();
+    let result = preview.read(&source, &stop);
     testing::clear();
     crate::store::fsio::NO_CLONE.set(false);
     assert!(result.is_err());
     assert_eq!(pieces.get(), 1);
+    preview.read(&source, &Stop::default()).unwrap();
 }
 
 #[test]
@@ -823,4 +827,10 @@ fn two_preview_readers_on_a_slow_source_make_one_copy() {
         assert_eq!(first.join().unwrap().inputs, second.join().unwrap().inputs);
     });
     assert_eq!(copies.load(Ordering::SeqCst), 1);
+}
+
+impl snapshot::Snapshot {
+    pub(crate) fn preview_path_for_test(&self) -> PathBuf {
+        self.inputs[0].clone()
+    }
 }

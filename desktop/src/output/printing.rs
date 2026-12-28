@@ -411,7 +411,7 @@ impl Export {
             let snapshot = source.layout_input(stop)?;
             let warn = source.components.is_none()
                 && (layout.rewrites(self.pages.len(), source.total)
-                    || snapshot.edited.is_some()
+                    || snapshot.edited
                     || !source.originals.is_empty())
                 && snapshot.signature_warning(stop)?;
             let (file, mut report) =
