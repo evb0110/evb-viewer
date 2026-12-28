@@ -332,14 +332,31 @@ where
     }
 
     let listing = std::cell::OnceCell::new();
+    let mut reserved = HashMap::new();
     for (note, page_id) in notes.iter().zip(note_pages) {
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let pdf_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
-        let note_name = replayable_free_text_note_name(note);
-        let existing = annotation_indexes
-            .get(&page_id)
-            .and_then(|index| index.first_text_note_named(&note_name));
+        let mut note_name = replayable_free_text_note_name(note);
+        let index = &annotation_indexes[&page_id];
+        let existing = if note.create_only {
+            let used = reserved.entry(page_id).or_insert_with(|| {
+                let name = |obj: &Object| {
+                    read_annotation_name(document.resolved(obj).ok()?.as_dict().ok()?)
+                };
+                index.annots.iter().filter_map(name).collect::<Vec<_>>()
+            });
+            let mut suffix = 0;
+            while used.iter().any(|n| text_note_names_match(n, &note_name)) {
+                suffix += 1;
+                note_name = format!("{}-{suffix}", note.stable_key);
+            }
+            used.push(note_name.clone());
+            note.written_name.replace(Some(note_name.clone()));
+            None
+        } else {
+            index.first_text_note_named(&note_name)
+        };
 
         if let Some(annot_id) = existing {
             listing
@@ -1007,7 +1024,7 @@ pub(crate) fn set_text_note_annotation_fields(
             Object::string_literal(created_at.into_bytes()),
         );
     }
-    if read_annotation_name(dict).is_none() {
+    if note.create_only || read_annotation_name(dict).is_none() {
         write_annotation_name(dict, note_name);
     }
     set_rgb_color(dict, "C", note.color.as_deref());

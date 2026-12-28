@@ -1520,7 +1520,12 @@ fn recovery_withdraws_only_the_locked_deletion_once() {
             history.recover(draft, HashMap::from([("A".into(), changes)]));
             history.set_locked_reply_refs(BTreeSet::from(["5R".to_owned()]));
             let read = || vec![parent.clone(), other.clone()];
-            assert!(history.read(read(), unpublished, None, &[], true).unwrap());
+            assert!(
+                history
+                    .read(read(), unpublished, None, &[], true)
+                    .unwrap()
+                    .locked
+            );
             let kept = history.annotations().get("A").unwrap();
             assert!(!kept.deleted);
             assert_eq!(kept.is_dirty(), edited);
@@ -1529,7 +1534,12 @@ fn recovery_withdraws_only_the_locked_deletion_once() {
                 if edited { "edited" } else { "parent" }
             );
             assert!(history.annotations().get("B").unwrap().deleted);
-            assert!(!history.read(read(), unpublished, None, &[], false).unwrap());
+            assert!(
+                !history
+                    .read(read(), unpublished, None, &[], false)
+                    .unwrap()
+                    .locked
+            );
         }
     }
 }
@@ -1558,7 +1568,7 @@ fn recovery_never_sends_an_unmatched_note_deletion_to_the_writer() {
             let notice = history
                 .read(vec![other], unpublished, None, &[], true)
                 .unwrap();
-            assert_ne!(notice, Default::default());
+            assert!(notice.unmatched && !notice.locked);
             assert_eq!(
                 history.annotations().get("B").unwrap().fields["contents"],
                 "survivor"

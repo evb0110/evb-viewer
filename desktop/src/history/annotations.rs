@@ -128,6 +128,14 @@ impl Entity {
         self.revision > self.persisted_revision
     }
 
+    pub(crate) fn same_note_object(&self, other: &Entity) -> bool {
+        self.kind == Kind::Note
+            && other.kind == Kind::Note
+            && self.page_index == other.page_index
+            && self.identity.pdf_ref.is_some()
+            && self.identity.pdf_ref == other.identity.pdf_ref
+    }
+
     fn id(&self) -> &str {
         &self.identity.id
     }
@@ -331,6 +339,12 @@ struct PersistenceIdentity {
 struct LiveIndex {
     pages: HashMap<u32, Vec<Arc<Entity>>>,
     pictures: Vec<Arc<Entity>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Withdrawals {
+    pub locked: bool,
+    pub unmatched: bool,
 }
 
 /// Each view holds a copy of the store it paints, so the next edit copies the whole store: what an edit
@@ -1329,8 +1343,8 @@ impl AnnotationStore {
         read_revision: Option<String>,
         pages: &[PageBox],
         recovering: bool,
-    ) -> Result<(BTreeSet<String>, bool), Error> {
-        let mut kept_thread = false;
+    ) -> Result<(BTreeSet<String>, Withdrawals), Error> {
+        let mut withdrawn = Withdrawals::default();
         let rounding_for = |page_index: u32| {
             pages
                 .get(page_index as usize)
@@ -1354,27 +1368,21 @@ impl AnnotationStore {
         let needs_object = |e: &Entity| {
             e.kind == Kind::Note && (recovering || (e.is_dirty() && e.identity.pdf_ref.is_none()))
         };
-        let mut displaced = BTreeSet::<&str>::new();
         let mut parsed = parsed.into_iter();
         while let Some(mut entity) = parsed.next() {
             entity.detach_image_data();
             let mut id = entity.id().to_owned();
             let named = self.get(&id);
-            let same_note = |e: &Entity| {
-                entity.kind == Kind::Note
-                    && entity.page_index == e.page_index
-                    && e.identity.pdf_ref.is_some()
-                    && e.identity.pdf_ref == entity.identity.pdf_ref
-            };
-            if !scoped.is_empty() && named.is_none_or(|e| needs_object(e) && !same_note(e)) {
-                displaced.extend(named.map(Entity::id));
+            if !scoped.is_empty()
+                && named.is_none_or(|e| e.kind == Kind::Note && !entity.same_note_object(e))
+            {
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
                     let pdf_ref = pdf_ref.trim();
                     (!pdf_ref.is_empty())
                         .then(|| {
                             self.list().find(|current| {
                                 (!current.deleted || (recovering && current.kind == Kind::Note))
-                                    && (!needs_object(current) || same_note(current))
+                                    && (!needs_object(current) || entity.same_note_object(current))
                                     && !indices.contains_key(current.id())
                                     && current.identity.pdf_ref.as_deref() == Some(pdf_ref)
                             })
@@ -1383,6 +1391,9 @@ impl AnnotationStore {
                         .map(|current| current.id().to_owned())
                 });
                 let matched = by_reference.or_else(|| {
+                    if let Some(current) = named.filter(|e| !needs_object(e)) {
+                        return Some(current.id().to_owned());
+                    }
                     let buckets = reconcile_buckets.get_or_insert_with(|| {
                         let mut buckets: HashMap<super::semantic::ReconcileKey, BTreeSet<String>> =
                             HashMap::new();
@@ -1467,11 +1478,17 @@ impl AnnotationStore {
             if recovering
                 && current.deleted
                 && current.is_dirty()
-                && let Some(file) = parsed.filter(|e| self.has_locked_reply(e))
+                && parsed.map_or(current.kind == Kind::Note, |e| self.has_locked_reply(e))
             {
-                kept_thread = true;
+                withdrawn.locked |= parsed.is_some();
+                withdrawn.unmatched |= parsed.is_none();
                 let changes = recovered_changes.get(id);
                 if changes.is_some_and(|keys| keys.len() == 1 && keys.contains("deleted")) {
+                    let Some(file) = parsed else {
+                        forgotten.insert(id.clone());
+                        next_saved.push((id.clone(), None));
+                        continue;
+                    };
                     current = file;
                 } else {
                     kept = current.clone();
@@ -1576,7 +1593,7 @@ impl AnnotationStore {
                     && current.materialized;
                 if current.is_dirty() && !materialized_local_shape_tombstone {
                     let mut pending = current.clone();
-                    if !current.deleted && displaced.contains(id.as_str()) {
+                    if recovering && current.kind == Kind::Note {
                         pending.identity.pdf_ref = None;
                         pending.persisted_revision = -1;
                     }
@@ -1689,6 +1706,6 @@ impl AnnotationStore {
         }
         self.read_whole_document = true;
         self.read_revision = read_revision;
-        Ok((forgotten, kept_thread))
+        Ok((forgotten, withdrawn))
     }
 }

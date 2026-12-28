@@ -704,10 +704,14 @@ impl SharedDocument {
         let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
             edits.set_locked_reply_refs(locked_reply_refs);
-            let kept_thread = edits.import_with_pages(entities, &revision, &pages)?;
+            let withdrawn = edits.import_with_pages(entities, &revision, &pages)?;
             let strings = &cx.global::<Settings>().active.strings;
             edits.set_untitled(strings.text("bookmarks.untitled"));
-            if kept_thread {
+            if withdrawn.unmatched {
+                let notice = strings.text("errors.annotation.unmatchedNote");
+                session::add_lasting_notice(notice.to_owned(), cx);
+            }
+            if withdrawn.locked {
                 let notice = strings.text("errors.annotation.keptThread");
                 session::add_lasting_notice(notice.to_owned(), cx);
             }

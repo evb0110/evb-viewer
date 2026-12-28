@@ -1945,10 +1945,10 @@ impl PilotEdit {
         entities: Vec<Entity>,
         revision: &str,
         pages: &[PageBox],
-    ) -> Result<bool, Error> {
+    ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let recovering = self.recovering_drafts();
         self.remember_labels(&entities);
-        let kept_thread = Arc::make_mut(&mut self.history)
+        let withdrawn = Arc::make_mut(&mut self.history)
             .read(
                 entities,
                 self.unpublished,
@@ -1960,13 +1960,27 @@ impl PilotEdit {
         self.baseline = Baseline::Ready;
         self.content_kept();
         self.apply_late_edits();
-        Ok(kept_thread)
+        Ok(withdrawn)
     }
 
     /// Border 2: reconciles one crash-recovered note draft against the live file read on `page`.
     pub(crate) fn reconcile_recovered_note(&self, draft: &mut NoteDraft, page: PageBox) {
         if !draft.is_recovered() {
             return;
+        }
+        if draft.base.kind == Kind::Note {
+            let named = self.get(draft.id());
+            if let Some(own) = self.live().find(|e| e.same_note_object(&draft.base)) {
+                Arc::make_mut(&mut draft.base).identity = own.identity.clone();
+            } else if named.is_some_and(|e| !e.is_dirty() || e.identity.pdf_ref.is_some()) {
+                let base = Arc::make_mut(&mut draft.base);
+                base.identity.id = unique_name();
+                base.identity.pdf_ref = None;
+                base.persisted_revision = -1;
+                draft.existing = false;
+                draft.recovered = false;
+                return;
+            }
         }
         if let Some(current) = self.get(draft.id()) {
             draft.reconcile_with_file(current, page);

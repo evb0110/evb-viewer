@@ -6590,7 +6590,7 @@ fn recovered_same_name_notes_withhold_only_the_unproven_deletion() {
             .edits
             .import_with_pages(read, &check.revision, &pages)
             .unwrap();
-        assert_eq!(notice != Default::default(), !proven);
+        assert_eq!(notice.unmatched, !proven);
         assert_eq!(check.edits.removed().count(), usize::from(proven));
         save(&mut check);
         let saved = PilotEdit::read_annotations(&check.source).unwrap();

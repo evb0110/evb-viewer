@@ -1195,7 +1195,7 @@ fn note(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         }
         None => {
             let mut record = json!({
-                "pageIndex": entity.page_index, "stableKey": entity.identity.id, "text": contents,
+                "pageIndex": entity.page_index, "stableKey": entity.identity.id, "text": contents, "createOnly": true,
                 "markerRect": position, "author": entity.author, "color": color,
                 "createdAt": field(entity, "createdAt"), "open": open,
             });

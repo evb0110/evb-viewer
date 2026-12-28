@@ -627,7 +627,11 @@ fn validate_text_note_document_postconditions_with_index(
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let expected_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
-        let note_name = replayable_free_text_note_name(note);
+        let note_name = note
+            .written_name
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| replayable_free_text_note_name(note));
         let matching_refs =
             page_annots.matching_text_note_refs(document, page_id, &note_name, note.created_at)?;
 
