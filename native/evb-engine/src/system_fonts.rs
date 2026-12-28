@@ -1079,9 +1079,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn three_stalled_font_paths_leave_room_for_a_local_font() {
-        for grouped in [true, false] {
-            let folder = env::temp_dir()
-                .join(format!("stalled-font-roots-{}-{grouped}", std::process::id()));
+        for (grouped, same_root) in [(true, true), (false, true), (false, false)] {
+            let folder = env::temp_dir().join(format!(
+                "stalled-font-roots-{}-{grouped}-{same_root}",
+                std::process::id()
+            ));
             std::fs::create_dir_all(&folder).unwrap();
             let pipes: Vec<_> = ["arial.ttf", "verdana.ttf", "calibri.ttf"]
                 .iter()
@@ -1103,7 +1105,7 @@ mod tests {
                     path
                 })
                 .collect();
-            let roots = if grouped {
+            let roots = if same_root {
                 vec![Paths::from([("arial.ttf".into(), pipes.clone())])]
             } else {
                 pipes
@@ -1124,7 +1126,15 @@ mod tests {
             }
             let opens = resolver.reads.len();
             let before = resolver.used();
-            resolver.roots.push(Paths::from([("arial.ttf".into(), vec![fixture()])]));
+            let healthy = folder.join("healthy");
+            std::fs::create_dir_all(&healthy).unwrap();
+            let healthy = healthy.join("arial.ttf");
+            std::fs::copy(fixture(), &healthy).unwrap();
+            if same_root {
+                resolver.roots[0].get_mut("arial.ttf").unwrap().push(healthy);
+            } else {
+                resolver.roots.push(Paths::from([("arial.ttf".into(), vec![healthy])]));
+            }
             resolver.orders.clear();
             let result = resolver.lookup(
                 &query(b"Arial", 'Б', None),
