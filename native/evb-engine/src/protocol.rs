@@ -100,6 +100,7 @@ pub struct DjvuReport {
     pub source_text_not_preserved: bool,
     /// The DjVu's own page numbers.
     pub source_text_lost_pages: Vec<u32>,
+    pub unresolved_bookmarks: u32,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -534,6 +534,7 @@ export default {
             failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
+        waitingCopyKept: 'La copie en attente est conservée jusqu’à sa vérification.',
         openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
@@ -1108,6 +1109,7 @@ export default {
         singlePage: 'Page unique',
         facingPages: 'Pages en vis-à-vis',
         facingWithFirstSingle: 'Vis-à-vis (première page seule)',
+        rightToLeftPages: 'Pages de droite à gauche',
         continuousScroll: 'Défilement continu',
         handTool: 'Outil main',
         textSelect: 'Sélection de texte',
@@ -1608,6 +1610,7 @@ export default {
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
         pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
+        selectionUnavailable: 'Impossible de sélectionner ce texte.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {
@@ -1642,6 +1645,7 @@ export default {
         preparing: 'Préparation de l’impression...',
         waitingForSystem: 'En attente du service d’impression…',
         submitted: 'Tâche d’impression envoyée.',
+        reducedResolution: 'Feuilles à résolution réduite : {count}. Résolution minimale : {dpi} ppp.',
         unconfirmed: 'Le service d’impression n’a pas confirmé la réception de la tâche. Vérifiez la file d’attente avant de réessayer.',
         cancelled: 'Impression annulée.',
         noService: 'Aucune boîte de dialogue d’impression ni imprimante disponible.',
@@ -2700,6 +2704,7 @@ export default {
         channel: 'Canal de mise à jour',
         stable: 'Stable',
         nightly: 'Nightly',
+        getNightly: 'Recevoir les versions Nightly',
         channelHelp: 'Les versions Nightly intègrent les dernières nouveautés, mais peuvent être moins fiables.',
         androidChannelHelp:
             'Changer de canal conserve vos fichiers et paramètres. Nightly contient des nouveautés encore en cours de test.',

@@ -971,8 +971,21 @@ fn detect_content_at_analysis_scale(
         .zip(effective_acquisition.as_ref())
         .map(|(mask, acq)| mask.subtract(acq));
     let effective_preserved_strokes = filtered_preserved_strokes.as_ref().or(preserved_strokes);
-    if let Some(stroke_bounds) = effective_preserved_strokes.and_then(binary_bounds) {
-        bounds = union_crop_bounds(bounds, stroke_bounds, trim_authority);
+    if let Some(ink) = effective_preserved_strokes {
+        if let Some(strokes) = binary_bounds(ink) {
+            bounds = union_crop_bounds(bounds, strokes, trim_authority);
+            // Only a fully protected row may reclaim a trimmed edge.
+            for y in [0, ink.height() - 1] {
+                if ink.count_black_in_row_range(y, 0, ink.width() - 1) == ink.width() {
+                    let edge = PixelBounds {
+                        top: y,
+                        bottom: y,
+                        ..strokes
+                    };
+                    bounds = Some(bounds.map_or(edge, |body| body.union(edge)));
+                }
+            }
+        }
     }
     if bounds.is_some_and(|bounds| is_edge_sliver(bounds, working.width(), working.height())) {
         bounds = None;
@@ -6320,7 +6333,7 @@ mod tests {
         let check = |image: &GrayImage| {
             let page = crate::engine::render::analyze_page(image, &options).unwrap();
             let leaf = &page.outputs[0];
-            assert!(leaf.intact_straight_frame);
+            assert!(leaf.paper_turn.is_some());
             assert!(leaf.trim_margin_specks);
             leaf.crop_rect
         };
@@ -6380,7 +6393,7 @@ mod tests {
             }
             let page = crate::engine::render::analyze_page(&image, &options).unwrap();
             let leaf = &page.outputs[0];
-            assert!(leaf.intact_straight_frame, "{case}");
+            assert!(leaf.paper_turn.is_some(), "{case}");
             if leaf.trim_margin_specks {
                 trimmed.push(case);
             }
