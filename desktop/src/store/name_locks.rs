@@ -275,7 +275,17 @@ mod tests {
             .unwrap();
         // Closed without the unlock that `Held` does.
         drop(file);
-        let taken = open(&lock).unwrap().try_lock();
+        // Another test that starts a process shares the lock until its child has started. A leak
+        // would last as long as the child above.
+        let until = Instant::now() + Duration::from_secs(10);
+        let taken = loop {
+            let taken = open(&lock).unwrap().try_lock();
+            if taken.is_ok() || Instant::now() > until {
+                break taken;
+            }
+            // chance-ok: only polls, the deadline above decides
+            std::thread::sleep(Duration::from_millis(5));
+        };
         child.kill().unwrap();
         child.wait().unwrap();
         taken.unwrap();

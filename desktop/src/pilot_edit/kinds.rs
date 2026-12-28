@@ -200,7 +200,7 @@ pub(crate) fn read_inventory_in(
             owner,
             job,
             inputs: vec![path.to_owned()],
-            resumable: false,
+            storage: crate::jobs::Storage::Scratch,
         };
         supervisor
             .run_short(spec, stop)
