@@ -2461,3 +2461,86 @@ fn divider_native_color_survives_subcell_reduction() {
     }
     assert!(lost.is_empty(), "removed native color rows {lost:?}");
 }
+
+#[test]
+fn thin_round_seals_survive_bw_without_restoring_scanner_outlines() {
+    // On the uncropped page a dark stroke can be a seal or part of the
+    // scanner surround. Count original ink in the delivered B&W raster.
+    let mut retained = [0usize; 4];
+
+    for dpi in [100usize, 150] {
+        let (w, h) = (6 * dpi, 8 * dpi);
+        for (i, kind) in ["edge", "shadow", "clamp", "stamp"].into_iter().enumerate() {
+            for thick in [1, 2, 3] {
+                for inset in [0, dpi / 20, dpi / 5] {
+                    let mut page = GrayImage::new(w, h, 248);
+                    for y in (dpi..h - dpi).step_by(dpi / 5) {
+                        for x in (dpi..w - dpi).step_by(dpi / 10) {
+                            for j in y..y + dpi / 10 {
+                                page.row_mut(j)[x..x + dpi / 20].fill(0);
+                            }
+                        }
+                    }
+                    let mut probe = vec![];
+                    for y in 0..h {
+                        for x in inset..dpi {
+                            let a = x - inset;
+                            let b = y.abs_diff(h / 2);
+                            let s = dpi / 3;
+                            let paint = match kind {
+                                "edge" => {
+                                    (a < thick && y > 0 && y + 1 < h)
+                                        || (a < s && (y < thick || y + thick >= h))
+                                }
+                                "shadow" => {
+                                    b < h * 2 / 5
+                                        && (a.abs_diff(s / 2 + b / 16) < thick
+                                            || (a < s / 2 + b / 16 && b + thick >= h * 2 / 5))
+                                }
+                                "clamp" => {
+                                    b < s
+                                        && a < s
+                                        && (a < thick || b + thick >= s || a + thick >= s)
+                                }
+                                _ => {
+                                    (s - thick).pow(2) <= a.abs_diff(s).pow(2) + b * b
+                                        && a.abs_diff(s).pow(2) + b * b < s * s
+                                }
+                            };
+                            if paint {
+                                page.set(x, y, if kind == "shadow" { 80 } else { 0 });
+                                probe.push((x, y));
+                            }
+                        }
+                    }
+                    let mut opts = options(None, None);
+                    opts.layout = crate::LayoutMode::Single;
+                    opts.dpi = dpi as f64;
+                    opts.crop_content = false;
+                    opts.manual_skew_degrees = Some(0.);
+                    let out = clean_page(&page, &opts, 0).unwrap();
+                    let seen = probe
+                        .iter()
+                        .filter(|&&(x, y)| dark(&out.outputs[0], x, y))
+                        .count();
+                    retained[i] += usize::from(seen > 0);
+                    if kind == "stamp" {
+                        assert_eq!(
+                            seen,
+                            probe.len(),
+                            "seal {dpi} dpi, {thick}px, inset {inset}"
+                        );
+                    } else {
+                        assert!(
+                            seen * 10 < probe.len(),
+                            "{kind} {dpi} dpi, {thick}px, inset {inset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // One thick corner already leaves a short end on the baseline.
+    assert!(retained[0] <= 1);
+    assert_eq!(&retained[1..], &[0, 0, 18]);
+}
