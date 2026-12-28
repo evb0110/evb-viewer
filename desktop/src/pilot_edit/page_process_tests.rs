@@ -6478,20 +6478,24 @@ fn reopen_note_drafts(check: &mut Check, pages: &[PageBox]) {
     check.revision = engine::file_revision(&check.source).unwrap();
 }
 
+fn same_page_notes(case: &str, name: &str) -> Check {
+    check_pdf(case, |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Text /Rect [30 20 50 40] /NM (N) /C [1 1 0] /Contents (first) >>".into(),
+            format!("<< /Type /Annot /Subtype /Text /Rect [90 80 110 100] /NM ({name}) /C [1 1 0] /Contents (second) >>"),
+            "<< /Type /Annot /Subtype /Text /Rect [120 80 140 100] /NM (reply) /IRT 5 0 R /RT /R /Contents (answer) >>".into(),
+        ]);
+    })
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn recovered_same_name_notes_on_one_page_keep_the_reply_and_bindings() {
     for (name, case) in [("N", "same-page"), ("evb-note:N", "legacy-page")] {
-        let mut check = check_pdf(case, |path| {
-            write_pdf(path, vec![
-                "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>".into(),
-                "<< /Type /Annot /Subtype /Text /Rect [30 20 50 40] /NM (N) /C [1 1 0] /Contents (first) >>".into(),
-                format!("<< /Type /Annot /Subtype /Text /Rect [90 80 110 100] /NM ({name}) /C [1 1 0] /Contents (second) >>"),
-                "<< /Type /Annot /Subtype /Text /Rect [120 80 140 100] /NM (reply) /IRT 5 0 R /RT /R /Contents (answer) >>".into(),
-            ]);
-        });
+        let mut check = same_page_notes(case, name);
         let pages = boxes(&check);
         let before = PilotEdit::read_annotations(&check.source).unwrap();
         assert_eq!(before.len(), 2);
@@ -6570,6 +6574,9 @@ fn recovered_same_name_notes_on_one_page_keep_the_reply_and_bindings() {
                     && e.fields["replies"][0]["contents"] == "answer")
         );
 
+        let selected = check.edits.get("N").unwrap();
+        assert_eq!(selected.fields["contents"], "first again");
+        assert_eq!(selected.identity.pdf_ref.as_ref(), Some(&first_ref));
         check.edits.remove("N").unwrap();
         check.revision = engine::file_revision(&check.source).unwrap();
         store_drafts(&check);
@@ -6586,6 +6593,10 @@ fn recovered_same_name_notes_on_one_page_keep_the_reply_and_bindings() {
                 .is_some()
         );
         reread(&mut check);
+        assert_eq!(
+            check.edits.removed().collect::<Vec<_>>(),
+            [(0, super::compact_reference(&first_ref).unwrap())]
+        );
         save(&mut check);
         let saved = PilotEdit::read_annotations(&check.source).unwrap();
         assert_eq!(saved.len(), 1);
@@ -6593,6 +6604,54 @@ fn recovered_same_name_notes_on_one_page_keep_the_reply_and_bindings() {
         assert_eq!(saved[0].fields["contents"], "second");
         assert_eq!(saved[0].fields["replies"][0]["contents"], "answer");
     }
+}
+
+fn remove_restored_note_without_restart(save_as: bool) {
+    let mut check = same_page_notes(&format!("direct-sticky-{save_as}"), "N");
+    let pages = boxes(&check);
+    check.edits.remove("N").unwrap();
+    check.edits.save(None, &check.revision, &pages).unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    assert!(check.edits.undo());
+    save(&mut check);
+    let saved = PilotEdit::read_annotations(&check.source).unwrap();
+    assert_eq!(saved.len(), 2);
+    let first = saved.iter().find(|e| e.identity.id == "N-1").unwrap();
+    let selected = check.edits.get("N").unwrap();
+    assert_eq!(selected.fields["contents"], "first");
+    assert_eq!(selected.identity.pdf_ref, first.identity.pdf_ref);
+    assert!(first.identity.pdf_ref.is_some());
+    assert_ne!(first.identity.pdf_ref.as_deref(), Some("5 0 R"));
+    check.edits.remove("N").unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    let copy = check.source.with_extension("copy.pdf");
+    check
+        .edits
+        .save(save_as.then_some(copy.as_path()), &check.revision, &pages)
+        .unwrap();
+    let output = if save_as {
+        assert_eq!(PilotEdit::read_annotations(&check.source).unwrap().len(), 2);
+        &copy
+    } else {
+        &check.source
+    };
+    let saved = PilotEdit::read_annotations(output).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].identity.pdf_ref.as_deref(), Some("5 0 R"));
+    assert_eq!(saved[0].fields["contents"], "second");
+    assert_eq!(saved[0].fields["replies"][0]["contents"], "answer");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_delete_the_restored_object_without_restart() {
+    remove_restored_note_without_restart(false);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_delete_the_restored_object_in_save_as() {
+    remove_restored_note_without_restart(true);
 }
 
 #[test]
