@@ -1646,6 +1646,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
+ "aho-corasick",
  "anyhow",
  "arboard",
  "async-io",

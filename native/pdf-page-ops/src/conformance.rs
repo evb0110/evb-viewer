@@ -42,7 +42,7 @@ pub(crate) enum PdfaMetadataReason {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PdfConformanceFacts {
-    /// Only an indexed source can rule out earlier revisions and hybrid sections.
+    /// One indexed revision. Unlinked footers and hybrid sections require a separate check.
     #[serde(skip_serializing_if = "Option::is_none")]
     single_revision: Option<bool>,
     pub(crate) is_signed: bool,

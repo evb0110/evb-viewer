@@ -26,7 +26,7 @@ fn root(name: &str) -> (PathBuf, Store) {
 }
 
 /// `count` pages of 300 by 200 points reading "<label> N"; `extra` objects go into the catalog.
-fn pdf(path: &Path, label: &str, count: usize, catalog_extra: &str, extra: &[&str]) {
+pub(super) fn pdf(path: &Path, label: &str, count: usize, catalog_extra: &str, extra: &[&str]) {
     let mut objects = vec![
         format!("<< /Type /Catalog /Pages 2 0 R {catalog_extra} >>"),
         format!(

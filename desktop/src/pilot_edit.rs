@@ -3898,12 +3898,22 @@ fn should_optimize_save_as(save_as: Option<&Path>, repair: bool, enabled: bool) 
 }
 
 /// A full rewrite discards earlier revisions. Older engines cannot rule them out.
-pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
+fn conformance_allows_lossless_save_as(facts: &Value, input: &Path) -> bool {
     facts["singleRevision"] == true
         && facts["isSigned"] != true
         && facts["isEncrypted"] != true
         && facts["hasXfa"] != true
         && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
+        && File::open(input).is_ok_and(|file| {
+            // The index can miss broken links and hybrid sections. Require one intact
+            // footer, even if a marker inside a stream costs us a possible saving.
+            let markers = ["startxref", "%%EOF", "/Prev", "/XRefStm"];
+            aho_corasick::AhoCorasick::new(markers).is_ok_and(|scan| {
+                scan.stream_find_iter(file)
+                    .map(|hit| hit.ok().map(|m| m.pattern().as_usize()))
+                    .eq([Some(0), Some(1)])
+            })
+        })
 }
 
 /// Best-effort lossless rewrite for Save As (W25): skips signed, encrypted, XFA,
@@ -3920,7 +3930,7 @@ fn try_optimize_save_as(input: &Path, expected_pages: usize) -> Option<(Scratch,
     .ok()?
     .report["data"]
         .clone();
-    if !conformance_allows_lossless_save_as(&facts) {
+    if !conformance_allows_lossless_save_as(&facts, input) {
         return None;
     }
     let scratch = Scratch::create().ok()?;
@@ -5135,7 +5145,11 @@ mod save_as_optimize_tests {
             "hasXfa": false,
             "pdfaLevel": null
         });
-        assert!(conformance_allows_lossless_save_as(&facts));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain.pdf");
+        let input = path.as_path();
+        super::combine_process_tests::pdf(input, "plain", 1, "", &[]);
+        assert!(conformance_allows_lossless_save_as(&facts, input));
         for (key, value) in [
             ("singleRevision", json!(false)),
             ("singleRevision", Value::Null),
@@ -5146,7 +5160,46 @@ mod save_as_optimize_tests {
         ] {
             let mut blocked = facts.clone();
             blocked[key] = value;
-            assert!(!conformance_allows_lossless_save_as(&blocked), "{key}");
+            assert!(
+                !conformance_allows_lossless_save_as(&blocked, input),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_as_keeps_earlier_bytes_even_when_the_index_reports_one_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.pdf");
+        super::combine_process_tests::pdf(&path, "first", 1, "", &[]);
+        let plain = std::fs::read_to_string(&path).unwrap();
+        let (_, table) = plain.split_once("\nxref\n").unwrap();
+        let (rows, _) = table.split_once("trailer").unwrap();
+        let facts = json!({"singleRevision": true, "isSigned": false});
+        for link in ["/Prev (broken)", "/XRefStm", ""] {
+            let mut pdf = plain.clone();
+            let mut trailer = format!("/Size 6 {link}");
+            let mut table = format!("xref\n{rows}");
+            if link == "/XRefStm" {
+                trailer = format!("/Size 7 /XRefStm {}", pdf.len());
+                table += &format!("6 1\n{:010} 00000 n \n", pdf.len());
+                pdf.push_str("6 0 obj\n<< /Type /XRef /Size 7 /W [1 1 1] /Index [0 1] /Length 3 >>\nstream\n\0\0\0\nendstream\nendobj\n");
+            }
+            let at = pdf.len();
+            pdf +=
+                &format!("{table}trailer\n<< /Root 1 0 R {trailer} >>\nstartxref\n{at}\n%%EOF\n");
+            std::fs::write(&path, pdf).unwrap();
+            assert!(
+                !conformance_allows_lossless_save_as(&facts, &path),
+                "{link}"
+            );
+        }
+        for bytes in [
+            plain.replace("startxref", "damaged"),
+            format!("%%EOF\n{plain}"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(!conformance_allows_lossless_save_as(&facts, &path));
         }
     }
 
