@@ -3218,6 +3218,31 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         "Codex · B · b@example.test"
     );
 
+    let (_dir, owner, _key, _host, visual) = setup_send_harness(cx, "tab-custom-endpoint");
+    visual.simulate_accessibility_activation();
+    visual.update(|w, cx| {
+        let a = cx.global_mut::<Assistant>();
+        a.selected = None;
+        a.panels.get_mut(&owner).unwrap().instance = None;
+        a.instances = Some(vec![c1.clone(), c2.clone()]);
+        a.statuses = statuses.clone();
+        a.statuses.get_mut("c1").unwrap().auth = Auth::Endpoint;
+        assert!(!providers::clear_label(&c1, &pool, &a.statuses, true).contains("a@example.test"));
+        w.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(w);
+        for label in [
+            "Codex · B · Custom API endpoint · c1",
+            "Codex · B · b@example.test",
+        ] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label),
+                "{label}"
+            );
+        }
+    });
+
     // Hinted provider gets button 0 & focus; Enter selects & focuses composer; B9 failed provider in chooser & picker rail.
     let (dir, owner, key, host, visual) = setup_send_harness(cx, "tab-hint-states");
     std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
