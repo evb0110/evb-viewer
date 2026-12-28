@@ -3704,6 +3704,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn equal_metadata_cannot_authorize_changed_bytes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
+        cx.read(|cx| {
+            doc.read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .remember_content(u64::MAX)
+        });
+        let modified = fs::metadata(&pdf).unwrap().modified().unwrap();
+        let mut bytes = fs::read(&pdf).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&pdf, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&pdf)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let checkpoint = excluded_checkpoint(&pdf);
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                // A coarse share reports the same file facts even after the in-place rewrite.
+                d.scan.on_disk.as_mut().unwrap().file = FileId::of(&pdf).unwrap();
+                d.start_scan_review(Some(checkpoint), &revision);
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.scan.load_state, LoadState::Loaded);
+            assert!(!d.scan.options.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
     fn returning_the_original_to_the_path_cannot_authorize_the_open_replacement(
         cx: &mut gpui::TestAppContext,
     ) {
