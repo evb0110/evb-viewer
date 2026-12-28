@@ -731,6 +731,17 @@ pub(crate) fn catalog_xfa_form(document: &Document) -> Option<&'static str> {
     Some(if pure { "pure" } else { "hybrid" })
 }
 
+/// Page operations can use real AcroForm fields even when the XFA hint
+/// requests rendering. Do not treat an invisible signature alone as a fallback.
+pub(crate) fn xfa_has_interactive_fields(document: &Document) -> bool {
+    let fields = document.catalog().ok()
+        .and_then(|catalog| optional_dictionary(document, catalog.get(b"AcroForm").ok()).ok().flatten())
+        .and_then(|form| form_entry(document, form, b"Fields"))
+        .and_then(|fields| fields.as_array().ok());
+    let mut remaining = MAX_ACROFORM_FIELD_NODES;
+    fields.is_some_and(|fields| interactive_fields(document, fields, 0, &mut remaining) == Some(true))
+}
+
 /// Whether `/ViewerPreferences` asks for right-to-left reading (`/Direction /R2L`). An absent or
 /// unreadable entry is the PDF default, left to right.
 pub(crate) fn catalog_reads_right_to_left(document: &Document) -> bool {

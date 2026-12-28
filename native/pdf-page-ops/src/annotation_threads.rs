@@ -215,6 +215,7 @@ pub(crate) fn transform_split_annotations(
     target: &mut Document,
     pages: &mut [crate::split_output::SplitOutputPage],
     page_index: &HashMap<ObjectId, usize>,
+    detach: Option<&crate::page_structure_edit::FormDetachment>,
 ) -> Result<crate::split_output::SplitAnnotationMap> {
     let (copies, pending) = crate::split_output::allocate_split_annotations(source, target, pages)?;
     let named_destinations = crate::internal_destinations::NamedDestinations::new(source);
@@ -256,15 +257,22 @@ pub(crate) fn transform_split_annotations(
             view: output.crop,
             rotation: resolve_page_rotation(source, output.source_id)?,
         };
-        crate::split_navigation::place_split_copy(
-            target,
-            &mut annotation,
-            source,
-            &note_copy,
-            page_index,
-            &named_destinations,
-        )
-        .map_err(|error| match page_index.get(&output.source_id) {
+        (|| -> Result<()> {
+            if let Some(detach) = detach {
+                if detach.signed && crate::page_structure_edit::has_signature_value(source, &annotation) {
+                    annotation.remove(b"V");
+                }
+                // Source coordinates do not move in a page split. Keep even an invisible
+                // signature's appearance bytes; only fit a note whose marker needs it.
+                crate::split_navigation::prepare_retained(source, &mut annotation, page_index, &named_destinations)?;
+                let note = crate::note_placement::prepare_note_copy(source, &mut annotation, source, output.source_id)?;
+                crate::note_placement::fit_note_to_view(source, &mut annotation, output.crop, note_copy.rotation, note)
+            } else {
+                crate::split_navigation::place_split_copy(
+                    target, &mut annotation, source, &note_copy, page_index, &named_destinations,
+                )
+            }
+        })().map_err(|error| match page_index.get(&output.source_id) {
             Some(index) => evb_native_support::page_error(index + 1, error).into(),
             None => error,
         })?;
@@ -451,7 +459,7 @@ mod tests {
         reset_thread_owner_annots_scans();
         let page_index = HashMap::from([(page_id, 0)]);
         let _copies =
-            transform_split_annotations(&source, &mut target, &mut split_pages, &page_index)
+            transform_split_annotations(&source, &mut target, &mut split_pages, &page_index, None)
                 .unwrap();
         // Built ONCE for the shared source page across both split halves (not 10,000 times!).
         assert_eq!(thread_owner_annots_scans(), 1);

@@ -193,6 +193,7 @@ mod tests {
     include!("tests/support.rs");
     include!("tests/decryption.rs");
     include!("tests/crop.rs");
+    include!("tests/split_in_two.rs");
     include!("tests/equalize_sizes.rs");
     include!("tests/notes.rs");
     include!("tests/request_admission.rs");

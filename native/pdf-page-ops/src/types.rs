@@ -291,6 +291,8 @@ impl PageCropMutation {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SplitPagesFile {
+    #[serde(skip)]
+    pub(crate) page_operation: bool,
     /// Scan inspection reports page coordinates without the PDF's original
     /// decimal spellings. Direct split requests always give explicit boxes.
     #[serde(skip)]

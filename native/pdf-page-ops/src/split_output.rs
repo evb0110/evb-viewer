@@ -137,6 +137,11 @@ pub(crate) fn build_split_output(
 ) -> Result<(HashMap<ObjectId, ObjectId>, split_forms::FieldWalk)> {
     let source_view = DocumentWithSpellings::new(source, source_reals);
     let source_pages = source.get_pages();
+    let detach = if instructions.page_operation {
+        Some(crate::page_structure_edit::form_detachment(source, source_pages.values().copied(), 0, true)?)
+    } else {
+        None
+    };
     let page_index = page_index_by_id(&source_pages);
     let pages_id = target.new_object_id();
     let mut pages = Vec::new();
@@ -230,7 +235,7 @@ pub(crate) fn build_split_output(
         }
     }
 
-    let annotations = transform_split_annotations(source, target, &mut pages, &page_index)?;
+    let annotations = transform_split_annotations(source, target, &mut pages, &page_index, detach.as_ref())?;
     let kids = pages
         .iter()
         .map(|page| Object::Reference(page.id))
@@ -246,7 +251,7 @@ pub(crate) fn build_split_output(
     );
 
     let catalog_id = source.trailer.get(b"Root")?.as_reference()?;
-    let (catalog, mut fields) = split_catalog(
+    let (mut catalog, mut fields) = split_catalog(
         source,
         target,
         catalog_id,
@@ -255,6 +260,16 @@ pub(crate) fn build_split_output(
         &mut pages,
         &annotations,
     )?;
+    if let Some(detach) = &detach {
+        crate::page_structure_edit::detach_form_catalog(target, &mut catalog, detach);
+        if detach.signed {
+            for (&original, &copy) in &fields.kept {
+                if source.get_dictionary(original).is_ok_and(|field| crate::page_structure_edit::has_signature_value(source, field)) {
+                    target.get_dictionary_mut(copy)?.remove(b"V");
+                }
+            }
+        }
+    }
     if matches!(instructions.catalog, SplitCatalog::Source) {
         // /Fields can omit widgets. Match by source slot as direct annotations
         // have no object id, and a spread can keep either or both copies.
