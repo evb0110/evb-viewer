@@ -417,6 +417,9 @@ impl PageLabels {
             let cycle = match segment.style {
                 Some(Style::UpperRoman | Style::LowerRoman) => 1000,
                 Some(Style::UpperLetters | Style::LowerLetters) => 26,
+                // The toolbar hides a literal equal to its ordinal only on
+                // that one sheet. Its predecessor still needs both numbers.
+                None if segment.prefix.trim() == end.to_string() => 2,
                 _ => 1,
             };
             (segment.start_page.max(end.saturating_sub(cycle - 1))..=end)

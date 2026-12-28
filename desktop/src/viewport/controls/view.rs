@@ -8833,6 +8833,30 @@ fn distinct_short_labels_bound_text_measurements_at_each_toolbar_scale() {
     });
 }
 
+#[test]
+fn a_repeated_number_fits_beside_the_ordinal_before_the_matching_page() {
+    let last = crate::history::metadata::LabelRange {
+        start_page: 1998,
+        prefix: "1999".into(),
+        style: None,
+        start_number: 1,
+    };
+    with_toolbar_labels("repeated-number", 1999, &[last], |v, window| {
+        let layout = ToolbarLayout::for_width(1920., 1.);
+        v.jump(1998);
+        let widths = v.page_control_widths(layout, 1., window);
+        let full =
+            tabular_text_width("1999", 1., window) + tabular_text_width(" (1998)", 1., window);
+        assert!(
+            widths.4 >= full,
+            "1999 (1998) needs {full}, got {}",
+            widths.4
+        );
+        v.jump(1999);
+        assert_eq!(v.page_control_widths(layout, 1., window), widths);
+    });
+}
+
 #[cfg(test)]
 #[gpui::test]
 fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_and_zoom(
