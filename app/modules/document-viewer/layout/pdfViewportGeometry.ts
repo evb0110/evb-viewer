@@ -346,7 +346,17 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
     };
 }
 
-/** R1 indicator projection; the semantic center anchor remains independent. */
+/** The larger of page coverage and viewport coverage. Round away layout noise before comparing in reading order. */
+export function pageVisibilityScore(visibleArea: number, pageArea: number, viewportArea: number) {
+    return Math.round((visibleArea / Math.min(pageArea, viewportArea)) * 1_000_000);
+}
+
+/** Compare the document offset, not the end of an intermediate physical scroll segment. */
+export function atDocumentEnd(top: number, height: number, contentHeight: number) {
+    return top > 0 && contentHeight > height && top + height >= contentHeight - 0.5;
+}
+
+/** The semantic center anchor remains independent of the page indicator. */
 export function resolvePageIndicatorFromScroll(
     geometry: IPdfViewportGeometry,
     scroll: {
@@ -359,17 +369,8 @@ export function resolvePageIndicatorFromScroll(
     const top = scroll.top + geometry.physicalScrollOrigin;
     const right = left + geometry.viewportWidth;
     const bottom = top + geometry.viewportHeight;
-    const previous = geometry.pageRects[previousPage - 1];
-    if (
-        previous &&
-        previous.width > 0 &&
-        previous.height > 0 &&
-        previous.left >= left &&
-        previous.left + previous.width <= right &&
-        previous.top >= top &&
-        previous.top + previous.height <= bottom
-    ) {
-        return previousPage;
+    if (geometry.pageRects.length && atDocumentEnd(top, geometry.viewportHeight, geometry.contentHeight)) {
+        return geometry.pageRects.length;
     }
     // Only intersecting rows are candidates, including both facing pages.
     let low = 0;
@@ -394,10 +395,14 @@ export function resolvePageIndicatorFromScroll(
             const rect = geometry.pageRects[candidate - 1]!;
             const width = Math.max(0, Math.min(right, rect.left + rect.width) - Math.max(left, rect.left));
             const height = Math.max(0, Math.min(bottom, rect.top + rect.height) - Math.max(top, rect.top));
-            if (width <= 0 || rect.height <= 0 || height < Math.min(rect.height, geometry.viewportHeight) / 4) {
+            if (width <= 0 || height <= 0) {
                 continue;
             }
-            const visibleFraction = (width * height) / (rect.width * rect.height);
+            const visibleFraction = pageVisibilityScore(
+                width * height,
+                rect.width * rect.height,
+                geometry.viewportWidth * geometry.viewportHeight,
+            );
             if (visibleFraction > fraction) {
                 page = candidate;
                 fraction = visibleFraction;

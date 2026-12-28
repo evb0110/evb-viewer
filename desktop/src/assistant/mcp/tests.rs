@@ -1540,6 +1540,111 @@ fn external_bad_markup_kind_never_defaults_to_highlight() {
 }
 
 #[test]
+fn nested_bookmark_update_rejects_a_quoted_page() {
+    reject_child(json!({"title":"C","page":"3","items":[{"title":"G","page":4}]}));
+}
+
+#[test]
+fn nested_bookmark_update_rejects_a_non_object_grandchild() {
+    reject_child(json!({"title":"C","page":3,"items":["G"]}));
+}
+
+#[test]
+fn nested_bookmark_update_rejects_conflicting_page_aliases() {
+    reject_child(json!({"title":"C","page":3,"pageNumber":4}));
+}
+
+fn reject_child(child: Value) {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
+    let items = vec![
+        json!({"title":"P","pageIndex":0,"items":[{"title":"C","pageIndex":2,"items":[{"title":"G","pageIndex":3,"items":[]}]}]}),
+    ];
+    *fake.bookmarks.lock().unwrap() = items.clone();
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let before = fake.view.lock().unwrap().clone();
+    let update = |child: Value| {
+        tool(
+            &cx,
+            "evb_run_action",
+            json!({"id":"bookmarks.update","input":{"path":[0],"revision":bookmarks::revision(&items),"items":[child]}}),
+        )
+    };
+    let result = update(child);
+    assert_eq!(*fake.bookmarks.lock().unwrap(), items, "{result}");
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Child 1"),
+        "{result}"
+    );
+    assert_eq!(*fake.view.lock().unwrap(), before);
+    assert!(fake.applied.lock().unwrap().is_empty());
+    let good = update(json!({"title":"Heading","items":[{"title":"G","page":4}]}));
+    let tree = fake.bookmarks.lock().unwrap();
+    assert_eq!(tree[0]["items"][0]["items"][0]["pageIndex"], 3, "{good}");
+    assert_eq!(tree[0]["items"][0]["title"], "Heading");
+    assert_eq!(fake.applied.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn scoped_bookmark_depth_requires_the_current_parent_revision() {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
+    let mut items = vec![
+        json!({"title":"A","pageIndex":0,"items":[{"title":"A child","pageIndex":2,"bold":false,"items":[]}]}),
+        json!({"title":"B","pageIndex":1,"items":[{"title":"B child","pageIndex":3,"bold":false,"items":[]}]}),
+    ];
+    let stale = bookmarks::revision(&items);
+    items.swap(0, 1);
+    *fake.bookmarks.lock().unwrap() = items.clone();
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let style = |input: Value| {
+        tool(
+            &cx,
+            "evb_run_action",
+            json!({"id":"bookmarks.set_style","input":input}),
+        )
+    };
+    for input in [
+        json!({"depth":1,"parentPath":[0],"bold":true,"revision":stale}),
+        json!({"depth":1,"parentPath":[0],"bold":true}),
+    ] {
+        let result = style(input);
+        assert_eq!(*fake.bookmarks.lock().unwrap(), items, "{result}");
+        assert_eq!(result["isError"], true);
+        assert!(fake.applied.lock().unwrap().is_empty());
+    }
+    let result = style(
+        json!({"depth":1,"parentPath":[1],"bold":true,"revision":bookmarks::revision(&items)}),
+    );
+    {
+        let tree = fake.bookmarks.lock().unwrap();
+        assert_eq!(tree[0]["items"][0]["bold"], false);
+        assert_eq!(tree[1]["items"][0]["bold"], true, "{result}");
+    }
+    let result = style(json!({"depth":1,"italic":true}));
+    assert!(
+        fake.bookmarks
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|root| root["items"][0]["italic"] == true),
+        "{result}"
+    );
+}
+
+#[test]
 fn external_invalid_bookmark_selectors_leave_the_outline_untouched() {
     let items = vec![
         json!({"title":"First","pageIndex":0,"items":[]}),
