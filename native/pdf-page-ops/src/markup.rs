@@ -262,39 +262,26 @@ pub(crate) fn quad_points_object(values: &[f64]) -> Object {
 /// used to find an annotation after a native append. Keeping the editor id in
 /// `/NM` gives the next save a bounded page-local upsert key.
 pub(crate) fn markup_annotation_name(hint: &MarkupSubtypeHint) -> Option<String> {
-    let identity = (if hint.source.as_deref() == Some("pdf") {
-        // Imported PDF annotations carry the PDF object reference in `id` and
-        // the editor's canonical identity in `app_annotation_id`. Newly
-        // authored editor annotations use `id` as their intended PDF name.
-        hint.app_annotation_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                hint.id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            })
+    // PDF imports carry their object reference in id. Editors put the intended name there.
+    let app = hint.app_annotation_id.as_deref();
+    let id = hint.id.as_deref();
+    let names = if hint.source.as_deref() == Some("pdf") {
+        [app, id]
     } else {
-        hint.id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                hint.app_annotation_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            })
-    })
-    .or_else(|| {
-        hint.annotation_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && parse_pdf_object_ref(value).is_none())
-    })?;
-    Some(identity.to_string())
+        [id, app]
+    };
+    names
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .or_else(|| {
+            hint.annotation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && parse_pdf_object_ref(name).is_none())
+        })
+        .map(str::to_owned)
 }
 
 fn candidate_markup_name(
@@ -317,7 +304,7 @@ impl NamedMarkupHintIndex {
         let mut by_name: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
         let mut has_legacy_prefix = false;
         for (index, state) in page_hints.iter().enumerate() {
-            if state.consumed {
+            if state.consumed || state.annotation_ref.is_some() {
                 continue;
             }
             if let Some(hint_name) = markup_annotation_name(&state.hint) {
@@ -375,19 +362,16 @@ pub(crate) fn is_new_markup_hint(state: &MarkupHintState) -> bool {
     !state.consumed && is_new_markup_hint_data(&state.hint)
 }
 
+impl MarkupSubtypeHint {
+    pub(crate) fn requires_creation(&self) -> bool {
+        self.create_only || self.recovery_data.is_some()
+    }
+}
+
 pub(crate) fn is_new_markup_hint_data(hint: &MarkupSubtypeHint) -> bool {
-    if markup_annotation_name(hint).is_none() {
-        return false;
-    }
-    if hint
-        .annotation_id
-        .as_deref()
-        .and_then(parse_pdf_object_ref)
-        .is_some()
-    {
-        return false;
-    }
     matches!(hint.source.as_deref(), Some("editor") | Some("editor-live"))
+        && normalize_hint_annotation_ref(hint).is_none()
+        && markup_annotation_name(hint).is_some()
 }
 
 pub(crate) fn markup_hint_pdf_quads(
@@ -470,14 +454,12 @@ pub(crate) fn markup_hint_pdf_quads(
 
 fn create_markup_annotation(
     document: &mut impl PdfObjectStore,
-    page_id: ObjectId,
-    page_view: PdfRect,
-    page_rotation: i64,
-    hint: &MarkupSubtypeHint,
+    (page_id, page_view, page_rotation): (ObjectId, PdfRect, i64),
+    pages: &PageLookup<'_>,
+    created: &mut BTreeMap<ObjectId, Vec<ObjectId>>,
+    (hint, name): (&MarkupSubtypeHint, &str),
     modified_at: &str,
 ) -> Result<ObjectId> {
-    let name = markup_annotation_name(hint)
-        .ok_or("New text-markup annotation is missing a stable identity")?;
     let subtype_name = markup_subtype_pdf_name(&hint.subtype)
         .ok_or("Invalid text-markup subtype for native creation")?;
     let (quad_points, rect) = markup_hint_pdf_quads(hint, page_view, page_rotation)?;
@@ -493,16 +475,29 @@ fn create_markup_annotation(
     .ok_or("Text-markup geometry could not produce an appearance")?;
     let appearance_ref = document.add_object(appearance);
 
-    let mut dict = Dictionary::new();
+    let object_id = document.new_object_id();
+    created.entry(page_id).or_default().push(object_id);
+    let mut dict = if let Some(data) = &hint.recovery_data {
+        let number = mutation_page_number(hint.page_index)?;
+        for (member, page) in restore_thread(document, data, (object_id, None), number, pages)? {
+            if member != object_id {
+                created.entry(page).or_default().push(member);
+            }
+        }
+        document.dictionary(object_id)?.clone()
+    } else {
+        let mut dict = Dictionary::new();
+        dict.set("F", Object::Integer(4));
+        dict
+    };
     dict.set("Type", Object::Name(b"Annot".to_vec()));
     dict.set("Subtype", Object::Name(subtype_name.as_bytes().to_vec()));
-    dict.set("F", Object::Integer(4));
     dict.set("P", Object::Reference(page_id));
     dict.set("Rect", rect_object(rect));
     dict.set("QuadPoints", quad_points_object(&quad_points));
     dict.set(
         "NM",
-        Object::String(encode_pdf_text_string(&name), StringFormat::Hexadecimal),
+        Object::String(encode_pdf_text_string(name), StringFormat::Hexadecimal),
     );
     if let Some(color) = target_color {
         write_markup_color(&mut dict, color);
@@ -511,12 +506,6 @@ fn create_markup_annotation(
         dict.set(
             "T",
             Object::String(encode_pdf_text_string(author), StringFormat::Hexadecimal),
-        );
-    }
-    if let Some(contents) = hint.contents.as_deref() {
-        dict.set(
-            "Contents",
-            Object::String(encode_pdf_text_string(contents), StringFormat::Hexadecimal),
         );
     }
     if let Some(opacity) = hint.opacity {
@@ -537,11 +526,13 @@ fn create_markup_annotation(
         "CreationDate",
         Object::string_literal(creation_date.into_bytes()),
     );
-    dict.set("M", Object::string_literal(modification_date.into_bytes()));
+    dict.set("M", Object::string_literal(modification_date.as_bytes()));
     attach_markup_appearance(&mut dict, appearance_ref);
-
-    let object_id = document.new_object_id();
+    let popup = note_popup_ref(document, &dict);
     document.put_object(object_id, Object::Dictionary(dict));
+    if let Some(contents) = &hint.contents {
+        set_thread_text(document, object_id, popup, contents, &modification_date)?;
+    }
     Ok(object_id)
 }
 
@@ -574,26 +565,11 @@ struct MarkupRewrite<'a> {
     geometry: Option<(&'a MarkupSubtypeHint, PdfRect, i64)>,
 }
 
-fn apply_markup_rewrite_to_object_with_options(
-    document: &mut impl PdfObjectStore,
+fn requested_geometry(
     candidate: &MarkupAnnotationCandidate,
-    rewrite: MarkupRewrite<'_>,
-    listing: &OnceCell<AnnotationListing>,
-) -> Result<bool> {
-    let MarkupRewrite {
-        target_subtype,
-        color,
-        opacity,
-        contents,
-        author,
-        identity_name,
-        modified_at,
-        geometry,
-    } = rewrite;
-    let target_color = resolve_hint_target_color(target_subtype, color);
-    let mut modified = false;
-    let mut appearance_rect = candidate.rect;
-    let authoritative_geometry = geometry
+    geometry: Option<(&MarkupSubtypeHint, PdfRect, i64)>,
+) -> Result<Option<(Vec<f64>, PdfRect)>> {
+    Ok(geometry
         .filter(|(hint, _, _)| {
             hint.markup_geometry
                 .as_ref()
@@ -624,7 +600,68 @@ fn apply_markup_rewrite_to_object_with_options(
                             .all(|(left, right)| (left - right).abs() <= 0.000_001)
                         })
                 })
-        });
+        }))
+}
+
+fn consume_exact_ref_hints(
+    hints: &mut [MarkupHintState],
+    candidate: &MarkupAnnotationCandidate,
+    indexes: &[usize],
+    view: PdfRect,
+    rotation: i64,
+) -> Result<usize> {
+    let first = indexes[0];
+    if indexes.len() > 1 {
+        let geometry = |hint: &MarkupSubtypeHint| {
+            requested_geometry(candidate, Some((hint, view, rotation)))
+                .map(|value| value.map(|(quads, _)| quads))
+        };
+        let base = &hints[first];
+        let a = &base.hint;
+        let quads = geometry(a)?;
+        for &index in &indexes[1..] {
+            let b = &hints[index].hint;
+            if a.subtype != b.subtype
+                || base.color != hints[index].color
+                || a.opacity != b.opacity
+                || a.contents != b.contents
+                || a.author != b.author
+                || quads != geometry(b)?
+            {
+                return Err(format!(
+                    "Conflicting edits to shared text markup {}",
+                    candidate.ref_tag
+                )
+                .into());
+            }
+        }
+    }
+    for &index in indexes {
+        hints[index].consumed = true;
+    }
+    Ok(first)
+}
+
+fn apply_markup_rewrite_to_object_with_options(
+    document: &mut impl PdfObjectStore,
+    candidate: &MarkupAnnotationCandidate,
+    rewrite: MarkupRewrite<'_>,
+    listing: &OnceCell<AnnotationListing>,
+) -> Result<bool> {
+    let MarkupRewrite {
+        target_subtype,
+        color,
+        opacity,
+        contents,
+        author,
+        identity_name,
+        modified_at,
+        geometry,
+    } = rewrite;
+    let target_color = resolve_hint_target_color(target_subtype, color);
+    let mut modified = false;
+    let mut appearance_rect = candidate.rect;
+    let authoritative_geometry = requested_geometry(candidate, geometry)?;
     let (quad_points, quad_points_changed) =
         if let Some((values, rect)) = authoritative_geometry.as_ref() {
             appearance_rect = Some(*rect);
@@ -894,91 +931,35 @@ fn rewrite_page_markup_subtypes_with_listing(
 ) -> Result<bool> {
     let mut rewritten = false;
     let mut unmatched_candidates = Vec::new();
-    let hints_by_ref = index_markup_hints_by_ref(page_hints);
+    let mut matches = Vec::new();
+    let mut hints_by_ref = index_markup_hints_by_ref(page_hints);
     let mut hints_by_name = NamedMarkupHintIndex::new(page_hints);
 
     for candidate in candidates {
-        if let Some(hint_index) = hints_by_name.find_for_candidate(document, candidate, page_hints)
+        if let Some(indexes) = hints_by_ref.remove(&candidate.ref_tag) {
+            let index =
+                consume_exact_ref_hints(page_hints, candidate, &indexes, page_view, page_rotation)?;
+            matches.push((candidate, index));
+        } else if let Some(index) =
+            hints_by_name.find_for_candidate(document, candidate, page_hints)
         {
-            page_hints[hint_index].consumed = true;
-            let hint = page_hints[hint_index].hint.clone();
-            rewritten = apply_markup_rewrite_to_object_with_options(
-                document,
-                candidate,
-                MarkupRewrite {
-                    target_subtype: &hint.subtype,
-                    color: hint.color.as_deref(),
-                    opacity: hint.opacity,
-                    contents: hint.contents.as_deref(),
-                    author: hint.author.as_deref(),
-                    identity_name: markup_annotation_name(&hint).as_deref(),
-                    modified_at,
-                    geometry: Some((&hint, page_view, page_rotation)),
-                },
-                listing,
-            )? || rewritten;
-            continue;
+            page_hints[index].consumed = true;
+            matches.push((candidate, index));
+        } else {
+            unmatched_candidates.push(candidate.clone());
         }
-
-        if let Some(hint_index) =
-            find_exact_ref_highlight_preservation_hint(page_hints, candidate, &hints_by_ref)
-        {
-            let hint = page_hints[hint_index].hint.clone();
-            consume_exact_ref_hints(page_hints, candidate, &hints_by_ref);
-            rewritten = apply_markup_rewrite_to_object_with_options(
-                document,
-                candidate,
-                MarkupRewrite {
-                    target_subtype: &hint.subtype,
-                    color: hint.color.as_deref(),
-                    opacity: hint.opacity,
-                    contents: hint.contents.as_deref(),
-                    author: hint.author.as_deref(),
-                    identity_name: markup_annotation_name(&hint).as_deref(),
-                    modified_at,
-                    geometry: Some((&hint, page_view, page_rotation)),
-                },
-                listing,
-            )? || rewritten;
-            continue;
-        }
-
-        if let Some(hint_index) =
-            find_best_exact_ref_hint_for_candidate(page_hints, candidate, &hints_by_ref)
-        {
-            page_hints[hint_index].consumed = true;
-            let hint = page_hints[hint_index].hint.clone();
-            rewritten = apply_markup_rewrite_to_object_with_options(
-                document,
-                candidate,
-                MarkupRewrite {
-                    target_subtype: &hint.subtype,
-                    color: hint.color.as_deref(),
-                    opacity: hint.opacity,
-                    contents: hint.contents.as_deref(),
-                    author: hint.author.as_deref(),
-                    identity_name: markup_annotation_name(&hint).as_deref(),
-                    modified_at,
-                    geometry: Some((&hint, page_view, page_rotation)),
-                },
-                listing,
-            )? || rewritten;
-            continue;
-        }
-
-        unmatched_candidates.push(candidate.clone());
     }
 
-    if page_hints.is_empty() || unmatched_candidates.is_empty() {
-        return Ok(rewritten);
+    if !unmatched_candidates.is_empty() {
+        for (candidate, hint) in
+            assign_subtype_hints_to_candidates(page_hints, &unmatched_candidates)?
+        {
+            page_hints[hint].consumed = true;
+            matches.push((&unmatched_candidates[candidate], hint));
+        }
     }
-
-    for (candidate_index, hint_index) in
-        assign_subtype_hints_to_candidates(page_hints, &unmatched_candidates)?
-    {
-        page_hints[hint_index].consumed = true;
-        let hint = page_hints[hint_index].hint.clone();
-        let candidate = &unmatched_candidates[candidate_index];
+    for (candidate, index) in matches {
+        let hint = &page_hints[index].hint;
         rewritten = apply_markup_rewrite_to_object_with_options(
             document,
             candidate,
@@ -988,9 +969,9 @@ fn rewrite_page_markup_subtypes_with_listing(
                 opacity: hint.opacity,
                 contents: hint.contents.as_deref(),
                 author: hint.author.as_deref(),
-                identity_name: markup_annotation_name(&hint).as_deref(),
+                identity_name: markup_annotation_name(hint).as_deref(),
                 modified_at,
-                geometry: Some((&hint, page_view, page_rotation)),
+                geometry: Some((hint, page_view, page_rotation)),
             },
             listing,
         )? || rewritten;
@@ -998,57 +979,59 @@ fn rewrite_page_markup_subtypes_with_listing(
     Ok(rewritten)
 }
 
-fn create_new_markup_annotations(
+fn create_new_markup_annotations<'a>(
     document: &mut impl PdfObjectStore,
-    page_id: ObjectId,
-    page_view: PdfRect,
-    page_rotation: i64,
-    page_hints: &mut [MarkupHintState],
+    page: (ObjectId, PdfRect, i64),
+    pages: &PageLookup<'_>,
+    hints: impl Iterator<Item = &'a MarkupSubtypeHint>,
+    mut used: Vec<String>,
     modified_at: &str,
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<bool> {
-    let mut created = Vec::new();
-    for state in page_hints.iter_mut() {
-        if !is_new_markup_hint(state) {
-            continue;
+    let mut created = BTreeMap::new();
+    for hint in hints {
+        let id = hint
+            .app_annotation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if identity_bindings.is_some() && id.is_none() {
+            return Err(
+                "New text-markup annotation is missing canonical annotation identity".into(),
+            );
         }
-        let app_annotation_id = identity_bindings.as_ref().map(|_| {
-            state
-                .hint
-                .app_annotation_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or("New text-markup annotation is missing canonical annotation identity")
-        });
-        let app_annotation_id = match app_annotation_id {
-            Some(result) => Some(result?),
-            None => None,
-        };
+        let mut name = markup_annotation_name(hint).ok_or("Missing markup identity")?;
+        if hint.requires_creation() {
+            if !is_new_markup_hint_data(hint) {
+                return Err("Explicit markup creation requires an unbound editor hint".into());
+            }
+            let base = name.clone();
+            let mut suffix = 0;
+            while used
+                .iter()
+                .any(|n: &String| annotation_names_match(n, &name, &["evb-markup:"]))
+            {
+                suffix += 1;
+                name = format!("{base}-{suffix}");
+            }
+            hint.written_name.replace(Some(name.clone()));
+        }
         let object_id = create_markup_annotation(
             document,
-            page_id,
-            page_view,
-            page_rotation,
-            &state.hint,
+            page,
+            pages,
+            &mut created,
+            (hint, &name),
             modified_at,
         )?;
-        state.consumed = true;
-        created.push(object_id);
-        if let Some(bindings) = identity_bindings.as_mut() {
-            bindings.push(AnnotationIdentityBinding {
-                annotation_id: app_annotation_id
-                    .expect("binding mode validates canonical annotation identity")
-                    .to_string(),
-                pdf_ref: format!("{} {} R", object_id.0, object_id.1),
-            });
-        }
+        used.push(name);
+        append_annotation_identity_binding(&mut identity_bindings, id, None, object_id);
     }
-    if created.is_empty() {
-        return Ok(false);
+    let modified = !created.is_empty();
+    for (page, refs) in created {
+        append_annots_to_page(document, page, &refs)?;
     }
-    append_annots_to_page(document, page_id, &created)?;
-    Ok(true)
+    Ok(modified)
 }
 
 pub(crate) fn apply_markup_mutations(
@@ -1075,8 +1058,16 @@ pub(crate) fn apply_markup_mutations_internal(
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<()> {
     let hints_by_page = markup_hints_by_page(markup)?;
-    let page_resolver = PageLookup::new(document, document.located_pages())?;
-    let page_targets = resolve_markup_page_targets(document, &page_resolver, hints_by_page)?;
+    let located = document.located_pages().cloned();
+    let page_resolver = PageLookup::new(document, located.as_ref())?;
+    let mut page_targets = resolve_markup_page_targets(document, &page_resolver, hints_by_page)?;
+    // Only legacy upserts participate in name and geometry matching.
+    let mut creations = HashMap::<_, Vec<_>>::new();
+    for hint in markup.hints.iter().filter(|h| h.requires_creation()) {
+        let page = page_resolver.page_id(document, mutation_page_number(hint.page_index)?)?;
+        page_targets.entry(page).or_default();
+        creations.entry(page).or_default().push(hint);
+    }
     let listing = OnceCell::new();
     let mut modified = false;
 
@@ -1085,20 +1076,17 @@ pub(crate) fn apply_markup_mutations_internal(
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let annots = get_page_annots(document, page_id)?;
         let mut candidates = Vec::new();
-        let mut page_markup_index = 0_u32;
-        for object_id in annots
-            .iter()
-            .filter_map(|object| object.as_reference().ok())
-        {
-            if let Some(candidate) = create_markup_candidate(
-                document,
-                page_view,
-                page_rotation,
-                object_id,
-                page_markup_index,
-            ) {
-                candidates.push(candidate);
-                page_markup_index += 1;
+        if !page_hints.is_empty() {
+            for id in annots.iter().filter_map(|o| o.as_reference().ok()) {
+                if let Some(candidate) = create_markup_candidate(
+                    document,
+                    page_view,
+                    page_rotation,
+                    id,
+                    candidates.len() as u32,
+                ) {
+                    candidates.push(candidate);
+                }
             }
         }
         modified = rewrite_page_markup_subtypes_with_listing(
@@ -1110,15 +1098,37 @@ pub(crate) fn apply_markup_mutations_internal(
             modified_at,
             &listing,
         )? || modified;
+        let explicit = creations.remove(&page_id).unwrap_or_default();
+        let used = if explicit.is_empty() {
+            Vec::new()
+        } else {
+            annots
+                .iter()
+                .filter_map(|o| read_annotation_name(document.resolved(o).ok()?.as_dict().ok()?))
+                .collect()
+        };
         modified = create_new_markup_annotations(
             document,
-            page_id,
-            page_view,
-            page_rotation,
-            &mut page_hints,
+            (page_id, page_view, page_rotation),
+            &page_resolver,
+            page_hints
+                .iter()
+                .filter(|s| is_new_markup_hint(s))
+                .map(|s| &s.hint)
+                .chain(explicit),
+            used,
             modified_at,
             identity_bindings.as_deref_mut(),
         )? || modified;
+        if let Some(target) = page_hints
+            .iter()
+            .filter(|h| !h.consumed)
+            .find_map(|h| h.annotation_ref.as_deref())
+        {
+            return Err(
+                format!("Stale text-markup target {target} is not on its resolved page").into(),
+            );
+        }
     }
 
     if !modified {

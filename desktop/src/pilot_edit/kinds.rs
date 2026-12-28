@@ -367,6 +367,17 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
                 .unwrap_or(Value::Null),
         );
     }
+    if matches!(kind, Kind::Note | Kind::TextMarkup)
+        && (entry.get("generatedName") == Some(&Value::Bool(true))
+            || entry.get("name")?.as_str()? != name)
+    {
+        put("generatedName", Value::Bool(true));
+    }
+    if matches!(kind, Kind::Note | Kind::TextBox | Kind::TextMarkup)
+        && let Some(data) = entry.get("recoveryData")
+    {
+        put("recoveryData", data.clone());
+    }
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());
     }
@@ -375,7 +386,7 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
             for key in ["text", "rect", "rotation", "fontSize", "color"] {
                 put(key, take(key));
             }
-            for key in ["frame", "source", "recoveryData"] {
+            for key in ["frame", "source"] {
                 if let Some(value) = entry.get(key) {
                     put(key, value.clone());
                 }
@@ -385,19 +396,11 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
             }
         }
         Kind::Note => {
-            if entry.get("generatedName") == Some(&Value::Bool(true))
-                || entry.get("name")?.as_str()? != name
-            {
-                put("generatedName", Value::Bool(true));
-            }
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
             }
             if entry.get("readOnly") == Some(&Value::Bool(true)) {
                 put("readOnly", Value::Bool(true));
-            }
-            if let Some(value) = entry.get("recoveryData") {
-                put("recoveryData", value.clone());
             }
         }
         Kind::TextMarkup => {
@@ -539,14 +542,21 @@ fn markup(entity: &Entity) -> Result<Value, Error> {
         .ok_or_else(|| Error::new("markup", "Cannot save a text markup with invalid geometry"))?;
     let bounds = lines.iter().copied().reduce(Rect::union).unwrap();
     let (created, modified) = timestamps(entity);
-    Ok(json!({
+    let mut hint = json!({
         "source": "editor", "appAnnotationId": entity.identity.id,
         "annotationId": entity.identity.pdf_ref,
         "subtype": field(entity, "subtype"), "contents": field(entity, "contents"),
         "pageIndex": entity.page_index, "markerRect": bounds, "markupGeometry": lines,
         "color": field(entity, "color"), "opacity": field(entity, "opacity"),
         "author": entity.author, "createdAt": created, "modifiedAt": modified,
-    }))
+    });
+    if entity.identity.pdf_ref.is_none() {
+        hint["createOnly"] = true.into();
+        if let Some(data) = entity.fields.get("recoveryData") {
+            hint["recoveryData"] = data.clone();
+        }
+    }
+    Ok(hint)
 }
 
 /// The legacy shape record the shape writer reads (`toLegacyShapeAnnotation`).

@@ -150,7 +150,7 @@ echo '{{"state":"installed"}}'
     );
     let mut app = start(&probe, &server, &script);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     let root = probe.root.path();
     assert_eq!(fs::read(root.join("deb")).unwrap(), BYTES);
     let request: Request =
@@ -160,7 +160,8 @@ echo '{{"state":"installed"}}'
     assert_eq!(request.cohort.as_deref(), Some(COHORT));
     assert!(!root.join("answers").exists());
 
-    assert_eq!(app.finish(prepared), Event::Exit);
+    app.authorize(decision);
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Exit);
     assert_eq!(
         probe.store().legacy_marker().unwrap().pending_version,
         VERSION
@@ -220,9 +221,10 @@ head -c 7 >> "$1/commit"
     );
     let mut app = start(&probe, &server, &script);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
-    assert_eq!(app.finish(prepared), Event::Stale);
+    app.authorize(decision);
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     let root = probe.root.path();
     ended(&probe);
     assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
@@ -278,14 +280,15 @@ wait
         let (probe, server) = (Probe::new(), feed());
         let mut app = start_with(&probe, &server, &script, &relaunch);
         let ticket = app.begin_install().unwrap();
-        let prepared = preserved(&mut app, ticket).run();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
         let root = probe.root.path();
         if reason.ends_with("gone") {
             eventually("the waiter stayed", || {
                 !lock_held(&probe.dir.join("handoff.lock"))
             });
         }
-        let event = app.finish(prepared);
+        app.authorize(decision);
+        let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(&event, Event::InstallFailed(said) if said == reason),
             "{event:?}"
@@ -783,4 +786,112 @@ fn a_symlinked_opt_still_counts_as_our_installed_package() {
     fs::copy(&helper, copy.with_file_name("evb-update-helper")).unwrap();
     assert!(!from_package(identity, &copy, root));
     assert!(!packaged(identity, &copy, root));
+}
+
+#[gpui::test]
+fn a_second_window_accepts_input_during_linux_confirmation(cx: &mut gpui::TestAppContext) {
+    use gpui::{Context, InteractiveElement, IntoElement, Render, Styled, Window, div, point, px};
+    struct Button(bool);
+    impl Render for Button {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|button, _, _, _| button.0 = true),
+            )
+        }
+    }
+    let _first = cx.add_window(|_, _| Button(false));
+    let (button, window) = cx.add_window_view(|_, _| Button(false));
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    let (probe, server) = (Probe::new(), feed());
+    let script = format!(
+        r#"{TAKE}
+echo '{{"state":"ready"}}'
+head -c 7 > "$1/commit"
+while [ ! -e "$1/confirm" ]; do sleep 0.01; done
+echo '{{"state":"committed"}}'
+echo '{{"state":"installed"}}'
+"#
+    );
+    let mut app = start(&probe, &server, &script);
+    let ticket = app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
+    app.authorize(decision);
+    let root = probe.root.path();
+    eventually("no commit", || {
+        fs::read(root.join("commit")).is_ok_and(|s| s == b"commit\n")
+    });
+    assert!(!app.cancel_install() && !app.accepts_mutations());
+    assert!(matches!(app.state(), State::Rechecking(_)));
+    window.simulate_click(point(px(10.), px(10.)), gpui::Modifiers::none());
+    assert!(window.read(|cx| button.read(cx).0));
+    assert!(!worker.is_finished());
+    fs::write(root.join("confirm"), "").unwrap();
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Exit);
+    assert!(matches!(app.state(), State::Exiting(_)));
+    eventually("no installer answer", || root.join("answers").exists());
+}
+
+#[test]
+fn committed_shutdown_waits_for_linux_acceptance_or_refusal_until_its_deadline() {
+    use futures::FutureExt;
+    for (accept, expired) in [(true, false), (false, false), (true, true)] {
+        let (probe, server) = (Probe::new(), feed());
+        let root = probe.root.path();
+        let reply = if accept { "committed" } else { "refused" };
+        let script = format!(
+            r#"{TAKE}
+echo '{{"state":"ready"}}'
+head -c 7 > "$1/commit"
+while [ ! -e "$1/answer" ]; do sleep 0.01; done
+echo '{{"state":"{reply}"}}'
+echo '{{"state":"installed"}}'
+"#
+        );
+        let mut app = start(&probe, &server, &script);
+        let ticket = app.begin_install().unwrap();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
+        app.authorize(decision);
+        eventually("no commit", || {
+            fs::read(root.join("commit")).is_ok_and(|s| s == b"commit\n")
+        });
+        let settlement = app.begin_shutdown().expect("approved handoff");
+        let (expire, deadline) = futures::channel::oneshot::channel::<()>();
+        let mut wait = Box::pin(settlement.wait(deadline.map(|_| ())));
+        assert!(wait.as_mut().now_or_never().is_none());
+        assert!(!app.cancel_install() && !app.accepts_mutations());
+        if expired {
+            expire.send(()).unwrap();
+            assert_eq!(wait.as_mut().now_or_never(), Some(None));
+            assert_eq!(
+                probe.store().legacy_marker().unwrap().pending_version,
+                VERSION
+            );
+            assert!(matches!(app.state(), State::Rechecking(_)));
+        }
+        fs::write(root.join("answer"), "").unwrap();
+        let completion = worker.join().unwrap();
+        if !expired {
+            assert!(
+                wait.as_mut().now_or_never().is_none(),
+                "the owner has not settled"
+            );
+        }
+        let event = app.finish(completion);
+        if !expired {
+            assert_eq!(wait.now_or_never(), Some(Some(accept)));
+        }
+        if accept {
+            assert_eq!(event, Event::Exit);
+            assert_eq!(
+                probe.store().legacy_marker().unwrap().pending_version,
+                VERSION
+            );
+            eventually("no answer", || root.join("answers").exists());
+        } else {
+            assert!(matches!(event, Event::InstallFailed(_)), "{event:?}");
+            probe.uncharged();
+        }
+        assert!(app.begin_shutdown().is_none());
+    }
 }
