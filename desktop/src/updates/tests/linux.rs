@@ -862,7 +862,7 @@ echo '{{"state":"installed"}}'
         assert!(!app.cancel_install() && !app.accepts_mutations());
         if expired {
             expire.send(()).unwrap();
-            assert_eq!(wait.as_mut().now_or_never(), Some(false));
+            assert_eq!(wait.as_mut().now_or_never(), Some(None));
             assert_eq!(
                 probe.store().legacy_marker().unwrap().pending_version,
                 VERSION
@@ -879,7 +879,7 @@ echo '{{"state":"installed"}}'
         }
         let event = app.finish(completion);
         if !expired {
-            assert_eq!(wait.now_or_never(), Some(true));
+            assert_eq!(wait.now_or_never(), Some(Some(accept)));
         }
         if accept {
             assert_eq!(event, Event::Exit);

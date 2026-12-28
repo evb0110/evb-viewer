@@ -3079,12 +3079,8 @@ fn run(job: Job, cx: &mut App) {
             }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
-                if !cx
-                    .global::<Owner>()
-                    .source
-                    .live()
-                    .is_some_and(Updates::leaving)
-                {
+                let app = cx.global::<Owner>().source.live();
+                if !app.is_some_and(Updates::leaving) {
                     super::shutdown::relaunch(cx);
                 }
                 return;

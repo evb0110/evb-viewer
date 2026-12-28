@@ -665,19 +665,23 @@ struct Health {
 }
 
 /// Resolves on the foreground owner's settlement, never just the worker's return.
-pub struct Settlement(futures::channel::oneshot::Receiver<()>);
+pub struct Settlement(pub futures::channel::oneshot::Receiver<bool>);
 
 impl Settlement {
-    /// A deadline or a lost owner leaves the handoff for next-start recovery.
-    pub async fn wait(self, deadline: impl Future<Output = ()> + Unpin) -> bool {
+    /// Only confirmed acceptance changes the restart answers. A lost owner or
+    /// a deadline leaves evidence for next-start recovery.
+    pub async fn wait(self, deadline: impl Future<Output = ()> + Unpin) -> Option<bool> {
         use futures::future::{Either, select};
-        matches!(select(self.0, deadline).await, Either::Left((Ok(()), _)))
+        match select(self.0, deadline).await {
+            Either::Left((answer, _)) => answer.ok(),
+            Either::Right(_) => None,
+        }
     }
 }
 
 pub struct Updates {
     leaving: bool,
-    settlement: Option<futures::channel::oneshot::Sender<()>>,
+    settlement: Option<futures::channel::oneshot::Sender<bool>>,
     health: Option<Health>,
     engine: Option<Engine>,
     /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
@@ -1388,7 +1392,7 @@ impl Updates {
                 }
             };
             if let Some(done) = self.settlement.take() {
-                let _ = done.send(());
+                let _ = done.send(event == Event::Exit);
             }
             event
         }
