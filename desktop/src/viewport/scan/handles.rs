@@ -232,7 +232,10 @@ impl Viewer {
         if self.scan_showing_original(&options) {
             self.scan_original_places(shown, &options, &page, cx, &mut places);
         } else if !page.excluded {
-            let outputs = ordered_cleaned_outputs(&shown.outputs, options.reading_order);
+            let outputs = ordered_cleaned_outputs(
+                &shown.outputs,
+                self.scan_display_order(options.reading_order, cx),
+            );
             for (sheet, output) in outputs.iter().enumerate() {
                 if options.match_page_size {
                     places.push((

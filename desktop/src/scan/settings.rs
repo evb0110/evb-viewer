@@ -58,7 +58,7 @@ choice!(
 );
 choice!(
     /// `SCAN_CLEANUP_READING_ORDERS`.
-    ReadingOrder { Ltr = "ltr", Rtl = "rtl" }
+    ReadingOrder { Auto = "auto", Ltr = "ltr", Rtl = "rtl" }
 );
 choice!(
     /// `SCAN_CLEANUP_ALIGNMENTS`. `ink` keeps each output's content where the source ink was.
@@ -470,7 +470,7 @@ impl Default for Options {
             despeckle_level: Despeckle::Normal,
             auto_dewarp: false,
             auto_dewarp_depth: None,
-            reading_order: ReadingOrder::Ltr,
+            reading_order: ReadingOrder::Auto,
             skip_blank_pages: false,
             page_override_defaults: PageOverride::default(),
             page_overrides: BTreeMap::new(),
@@ -709,7 +709,11 @@ mod tests {
         let cases = fixture.as_array().unwrap();
         let built = cases_built();
         assert_eq!(cases.len(), built.len());
-        for (case, (name, options)) in cases.iter().zip(built) {
+        for (case, (name, mut options)) in cases.iter().zip(built) {
+            // Electron's fixtures predate Auto and explicitly store left-to-right.
+            if options.reading_order == ReadingOrder::Auto {
+                options.reading_order = ReadingOrder::Ltr;
+            }
             assert_eq!(case["name"], name);
             assert_eq!(
                 numeric(options.engine_settings()),
