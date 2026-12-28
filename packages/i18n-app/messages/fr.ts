@@ -1864,6 +1864,7 @@ export default {
             claudeMissing:
                 'Claude Code est introuvable. Installez Claude Code ou indiquez l’exécutable claude de cette instance dans les paramètres.',
             piMissing: 'Pi est introuvable. Installez Pi ou indiquez l’exécutable pi de cette instance dans les paramètres.',
+            signInConfiguredFolder: 'Connectez-vous à l’aide du dossier de compte configuré pour ce fournisseur, puis actualisez l’état.',
             codexSignIn: 'Codex CLI n’est pas authentifié. Exécutez `{command} login` puis actualisez l’état.',
             codexSignInHome:
                 'Codex CLI n’est pas authentifié. Exécutez `{command} login` avec CODEX_HOME défini sur {home} puis actualisez l’état.',

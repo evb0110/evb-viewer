@@ -120,6 +120,7 @@ impl Codex {
         let (lines, received) = mpsc::channel();
         let cli = Provider::spawn(
             Spec {
+                diagnostics: Default::default(),
                 program: &self.program,
                 args: args.iter().map(Into::into).collect(),
                 env,

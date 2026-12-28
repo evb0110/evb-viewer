@@ -21,52 +21,52 @@ pub mod token;
 pub mod usage;
 pub mod workspace;
 
-use std::sync::{LazyLock, RwLock};
+/// Owned only by one launch and its outstanding readers. Secret arguments may
+/// be split or normalized by the CLI, so their diagnostics cannot be quoted.
+#[derive(Clone, Default)]
+pub(crate) struct Diagnostics {
+    values: std::sync::Arc<[String]>,
+    private: bool,
+}
 
-static KNOWN_SECRETS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
-
-/// Records configured secret values so provider diagnostics redact them before
-/// reaching the window or logs.
-pub(crate) fn register_secrets(values: &[String]) {
-    let mut store = KNOWN_SECRETS
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut changed = false;
-    for raw in values {
-        for candidate in [raw.as_str(), raw.trim()] {
-            if candidate.len() >= 4 && !store.iter().any(|existing| existing == candidate) {
-                store.push(candidate.to_owned());
-                changed = true;
-            }
+impl Diagnostics {
+    fn new(mut values: Vec<String>, secret_args: bool) -> Self {
+        if secret_args
+            || values
+                .iter()
+                .any(|v| v.trim().len() < 4 || v.contains(['\n', '\r']))
+        {
+            return Self {
+                private: true,
+                ..Self::default()
+            };
+        }
+        values = values.into_iter().map(|v| v.trim().to_owned()).collect();
+        values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        values.dedup();
+        Self {
+            values: values.into(),
+            private: false,
         }
     }
-    if changed {
-        store.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+    /// An empty result selects the existing localized failure explanation.
+    fn filter(&self, text: &str) -> String {
+        if self.private {
+            return String::new();
+        }
+        let mut clean = text.to_owned();
+        for secret in self.values.iter() {
+            clean = clean.replace(secret.as_str(), "[redacted]");
+        }
+        sanitize(&clean)
     }
 }
 
-#[cfg(not(test))]
-pub(crate) fn clear_secrets() {
-    if let Ok(mut store) = KNOWN_SECRETS.write() {
-        store.clear();
-    }
-}
-
-/// Provider text for display: configured secret values and anything shaped like
-/// a token or key are cut, and the result is bounded (12.1: no token in diagnostics).
+/// Strip token-shaped words and bound the displayed diagnostic.
 pub fn sanitize(text: &str) -> String {
-    let mut redacted = text.to_owned();
-    let known = KNOWN_SECRETS
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for secret in known.iter() {
-        if redacted.contains(secret.as_str()) {
-            redacted = redacted.replace(secret.as_str(), "[redacted]");
-        }
-    }
-    drop(known);
     let mut out = String::new();
-    for word in redacted.split_inclusive(char::is_whitespace) {
+    for word in text.split_inclusive(char::is_whitespace) {
         let core = word.trim_end();
         let long_hex = core.len() >= 32 && core.bytes().all(|b| b.is_ascii_hexdigit());
         let keyish = core.len() >= 20

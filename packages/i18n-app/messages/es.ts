@@ -1853,6 +1853,7 @@ export default {
             invalidExecutable: '{provider} no se identificó como un ejecutable compatible. Revisa el ejecutable en Ajustes.',
             claudeMissing: 'No se encontró Claude Code. Instala Claude Code o indica el ejecutable claude para esta instancia en Ajustes.',
             piMissing: 'No se encontró Pi. Instala Pi o indica el ejecutable pi para esta instancia en Ajustes.',
+            signInConfiguredFolder: 'Inicia sesión con la carpeta de la cuenta configurada para este proveedor y actualiza el estado.',
             codexSignIn: 'Codex CLI no está autenticado. Ejecuta `{command} login` y actualiza el estado.',
             codexSignInHome: 'Codex CLI no está autenticado. Ejecuta `{command} login` con CODEX_HOME en {home} y actualiza el estado.',
             claudeSignIn: 'Claude Code no está autenticado. Ejecuta `{command} auth login` y actualiza el estado.',

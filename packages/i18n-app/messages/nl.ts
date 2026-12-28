@@ -1858,6 +1858,7 @@ export default {
             claudeMissing:
                 'Claude Code is niet gevonden. Installeer Claude Code of stel het claude-programma voor deze instantie in bij Instellingen.',
             piMissing: 'Pi is niet gevonden. Installeer Pi of stel het pi-programma voor deze instantie in bij Instellingen.',
+            signInConfiguredFolder: 'Meld u aan met de accountmap die voor deze provider is ingesteld en vernieuw daarna de status.',
             codexSignIn: 'Codex CLI is niet aangemeld. Voer `{command} login` uit en vernieuw de status.',
             codexSignInHome:
                 'Codex CLI is niet aangemeld. Voer `{command} login` uit met CODEX_HOME ingesteld op {home} en vernieuw de status.',

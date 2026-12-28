@@ -30,7 +30,7 @@ use super::{
 use crate::worker;
 use futures::channel::mpsc::UnboundedSender;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -84,6 +84,9 @@ impl Notice {
                 }
                 text
             }
+            Self::ProviderError(detail) if detail.is_empty() => strings
+                .text("dialogs.agentAssistant.providerFailureFallback")
+                .to_owned(),
             Self::ProviderError(detail) => detail.clone(),
         }
     }
@@ -440,7 +443,8 @@ pub enum Status {
     Blocked(Notice),
 }
 
-type Shared = Arc<Mutex<Option<Box<dyn Session>>>>;
+type Running = (Box<dyn Session>, super::Diagnostics);
+type Shared = Arc<Mutex<Option<Running>>>;
 
 pub struct Conversation {
     pub driver: Driver,
@@ -460,7 +464,7 @@ pub struct Conversation {
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
     started_with: Option<Settings>,
-    queued: Option<Queued>,
+    queued: VecDeque<Queued>,
     session_key: String,
     generation: u64,
     turn: Option<u64>,
@@ -507,7 +511,7 @@ impl Conversation {
             }
             let (stopped, by_itself) = std::sync::mpsc::channel();
             let _ = worker::builder("evb-chat-stop").spawn(move || {
-                if let Some(mut session) = process.lock().unwrap().take() {
+                if let Some((mut session, _)) = process.lock().unwrap().take() {
                     session.stop();
                 }
                 let _ = stopped.send(());
@@ -547,12 +551,12 @@ impl Conversation {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|s| s.process_id())
+            .and_then(|(s, _)| s.process_id())
     }
 
     /// The provider's process, or `None` while a worker talks to it. Never waits.
     pub fn idle_process_id(&self) -> Option<u32> {
-        self.process.try_lock().ok()?.as_ref()?.process_id()
+        self.process.try_lock().ok()?.as_ref()?.0.process_id()
     }
 }
 
@@ -628,7 +632,7 @@ impl Chats {
                 retry: None,
                 resumable: None,
                 started_with: None,
-                queued: None,
+                queued: VecDeque::new(),
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
@@ -665,7 +669,7 @@ impl Chats {
         let conversation = self.open(key, instance.driver);
         conversation.turn = Some(1);
         conversation.status = Status::Streaming;
-        conversation.queued = Some(Queued {
+        conversation.queued.push_back(Queued {
             outgoing: Outgoing {
                 shown: text.into(),
                 text: text.into(),
@@ -716,12 +720,12 @@ impl Chats {
             outgoing.shown.clone(),
             outgoing.images.iter().map(|i| i.name.clone()).collect(),
         );
-        match conversation.queued.as_mut() {
+        match conversation.queued.back_mut().filter(|q| q.guard == guard) {
             Some(queued) => {
                 if queued.outgoing.images.len() + outgoing.images.len() > MAX_IMAGES {
                     return Err(Refused::Limit);
                 }
-                // Steers sent before the first one ran go together, in order.
+                // Only adjacent steers for the same document revision go together.
                 let merged = &mut queued.outgoing;
                 merged.text = [merged.text.as_str(), outgoing.text.as_str()]
                     .into_iter()
@@ -733,10 +737,9 @@ impl Chats {
                 queued.shown.push(line);
                 queued.instance = instance.clone();
                 queued.window = window;
-                queued.guard = guard;
             }
             None => {
-                conversation.queued = Some(Queued {
+                conversation.queued.push_back(Queued {
                     outgoing,
                     shown: vec![line],
                     instance: instance.clone(),
@@ -902,9 +905,10 @@ impl Chats {
                 let _ = events.unbounded_send(tag(Ok(Event::Interrupted)));
                 return;
             }
-            let sent = running
-                .as_mut()
-                .map_or(Err("the provider is not running".into()), |s| s.send(&turn));
+            let sent = running.as_mut().map_or(
+                Err("the provider is not running".into()),
+                |(s, diagnostics)| s.send(&turn).map_err(|e| diagnostics.filter(&e)),
+            );
             drop(running);
             if let Err(error) = sent {
                 let _ = events.unbounded_send(tag(Ok(Event::Failed(error))));
@@ -918,7 +922,7 @@ impl Chats {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        if let Some(queued) = conversation.queued.take() {
+        while let Some(queued) = conversation.queued.pop_front() {
             Self::push_unsent_queued(
                 conversation,
                 queued,
@@ -932,7 +936,10 @@ impl Chats {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        Self::push_unsent_queued(conversation, queued, notice);
+        Self::push_unsent_queued(conversation, queued, notice.clone());
+        while let Some(next) = conversation.queued.pop_front() {
+            Self::push_unsent_queued(conversation, next, notice.clone());
+        }
     }
 
     fn push_unsent_queued(conversation: &mut Conversation, queued: Queued, notice: Notice) {
@@ -975,7 +982,7 @@ impl Chats {
         let process = conversation.process.clone();
         // If the interrupt cannot start, the turn's deadline still ends its process.
         let _ = worker::builder("evb-chat-interrupt").spawn(move || {
-            if let Some(session) = process.lock().unwrap().as_mut() {
+            if let Some((session, _)) = process.lock().unwrap().as_mut() {
                 let _ = session.interrupt();
             }
         });
@@ -1100,7 +1107,7 @@ impl Chats {
     pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
         let conversation = self.conversations.get_mut(key)?;
         (!conversation.busy())
-            .then(|| conversation.queued.take())
+            .then(|| conversation.queued.pop_front())
             .flatten()
     }
 
@@ -1187,7 +1194,7 @@ impl Chats {
                     && waited
                     && !stopped
                 {
-                    conversation.queued = Some(message);
+                    conversation.queued.push_front(message);
                 }
             }
             Ok(Event::Resumable(id)) => {
@@ -1343,10 +1350,18 @@ impl Chats {
                 conversation.end_process();
                 // The next message starts a new process, resuming when it can.
                 if conversation.status != Status::Idle || conversation.driver == Driver::Pi {
-                    conversation.messages.push(Message::notice(Notice::new(
-                        "dialogs.agentAssistant.providerStopped",
-                        &[("provider", provider), ("reason", &reason)],
-                    )));
+                    let notice = if reason.is_empty() {
+                        Notice::new(
+                            "dialogs.agentAssistant.replyFailed",
+                            &[("provider", provider)],
+                        )
+                    } else {
+                        Notice::new(
+                            "dialogs.agentAssistant.providerStopped",
+                            &[("provider", provider), ("reason", &reason)],
+                        )
+                    };
+                    conversation.messages.push(Message::notice(notice));
                 }
                 conversation.status = Status::Idle;
             }
@@ -1367,7 +1382,7 @@ fn start(
     generation: u64,
     events: UnboundedSender<Tagged>,
     children: &Children,
-) -> Result<Box<dyn Session>, Notice> {
+) -> Result<Running, Notice> {
     let launch = providers::prepare(
         instance,
         &environment.secrets,
@@ -1386,6 +1401,7 @@ fn start(
         .issue(session_key)
         .map_err(|e| reported(e.to_string()))?;
     let (send, receive) = std::sync::mpsc::channel();
+    let diagnostics = launch.diagnostics.clone();
     let started = providers::start(
         instance.driver,
         providers::Start {
@@ -1400,10 +1416,14 @@ fn start(
         },
         send,
     )
-    .map_err(Notice::ProviderError)?;
+    .map_err(|e| Notice::ProviderError(diagnostics.filter(&e)))?;
+    let output = diagnostics.clone();
     worker::builder("evb-chat-events")
         .spawn(move || {
-            while let Ok(event) = receive.recv() {
+            while let Ok(mut event) = receive.recv() {
+                if let Event::Failed(detail) | Event::Exited(detail) = &mut event {
+                    *detail = output.filter(detail);
+                }
                 let exit = matches!(event, Event::Exited(_));
                 if events
                     .unbounded_send(Tagged {
@@ -1419,7 +1439,7 @@ fn start(
             }
         })
         .map_err(|error| Notice::ProviderError(error.to_string()))?;
-    Ok(started)
+    Ok((started, diagnostics))
 }
 
 #[cfg(all(test, unix))]

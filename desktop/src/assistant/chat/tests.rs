@@ -821,6 +821,65 @@ fn provider_error_keeps_its_original_text() {
 }
 
 #[test]
+fn secret_arguments_cannot_be_echoed_by_a_startup_refusal() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let mut claude = instance("claude", Driver::Claude);
+    claude.launch_args_secret = true;
+    rig.chats
+        .environment
+        .secrets
+        .set("claude", providers::store::LAUNCH_ARGS, "-private-flag")
+        .unwrap();
+    rig.chats
+        .send(&key, &claude, 1, rig.guard("tab-a"), say("hello", None))
+        .unwrap();
+    rig.settle(&key);
+    assert_eq!(
+        rig.last(&key),
+        "The provider could not complete this request."
+    );
+}
+
+#[test]
+fn only_the_launch_with_a_secret_filters_its_failure() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    for (secret, expected) in [
+        (Some("Net"), "The provider could not complete this request."),
+        (Some("Network"), "[redacted] unavailable."),
+        (None, "Network unavailable."),
+    ] {
+        let mut codex = instance("codex", Driver::Codex);
+        if let Some(value) = secret {
+            rig.chats
+                .environment
+                .secrets
+                .set("codex", "env:EXAMPLE", value)
+                .unwrap();
+            codex.environment.push(providers::EnvEntry {
+                name: "EXAMPLE".into(),
+                value: None,
+                secret: true,
+                legacy_blob: false,
+            });
+        }
+        rig.chats
+            .send(
+                &key,
+                &codex,
+                1,
+                rig.guard("tab-a"),
+                say("[network-failure]", None),
+            )
+            .unwrap();
+        rig.settle(&key);
+        assert_eq!(rig.last(&key), expected);
+        rig.chats.discard(&key);
+    }
+}
+
+#[test]
 fn codex_network_error_settles_once_and_the_next_turn_answers() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
@@ -1385,6 +1444,47 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
             );
         }
     }
+}
+
+#[test]
+fn steers_on_different_revisions_reach_the_provider_as_separate_turns_in_order() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let inst = instance("codex", Driver::Codex);
+    let first = rig.guard("tab-a");
+    let mut next = first.clone();
+    next.content = Some("edited".into());
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("before edit", None))
+        .unwrap();
+    rig.chats
+        .send(&key, &inst, 1, next.clone(), say("after edit", None))
+        .unwrap();
+    rig.pump(|chats| chats.get(&key).unwrap().status != Status::Stopping);
+    assert_eq!(
+        rig.chats.get(&key).unwrap().last_dispatched_guard.as_ref(),
+        Some(&first)
+    );
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.last_dispatched_guard.as_ref(), Some(&next));
+    let replies: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        replies.ends_with(&[
+            "Bound to alpha.pdf (1 tab); you said: before edit",
+            "Bound to alpha.pdf (1 tab); you said: after edit",
+        ]),
+        "{replies:?}"
+    );
 }
 
 #[test]

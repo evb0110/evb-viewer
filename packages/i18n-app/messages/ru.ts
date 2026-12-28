@@ -1891,6 +1891,8 @@ export default {
             claudeMissing:
                 'Claude Code не найден. Установите Claude Code или укажите исполняемый файл claude для этого экземпляра в настройках.',
             piMissing: 'Pi не найден. Установите Pi или укажите исполняемый файл pi для этого экземпляра в настройках.',
+            signInConfiguredFolder:
+                'Войдите в систему, используя папку учётной записи, настроенную для этого провайдера, затем обновите статус.',
             codexSignIn: 'Codex CLI не авторизован. Выполните `{command} login` и обновите статус.',
             codexSignInHome: 'Codex CLI не авторизован. Выполните `{command} login` с CODEX_HOME, заданным как {home}, и обновите статус.',
             claudeSignIn: 'Claude Code не авторизован. Выполните `{command} auth login` и обновите статус.',

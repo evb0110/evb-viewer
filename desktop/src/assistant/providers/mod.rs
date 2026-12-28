@@ -393,6 +393,7 @@ pub enum Blocked {
 }
 
 pub struct Launch {
+    pub(super) diagnostics: super::Diagnostics,
     pub program: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub launch_args: Vec<String>,
@@ -506,6 +507,7 @@ fn launch(instance: &Instance, launch_args: Vec<String>, mut env: Vars) -> Optio
         }
     }
     Some(Launch {
+        diagnostics: Default::default(),
         program,
         env,
         launch_args,
@@ -570,10 +572,7 @@ pub fn prepare(
     let mut configured_secrets = Vec::new();
     let arguments = if instance.launch_args_secret {
         match secrets.get(&instance.id, store::LAUNCH_ARGS, instance.launch_args_blob) {
-            Secret::Value(value) => {
-                configured_secrets.push(value.clone());
-                value
-            }
+            Secret::Value(value) => value,
             Secret::Unavailable(failure) => return Err(Blocked::Storage(failure.to_string())),
             Secret::NotConfigured | Secret::NeedsReauthorization | Secret::Revoked => {
                 return Err(Blocked::SecretArguments);
@@ -584,15 +583,6 @@ pub fn prepare(
     };
     let arguments =
         split_args(&arguments).ok_or(Blocked::Refused("dialogs.agentAssistant.unmatchedQuote"))?;
-    if instance.launch_args_secret {
-        for arg in &arguments {
-            if let Some((_, val)) = arg.split_once('=') {
-                configured_secrets.push(val.to_owned());
-            } else if !arg.starts_with('-') {
-                configured_secrets.push(arg.clone());
-            }
-        }
-    }
     let mut env = child_env(shell);
     for entry in &instance.environment {
         let value = if entry.secret {
@@ -630,12 +620,12 @@ pub fn prepare(
     {
         configured_secrets.push(expanded.to_string_lossy().into_owned());
     }
-    super::register_secrets(&configured_secrets);
     let mut instance = instance.clone();
     if let Some(path) = &instance.binary_path {
         instance.binary_path = Some(home::expand(path, shell)?);
     }
-    let cli = launch(&instance, arguments, env).ok_or(Blocked::Missing)?;
+    let mut cli = launch(&instance, arguments, env).ok_or(Blocked::Missing)?;
+    cli.diagnostics = super::Diagnostics::new(configured_secrets, instance.launch_args_secret);
     if cli.missing_node() {
         return Err(Blocked::MissingNode);
     }

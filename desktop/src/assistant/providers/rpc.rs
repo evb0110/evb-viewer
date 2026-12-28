@@ -89,9 +89,10 @@ impl Rpc {
                                 .and_then(|id| pending.lock().unwrap().remove(&id));
                             if let Some(waiter) = waiter {
                                 let reply = match message.get("error") {
-                                    Some(error) => Err(super::super::sanitize(
-                                        error["message"].as_str().unwrap_or("request failed"),
-                                    )),
+                                    Some(error) => Err(error["message"]
+                                        .as_str()
+                                        .unwrap_or("request failed")
+                                        .to_owned()),
                                     None => {
                                         Ok(message.get("result").cloned().unwrap_or(Value::Null))
                                     }
