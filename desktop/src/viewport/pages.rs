@@ -45,26 +45,20 @@ pub(super) enum RailKey {
 
 pub(super) fn rail_key(key: &str, m: Modifiers) -> Option<RailKey> {
     use RailKey::*;
-    if m.shift && !(m.control || m.platform || m.alt) {
-        return match key {
-            "up" | "left" => Some(Extend(false)),
-            "down" | "right" => Some(Extend(true)),
-            _ => None,
-        };
+    match key {
+        "up" | "left" | "down" | "right" if m.shift && !(m.control || m.platform || m.alt) => {
+            Some(Extend(matches!(key, "down" | "right")))
+        }
+        _ if m.modified() => None,
+        "down" | "right" => Some(Move(1)),
+        "up" | "left" => Some(Move(-1)),
+        "pagedown" => Some(Move(5)),
+        "pageup" => Some(Move(-5)),
+        "home" => Some(First),
+        "end" => Some(Last),
+        "space" => Some(Toggle),
+        _ => None,
     }
-    if m.modified() {
-        return None;
-    }
-    Some(match key {
-        "down" | "right" => Move(1),
-        "up" | "left" => Move(-1),
-        "pagedown" => Move(5),
-        "pageup" => Move(-5),
-        "home" => First,
-        "end" => Last,
-        "space" => Toggle,
-        _ => return None,
-    })
 }
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
