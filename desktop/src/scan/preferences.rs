@@ -383,6 +383,8 @@ fn merge_page_override_with_uncertain(
     let reconcile_geometry =
         uncertain_geometry && uncertain.iter().any(|pending| !pending.same_geometry(base));
     if geometry_changed || reconcile_geometry {
+        target.turns = edited.turns.clone();
+        target.box_seam = edited.box_seam;
         if edited.rotation_degrees != target.rotation_degrees {
             // Coordinates fit only the turn they were made at.
             target.rotation_degrees = edited.rotation_degrees;
@@ -544,6 +546,7 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 /// One stored page's choices, or `None` when the engine would refuse them.
 fn stored_page(value: &Value) -> Option<PageOverride> {
     let mut page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    page.box_seam = value["boxSeam"].as_f64().filter(|x| within(*x, 0.0, 1.0));
     for half in Half::ALL {
         if let Some(mut rect) = page.manual_content_boxes.get(half).copied() {
             clip(&mut rect.x_normalized);

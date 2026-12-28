@@ -320,6 +320,7 @@ impl<T> PerHalf<T> {
 /// A turned half has coordinates relative to its own edge, measured in whole-sheet units.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Spread {
+    kept: PageLayout,
     split: Option<Split>,
     seam: Option<f64>,
     boxes: [Option<Rect>; 2],
@@ -328,16 +329,28 @@ struct Spread {
 
 impl Spread {
     fn flipped(&self, degrees: u16) -> Self {
-        let manual = self.split.map(|s| s.x_normalized);
-        let seam = manual.or(self.seam).unwrap_or(0.5);
-        let flip = |rect: Option<Rect>, width: f64| rect.map(|r| r.turned(degrees, width));
+        let seam = self.split.map(|s| s.x_normalized).or(self.seam);
+        // A checkpoint from before measured seams cannot locate a half crop on the opposite turn.
+        let boxes = seam
+            .map(|x| {
+                [
+                    self.boxes[1].map(|r| r.turned(degrees, 1.0 - x)),
+                    self.boxes[0].map(|r| r.turned(degrees, x)),
+                ]
+            })
+            .unwrap_or_default();
         Self {
-            split: self.split.map(|_| Split {
-                x_normalized: 1.0 - seam,
+            kept: match self.kept {
+                PageLayout::KeepLeft => PageLayout::KeepRight,
+                PageLayout::KeepRight => PageLayout::KeepLeft,
+                _ => PageLayout::Auto,
+            },
+            split: self.split.map(|split| Split {
+                x_normalized: 1.0 - split.x_normalized,
                 rotation_degrees: degrees,
             }),
             seam: self.seam.map(|x| 1.0 - x),
-            boxes: [flip(self.boxes[1], 1.0 - seam), flip(self.boxes[0], seam)],
+            boxes,
             placement: [self.placement[1], self.placement[0]],
         }
     }
@@ -437,6 +450,12 @@ impl PageOverride {
         let from = usize::from(old / 90);
         let to = usize::from(degrees / 90);
         let active = Spread {
+            kept: match self.layout_override {
+                PageLayout::KeepLeft | PageLayout::KeepRight => {
+                    std::mem::take(&mut self.layout_override)
+                }
+                _ => PageLayout::Auto,
+            },
             split: self.manual_split,
             seam: self.box_seam,
             boxes: [boxes.left, boxes.right],
@@ -449,6 +468,9 @@ impl PageOverride {
         let mut next = std::mem::take(&mut source.spreads[to]);
         if next == Spread::default() {
             next = source.spreads[to ^ 2].flipped(degrees);
+        }
+        if next.kept != PageLayout::Auto {
+            self.layout_override = next.kept;
         }
         self.manual_split = next.split;
         self.box_seam = next.seam;
@@ -899,6 +921,25 @@ mod tests {
         };
         cases.push(("document", document));
         cases
+    }
+
+    #[test]
+    fn turn_restore_keeps_the_physical_leaf() {
+        for (side, opposite) in [
+            (PageLayout::KeepLeft, PageLayout::KeepRight),
+            (PageLayout::KeepRight, PageLayout::KeepLeft),
+        ] {
+            let mut page = PageOverride {
+                layout_override: side,
+                ..Default::default()
+            };
+            page.rotate_to(180);
+            assert_eq!(page.layout_override, opposite);
+            page.rotate_to(90);
+            assert_eq!(page.layout_override, PageLayout::Auto);
+            page.rotate_to(0);
+            assert_eq!(page.layout_override, side);
+        }
     }
 
     #[test]

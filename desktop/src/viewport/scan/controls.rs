@@ -5380,10 +5380,10 @@ mod tests {
                 viewer.scan_edit(
                     |o| {
                         o.edit_page(1, |p| {
+                            p.rotate_to(90);
                             p.layout_override = PageLayout::KeepLeft;
                             p.margins_mm = Some(Margins::all(15.));
                             p.output_mode_override = Some(OutputMode::Bw);
-                            p.rotate_to(90);
                         })
                     },
                     cx,

@@ -861,10 +861,19 @@ impl Review {
             return None;
         }
         let cached = self.checkpoint.get_or_init(|| {
-            serde_json::json!({
+            // Only this tab needs the measured seam. It is not an engine setting.
+            let mut pages = serde_json::json!({
                 "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
-            })
-            .to_string()
+            });
+            if let Some(x) = o.page_override_defaults.box_seam {
+                pages["pageOverrideDefaults"]["boxSeam"] = x.into();
+            }
+            for (number, page) in &o.page_overrides {
+                if let Some(x) = page.box_seam {
+                    pages["overrides"][number.to_string()]["boxSeam"] = x.into();
+                }
+            }
+            pages.to_string()
         });
         Some(cached.clone())
     }
@@ -1657,6 +1666,60 @@ mod tests {
     use super::*;
     use crate::scan::settings::{LayoutMode, Rect};
     use std::path::PathBuf;
+
+    #[test]
+    fn turn_restore_uses_the_measured_seam_only_in_the_checkpoint() {
+        let mut review = Review::default();
+        review.edit(|options| {
+            options.edit_page(2, |p| {
+                p.box_seam = Some(0.4);
+                p.manual_content_boxes.left = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.05,
+                    y_normalized: 0.1,
+                    width_normalized: 0.2,
+                    height_normalized: 0.8,
+                });
+            })
+        });
+        let value = serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        let restored = preferences::Saved::pages(&value, Options::default()).unwrap();
+        let mut page = restored.page(2);
+        page.rotate_to(180);
+        assert!((page.manual_content_boxes.right.unwrap().x_normalized - 0.15).abs() < 1e-12);
+        assert!(!restored.engine_settings().to_string().contains("boxSeam"));
+        page.rotate_to(0);
+        assert_eq!(page, review.options.page(2));
+    }
+
+    #[test]
+    fn turn_restore_survives_rebase_undo_and_redo() {
+        use crate::scan::settings::Split;
+        let mut review = Review::default();
+        let cut = Split {
+            x_normalized: 0.37,
+            rotation_degrees: 0,
+        };
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.manual_split = Some(cut);
+                p.box_seam = Some(0.37);
+            })
+        });
+        review.edit(|o| o.edit_page(1, |p| p.rotate_to(90)));
+        review.apply_loaded(&Options::default(), Options::default(), &Gone::new());
+        for redo in [false, true] {
+            if redo {
+                assert!(review.undo());
+                assert_eq!(review.options.page(1).box_seam, Some(0.37));
+                assert!(review.redo());
+            }
+            let mut page = review.options.page(1);
+            page.rotate_to(0);
+            assert_eq!(page.manual_split, Some(cut));
+            assert_eq!(page.box_seam, Some(0.37));
+        }
+    }
 
     fn basis(generation: u64) -> Basis {
         Basis {
