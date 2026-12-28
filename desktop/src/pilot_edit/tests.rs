@@ -3774,6 +3774,66 @@ fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
 }
 
 #[test]
+fn late_inventory_keeps_a_failed_edit_while_ocr_waits_for_the_window() {
+    use std::{sync::mpsc, time::Duration};
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let record =
+        std::fs::read(directory.path(directory.snapshot().drafts.as_ref().unwrap())).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "right", |_| Some(page())).unwrap();
+    // An orphaned editor whose image bytes are missing cannot be replayed.
+    let mut note = NoteDraft::sticky(0, page(), [50., 70.], "#ffd400").unwrap();
+    Arc::make_mut(&mut note.base).kind = Kind::PlacedImage;
+    edits
+        .late
+        .push(late_edits::LateEdit::of_note(note).unwrap());
+    let revision = engine::file_revision(&source).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.path().join("recognized.pdf");
+    std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let (ask, asked) = mpsc::channel();
+    let (send, reply) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    let worker = edits.clone();
+    std::thread::scope(|scope| {
+        let revision = &revision;
+        let task = scope.spawn(move || {
+            worker.apply_ocr(
+                &basis,
+                revision,
+                &candidate,
+                || {
+                    ask.send(()).unwrap();
+                    reply.recv_timeout(limit).ok()
+                },
+                None,
+                &|| false,
+            )
+        });
+        asked.recv_timeout(limit).unwrap();
+        edits
+            .import_with_pages(vec![], revision, &[page(); 2])
+            .unwrap();
+        let kept = store::installed::left_out::name_again(store.root(), &id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), record);
+        let during = DuringSave::new(edits.clone());
+        let _ = during.update(edits.clone(), Default::default());
+        assert!(
+            send.send(during).is_ok(),
+            "inventory could not finish before the handover timed out"
+        );
+        let adopted = task.join().unwrap().unwrap();
+        edits.ocr_adopted(adopted);
+        assert_eq!(edits.file_revision(), adopted.after);
+    });
+}
+
+#[test]
 fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("document.pdf");
