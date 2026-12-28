@@ -3760,6 +3760,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn restoring_an_old_book_outside_the_sample_cannot_exclude_a_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("book.pdf");
+        let mut file = fs::File::create(&pdf).unwrap();
+        file.set_len(8 << 20).unwrap();
+        let checkpoint = excluded_checkpoint(&pdf);
+        // The sample reads 64 KiB at each of 64 evenly spaced offsets.
+        let change = |file: &mut fs::File, byte| {
+            file.seek(SeekFrom::Start(96 << 10)).unwrap();
+            file.write_all(&[byte]).unwrap();
+        };
+        change(&mut file, 1);
+        drop(file);
+        let modified = fs::metadata(&pdf).unwrap().modified().unwrap();
+        let sample = crate::pilot_edit::sample(&pdf).unwrap();
+        let doc = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            testing::let_time_pass();
+            testing::stop_clock();
+            let doc = opened_and_read(&pdf, 1, cx);
+            testing::clear();
+            doc
+        });
+        let mut file = fs::File::options().write(true).open(&pdf).unwrap();
+        change(&mut file, 0);
+        file.set_modified(modified).unwrap();
+        drop(file);
+        assert_eq!(crate::pilot_edit::sample(&pdf).unwrap(), sample);
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint), "");
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.scan.load_state, LoadState::Loaded);
+            assert!(!d.scan.options.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
     fn equal_metadata_cannot_authorize_changed_bytes(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("scan.pdf");
