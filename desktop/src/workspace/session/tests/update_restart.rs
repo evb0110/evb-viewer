@@ -2056,17 +2056,18 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
         "preservation must still be in flight before writes drain"
     );
 
-    let first = view
+    let slot = view
+        .debug_bounds("pages-rail-slot")
+        .expect("pages-rail-slot");
+    let label1 = view
         .debug_bounds("thumb-label-1")
         .expect("thumb-label-1")
         .center();
-    let second = view
-        .debug_bounds("thumb-label-2")
-        .expect("thumb-label-2")
-        .center()
-        + point(px(0.), px(20.));
-    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
-    view.simulate_mouse_move(second, MouseButton::Left, Modifiers::none());
+    // Drag page 2's visible card above page 1 (slot 0), staying strictly inside the visible rail.
+    let from = point(label1.x, slot.bottom() - px(24.));
+    let to = point(label1.x, slot.top() + px(24.));
+    view.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    view.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
     assert!(
         view.read(|cx| viewer.read(cx).rail_dropping_slot_for_test().is_some()),
         "dragging page 1 past page 2 must start a rail reorder drag"
@@ -2095,7 +2096,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     );
 
     // Release the pointer to perform the real page reorder, then start a new restart.
-    view.simulate_mouse_up(second, MouseButton::Left, Modifiers::none());
+    view.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     view.run_until_parked();
     assert_eq!(
         view.read(|cx| viewer.read(cx).rail_dropping_slot_for_test()),
@@ -2390,17 +2391,18 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
     view.update(|window, cx| window.draw(cx).clear(cx));
 
     // Begin a real thumbnail page reorder drag on tab 1.
-    let first = view
+    let slot = view
+        .debug_bounds("pages-rail-slot")
+        .expect("pages-rail-slot");
+    let label1 = view
         .debug_bounds("thumb-label-1")
         .expect("thumb-label-1")
         .center();
-    let second = view
-        .debug_bounds("thumb-label-2")
-        .expect("thumb-label-2")
-        .center()
-        + point(px(0.), px(20.));
-    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
-    view.simulate_mouse_move(second, MouseButton::Left, Modifiers::none());
+    // Drag page 2's visible card above page 1 (slot 0), staying strictly inside the visible rail.
+    let from = point(label1.x, slot.bottom() - px(24.));
+    let to = point(label1.x, slot.top() + px(24.));
+    view.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    view.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
     assert!(
         view.read(|cx| viewer1.read(cx).rail_dropping_slot_for_test().is_some()),
         "dragging page 1 past page 2 must start a rail reorder drag"
@@ -2416,7 +2418,7 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
         Some(tab2_id),
         "NextTab must switch to tab 2"
     );
-    view.simulate_mouse_up(second, MouseButton::Left, Modifiers::none());
+    view.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     view.run_until_parked();
 
     // Without going back to tab 1, verify its drag is cleared, page order is unchanged,
