@@ -1728,6 +1728,15 @@ impl PilotEdit {
         }
     }
 
+    /// The open worker already compared this revision with a prepared reader.
+    pub(crate) fn remember_grant(&self, grant: &crate::application::grant::Grant) {
+        if let Some((content, _)) = grant.digests()
+            && self.document.fact.as_ref() == Some(&grant.fact())
+        {
+            let _ = self.document.content.set(content.clone());
+        }
+    }
+
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {

@@ -45,7 +45,7 @@ mod scan;
 
 /// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. A larger
 /// one is read after its first edit.
-const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
+pub(crate) const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
 /// A failure remembers the command, never a destination or a replacement approval.
 /// Save As can fail before the picker even returns a path.
@@ -780,21 +780,9 @@ impl SharedDocument {
 
     // Save retires the old grant and installs the published version instead.
     pub(crate) fn changed_on_disk(&self, grant: &Grant) -> bool {
-        let version = self.grant.as_ref().map(Grant::version).or(self.version());
         self.grant
             .as_ref()
-            .map_or(grant.explicit, |old| old.needs_proof(grant))
-            || version.is_some()
-                && !crate::store::witness::same_version(version, Some(grant.version()))
-    }
-
-    /// On a fresh clock tick the same stamp alone cannot justify reusing the live reader.
-    pub(crate) fn reopen_candidate(&self, next: &Grant) -> Option<(Grant, String)> {
-        let old = self.grant.as_ref()?;
-        if old.path != next.path || old.version() != next.version() || !old.needs_proof(next) {
-            return None;
-        }
-        Some((old.clone(), self.reopen_content(next)?))
+            .map_or(!grant.is_djvu(), |old| !old.may_reuse(grant))
     }
 
     pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
@@ -813,6 +801,9 @@ impl SharedDocument {
             return (receipt.witness == version)
                 .then(|| receipt.sha256.clone())
                 .flatten();
+        }
+        if let Some((content, _)) = self.grant.as_ref().and_then(Grant::digests) {
+            return Some(content.clone());
         }
         match self.edits.as_ref()?.opened_content(version)? {
             OpenedContent::Whole(content) => Some(content),

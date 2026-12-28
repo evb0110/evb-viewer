@@ -553,6 +553,7 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
+        readers.prepare(&grant)?;
         let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
             let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
             (reader, lease)
@@ -606,7 +607,7 @@ impl Opened {
                 };
                 (None, pages, viewport_pages, catalog, session)
             };
-            grant.recheck()?;
+            grant.accept_reader()?;
             let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
@@ -619,7 +620,7 @@ impl Opened {
             )?;
             (reader, lease)
         };
-        grant.recheck()?;
+        grant.accept_reader()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         let file = matches!(source, Source::Pdf(_))
@@ -1835,13 +1836,15 @@ impl Viewer {
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            PilotEdit::on(
+            let edits = PilotEdit::on(
                 path,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),
                 file,
-            )
+            );
+            edits.remember_grant(&grant);
+            edits
         });
         // The view joins its shared document only further down.
         let preview_cache = self

@@ -215,6 +215,23 @@ impl Readers {
         super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
     }
 
+    /// A preparation made in the current clock tick can still be held when
+    /// the next Open sees the same stamp as lasting. Never read under the lock.
+    pub(super) fn prepare(&self, grant: &Grant) -> Result<(), Error> {
+        if !grant.lasting
+            || self
+                .entries
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|r| !r.grant.lasting && r.grant.version() == grant.version())
+        {
+            grant.prepare_reader()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
         #[cfg(test)]
         if grant.written().is_some()
@@ -390,7 +407,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
-            && !self.grant.needs_proof(grant)
+            && self.grant.may_reuse(grant)
             && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
@@ -2050,6 +2067,7 @@ mod tests {
         let readers = Readers::default();
         let held = readers.inert_pdf_pages(path.clone(), Vec::new());
         let grant = Grant::acquire(path.clone()).unwrap();
+        grant.prepare_reader().unwrap();
         std::fs::write(&path, colored("0 0 1")).unwrap();
         std::fs::File::options()
             .write(true)
@@ -2061,12 +2079,6 @@ mod tests {
         let result = crate::application::open_queued(Ok(grant), readers, None);
         testing::clear();
         assert!(!result.is_ok_and(|opened| Arc::ptr_eq(&held.reader, &opened.reader)));
-    }
-
-    fn explicit_grant(path: &std::path::Path) -> Result<Grant, Error> {
-        let mut grant = Grant::acquire(path.to_owned())?;
-        grant.explicit = true;
-        Ok(grant)
     }
 
     #[gpui::test]
@@ -2082,10 +2094,13 @@ mod tests {
             cx.global::<session::Session>().readers.clone()
         });
         let show = |cx: &mut gpui::TestAppContext| {
-            let opened =
-                crate::application::open_queued(explicit_grant(&path), readers.clone(), None)
-                    .map_err(|e| e.error)
-                    .unwrap();
+            let opened = crate::application::open_queued(
+                Grant::acquire(path.clone()),
+                readers.clone(),
+                None,
+            )
+            .map_err(|e| e.error)
+            .unwrap();
             cx.update(|cx| session::present(opened, false, cx));
             cx.run_until_parked();
             cx.read(|cx| {
@@ -2135,7 +2150,7 @@ mod tests {
                 .unwrap();
         };
         let open = || {
-            crate::application::open_queued(explicit_grant(&path), readers.clone(), None)
+            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
                 .map_err(|e| e.error)
                 .unwrap()
         };
@@ -2190,7 +2205,7 @@ mod tests {
                 .unwrap()
                 .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
                 .unwrap();
-            crate::application::open_queued(explicit_grant(&path), readers.clone(), None)
+            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
                 .map_err(|e| e.error)
                 .unwrap()
         };

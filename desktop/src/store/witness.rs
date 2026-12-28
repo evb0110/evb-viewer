@@ -249,6 +249,14 @@ fn look<T>(
     Ok((look, keeps_length))
 }
 
+/// Keep even a weak approval with the bytes until the prepared reader is accepted.
+pub(crate) fn reader_proof(path: &Path, approval: &str) -> io::Result<Option<(String, String)>> {
+    Ok(look(path, &mut reopen_digests)?
+        .0
+        .filter(|read| read.seen.approval == approval)
+        .map(|read| read.found))
+}
+
 /// The first of the two reads of `holds_after`. Who checks many files looks at all of them first, so the wait
 /// between the reads passes once.
 pub fn first_look(path: &Path) -> Option<Look<String>> {

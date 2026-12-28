@@ -1836,18 +1836,30 @@ pub(crate) fn present_in(
         let check = files::run(path.clone(), cx.background_executor(), move || {
             use crate::store::witness;
             let g = opened.grant();
-            let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
-            if g.lasting && stamp.as_deref() == Some(g.version()) {
+            let verify = |grant: &Grant| {
+                let proof = witness::reader_proof(&grant.path, grant.version()).ok()??;
+                if grant.digests().is_some_and(|before| before != &proof) {
+                    return None;
+                }
+                grant.accept_reader().ok()?;
+                Some(proof)
+            };
+            let checked = verify(g);
+            if (g.lasting || g.digests().is_some())
+                && let Some(content) = checked
+            {
                 return Some((opened, content));
             }
-            // A coarse stamp cannot bind the already prepared reader to this read.
-            // Prepare once between matching whole-file reads instead.
-            let mut grant = Grant::acquire(g.path.clone()).ok()?;
-            grant.explicit = g.explicit;
+            let grant = Grant::acquire(g.path.clone()).ok()?;
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
-            let (after, approval) =
-                witness::read_approved(&g.path, witness::content_of_file).ok()??;
-            (content.0 == after && approval == fresh.grant().version()).then_some((fresh, content))
+            let content = verify(fresh.grant())?;
+            if !fresh.grant().lasting
+                && fresh.grant().digests().is_none()
+                && checked.as_ref() != Some(&content)
+            {
+                return None;
+            }
+            Some((fresh, content))
         });
         cx.spawn(async move |cx| {
             let result = check.await;
