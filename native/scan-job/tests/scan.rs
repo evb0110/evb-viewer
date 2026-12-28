@@ -142,6 +142,7 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         dir: PathBuf,
         src: PathBuf,
         cancel_after_progress: Option<u32>,
+        fail_record_write: bool,
         writes: RefCell<Vec<String>>,
         progress_events: RefCell<Vec<(u32, u32)>>,
     }
@@ -157,6 +158,9 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         }
         fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
             self.writes.borrow_mut().push(n.to_owned());
+            if self.fail_record_write && n == "record-1.part" {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
             Ok(Box::new(File::create(self.dir.join(n))?))
         }
         fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
@@ -197,6 +201,7 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         dir: dir.clone(),
         src: src.clone(),
         cancel_after_progress: Some(1),
+        fail_record_write: false,
         writes: RefCell::new(Vec::new()),
         progress_events: RefCell::new(Vec::new()),
     };
@@ -212,6 +217,7 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         dir: dir.clone(),
         src: src.clone(),
         cancel_after_progress: None,
+        fail_record_write: false,
         writes: RefCell::new(Vec::new()),
         progress_events: RefCell::new(Vec::new()),
     };
@@ -235,6 +241,7 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         dir: dir.clone(),
         src: src.clone(),
         cancel_after_progress: None,
+        fail_record_write: false,
         writes: RefCell::new(Vec::new()),
         progress_events: RefCell::new(Vec::new()),
     };
@@ -275,6 +282,29 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
             ["record-1.part", "output"]
         );
     }
+
+    // Full disk during the second record publication may leave completed
+    // analysis checkpoints, but must never publish a failed-page record.
+    fs::remove_file(&path)?;
+    fs::remove_file(dir.join("output"))?;
+    let full = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: None,
+        fail_record_write: true,
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    let error = detect(&full, &opts).err().unwrap();
+    assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::StorageFull);
+    assert!(!path.exists());
+    assert!(!dir.join("output").exists());
+    assert_eq!(fs::read(dir.join("record-0"))?, record0_before);
+    // Restore storage and use the same job. The successful records, not a
+    // fabricated page error, survive the retry.
+    assert_eq!(detect(&replay, &opts)?.page_count, 2);
+    assert_eq!(fs::read(&path)?, record1_before);
+    assert_eq!(fs::read(dir.join("output"))?, output_before);
 
     fs::remove_dir_all(&dir)?;
     Ok(())
@@ -840,7 +870,9 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     let mut pdf =
         lopdf::Document::load_mem(&build_vector_pages_pdf(&[page.clone(), page.clone(), page]))?;
     let bad = pdf.get_pages()[&2];
-    pdf.get_object_mut(bad)?.as_dict_mut()?.set("Annots", 42);
+    let damaged = pdf.get_object_mut(bad)?.as_dict_mut()?;
+    damaged.set("Annots", 42);
+    damaged.set("CropBox", vec![10.into(), 20.into(), 130.into(), 200.into()]);
     pdf.save(&host.src)?;
     let settings =
         serde_json::json!({"layoutMode":"auto","outputMode":"color","matchPageSize":false});
@@ -861,6 +893,13 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     };
     let failed = record(1)?;
     assert_eq!(failed["pageNumber"], 2);
+    let view = &failed["sourcePageMetadata"];
+    assert_eq!(view["renderBox"], "cropbox");
+    assert_eq!((view["xPoints"].as_f64(), view["yPoints"].as_f64(),
+        view["widthPoints"].as_f64(), view["heightPoints"].as_f64()),
+        (Some(10.), Some(20.), Some(120.), Some(180.)));
+    assert!(record(0)?["inspectionError"].is_null());
+    assert!(record(2)?["inspectionError"].is_null());
     let reason = failed["inspectionError"].as_str().unwrap();
     assert!(
         reason.contains("Page 2") && reason.contains("/Annots"),
@@ -894,6 +933,80 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     let report = convert(&host, &options)?;
     assert_eq!(report.summary.unwrap().output_pages, 2);
     assert_eq!(report.output_mappings[1]["excluded"], true);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn optional_wide_analysis_io_failure_aborts_and_is_retried() -> Result<(), Box<dyn std::error::Error>> {
+    use evb_scan_cleanup::{
+        engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
+        job::{analyze, Page},
+        CleanupOptions,
+    };
+    let dir = std::env::temp_dir().join(format!("scan-wide-io-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files { dir: dir.clone(), src: dir.join("unused") };
+    let mut options = serde_json::to_value(CleanupOptions::default())?;
+    options["dpi"] = 72.into();
+    options["sourceDpi"] = 72.into();
+    options["layout"] = "auto".into();
+    options["matchPageSize"] = false.into();
+    options["outputMode"] = "color".into();
+    let options: CleanupOptions = serde_json::from_value(options)?;
+    let page = Page {
+        index: 0,
+        geometry: PdfPageGeometry {
+            x_points: 0., y_points: 0., width_points: 160., height_points: 240.,
+            rotation: 0, source_dpi: 72., user_unit: None,
+        },
+        alternate: Some(AlternateView {
+            primary_width_points: 160., primary_height_points: 240.,
+            width_points: 400., height_points: 240., options: options.clone(),
+        }),
+        options,
+        document_prior: None,
+    };
+    let make_raster = |wide| {
+        let w = if wide { 400 } else { 160 };
+        let mut bytes = format!("P5\n{w} 240\n255\n").into_bytes();
+        let start = bytes.len();
+        bytes.resize(start + w * 240, 255);
+        for y in [50, 70, 90, 110, 130, 150, 170] {
+            for x in (35..120).step_by(8) {
+                for row in y..y+7 {
+                    bytes[start + row*w+x..start+row*w+x+5].fill(20);
+                }
+            }
+        }
+        bytes
+    };
+    for worker_failure in [false, true] {
+        let error = analyze(&host, std::slice::from_ref(&page), None,
+            |_, wide| {
+                if wide && !worker_failure {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok((wide, make_raster(wide)))
+            },
+            |(wide, pixels)| {
+                if wide && worker_failure {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                Ok(pixels)
+            }, |_| Ok(())).err().expect("wide-view I/O failure must stop the job");
+        assert!(evb_native_support::job::is_io_failure(error.as_ref()));
+    }
+    let mut attempted_wide = false;
+    let result = analyze(&host, std::slice::from_ref(&page), None,
+        |_, wide| {
+            attempted_wide |= wide;
+            Ok(make_raster(wide))
+        }, Ok, |_| Ok(()))?;
+    assert!(attempted_wide, "failed alternate was not retained");
+    assert_eq!(result[0]["layoutClassification"], "single-uncut-page");
+    assert_ne!(result[0]["alternateView"], true);
     fs::remove_dir_all(dir)?;
     Ok(())
 }
