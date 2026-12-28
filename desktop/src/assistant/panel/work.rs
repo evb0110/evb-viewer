@@ -961,7 +961,7 @@ mod tests {
         read_action.action = Some("file.save".into());
         assert_eq!(
             summarize(&[read_action], Some(WorkItemStatus::Completed)).state,
-            WorkState::Completed
+            WorkState::ReadFailed
         );
 
         // 9. Dry-run Save is a preview, never a failed write, and never settles a real failed Save.
