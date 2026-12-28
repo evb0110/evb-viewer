@@ -1015,7 +1015,7 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    crate::store::replace::read_recovered(path, || {
+    let bytes = crate::store::replace::read_recovered(path, || {
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() > MAX_SETTINGS {
             return Err(io::Error::other("invalid settings file"));
@@ -1028,7 +1028,12 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
             return Err(io::Error::other("settings file grew"));
         }
         Ok(bytes)
-    })
+    })?;
+    if bytes.is_none() {
+        // A disconnected profile is not a first start.
+        fs::read_dir(path.parent().expect("profile directory"))?;
+    }
+    Ok(bytes)
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), fsio::AtomicWriteError> {
@@ -1208,6 +1213,7 @@ impl Settings {
             return;
         }
         let mut reloaded = Self::load(store.profile.as_deref());
+        let durable_reports = reloaded.active.error_reports;
         if store.pending && reloaded.error.is_none() && reloaded.saved == store.saved {
             Self::flush(cx);
             return;
@@ -1247,7 +1253,10 @@ impl Settings {
         reloaded.keep_refused(refused);
         let usage = reloaded.active.usage_count;
         reloaded.usage_consent.store(usage, Ordering::Relaxed);
-        crash_report::obey(reloaded.active.error_reports);
+        crash_report::obey(match reloaded.active.error_reports {
+            Consent::Granted => durable_reports,
+            other => other,
+        });
         cx.set_global(reloaded);
         Self::flush(cx);
         if language_changed {
@@ -1474,6 +1483,9 @@ impl Settings {
             return;
         }
         store.active.ocr_languages = languages.to_vec();
+        if let Some(data) = &mut store.deferred {
+            data["lastOcrLanguages"] = languages.into();
+        }
         if !store.writable {
             return;
         }
@@ -1903,6 +1915,68 @@ mod tests {
         let saved = Settings::load(Some(dir.path()));
         assert_eq!(saved.active.author_name, "Bea");
         assert!(saved.active.usage_count);
+    }
+
+    #[gpui::test]
+    fn settings_retry_when_the_profile_directory_returns(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let away = dir.path().join("away");
+        fs::create_dir(&profile).unwrap();
+        fs::write(profile.join("settings.json"), r#"{"authorName":"Ada"}"#).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(&profile))));
+        fs::rename(&profile, &away).unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AuthorName("Bea".into()), cx));
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+        fs::rename(&away, &profile).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(Settings::load(Some(&profile)).active.author_name, "Bea");
+    }
+
+    #[gpui::test]
+    fn settings_retry_waits_for_a_deferred_grant_to_commit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let denied = r#"{"clientDiagnosticsPreference":"denied"}"#;
+        fs::write(&file, denied).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx)
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, denied).unwrap();
+        cx.update(|cx| {
+            Settings::reload(cx);
+            assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        });
+        cx.run_until_parked();
+        assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[gpui::test]
+    fn settings_retry_keeps_the_latest_ocr_languages(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| Settings::remember_ocr_languages(&["eng"], cx));
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.update(|cx| Settings::remember_ocr_languages(&["rus"], cx));
+        fs::remove_dir(&file).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.ocr_languages,
+            ["rus"]
+        );
     }
 
     #[gpui::test]
