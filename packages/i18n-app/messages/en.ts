@@ -289,6 +289,7 @@ export default {
             inspectActive: 'Checking document text',
             inspectDone: 'Checked document text',
             readActive: 'Reading the document',
+            readFailed: 'Could not read the document',
             readDone: 'Read the document',
             searchActive: 'Searching the document',
             searchDone: 'Searched the document',

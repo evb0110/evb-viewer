@@ -295,6 +295,7 @@ export default {
             inspectActive: 'Проверка текста документа',
             inspectDone: 'Текст документа проверен',
             readActive: 'Чтение документа',
+            readFailed: 'Не удалось прочитать документ',
             readDone: 'Документ прочитан',
             searchActive: 'Поиск по документу',
             searchDone: 'Поиск по документу выполнен',
