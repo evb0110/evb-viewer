@@ -7243,3 +7243,118 @@ fn comment_thread_namesakes_survive_saved_deletion_and_a_drafted_undo() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn reply_free_markup_creation_edit_and_undo_stay_on_one_object() {
+    let mut doc = check("ordinary-markup", 1);
+    highlight(&mut doc, 0);
+    let id = doc.edits.live().next().unwrap().identity.id.clone();
+    save(&mut doc);
+    let original = doc
+        .edits
+        .get(&id)
+        .unwrap()
+        .identity
+        .pdf_ref
+        .clone()
+        .unwrap();
+    doc.edits
+        .update(
+            &id,
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    for text in ["Edited", ""] {
+        if text.is_empty() {
+            assert!(doc.edits.undo());
+        }
+        doc.revision = engine::file_revision(&doc.source).unwrap();
+        save(&mut doc);
+        let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].identity.pdf_ref.as_ref(), Some(&original));
+        assert_eq!(saved[0].fields["contents"], text);
+    }
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn reply_free_namesakes_survive_undo_and_external_renumbering() {
+    let write = |path: &Path, refs: &str| {
+        let mark = |text: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /Highlight /NM (M) /Rect [30 120 180 140] /Contents ({text}) >>"
+            )
+        };
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{refs}] >>"
+                ),
+                mark("Original"),
+                mark("Survivor"),
+            ],
+        );
+    };
+    for (external, copy) in [(false, false), (true, false), (true, true)] {
+        let mut doc = check_pdf(&format!("plain-mark-{external}-{copy}"), |path| {
+            write(path, if external { "4 0 R" } else { "4 0 R 5 0 R" })
+        });
+        let pages = boxes(&doc);
+        if external {
+            doc.edits
+                .update(
+                    "M",
+                    [("contents".into(), "Edited".into())].into_iter().collect(),
+                )
+                .unwrap();
+            crate::store::fsio::NO_CLONE.set(true);
+            store_drafts(&doc);
+            doc.edits
+                .keep_copy_with(|_, _| false, super::recovery::pages(&doc.source));
+            crate::store::fsio::NO_CLONE.set(false);
+            let replacement = doc.source.with_extension("replacement.pdf");
+            write(&replacement, "5 0 R");
+            fs::rename(replacement, &doc.source).unwrap();
+            reopen_note_drafts(&mut doc, &pages);
+            reread(&mut doc);
+        } else {
+            doc.edits.remove("M").unwrap();
+            save(&mut doc);
+            assert!(doc.edits.undo());
+        }
+        assert!(doc.edits.get("M").unwrap().identity.pdf_ref.is_none());
+        doc.revision = engine::file_revision(&doc.source).unwrap();
+        let output = doc.source.with_extension("copy.pdf");
+        let result = doc
+            .edits
+            .save(copy.then_some(output.as_path()), &doc.revision, &pages);
+        let path = match result {
+            Ok(_) if !copy => &doc.source,
+            Ok(_) => &output,
+            Err(error) if external && !copy && error.code == "conflict" => {
+                doc.edits
+                    .save(Some(&output), &doc.revision, &pages)
+                    .unwrap();
+                &output
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let saved = PilotEdit::read_annotations(path).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(
+            saved
+                .iter()
+                .any(|m| m.identity.pdf_ref.as_deref() == Some("5 0 R")
+                    && m.fields["contents"] == "Survivor")
+        );
+        let wanted = if external { "Edited" } else { "Original" };
+        assert!(saved.iter().any(|m| m.fields["contents"] == wanted));
+        doc.edits.retire(true).unwrap();
+    }
+}

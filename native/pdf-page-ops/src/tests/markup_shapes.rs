@@ -4337,3 +4337,41 @@ fn copies_of_a_shape_with_one_key_each_keep_their_own_edit() {
         }
     }
 }
+
+#[test]
+fn a_valid_edit_cannot_hide_a_stale_bound_markup_on_another_page() {
+    let (mut doc, first, second) = two_page_document();
+    let mut hints = Vec::new();
+    for page in [first, second] {
+        let id = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight",
+            "Rect" => vec![20.into(),20.into(),100.into(),50.into()],
+        });
+        set_annots(&mut doc, page, &[id]);
+        let mut hint = test_markup_hint(0);
+        hint.annotation_id = Some(format_pdf_object_ref(id));
+        hint.contents = Some("Edited".into());
+        hints.push(hint);
+    }
+    let error = apply_markup_mutations(&mut doc, &MarkupMutation { hints }, "D:20260831130000Z").unwrap_err();
+    assert!(error.to_string().contains("Stale text-markup target"), "{error}");
+}
+
+#[test]
+fn explicit_markup_creation_reports_a_new_object_beside_a_namesake() {
+    let (mut doc, page, existing) = create_test_markup_pdf("Highlight");
+    doc.get_dictionary_mut(existing).unwrap().set("NM", Object::string_literal("M"));
+    let hint = serde_json::from_value(serde_json::json!({
+        "subtype":"Highlight","source":"editor","appAnnotationId":"M","createOnly":true,
+        "pageIndex":0,"markerRect":{"left":0.1,"top":0.2,"width":0.3,"height":0.1},"contents":"Edited"
+    })).unwrap();
+    let mut bindings = Vec::new();
+    apply_markup_mutations_with_bindings(&mut doc, &MarkupMutation { hints: vec![hint] }, "D:20260831130000Z", &mut bindings).unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].annotation_id, "M");
+    let new = parse_pdf_object_ref(&bindings[0].pdf_ref).unwrap();
+    assert_ne!(new, existing);
+    assert_eq!(get_page_annots(&doc, page).unwrap().len(), 2);
+    assert_eq!(read_annotation_name(doc.get_dictionary(new).unwrap()).as_deref(), Some("M-1"));
+    assert!(!doc.get_dictionary(existing).unwrap().has(b"Contents"));
+}

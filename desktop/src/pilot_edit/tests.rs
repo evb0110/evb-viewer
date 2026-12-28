@@ -1452,6 +1452,7 @@ fn new_annotations_carry_the_configured_author_into_save_payload() {
     let pending: Vec<Entity> = edits.pending().cloned().collect();
     let payload = kinds::payload(&pending, &[], &[page()]).unwrap();
     assert_eq!(payload["markup"]["hints"][0]["author"], "Alice Reader");
+    assert_eq!(payload["markup"]["hints"][0]["createOnly"], true);
     assert_eq!(payload["shapes"]["shapes"][0]["author"], "Alice Reader");
     assert_eq!(payload["notes"][0]["author"], "Alice Reader");
 }
