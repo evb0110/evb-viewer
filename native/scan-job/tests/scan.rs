@@ -5914,3 +5914,64 @@ fn cleanup_keeps_blank_sheet_with_page_file() -> Checked<()> {
     assert_eq!(stream.content.as_slice(), payload);
     Ok(())
 }
+
+#[test]
+fn closely_trimmed_printed_rules_survive_blank_filtering() -> Checked<()> {
+    let dir = std::env::temp_dir().join(format!("scan-edge-rules-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: dir.join("rules.pdf"),
+        dir,
+    };
+    let mut page = vec![250u8; 600 * 600 * 3];
+    for y in 1..=10 {
+        for x in [160, 260, 360] {
+            let start = (600 * y + x) * 3;
+            page[start..start + 80 * 3].fill(0);
+        }
+    }
+    // Scattered weak dust must not decide whether the rules survive.
+    for y in (120..=420).step_by(100) {
+        for x in (120..=420).step_by(100) {
+            let start = (600 * y + x) * 3;
+            page[start..start + 3].fill(190);
+        }
+    }
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&page, 600, 600, 288., 288., None, None),
+    )?;
+    for skip in [false, true] {
+        let settings = serde_json::json!({"layoutMode":"force-single","outputMode":"grayscale",
+            "normalizeIllumination":false,"crop":false,"matchPageSize":false,
+            "skipBlankPages":skip,"pageOverrides":{"1":{"manualSkewDegrees":0}}});
+        detect(
+            &host,
+            &DetectOptions {
+                settings: settings.clone(),
+            },
+        )?;
+        host.rename("output", "records")?;
+        let record = host.input(1)?;
+        let offset = u64::from_le_bytes(record[..8].try_into()?) as usize;
+        let verdict: serde_json::Value = serde_json::from_slice(&record[offset..])?;
+        assert_eq!(
+            verdict["pagePlanEvidence"]["outputs"]["full"]["blankVerdict"], "kept",
+            "skip={skip}"
+        );
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                detection: Some(true),
+                ..Default::default()
+            },
+        )?;
+        let out = host.scratch("output")?.unwrap();
+        let dark = render_pdf_page_dark_pixels(&out, 1, 150)?.dark;
+        assert_eq!(report.summary.unwrap().output_pages, 1);
+        assert_eq!(dark, 3 * 80 * 10, "skip={skip}");
+    }
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}

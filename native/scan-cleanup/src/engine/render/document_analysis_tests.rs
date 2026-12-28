@@ -275,7 +275,10 @@ fn artifact_digest(artifact: &AnalysisArtifact) -> Vec<(&'static str, Option<u64
                 "{:?} {:?} {} {} {}",
                 artifact.output_mode_recommendation,
                 artifact.resolved_output_mode,
-                artifact.source_effectively_blank,
+                matches!(
+                    artifact.leaf_kinds.as_slice(),
+                    [blankness_policy::LeafKind::Blank]
+                ),
                 artifact.preserve_confirmed_photo_tones,
                 artifact.use_soft_alpha_foreground,
             )
