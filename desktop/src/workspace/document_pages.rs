@@ -1767,6 +1767,54 @@ mod draft_receipts {
     }
 
     #[gpui::test]
+    fn recognized_draft_is_complete_without_a_side_file(cx: &mut TestAppContext) {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let (edits, revision, id) = cx.read(|cx| {
+            let doc = shared.read(cx);
+            (
+                doc.edits.clone().unwrap(),
+                doc.revision.clone(),
+                doc.directory().unwrap(),
+            )
+        });
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "kept across recognition".into();
+        let mut notes = NoteDrafts::new();
+        notes.insert("right".into(), note);
+        let adopted = edits
+            .adopt_ocr(
+                &edits.ocr_basis().unwrap(),
+                &revision,
+                &recognized(root.path()),
+                &notes,
+                &|| false,
+            )
+            .unwrap();
+
+        // Inspect before opening the store, which itself folds in side files.
+        let dir = root.path().join("store/documents").join(id);
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap()
+        };
+        let manifest = read("manifest.json");
+        let drafts = read(manifest["drafts"].as_str().unwrap());
+        let recovery = &drafts["annotationRecovery"];
+        assert_eq!(recovery["workingByteRevision"], adopted.after.to_string());
+        assert_eq!(
+            recovery["payload"]["drafts"][0]["text"],
+            "kept across recognition"
+        );
+        assert!(!fs::read_dir(dir).unwrap().any(|file| {
+            file.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("drafts-meanwhile-")
+        }));
+    }
+
+    #[gpui::test]
     fn ocr_interrupted_after_the_second_pane_writes(cx: &mut TestAppContext) {
         use std::{fs, process, sync::mpsc, time::Duration};
         const CHILD: &str = "EVB_TEST_OCR_PANES";
@@ -1776,7 +1824,7 @@ mod draft_receipts {
             .unwrap();
         let mut picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
         let Some(root) = std::env::var_os(CHILD) else {
-            for expected in ["ABC", "A", "", "before-check"] {
+            for expected in ["ABC", "A", "", "before-check", "before-regular"] {
                 let root = tempfile::tempdir().unwrap();
                 let output = process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "workspace::document::pages::draft_receipts::ocr_interrupted_after_the_second_pane_writes", "--nocapture"])
@@ -1784,7 +1832,17 @@ mod draft_receipts {
                     .output().unwrap();
                 assert_eq!(output.status.code(), Some(73), "{output:?}");
                 let id = fs::read_to_string(root.path().join("id")).unwrap();
-                if expected == "before-check" {
+                if expected == "before-regular" {
+                    let side = root
+                        .path()
+                        .join("store/documents")
+                        .join(&id)
+                        .join("drafts-meanwhile-1.json");
+                    let states: serde_json::Value =
+                        serde_json::from_slice(&fs::read(side).unwrap()).unwrap();
+                    assert_eq!(states.as_object().unwrap().len(), 2);
+                }
+                if matches!(expected, "before-check" | "before-regular") {
                     assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("A"));
                     continue;
                 }
@@ -1838,6 +1896,9 @@ mod draft_receipts {
         let task = std::thread::spawn(move || {
             if std::env::var("EVB_TEST_OCR_NOTE").unwrap() == "before-check" {
                 crate::store::drill::testing::on("ocr-before-source-check", || process::exit(73));
+            }
+            if std::env::var("EVB_TEST_OCR_NOTE").unwrap() == "before-regular" {
+                crate::store::drill::testing::on("ocr-before-regular", || process::exit(73));
             }
             crate::store::drill::testing::on("s2-drafts-written", move || {
                 ready.send(()).unwrap();

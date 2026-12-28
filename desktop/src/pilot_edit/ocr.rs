@@ -250,6 +250,8 @@ impl PilotEdit {
             if stopped() {
                 return Err(Error::new("cancelled", "OCR stopped before adoption"));
             }
+            #[cfg(test)]
+            store::drill::point("ocr-before-regular")?;
             document.mutate(expected, mutation).map_err(store_error)
         })();
         document.leave_meanwhile(files);
