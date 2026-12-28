@@ -93,10 +93,11 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
         env.get(std::ffi::OsStr::new("OPENAI_BASE_URL")).unwrap(),
         "https://proxy"
     );
+    // Windows adds the working folder's drive to a path that starts at the root.
+    let home = Path::new("/home/example/.codex-work");
     assert_eq!(
         env.get(std::ffi::OsStr::new("CODEX_HOME")).unwrap(),
-        // Windows adds the working folder's drive to a path that starts at the root.
-        std::path::absolute(dir.path().join("/home/example/.codex-work"))
+        std::path::absolute(dir.path().join(home))
             .unwrap()
             .as_os_str()
     );
