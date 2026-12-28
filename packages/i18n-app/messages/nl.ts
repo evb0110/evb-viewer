@@ -535,6 +535,7 @@ export default {
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
             failed: 'Deze instellingen konden niet worden opgeslagen. Ze gelden totdat u het document sluit.',
         },
+        waitingCopyKept: 'De wachtende kopie blijft bewaard totdat deze kan worden gecontroleerd.',
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         notSavedYet: 'Nog niet opgeslagen.',
         outputClosedBeforeSaveAs:
@@ -991,6 +992,7 @@ export default {
         openPdf: 'Bestand openen',
         save: 'Opslaan',
         saveAs: 'Opslaan als…',
+        saveAsPdf: 'Opslaan als PDF…',
         saveOptions: 'Opslagopties',
         print: 'Afdrukken',
         printCurrentPage: 'Huidige pagina afdrukken',
@@ -1103,6 +1105,7 @@ export default {
         singlePage: 'Enkele pagina',
         facingPages: 'Tegenoverliggende pagina’s',
         facingWithFirstSingle: 'Tegenoverliggend (eerste pagina los)',
+        rightToLeftPages: 'Pagina’s van rechts naar links',
         continuousScroll: 'Doorlopend scrollen',
         handTool: 'Handje',
         textSelect: 'Tekst selecteren',
@@ -1571,6 +1574,9 @@ export default {
             compact: 'Compact',
             quarterResolution: 'Kwart resolutie',
             sourceDetailCompact: 'Compact met brondetails',
+            adaptiveSmall: 'Past de beeldkwaliteit per pagina aan voor een kleinere pdf.',
+            adaptiveText: 'Behoudt waar mogelijk doorzoekbare tekst en past afbeeldingen per pagina aan.',
+            jpegHint: 'Vaste pixelafmetingen met JPEG-compressie.',
             sourceDetailCompactDescription:
                 'Behoudt afbeeldingsdetails in een kleine PDF. De brontekst wordt weggelaten; voer na het exporteren OCR uit om de PDF doorzoekbaar te maken.',
             sourceDetailCompactSizeNote: 'De uiteindelijke grootte hangt af van het document.',
@@ -1605,6 +1611,22 @@ export default {
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
+        previewFailed: 'Het voorbeeld kon niet worden geladen.',
+        djvuNote: 'Bij de conversie kunnen tekst of bladwijzers verloren gaan.',
+        exportPdf: 'PDF exporteren…',
+        printLayout: 'Deze indeling afdrukken…',
+        ownSize: 'Oorspronkelijk formaat',
+        size: 'Paginaformaat',
+        editable: 'Bewerkbaar houden',
+        planFailed: 'Kan de PDF niet maken. De geselecteerde pagina’s konden niet worden voorbereid.',
+        missing: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Houd de PDF bewerkbaar of kies andere pagina’s.',
+        marks: 'Markeringen en velden',
+        printable: 'Afdrukbare weergaven',
+        composedNote:
+            'Niet-afdrukbare markeringen, opmerkingen en antwoorden, links, bladwijzers, bijlagen, interactieve velden en handtekeningen vervallen. Verborgen lagen kunnen blijven bestaan.',
+        sourcePages: 'Pagina’s {left} en {right}',
+        sheet: 'Vel {page} van {total}',
+        tryPreview: 'Opnieuw proberen',
         title: 'Afdrukken',
         dialogDescription:
             'Kies welke pagina’s en welke indeling worden afgedrukt voordat het systeemvenster voor afdrukken wordt geopend.',
@@ -2689,6 +2711,7 @@ export default {
         channel: 'Updatekanaal',
         stable: 'Stabiel',
         nightly: 'Nightly',
+        getNightly: 'Nightly-versies ontvangen',
         channelHelp: 'Nightly-versies bevatten de nieuwste wijzigingen, maar zijn soms minder betrouwbaar.',
         androidChannelHelp:
             'Bij het wisselen van kanaal blijven uw bestanden en instellingen behouden. Nightly bevat wijzigingen die nog worden getest.',
@@ -2861,12 +2884,11 @@ export default {
             failed: 'De schermafbeelding kon niet worden gekopieerd. Probeer het opnieuw.',
         },
         copy: {
-            partial: 'De overige tekst is gekopieerd. Geselecteerde pagina’s waarvan de tekst niet kon worden gelezen: {count}.',
-            unreadable: 'Geselecteerde pagina’s waarvan de tekst niet kon worden gelezen: {count}.',
+            partial: 'Er kan tekst ontbreken. Betrokken pagina’s ({count}): {pages}.',
+            unreadable: 'Er kon geen tekst worden gekopieerd. Betrokken pagina’s ({count}): {pages}.',
             notLoaded: 'Sommige geselecteerde pagina’s zijn niet geladen en konden niet worden gekopieerd.',
             truncated: 'De selectie overschrijdt de maximale grootte van het klembord. Alleen het eerste deel is gekopieerd.',
-            partialTotal:
-                'De overige tekst is gekopieerd. Geselecteerde pagina’s waarvan de tekst niet kon worden gelezen: {count} van {total}.',
+            partialTotal: 'Er kan tekst ontbreken. Betrokken pagina’s ({count} van {total}): {pages}.',
             failed: 'De tekst kon niet worden gekopieerd. Probeer het opnieuw.',
         },
         recent: {

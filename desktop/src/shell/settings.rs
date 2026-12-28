@@ -904,7 +904,10 @@ impl Preferences {
 }
 
 #[derive(Clone)]
-pub struct UpdateEdit(pub ReleaseTag);
+pub enum UpdateEdit {
+    Skip(ReleaseTag),
+    Nightly(bool),
+}
 
 /// Typed edits for preferences Next keeps in `settings.json` (C8 storage PR,
 /// handoff 4). Excludes `clientDiagnosticsPreference`
@@ -946,7 +949,12 @@ pub enum PreferenceEdit {
 impl UpdateEdit {
     fn apply(&self, data: &mut Value) {
         Preferences::migrate(data);
-        data["skippedUpdateVersion"] = self.0.version().into();
+        match self {
+            Self::Skip(tag) => data["skippedUpdateVersion"] = tag.version().into(),
+            Self::Nightly(on) => {
+                data["updateChannel"] = if *on { "nightly" } else { "stable" }.into()
+            }
+        }
     }
 }
 
@@ -992,6 +1000,8 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    /// Pending JSON held apart from the no-consent defaults while the profile is unreadable.
+    deferred: Option<Value>,
     /// Explicit local refusals until a successful flush contains them.
     refused: Privacy,
     installed_mcp: bool,
@@ -1005,7 +1015,7 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    crate::store::replace::read_recovered(path, || {
+    let bytes = crate::store::replace::read_recovered(path, || {
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() > MAX_SETTINGS {
             return Err(io::Error::other("invalid settings file"));
@@ -1018,7 +1028,12 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
             return Err(io::Error::other("settings file grew"));
         }
         Ok(bytes)
-    })
+    })?;
+    // A disconnected profile is not a first start. Listing it may be forbidden.
+    if bytes.is_none() && !fs::metadata(path.parent().expect("profile directory"))?.is_dir() {
+        return Err(io::Error::other("invalid profile directory"));
+    }
+    Ok(bytes)
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), fsio::AtomicWriteError> {
@@ -1202,6 +1217,24 @@ impl Settings {
             Self::flush(cx);
             return;
         }
+        if !reloaded.writable && (store.pending || store.deferred.is_some()) {
+            reloaded.saved = store.saved.clone();
+            reloaded.deferred = Some(store.deferred.as_ref().unwrap_or(&store.data).clone());
+            reloaded.active = Preferences {
+                usage_count: false,
+                error_reports: Consent::Denied,
+                agent_mcp: false,
+                ..store.active.clone()
+            };
+        } else if reloaded.error.is_none()
+            && reloaded.saved == store.saved
+            && let Some(data) = &store.deferred
+        {
+            reloaded.data = data.clone();
+            reloaded.active = Preferences::from_json(data);
+            reloaded.pending = true;
+        }
+        let replaying = reloaded.pending;
         // An outside edit belongs to its writer. Reapply only outstanding refusals.
         let refused = store.refused;
         if store.refusal_unsaved() {
@@ -1220,7 +1253,10 @@ impl Settings {
         reloaded.keep_refused(refused);
         let usage = reloaded.active.usage_count;
         reloaded.usage_consent.store(usage, Ordering::Relaxed);
-        crash_report::obey(reloaded.active.error_reports);
+        // Even matching bytes can be awaiting directory sync. Only flush confirms a grant.
+        if !replaying || reloaded.active.error_reports != Consent::Granted {
+            crash_report::obey(reloaded.active.error_reports);
+        }
         cx.set_global(reloaded);
         Self::flush(cx);
         if language_changed {
@@ -1296,6 +1332,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            deferred: None,
             refused: Privacy::default(),
             pending_placement: None,
             proposed: None,
@@ -1353,6 +1390,14 @@ impl Settings {
         self.data["skippedUpdateVersion"]
             .as_str()
             .map(evb_updater::health::normalize_version)
+    }
+
+    pub fn native_nightly(&self) -> Option<bool> {
+        match self.data["updateChannel"].as_str()? {
+            "nightly" => Some(true),
+            "stable" => Some(false),
+            _ => None,
+        }
     }
 
     pub fn cohort(&self) -> Option<&str> {
@@ -1438,6 +1483,9 @@ impl Settings {
             return;
         }
         store.active.ocr_languages = languages.to_vec();
+        if let Some(data) = &mut store.deferred {
+            data["lastOcrLanguages"] = languages.into();
+        }
         if !store.writable {
             return;
         }
@@ -1838,6 +1886,151 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn settings_retry_keeps_the_author_through_an_unreadable_reload(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let original = r#"{"authorName":"Ada","usageCountEnabled":true}"#;
+        fs::write(&file, original).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AuthorName("Bea".into()), cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+
+        cx.update(Settings::reload);
+        cx.read(|cx| {
+            let store = cx.global::<Settings>();
+            assert_eq!(store.error, Some("errors.settings.fileUnusable"));
+            assert!(!store.active.usage_count);
+            assert_eq!(store.active.error_reports, Consent::Denied);
+            assert!(!crate::assistant::usage::State::from_settings(store.raw()).enabled);
+            assert_eq!(store.active.author_name, "Bea");
+        });
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, original).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        let saved = Settings::load(Some(dir.path()));
+        assert_eq!(saved.active.author_name, "Bea");
+        assert!(saved.active.usage_count);
+    }
+
+    #[gpui::test]
+    fn settings_retry_when_the_profile_directory_returns(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let away = dir.path().join("away");
+        fs::create_dir(&profile).unwrap();
+        fs::write(profile.join("settings.json"), r#"{"authorName":"Ada"}"#).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(&profile))));
+        fs::rename(&profile, &away).unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AuthorName("Bea".into()), cx));
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+        fs::rename(&away, &profile).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(Settings::load(Some(&profile)).active.author_name, "Bea");
+    }
+
+    #[gpui::test]
+    fn settings_retry_waits_for_a_deferred_grant_to_commit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let denied = r#"{"clientDiagnosticsPreference":"denied"}"#;
+        fs::write(&file, denied).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx)
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, denied).unwrap();
+        cx.update(|cx| {
+            Settings::reload(cx);
+            assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        });
+        cx.run_until_parked();
+        assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[gpui::test]
+    fn settings_retry_does_not_trust_a_grant_after_directory_sync_failed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let away = dir.path().join("away");
+        fs::write(&file, r#"{"clientDiagnosticsPreference":"denied"}"#).unwrap();
+        crash_report::OBEYED.set(Consent::Denied);
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.error_reports,
+            Consent::Granted
+        );
+        assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        fs::rename(&file, &away).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&away, &file).unwrap();
+        cx.update(|cx| {
+            Settings::reload(cx);
+            assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        });
+        cx.run_until_parked();
+        assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_retry_accepts_a_profile_without_listing_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o300)).unwrap();
+        let loaded = Settings::load(Some(profile));
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(loaded.writable);
+        assert_eq!(loaded.error, None);
+    }
+
+    #[gpui::test]
+    fn settings_retry_keeps_the_latest_ocr_languages(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| Settings::remember_ocr_languages(&["eng"], cx));
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.update(|cx| Settings::remember_ocr_languages(&["rus"], cx));
+        fs::remove_dir(&file).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.ocr_languages,
+            ["rus"]
+        );
+    }
+
+    #[gpui::test]
     fn settings_retry_without_a_profile_never_waits_for_a_writer(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
@@ -2015,13 +2208,13 @@ mod tests {
         let tag = ReleaseTag::parse_version("0.1.630-nightly.20261220.2").unwrap();
         let mut data = json!({"version":1, "locale":"pt-BR", "future":{"key":7},
             "nativeUpdateCohort":"1111-abcd-3456-7890"});
-        UpdateEdit(tag.clone()).apply(&mut data);
+        UpdateEdit::Skip(tag.clone()).apply(&mut data);
         let bytes = serde_json::to_vec(&data).unwrap();
         write(&file, None, &bytes).unwrap();
         let before = Settings::load(Some(&dir));
         assert!(before.skipped(&tag));
         let newer = ReleaseTag::parse_version("0.1.630-nightly.20261220.3").unwrap();
-        UpdateEdit(newer.clone()).apply(&mut data);
+        UpdateEdit::Skip(newer.clone()).apply(&mut data);
         let next = serde_json::to_vec(&data).unwrap();
         write(&file, Some(&bytes), &next).unwrap();
         let after = Settings::load(Some(&dir));
@@ -2042,7 +2235,7 @@ mod tests {
             cx.set_global(Settings::load(Some(dir.path())));
             Settings::change(1, 1, cx);
             let done = Settings::save_update(
-                UpdateEdit(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
+                UpdateEdit::Skip(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
                 cx,
             )
             .unwrap();
@@ -2079,7 +2272,7 @@ mod tests {
             cx.set_global(Settings::load(Some(dir.path())));
             fs::write(&file, b"foreign write").unwrap();
             Settings::save_update(
-                UpdateEdit(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
+                UpdateEdit::Skip(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
                 cx,
             )
             .unwrap()

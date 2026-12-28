@@ -900,6 +900,8 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    /// Explicit reading order for this view. Otherwise follow the file.
+    right_to_left: Option<bool>,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -1247,6 +1249,7 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            right_to_left: None,
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -1388,9 +1391,14 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
+        }
+        self.set_pane_visible(shown);
+        if resumed {
+            self.refresh_pdf(false, cx);
         }
     }
 
@@ -1400,6 +1408,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
@@ -1713,6 +1722,12 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        if self.tab.picture_open.is_some()
+            || (self.owner().is_none() && crate::pilot_edit::combine::is_image(&path))
+        {
+            self.restore_picture(cx);
+            return;
+        }
         #[cfg(test)]
         if SLOW_FILES.get() {
             cx.notify();
@@ -1729,7 +1744,15 @@ impl Viewer {
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            let grant = Grant::acquire(path)?;
+            if lease.is_none()
+                && grant
+                    .format
+                    .is_some_and(crate::pilot_edit::combine::image_format)
+            {
+                return Ok(None);
+            }
+            Opened::from_grant(grant, edits, readers, lease).map(Some)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1737,7 +1760,11 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
+                Some(result) => viewer.opened(id, result, cx),
+                None if id == viewer.next_document => viewer.restore_picture(cx),
+                None => {}
+            });
         })
         .detach();
         cx.notify();
@@ -2375,6 +2402,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
@@ -2581,6 +2609,7 @@ impl Viewer {
             self.rotation,
             self.equalize_widths,
             self.view_mode,
+            self.right_to_left(),
             self.continuous,
             self.page,
             scale,
@@ -3294,6 +3323,21 @@ impl Viewer {
         self.relayout_around(centre, false, |viewer| viewer.view_mode = view_mode);
     }
 
+    fn right_to_left(&self) -> bool {
+        self.right_to_left.unwrap_or_else(|| {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.reader.catalog.as_ref())
+                .is_some_and(|catalog| catalog.right_to_left)
+        })
+    }
+
+    fn set_right_to_left(&mut self, rtl: bool) {
+        self.relayout_around(self.centre(), false, |viewer| {
+            viewer.right_to_left = Some(rtl)
+        });
+    }
+
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
         self.wheel.fence();
@@ -3522,6 +3566,12 @@ impl Viewer {
         }
         let before = self.scroll;
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
+        // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
+        // bubble and the fast strip read this same page until the next move.
+        if self.continuous && self.thumb_owns_page() && self.scroll != before {
+            let page = geometry.page_indicator(self.scroll, self.page);
+            self.set_current_page(page);
+        }
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -3942,7 +3992,7 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.jump_landing == Some(scroll) {
+        if self.thumb_owns_page() || self.jump_landing == Some(scroll) {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)
@@ -4590,6 +4640,7 @@ impl Viewer {
                     self.rotation,
                     self.equalize_widths,
                     self.view_mode,
+                    self.right_to_left(),
                     target_page,
                     target_scale,
                     viewport,

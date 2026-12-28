@@ -17,7 +17,11 @@ use link::Target;
 pub(crate) use link::{Destination, LinkTarget, address as link_address};
 pub use reading::{PublishedRun, resolve_text_selection};
 
-use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
+use super::{
+    Inventory, Selection, Stop,
+    copy::{CopyOutcome, CopyPage, CopyRequest},
+    geometry::Run,
+};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
@@ -72,8 +76,7 @@ fn one_line(text: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CopyPlan {
     Empty,
-    Immediate(String),
-    Partial { text: String, failed_pages: usize },
+    Immediate(CopyOutcome),
     Portioned(CopyRequest),
 }
 
@@ -1410,12 +1413,40 @@ impl Layer {
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return CopyPlan::Empty;
         };
-        let (first, last) = (a.min(b), a.max(b));
-        let lookup = |number: usize| self.resident(number);
+        let (mut first, mut last) = (a.min(b), a.max(b));
+        // Exclude touched boundaries before choosing the read path. A whole
+        // selected page with no mapped characters still needs its warning.
+        if last.offset == 0 && self.resident(last.page).is_none_or(|p| p.end_offset() != 0) {
+            last = End {
+                page: last.page - 1,
+                offset: usize::MAX,
+            };
+        }
+        if first.offset > 0
+            && self
+                .resident(first.page)
+                .is_some_and(|p| first.offset == p.end_offset())
+        {
+            first = End {
+                page: first.page + 1,
+                offset: 0,
+            };
+        }
+        if first.page > last.page {
+            return CopyPlan::Empty;
+        }
+        let slice = |number| {
+            let inv = self.resident(number)?;
+            let selected = self.slice_page(inv, number, first, last)?;
+            Some((
+                selected.text,
+                inv.incomplete_for_copy(selected.text, first.page != last.page),
+            ))
+        };
 
         let needs_stream = self.streamed_all
             || (first.page..=last.page).any(|number| {
-                lookup(number).is_none()
+                self.resident(number).is_none()
                     && !self.unread.contains(&number)
                     && !matches!(
                         self.pages.get(&number).map(|p| &p.state),
@@ -1424,63 +1455,38 @@ impl Layer {
             });
 
         if needs_stream {
-            let first_text = lookup(first.page)
-                .and_then(|inv| self.slice_page(inv, first.page, first, last))
-                .map(|sel| sel.text.to_owned());
-            let last_text = (last.page != first.page)
-                .then(|| {
-                    lookup(last.page)
-                        .and_then(|inv| self.slice_page(inv, last.page, first, last))
-                        .map(|sel| sel.text.to_owned())
+            let cached = |page| {
+                slice(page).map(|(text, incomplete)| CopyPage {
+                    text: text.to_owned(),
+                    incomplete,
                 })
-                .flatten();
+            };
             return CopyPlan::Portioned(CopyRequest {
                 first_page: first.page,
                 first_offset: first.offset,
                 last_page: last.page,
                 last_offset: (last.offset != usize::MAX).then_some(last.offset),
-                first_text,
-                last_text,
+                first_text: cached(first.page),
+                last_text: if first.page != last.page {
+                    cached(last.page)
+                } else {
+                    None
+                },
             });
         }
 
-        let mut total_bytes = 0usize;
-        let mut non_empty_count = 0usize;
-        let mut failed_pages = 0usize;
+        let mut outcome = CopyOutcome::default();
         for number in first.page..=last.page {
-            if let Some(inv) = lookup(number) {
-                if let Some(sel) = self.slice_page(inv, number, first, last)
-                    && !sel.text.is_empty()
-                {
-                    total_bytes += sel.text.len();
-                    non_empty_count += 1;
+            let (text, incomplete) = slice(number).unwrap_or(("", true));
+            if !text.is_empty() {
+                if !outcome.text.is_empty() {
+                    outcome.text.push('\n');
                 }
-            } else {
-                failed_pages += 1;
+                outcome.text.push_str(text);
             }
+            outcome.record(number, text, incomplete);
         }
-        let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
-        for number in first.page..=last.page {
-            if let Some(inv) = lookup(number)
-                && let Some(sel) = self.slice_page(inv, number, first, last)
-                && !sel.text.is_empty()
-            {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(sel.text);
-            }
-        }
-        if failed_pages > 0 {
-            CopyPlan::Partial {
-                text: out,
-                failed_pages,
-            }
-        } else if out.is_empty() {
-            CopyPlan::Empty
-        } else {
-            CopyPlan::Immediate(out)
-        }
+        CopyPlan::Immediate(outcome)
     }
 
     /// The selected words as one search query: only within one page, and only
