@@ -70,6 +70,7 @@ impl Drop for Batch {
 fn settled(store: &Path) -> Vec<Kept> {
     let recovered = recover([store]);
     assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
+    recovered.told();
     recovered.kept
 }
 
@@ -686,8 +687,7 @@ fn a_record_outside_the_store_is_settled_whatever_the_store_does() {
     }
 }
 
-/// The record of a kept original is gone after this start. So the reader is told where it is now,
-/// also when another root or another record under the same root fails.
+/// A failure under this or another root must not suppress the kept name.
 #[test]
 fn a_kept_original_is_told_beside_a_failure_elsewhere() {
     let strings = crate::shell::catalog::Strings::default();
@@ -709,7 +709,7 @@ fn a_kept_original_is_told_beside_a_failure_elsewhere() {
                 recover([good])
             }
         };
-        assert!(!folder.exists(), "{failure}");
+        assert!(folder.join(scratch::OWNER_FILE).is_file(), "{failure}");
         let copy = batch.path("one (original).png");
         assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
         let notices = recovered.notices(&strings);
@@ -719,6 +719,8 @@ fn a_kept_original_is_told_beside_a_failure_elsewhere() {
             notices[1],
             strings.text("errors.export.restoredOnNextStart")
         );
+        recovered.told();
+        assert!(!folder.exists(), "{failure}");
     }
 }
 
@@ -2309,5 +2311,53 @@ fn the_displaced_export_waits_for_its_durable_kept_name() {
         assert_eq!(fs::read(&file.target).unwrap(), b"another writer");
         resumed.told();
         assert!(settled(&batch.store).is_empty());
+    }
+}
+
+#[test]
+fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
+    for (cut, removed) in [(false, false), (true, false), (false, true)] {
+        let (batch, files, folder) = abandoned();
+        let target = &files[0].target;
+        let other = batch.path("another.png");
+        fs::write(&other, b"other program").unwrap();
+        fs::rename(other, target).unwrap();
+        let copy = batch.path("one (original).png");
+        if cut {
+            testing::on("export-plan-removed", || {
+                Err(io::Error::other(drill::Forced))
+            });
+        }
+        let start = || recover([batch.store.as_path()]);
+        let first = start();
+        testing::clear();
+        assert_eq!(first.problems.len(), usize::from(cut));
+        assert_eq!(first.kept[0].copy, copy);
+        drop(first); // Exit before the window displays its notices.
+        assert!(!folder.join(PLAN).exists());
+        assert!(folder.join(scratch::OWNER_FILE).is_file());
+        assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
+        if removed {
+            fs::remove_file(&copy).unwrap();
+        }
+        for _ in 0..2 {
+            let next = start();
+            assert!(next.problems.is_empty(), "{:?}", next.problems);
+            if removed {
+                assert!(next.kept.is_empty() && !folder.exists());
+                break;
+            }
+            assert_eq!(next.kept.len(), 1);
+            assert_eq!(next.kept[0].copy, copy);
+            assert!(
+                next.notices(&crate::shell::catalog::Strings::default())[0]
+                    .contains(&copy.display().to_string())
+            );
+            assert!(folder.join(scratch::OWNER_FILE).is_file());
+        }
+        start().told();
+        assert!(!folder.exists());
+        assert!(start().kept.is_empty());
+        assert_eq!(fs::read(target).unwrap(), b"other program");
     }
 }

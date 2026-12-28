@@ -704,7 +704,9 @@ fn retire_plan(folder: &Path) -> io::Result<()> {
     let plan = folder.join(PLAN);
     match fsio::retry_windows(|| fs::remove_file(&plan)) {
         Err(error) if fsio::is_missing(&error) => Ok(()),
-        result => result.and_then(|()| fsio::sync_dir(folder)),
+        result => result
+            .and_then(|()| drill::point("export-plan-removed"))
+            .and_then(|()| fsio::sync_dir(folder)),
     }
 }
 
