@@ -97,7 +97,7 @@ function computePdfViewportGeometry(options: IComputePdfViewportGeometryOptions)
 }
 
 describe('pdfViewportGeometry', () => {
-    it('projects R1 retention, qualifying fractions and facing ties independently of the center anchor', () => {
+    it('projects page and viewport coverage with reading-order ties independently of the center anchor', () => {
         const mixed = computePdfViewportGeometry({
             revision: 1,
             pages: [
@@ -218,7 +218,7 @@ describe('pdfViewportGeometry', () => {
                 },
                 2,
             ),
-        ).toBe(2);
+        ).toBe(1);
     });
 
     const pages = [

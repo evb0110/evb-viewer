@@ -94,6 +94,7 @@ export {
 export {
     createPdfViewportGeometryFromLayout,
     resolvePageIndicatorFromScroll,
+    pageVisibilityScore,
     resolveAnchorFromScroll,
     resolveRetainedAnchorFromScroll,
     resolveScrollForAnchor,
