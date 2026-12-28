@@ -3,26 +3,23 @@ use crate::{
     source::{inspect, raster, CanvasAccumulator, PageRaster, Sheet},
     DetectOptions, Report, Result, WINDOW,
 };
-use evb_native_support::job::Host;
+use evb_native_support::job::{is_io_failure, Host};
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::job;
 use serde_json::{json, Value as V};
 use std::io::Write;
 
 fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
-    if let Some(error) = &s.inspection_error {
-        return json!({"pageNumber":number,"revision":1,"classification":"single-uncut-page",
-            "confidence":0,"inspectionError":error.to_string()});
-    }
     let rotation = &m["rotationDegrees"];
     let swap = rotation == 90 || rotation == 270;
-    let mut page = s.view(m["alternateView"] == true).clone();
+    let wide = s.inspection_error.is_none() && m["alternateView"] == true;
+    let mut page = s.view(wide).clone();
     page["sourceDpi"] = json!(s.dpi);
-    page["renderBox"] = json!(if m["alternateView"] == true {
-        "mediabox"
-    } else {
-        "cropbox"
-    });
+    page["renderBox"] = json!(if wide { "mediabox" } else { "cropbox" });
+    if let Some(error) = &s.inspection_error {
+        return json!({"pageNumber":number,"revision":1,"classification":"single-uncut-page",
+            "confidence":0,"inspectionError":error.to_string(),"sourcePageMetadata":page});
+    }
     let mut record = json!({"pageNumber":number,"revision":1,"classification":m["layoutClassification"],"confidence":m["layoutConfidence"],"cutterXPx":m["cutterXPx"],"documentPrior":m["documentPrior"],"sourcePageMetadata":page});
     for key in [
         "tier1Verdict",
@@ -291,8 +288,11 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
                 if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
                     let page = chunk[i].page(index, &options.settings, &record, false)?;
-                    let check = chunk[i].plain_perimeter(host, &mut source, &page, media, a);
-                    if !check.unwrap_or(false) {
+                    let clear = match chunk[i].plain_perimeter(host, &mut source, &page, media, a) {
+                        Err(error) if is_io_failure(error.as_ref()) => return Err(error),
+                        result => result.unwrap_or(false),
+                    };
+                    if !clear {
                         record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
                     }
                     host.progress((base + chunk.len()) as u32, count)?;
@@ -344,7 +344,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         Ok(())
     })?;
     // Record zero is the book header. Keep the resumable per-sheet checkpoints unchanged.
-    let order = crate::order::detect(&mut source, &spreads);
+    let order = crate::order::detect(&mut source, &spreads)?;
     let mut first = None;
     if let Some(order) = order {
         let bytes = host.scratch("record-0")?.ok_or("Missing first record")?;
