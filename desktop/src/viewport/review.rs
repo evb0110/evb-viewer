@@ -1516,9 +1516,22 @@ impl Viewer {
         let index = self.review.active?;
         let doc = self.document.as_ref()?;
         let target = base_draft.paragraphs.get(index)?;
-        let preceding: Vec<&str> = base_draft.paragraphs[..index]
-            .iter()
-            .map(|p| p.source.as_str())
+        let map = page.word_map.as_ref();
+        let order = review::stored_order(map, &base_draft.paragraphs)?;
+        if let Some(map) = map
+            && order
+                .iter()
+                .any(|&(i, p)| p.source == target.source && map[i].iter().all(Option::is_none))
+            && order
+                .iter()
+                .any(|&(i, p)| i != index && p.source == target.source)
+        {
+            return None;
+        }
+        let preceding: Vec<&str> = order
+            .into_iter()
+            .take_while(|(i, _)| *i != index)
+            .map(|(_, p)| p.source.as_str())
             .collect();
         let quads = doc
             .text

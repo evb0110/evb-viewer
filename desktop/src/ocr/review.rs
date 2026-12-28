@@ -415,23 +415,30 @@ pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
     }))
 }
 
-fn align_page_words<'a>(
+/// The PDF text layer follows stored word order, even when Review reads
+/// a table right first. A joined hyphen can leave a word without an ordinal.
+pub(crate) fn stored_order<'a>(
     map: Option<&layout::WordMap>,
-    tokens: &[(&str, usize, usize)],
     paragraphs: &'a [Paragraph],
-) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
-    // Layout can reverse two identical cells. Verify the stored word ordinals
-    // used by Apply before matching their text against the original lines.
+) -> Option<Vec<(usize, &'a Paragraph)>> {
     let mut order: Vec<_> = paragraphs.iter().enumerate().collect();
     if let Some(map) = map {
         if map.len() != paragraphs.len() {
             return None;
         }
-        order.sort_by_key(|&(i, _)| map[i].first().copied().flatten());
+        order.sort_by_key(|&(i, _)| map[i].iter().flatten().next().copied());
     }
+    Some(order)
+}
+
+fn align_page_words<'a>(
+    map: Option<&layout::WordMap>,
+    tokens: &[(&str, usize, usize)],
+    paragraphs: &'a [Paragraph],
+) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
     let mut cursor = 0;
     let mut spans = Vec::with_capacity(paragraphs.len());
-    for (index, paragraph) in order {
+    for (index, paragraph) in stored_order(map, paragraphs)? {
         let ws = words(&paragraph.source);
         if map.is_some_and(|map| {
             !map[index]
