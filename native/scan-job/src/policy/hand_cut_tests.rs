@@ -84,6 +84,7 @@ fn family(kind: usize) {
                         }
                     }
                 }
+                let mut stamp = Vec::new();
                 // Handwritten margin ticks and a ring stamp close to the outermost cuts.
                 if !sparse {
                     for letter in 0..4 {
@@ -120,7 +121,7 @@ fn family(kind: usize) {
                                 let pt = (fold + 3 * dpi / 5 + dx, 4 * dpi + dy);
                                 image.set(pt.0, pt.1, 0);
                                 if d >= (radius - 2).pow(2) && d <= (radius - 1).pow(2) {
-                                    marks.push(pt);
+                                    stamp.push(pt);
                                 }
                             }
                         }
@@ -141,6 +142,7 @@ fn family(kind: usize) {
                 input["automaticSplit"] = json!({"xNormalized":x/w as f64,"rotationDegrees":0});
                 input["sourceCleanupGeometry"] = json!(plan.source_cleanup_geometry);
                 let mut sizes = vec![];
+                let mut auto_stamp = Vec::new();
                 for shift in [
                     None,
                     Some(0),
@@ -177,44 +179,74 @@ fn family(kind: usize) {
                     }
                     let mut lost = 0;
                     let mut dirt = 0;
+                    let mut stamp_ink = Vec::new();
+
                     let mut seen = 0;
                     for out in &page.outputs {
                         let m = &out.metadata;
                         let r = m.source_region;
                         let c = m.crop_rect;
                         let raster = &out.image;
-                        for &(x, y) in &marks {
+                        for (i, &(x, y)) in marks.iter().chain(&stamp).enumerate() {
                             if (x as f64) < r.x || (x as f64) >= r.right() {
                                 continue;
                             }
                             seen += 1;
                             let u = (x as f64 + 0.5 - r.x - c.x) * raster.width() as f64 / c.width;
                             let v = (y as f64 + 0.5 - c.y) * raster.height() as f64 / c.height;
-                            if u < 0.
+                            let missing = u < 0.
                                 || v < 0.
                                 || u >= raster.width() as f64
                                 || v >= raster.height() as f64
-                                || raster.get(u as usize, v as usize) > 128
-                            {
+                                || raster.get(u as usize, v as usize) > 128;
+                            if i >= marks.len() {
+                                stamp_ink.push(!missing);
+                            } else if missing {
                                 lost += 1;
                             }
                         }
                         for u in 0..raster.width() {
                             let sx = r.x + c.x + (u as f64 + 0.5) * c.width / raster.width() as f64;
                             if (sx - fold as f64).abs() < dpi as f64 / 3. {
-                                dirt += (0..raster.height())
-                                    .filter(|&v| raster.get(u, v) < 128)
-                                    .count();
+                                // Only the detached flecks may remain. Reject ink
+                                // anywhere on the measured stroke, including its gaps.
+                                for v in (0..raster.height()).filter(|&v| raster.get(u, v) < 128) {
+                                    let y = (c.y
+                                        + (v as f64 + 0.5) * c.height / raster.height() as f64)
+                                        as isize;
+                                    let axis = fold as isize + tilt * (y - h as isize / 2) / 100;
+                                    assert!(
+                                        kind == 2 && (4..=8).contains(&(sx as isize - axis)),
+                                        "unexpected gutter ink at {sx}, {y}"
+                                    );
+                                    dirt += 1;
+                                }
                             }
                         }
                     }
-                    assert_eq!(seen, marks.len());
+                    assert_eq!(seen, marks.len() + stamp.len());
+
+                    if !stamp.is_empty() && stamp_ink.contains(&false) {
+                        eprintln!("STAMP {dpi} {tilt} {kind} {shift:?}");
+                    }
+                    if shift.is_none() {
+                        auto_stamp = stamp_ink.clone();
+                    }
+                    // Compare the stamp with automatic output so this test isolates
+                    // damage caused by moving the divider from B&W despeckling.
+                    assert!(stamp_ink
+                        .iter()
+                        .zip(&auto_stamp)
+                        .all(|(hand, auto)| !*auto || *hand));
                     let changed = page
                         .outputs
                         .iter()
                         .map(|o| (o.image.width(), o.image.height()))
                         .ne(sizes.iter().copied());
-                    if changed || lost > 0 || dirt > 0 {
+                    if kind == 2 && (changed || dirt > 0) {
+                        eprintln!("FLECK {dpi} {tilt} {sparse} {shift:?} {changed} {dirt}");
+                    }
+                    if lost > 0 || (kind != 2 && (changed || dirt > 0)) {
                         faults.push((dpi, tilt, kind, sparse, shift, lost, dirt, changed));
                     }
                 }

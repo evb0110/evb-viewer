@@ -6476,7 +6476,6 @@ fn despeckle_connected_impl_with_map(
             .0
         });
         protect_high_contrast_components(
-            calibration,
             source,
             components,
             gray,
@@ -6594,7 +6593,6 @@ fn component_maximum_inscribed_radius_squared(
 }
 
 fn protect_high_contrast_components(
-    calibration: PageCalibration,
     source: &BinaryImage,
     components: &ComponentMap,
     normalized: &GrayImage,
@@ -6602,25 +6600,20 @@ fn protect_high_contrast_components(
     keep: &mut [bool],
 ) {
     const INKY_CONTRAST_THRESHOLD: f64 = 40.0;
-    // A thin stamp outline can be much larger than type without a
-    // type-sized stroke. Check its contrast even if it failed the radius test.
-    let candidate = |c: &scan_primitives::Component| {
-        more_cautious_keep.is_none_or(|decision| decision[c.label as usize])
-            || calibration.valid
-                && (1 + (c.right - c.left).min(c.bottom - c.top)) as f64 > calibration.x_height_px
-                && c.area as f64 >= calibration.x_height_px.powi(2)
-    };
-    let has_candidates = components
-        .components()
-        .iter()
-        .any(|component| !keep[component.label as usize] && candidate(component));
+    let has_candidates = components.components().iter().any(|component| {
+        let label = component.label as usize;
+        !keep[label] && more_cautious_keep.is_none_or(|decision| decision[label])
+    });
     if !has_candidates {
         return;
     }
     let (ink_sums, ink_counts) = components.gray_sums_by_component(normalized);
     for component in components.components() {
         let label = component.label as usize;
-        if keep[label] || ink_counts[label] == 0 || !candidate(component) {
+        if keep[label]
+            || ink_counts[label] == 0
+            || more_cautious_keep.is_some_and(|decision| !decision[label])
+        {
             continue;
         }
         let width = component.right - component.left + 1;

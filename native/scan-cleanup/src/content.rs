@@ -675,50 +675,9 @@ fn detect_content_at_analysis_scale(
                 neighborhood_x,
                 neighborhood_y,
             );
-            // Repeated grain beside a measured rail can supply its own
-            // neighbours. Don't restore it as small print for cropping when
-            // the whole trail failed despeckling. Never widen the rail.
-            let nominal = calibration.small_mark_text_height().ceil() as usize;
-            let speck =
-                |c: &Component| 2 * (1 + (c.right - c.left).max(c.bottom - c.top)) < nominal;
-            let grain = certified_acquisition.as_ref().and_then(|rail| {
-                if !calibration.tells_print_from_dust()
-                    || !rescued_map.components().iter().any(speck)
-                {
-                    return None;
-                }
-                let groups =
-                    ComponentMap::from_binary(&dilate(&artifact_free_binary, nominal, nominal));
-                let retained = groups.mask_counts_by_component(&despeckled_rescued);
-                let mut trail = vec![false; retained.len()];
-                for c in groups.components() {
-                    let i = c.label as usize;
-                    let h = c.bottom + 1 - c.top;
-                    if h * 2 < groups.height()
-                        || c.right + 1 - c.left > 4 * nominal
-                        || retained[i] != 0
-                    {
-                        continue;
-                    }
-                    let mut last = None;
-                    let mut contact = 0;
-                    for (x, y) in groups.pixels_for(c.label) {
-                        if last != Some(y) && rail.get(x, y) {
-                            last = Some(y);
-                            contact += 1;
-                        }
-                    }
-                    trail[i] = contact * 2 >= h;
-                }
-                Some((groups, trail))
-            });
             let clustered_small_print = rescued_map.retain(|component| {
                 let index = component.label as usize - 1;
                 rescued_grid.neighbor_count(rescued_map.components(), index) > 0
-                    && !(speck(component)
-                        && grain.as_ref().is_some_and(|(groups, trail)| {
-                            trail[content_block_label(&rescued_map, component, groups)]
-                        }))
             });
             despeckled_rescued.or(&clustered_small_print)
         }
