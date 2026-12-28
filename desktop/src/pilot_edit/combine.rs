@@ -279,7 +279,7 @@ pub enum Lost {
 
 /// Shared by Combine and the final Insert step, whose input numbers refer
 /// to the current document and the PDF being inserted.
-pub(super) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (usize, Lost)> + '_ {
+pub(crate) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (usize, Lost)> + '_ {
     let index = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
     let actions = report["disabledActions"]
         .as_array()
@@ -348,7 +348,7 @@ fn losses(
         .collect()
 }
 
-pub(super) fn file_name(path: &Path) -> Option<String> {
+pub(crate) fn file_name(path: &Path) -> Option<String> {
     Some(path.file_name()?.to_string_lossy().into_owned())
 }
 

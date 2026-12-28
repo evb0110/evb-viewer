@@ -2,7 +2,7 @@
 //! TypeScript ledger, annotation store and annotation history wrote for the same steps (`.devkit` keeps
 //! the driver, `m13Goldens.test.ts`).
 
-use super::annotations::{Binding, Entity, Identity, Kind};
+use super::annotations::{Binding, Entity, Identity, Kind, RecoveryFile};
 use super::document::{DocumentHistory, PendingSave, Settled};
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source, Ticket};
 use super::plan::{self, Scope};
@@ -265,7 +265,7 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         true,
     );
     store
-        .replace_from_document(vec![z.clone(), a.clone()], false, None, &[], false)
+        .replace_from_document(vec![z.clone(), a.clone()], false, None, &[], None)
         .unwrap();
     let ids = |store: &AnnotationStore| {
         store
@@ -279,7 +279,7 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         true,
     );
     assert!(
-        matches!(store.replace_from_document(vec![renamed.clone(),z],false,None,&[],false),
+        matches!(store.replace_from_document(vec![renamed.clone(),z],false,None,&[],None),
                      Err(Error::DuplicateParse(id)) if id=="z")
     );
     assert_eq!(store.get("z").unwrap().fields["contents"], "first");
@@ -289,7 +289,7 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         true,
     );
     store
-        .replace_from_document(vec![by_content, renamed], false, None, &[], false)
+        .replace_from_document(vec![by_content, renamed], false, None, &[], None)
         .unwrap();
     assert_eq!(ids(&store), ["z", "a"]);
     assert_eq!(store.get("z").unwrap().fields["contents"], "new");
@@ -306,7 +306,7 @@ fn an_edit_shares_the_annotations_it_leaves_alone_with_the_copies_views_hold() {
     let mut history = DocumentHistory::default();
     let entities = (0..4).map(|index| on_page(&format!("a{index}"), index));
     history
-        .read(entities.collect(), false, None, &[], false)
+        .read(entities.collect(), false, None, &[], None)
         .unwrap();
     let view = history.clone();
     let patch = Map::from_iter([("contents".into(), json!("edited"))]);
@@ -350,7 +350,7 @@ fn annotations_by_page_follow_every_change() {
         on_page("b", 0),
         on_page("c", 1),
     ];
-    history.read(read, false, None, &[], false).unwrap();
+    history.read(read, false, None, &[], None).unwrap();
     check(&history, "read");
     let patch = Map::from_iter([("contents".into(), json!("edited"))]);
     history.update("a", patch, 1).unwrap();
@@ -387,7 +387,7 @@ fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
     let mut store = AnnotationStore::default();
     let original = note(&json!({"id":"a","contents":"original"}), true);
     store
-        .replace_from_document(vec![original], false, None, &[], false)
+        .replace_from_document(vec![original], false, None, &[], None)
         .unwrap();
     assert!(!store.has_changes_since_saved_baseline());
     let edit = store
@@ -498,8 +498,8 @@ fn run_store(steps: &[Value]) -> Vec<Value> {
                     .iter()
                     .map(|entity| note(entity, true))
                     .collect();
-                match history.read(entities, step["preserve"] == true, token, &[], false) {
-                    Ok(()) => true.into(),
+                match history.read(entities, step["preserve"] == true, token, &[], None) {
+                    Ok(_) => true.into(),
                     Err(e) => error(e),
                 }
             }
@@ -591,7 +591,7 @@ fn contents(history: &DocumentHistory) -> Value {
 fn a27_undo_after_save_reverses_the_saved_edit_and_needs_a_new_write() {
     let mut history = DocumentHistory::default();
     history
-        .read(vec![saved_note("before")], false, None, &[], false)
+        .read(vec![saved_note("before")], false, None, &[], None)
         .unwrap();
     let mut patch = Map::new();
     patch.insert("contents".into(), "after".into());
@@ -623,7 +623,7 @@ fn a19_linked_views_replay_one_semantic_edit_once() {
     let history = RefCell::new(DocumentHistory::default());
     history
         .borrow_mut()
-        .read(vec![saved_note("one")], false, None, &[], false)
+        .read(vec![saved_note("one")], false, None, &[], None)
         .unwrap();
     for text in ["two", "three"] {
         let mut patch = Map::new();
@@ -800,7 +800,7 @@ fn new_picture(name: &str) -> Entity {
 fn with_pictures(names: &[&str]) -> DocumentHistory {
     let pictures = names.iter().map(|name| saved_picture(name)).collect();
     let mut history = DocumentHistory::default();
-    history.read(pictures, false, None, &[], false).unwrap();
+    history.read(pictures, false, None, &[], None).unwrap();
     history
 }
 
@@ -892,7 +892,7 @@ fn a_placed_picture_counts_once_its_deletion_is_saved() {
             .unwrap();
         if read_again {
             let read = ["first", "second", "third"].map(saved_picture).into();
-            history.read(read, false, None, &[], false).unwrap();
+            history.read(read, false, None, &[], None).unwrap();
             delete_and_save(&mut history, "first");
         } else {
             history.delete("first", 1).unwrap();
@@ -970,7 +970,7 @@ fn a_save_under_a_new_revision_changes_only_the_live_side() {
             false,
             None,
             &[],
-            false,
+            None,
         )
         .unwrap();
     let mut patch = Map::new();
@@ -1045,7 +1045,7 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
             false,
             None,
             &[],
-            false,
+            None,
         )
         .unwrap();
     let mut patch = Map::new();
@@ -1105,7 +1105,7 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
     use super::pages::PageMap;
     let mut history = DocumentHistory::default();
     history
-        .read(vec![on_page("a", 0)], false, None, &[], false)
+        .read(vec![on_page("a", 0)], false, None, &[], None)
         .unwrap();
     let mut patch = Map::new();
     patch.insert("contents".into(), "edited".into());
@@ -1143,7 +1143,7 @@ fn saving_a_page_operation_leaves_the_document_clean() {
             false,
             None,
             &[],
-            false,
+            None,
         )
         .unwrap();
     history.delete("gone", 1).unwrap();
@@ -1314,7 +1314,7 @@ fn border_preserves_authored_numbers_on_reread_and_unknown_page_falls_back_to_di
             false,
             Some("1".into()),
             &[crop],
-            false,
+            None,
         )
         .unwrap();
     assert!(!store.has_changes_since_saved_baseline());
@@ -1325,7 +1325,7 @@ fn border_preserves_authored_numbers_on_reread_and_unknown_page_falls_back_to_di
     reread.fields["position"] =
         json!({"left": file_left, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![reread.clone()], true, Some("1".into()), &[crop], false)
+        .replace_from_document(vec![reread.clone()], true, Some("1".into()), &[crop], None)
         .unwrap();
     assert!(!store.has_changes_since_saved_baseline());
     assert!(store.pending_changes().is_empty());
@@ -1337,10 +1337,10 @@ fn border_preserves_authored_numbers_on_reread_and_unknown_page_falls_back_to_di
     // Without a PageBox, the safe direction is "different": a rounding drift is not assumed equal.
     let mut no_page = AnnotationStore::default();
     no_page
-        .replace_from_document(vec![original.clone()], false, Some("1".into()), &[], false)
+        .replace_from_document(vec![original.clone()], false, Some("1".into()), &[], None)
         .unwrap();
     no_page
-        .replace_from_document(vec![reread.clone()], true, Some("1".into()), &[], false)
+        .replace_from_document(vec![reread.clone()], true, Some("1".into()), &[], None)
         .unwrap();
     assert!(no_page.has_changes_since_saved_baseline());
 
@@ -1387,7 +1387,7 @@ fn reconcile_buckets_match_within_page_rounding_without_guessing_ambiguity() {
     );
     second.fields["position"] = json!({"left": 0.5, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![first, second.clone()], false, None, &[crop], false)
+        .replace_from_document(vec![first, second.clone()], false, None, &[crop], None)
         .unwrap();
 
     // Parsed entity lost both id and pdfRef, and its float drifted by 2e-7 (within crop's ~8e-7
@@ -1399,7 +1399,7 @@ fn reconcile_buckets_match_within_page_rounding_without_guessing_ambiguity() {
     renamed.fields["position"] =
         json!({"left": 0.100_050_1, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![renamed, second], false, None, &[crop], false)
+        .replace_from_document(vec![renamed, second], false, None, &[crop], None)
         .unwrap();
     assert_eq!(
         store.get("a").unwrap().identity.pdf_ref.as_deref(),
@@ -1418,14 +1418,14 @@ fn reconcile_buckets_match_within_page_rounding_without_guessing_ambiguity() {
         true,
     );
     dup_store
-        .replace_from_document(vec![x1, x2], false, None, &[crop], false)
+        .replace_from_document(vec![x1, x2], false, None, &[crop], None)
         .unwrap();
     let unmatched = note(
         &json!({"id": "other", "pdfRef": "9 0 R", "contents": "dup"}),
         true,
     );
     dup_store
-        .replace_from_document(vec![unmatched], false, None, &[crop], false)
+        .replace_from_document(vec![unmatched], false, None, &[crop], None)
         .unwrap();
     assert!(dup_store.get("other").is_some());
     assert!(dup_store.get("x1").is_none() && dup_store.get("x2").is_none());
@@ -1493,4 +1493,126 @@ fn pending_edits_are_measured_against_the_working_bytes() {
     assert!(!history.dirty() && !history.pending());
     assert!(history.undo());
     assert!(history.pending());
+}
+
+#[test]
+fn recovery_withdraws_only_the_locked_deletion_once() {
+    let parent = note(
+        &json!({"id":"A","contents":"parent","pdfRef":"5 0 R"}),
+        true,
+    );
+    let other = note(&json!({"id":"B","contents":"other","pdfRef":"6 0 R"}), true);
+    for unpublished in [false, true] {
+        for edited in [false, true] {
+            let mut history = DocumentHistory::default();
+            let mut draft = vec![parent.clone(), other.clone()];
+            for e in &mut draft {
+                e.deleted = true;
+                e.revision += 1;
+            }
+            if edited {
+                draft[0].fields["contents"] = "edited".into();
+            }
+            let mut changes = BTreeSet::from(["deleted".to_owned()]);
+            if edited {
+                changes.insert("contents".into());
+            }
+            history.recover(draft, HashMap::from([("A".into(), changes)]));
+            history.set_locked_reply_refs(BTreeSet::from(["5R".to_owned()]));
+            let read = || vec![parent.clone(), other.clone()];
+            assert!(
+                history
+                    .read(read(), unpublished, None, &[], Some(RecoveryFile::Proven))
+                    .unwrap()
+                    .locked
+            );
+            let kept = history.annotations().get("A").unwrap();
+            assert!(!kept.deleted);
+            assert_eq!(kept.is_dirty(), edited);
+            assert_eq!(
+                kept.fields["contents"],
+                if edited { "edited" } else { "parent" }
+            );
+            assert!(history.annotations().get("B").unwrap().deleted);
+            assert!(
+                !history
+                    .read(read(), unpublished, None, &[], None)
+                    .unwrap()
+                    .locked
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_never_sends_an_unmatched_note_deletion_to_the_writer() {
+    let original = note(
+        &json!({"id":"A","contents":"edited","pdfRef":"5 0 R"}),
+        true,
+    );
+    for unpublished in [false, true] {
+        for edited in [false, true] {
+            let mut history = DocumentHistory::default();
+            let mut deletion = original.clone();
+            deletion.deleted = true;
+            deletion.revision += 1;
+            let mut changes = BTreeSet::from(["deleted".to_owned()]);
+            if edited {
+                changes.insert("contents".into());
+            }
+            history.recover(vec![deletion], HashMap::from([("A".into(), changes)]));
+            let mut other = original.clone();
+            other.page_index += 1;
+            other.identity.id = "B".into();
+            other.fields["contents"] = "survivor".into();
+            let notice = history
+                .read(
+                    vec![other],
+                    unpublished,
+                    None,
+                    &[],
+                    Some(RecoveryFile::Proven),
+                )
+                .unwrap();
+            assert!(notice.unmatched && !notice.locked);
+            assert_eq!(
+                history.annotations().get("B").unwrap().fields["contents"],
+                "survivor"
+            );
+            let save = history.begin_save(None);
+            assert_eq!(save.plan.expected.len(), usize::from(edited));
+            if edited {
+                let note = &save.plan.expected[0];
+                assert!(!note.deleted && note.identity.pdf_ref.is_none());
+                assert_eq!(note.fields["contents"], "edited");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_pdf_name_can_confirm_a_reused_object_after_an_outside_change() {
+    for source in [RecoveryFile::Proven, RecoveryFile::Changed] {
+        let changed_file = source == RecoveryFile::Changed;
+        for generated in [false, true] {
+            let mut history = DocumentHistory::default();
+            let mut deletion = saved_note("original");
+            deletion.deleted = true;
+            deletion.revision += 1;
+            history.recover(
+                vec![deletion],
+                HashMap::from([("n".into(), BTreeSet::from(["deleted".into()]))]),
+            );
+            let mut file = saved_note("original");
+            if generated {
+                file.fields.insert("generatedName".into(), true.into());
+            }
+            let notice = history
+                .read(vec![file], false, None, &[], Some(source))
+                .unwrap();
+            assert_eq!(notice.unmatched, changed_file && generated);
+            let save = history.begin_save(None);
+            assert_eq!(save.plan.expected.is_empty(), changed_file && generated);
+        }
+    }
 }

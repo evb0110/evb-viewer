@@ -1936,6 +1936,10 @@ describe('changed-area classifier', () => {
                     const full = classifyChangedFiles(files, { event, desktopFocus: false });
                     expect(focused.complete_set, String(files)).toBe(true);
                     expect(focused.selected, String(files)).toEqual(full.selected);
+                    if (event === 'workflow_dispatch') {
+                        expect(focused.selected, String(files)).toEqual([...ALL_GATED_JOBS]);
+                        expect(focused.packaged_smoke).toBe(true);
+                    }
                     expect(focused.lanes, String(files)).toEqual(full.lanes);
                     expect(focused.browser_specs, String(files)).toEqual(full.browser_specs);
                 }

@@ -180,6 +180,10 @@ pub(super) fn deliver(
     )
 }
 
+pub(super) fn empty_message(field: &Field) -> bool {
+    field.entry().is_some_and(|t| t.trim().is_empty())
+}
+
 pub(super) fn current_draft(panel: &Panel, cx: &App) -> DraftSnapshot {
     DraftSnapshot(
         panel.field.read(cx).text().to_owned(),
@@ -718,7 +722,7 @@ pub(super) fn render_composer(
 
     let field_read = field.read(cx);
     let composing = field_read.entry().is_none();
-    let draft_empty = field_read.entry().is_some_and(|t| t.trim().is_empty());
+    let draft_empty = empty_message(field_read);
     let field_empty = field_read.text().is_empty() && !field_read.is_composing();
     let footer_padding = tokens::SPACE_3XL;
     let footer_gap = tokens::SPACE_3XL;
@@ -977,10 +981,12 @@ pub(super) fn render_composer(
         )
     });
 
+    field.update(cx, |field, _| {
+        field.set_accessible_label(placeholder.clone())
+    });
     let composer_card = div()
         .id("assistant-composer")
         .debug_selector(|| "assistant-composer".to_owned())
-        .key_context("AssistantComposer")
         .aria_label(SharedString::from(placeholder.clone()))
         .flex_none()
         .min_w_0()
@@ -1025,6 +1031,19 @@ pub(super) fn render_composer(
                             .child(placeholder),
                     )
                 })
+                .key_context("AssistantComposer")
+                .capture_action(move |_: &crate::field::Paste, _, cx| {
+                    if paste_image(&paste_owner, cx) {
+                        cx.stop_propagation();
+                    }
+                })
+                .capture_action(move |_: &PasteImage, _, cx| {
+                    paste_image_explicit(&explicit_paste_owner, cx);
+                    cx.stop_propagation();
+                })
+                .on_action(move |_: &SendMessage, window, cx| {
+                    send(&send_target, window, cx);
+                })
                 .child(field),
         )
         .when_some(composer_error, |d, error| {
@@ -1063,19 +1082,7 @@ pub(super) fn render_composer(
                         .child(paste_image_button)
                         .child(action_button),
                 ),
-        )
-        .capture_action(move |_: &crate::field::Paste, _, cx| {
-            if paste_image(&paste_owner, cx) {
-                cx.stop_propagation();
-            }
-        })
-        .capture_action(move |_: &PasteImage, _, cx| {
-            paste_image_explicit(&explicit_paste_owner, cx);
-            cx.stop_propagation();
-        })
-        .on_action(move |_: &SendMessage, window, cx| {
-            send(&send_target, window, cx);
-        });
+        );
 
     if presets_el.is_some() || provider_notice.is_some() {
         div()
