@@ -237,7 +237,10 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
 ///
 /// Called only after fast luminance/blank heuristics nominate a leaf as
 /// probably blank, so normal printed pages pay zero cost.
-pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
+pub(crate) fn has_unexplained_source_mark(
+    image: &GrayImage,
+    acquisition: Option<&BinaryImage>,
+) -> bool {
     let (width, height) = (image.width(), image.height());
     if width < 8 || height < 8 {
         return false;
@@ -327,7 +330,14 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
             let top = p00 + (p10 - p00) * wx;
             let bot = p01 + (p11 - p01) * wx;
             let local_paper = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
-            if local_paper.saturating_sub(value) >= contrast_floor {
+            if local_paper.saturating_sub(value) >= contrast_floor
+                && !acquisition.is_some_and(|mask| {
+                    mask.get(
+                        (2 * x + 1) * mask.width() / (2 * width),
+                        (2 * y + 1) * mask.height() / (2 * height),
+                    )
+                })
+            {
                 dark.set(x, y, true);
                 dark_count += 1;
             }
@@ -337,7 +347,28 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         return false;
     }
 
-    let components = without_rails(&dark);
+    // Cropping can use a probable rail. Losing a leaf requires the measured
+    // acquisition mask above or a strip physically attached to the frame.
+    // Subtract only its body so a touching numeral can still veto blankness.
+    let map = ComponentMap::from_binary(&dark);
+    let mut body = None;
+    for c in map.components() {
+        let cw = c.right + 1 - c.left;
+        let ch = c.bottom + 1 - c.top;
+        let horizontal = (c.top == 0 || c.bottom + 1 == height) && ch <= inset_y && cw >= 4 * ch;
+        let vertical = (c.left == 0 || c.right + 1 == width) && cw <= inset_x && ch >= 4 * cw;
+        if horizontal || vertical {
+            crate::engine::edge_band::mark_rail_body(
+                &map,
+                c,
+                body.get_or_insert_with(|| BinaryImage::new(width, height)),
+            );
+        }
+    }
+    let components = match body {
+        Some(mask) => ComponentMap::from_binary(&dark.subtract(&mask)),
+        None => map,
+    };
     let maximum_height = (height / 5).max(1);
     let min_short_rule = (width / 36).max(24);
     let paper = crate::mode_select::grayscale_percentile(image, 0.7);
@@ -394,18 +425,6 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         if component.area < 4 || (cw < 2 && ch < 4) || (ch < 2 && cw < 4) {
             return false;
         }
-        let in_top_or_bottom_edge =
-            component.bottom < inset_y || component.top >= height.saturating_sub(inset_y);
-        let in_left_or_right_edge =
-            component.right < inset_x || component.left >= width.saturating_sub(inset_x);
-        // Explained outer-edge scanner bars (horizontal in top/bottom edge band,
-        // vertical in left/right edge band, or long horizontal bar in side band).
-        let explained_edge_bar = (in_top_or_bottom_edge && cw >= ch.saturating_mul(4))
-            || (in_left_or_right_edge && ch >= cw.saturating_mul(4))
-            || (in_left_or_right_edge && cw >= ch.saturating_mul(8) && cw >= min_short_rule);
-        if explained_edge_bar {
-            return false;
-        }
         // Explained faint horizontal or vertical fold creases.
         let faint_horizontal_crease =
             cw >= ch.saturating_mul(4) && cw >= min_short_rule && pixels_are_faint(component);
@@ -437,7 +456,10 @@ mod tests {
                     gray.set(u, v, 0);
                 }
             }
-            assert!(!super::has_unexplained_source_mark(&gray), "rail {side}");
+            assert!(
+                !super::has_unexplained_source_mark(&gray, None),
+                "rail {side}"
+            );
             for y in 300..314 {
                 for x in 3..14 {
                     if y == 300 || (x >= 6 && (!(8..12).contains(&x) || y >= 312)) {
@@ -446,7 +468,10 @@ mod tests {
                     }
                 }
             }
-            assert!(super::has_unexplained_source_mark(&gray), "digit {side}");
+            assert!(
+                super::has_unexplained_source_mark(&gray, None),
+                "digit {side}"
+            );
             assert!(super::has_coherent_edge_structure(&gray), "contour {side}");
         }
     }

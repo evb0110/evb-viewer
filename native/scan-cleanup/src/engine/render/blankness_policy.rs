@@ -3,8 +3,12 @@
 use super::*;
 use crate::mode_select::accumulate_hist_4way;
 
-pub(super) fn unexplained_mark_on_leaf(source: &GrayImage, dpi: f64) -> bool {
-    crate::coherent_edges::has_unexplained_source_mark(source)
+pub(super) fn unexplained_mark_on_leaf(
+    source: &GrayImage,
+    dpi: f64,
+    acquisition: Option<&BinaryImage>,
+) -> bool {
+    crate::coherent_edges::has_unexplained_source_mark(source, acquisition)
         || crate::coherent_edges::has_coherent_edge_structure(
             &build_analysis_level(source, dpi, ANALYSIS_DPI_CEILING).image,
         )
@@ -60,7 +64,12 @@ pub(super) enum LeafKind {
     Sparse(Option<u8>),
 }
 
-pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind {
+pub(super) fn leaf_kind(
+    raw: &GrayImage,
+    dpi: f64,
+    candidate: bool,
+    acquisition: Option<&BinaryImage>,
+) -> LeafKind {
     // Reject ordinary print cheaply. No sampled decision can discard a leaf.
     let data = raw.data();
     let mut sample: Vec<_> = data
@@ -152,7 +161,7 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         }
         let grain = rank(data.len() * 9 / 10) - rank(data.len() / 10);
         if explained_residue(raw, dpi, paper, grain, paper - rank(0)) {
-            return if candidate && !unexplained_mark_on_leaf(raw, dpi) {
+            return if candidate && !unexplained_mark_on_leaf(raw, dpi, acquisition) {
                 LeafKind::Blank
             } else {
                 LeafKind::Ordinary
@@ -164,7 +173,7 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         return LeafKind::Sparse(Some(paper));
     }
     if candidate {
-        if unexplained_mark_on_leaf(raw, dpi) {
+        if unexplained_mark_on_leaf(raw, dpi, acquisition) {
             LeafKind::Sparse(None)
         } else {
             LeafKind::Blank
@@ -238,7 +247,7 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         && !content_present
         && !manual_content_declared
         && (raw_fold_edge_blank || (unowned_ink && raw_effectively_blank))
-        && unexplained_mark_on_leaf(canonical_leaf_source, canonical_routing_dpi);
+        && unexplained_mark_on_leaf(canonical_leaf_source, canonical_routing_dpi, None);
     // A sparse false-positive picture mask is common on a blank verso beside
     // a fold shadow. Strict text evidence and the unexplained-mark veto guard
     // blank-leaf corner rail admission.
@@ -650,7 +659,7 @@ mod tests {
             let policy = resolve_blankness_policy(BlanknessPolicyInput {
                 canonical_leaf_source: &gray,
                 canonical_routing_dpi: dpi,
-                kind: leaf_kind(&gray, dpi, force_clean_blank),
+                kind: leaf_kind(&gray, dpi, force_clean_blank, None),
                 content_present: !expect_may_fail_closed,
                 leaf_manual_override: false,
                 options: &options,

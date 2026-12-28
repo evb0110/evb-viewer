@@ -883,6 +883,58 @@ fn spread_with_a_folio_leaf(folio_gray: Option<u8>) -> GrayImage {
 }
 
 #[test]
+fn detached_rules_at_all_four_margins_keep_their_leaf() {
+    let options = CleanupOptions {
+        dpi: 150.,
+        layout: crate::LayoutMode::Single,
+        output_mode: OutputMode::Grayscale,
+        manual_skew_degrees: Some(0.),
+        skip_blank_pages: true,
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        ..CleanupOptions::default()
+    };
+    let mut counts = Vec::new();
+    for (x, y, w, h) in [
+        (150, 8, 300, 10),
+        (150, 582, 300, 10),
+        (8, 150, 10, 300),
+        (582, 150, 10, 300),
+    ] {
+        let mut source = GrayImage::new(600, 600, 250);
+        for row in y..y + h {
+            source.row_mut(row)[x..x + w].fill(25);
+        }
+        let result = clean_page(&source, &options, 0).unwrap();
+        counts.push(result.outputs.first().map(|page| {
+            page.image
+                .to_gray()
+                .data()
+                .iter()
+                .filter(|&&v| v < 128)
+                .count()
+        }));
+    }
+    assert_eq!(counts, [Some(3000); 4]);
+
+    // Same shape at the measured transition from the white scanner surround
+    // to toned paper. Only this strip belongs to the scanner.
+    let mut bed = GrayImage::new(600, 600, 230);
+    for y in 0..8 {
+        bed.row_mut(y).fill(255);
+    }
+    for y in 8..18 {
+        bed.row_mut(y)[150..450].fill(25);
+    }
+    assert!(clean_page(&bed, &options, 0).unwrap().outputs.is_empty());
+    for y in 22..27 {
+        bed.row_mut(y)[200..202].fill(25);
+    }
+    assert_eq!(clean_page(&bed, &options, 0).unwrap().outputs.len(), 1);
+}
+
+#[test]
 fn inset_rules_near_either_end_are_not_a_scanner_strip() {
     for (scale, bottom, paper, thickness, gap) in [(1, true, 240, 8, 16), (2, false, 250, 10, 24)] {
         let side = 600 * scale;
@@ -1943,7 +1995,7 @@ fn tiny_2x5_sign_and_very_faint_pencil_folio_veto_blank_erasure_and_pale_blank()
     let policy = resolve_blankness_policy(BlanknessPolicyInput {
         canonical_leaf_source: &pale_half,
         canonical_routing_dpi: 150.0,
-        kind: blankness_policy::leaf_kind(&pale_half, 150., false),
+        kind: blankness_policy::leaf_kind(&pale_half, 150., false, None),
         content_present: false,
         leaf_manual_override: false,
         options: &CleanupOptions::default(),

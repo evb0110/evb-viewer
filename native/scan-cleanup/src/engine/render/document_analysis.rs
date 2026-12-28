@@ -367,7 +367,7 @@ pub(crate) fn analyze_page(
                     }
                 }
                 matches!(
-                    blankness_policy::leaf_kind(&margin, options.dpi, true),
+                    blankness_policy::leaf_kind(&margin, options.dpi, true, None),
                     LeafKind::Blank
                 )
             });
@@ -2483,7 +2483,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     };
     let domains: Vec<_> = domain_specs.iter().map(|&(r, _)| r).collect();
     let page_manual_protected = protection(&leaf_regions);
-    let acquisition_edge_mask = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
+    let measured_bars = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
         .then(|| {
             let detect_leaf = |domain: Rect, half: PageHalf| -> Option<Arc<BinaryImage>> {
                 let crop = (domain != page).then_some(domain);
@@ -2512,11 +2512,10 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             paste_domains(&domains, size, &leaf_masks, |mask| mask.as_ref())
         })
         .flatten();
-    // Owned vertical tracks join the acquisition verdict, so every consumer
-    // of that verdict, crop, blankness, source support and the rendered
-    // planes alike, excludes the same support.
+    // Local cleanup may include isolated vertical tracks. Only a measured
+    // scanner bed can explain an inset rule when discarding the whole leaf.
     let acquisition_edge_mask =
-        union_optional_masks(acquisition_edge_mask.as_ref(), ownership_mask.as_ref());
+        union_optional_masks(measured_bars.as_ref(), ownership_mask.as_ref());
     let perception_outside_unprotected =
         perception_outside_mask
             .as_ref()
@@ -2536,6 +2535,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             mask.subtract(&scan_primitives::morphology::dilate(print, 1, 1)),
         )),
         (mask, _) => mask,
+    };
+    // Respect the same print exclusions in the scanner-bed witness.
+    let measured_bars = match (measured_bars, acquisition_edge_mask.as_deref()) {
+        (Some(bars), Some(mask)) if edge_print.is_some() => Some(Arc::new(bars.and(mask))),
+        (bars, _) => bars,
     };
     let perception_tone_mask = perception
         .as_ref()
@@ -2869,7 +2873,8 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .iter()
         .zip(&leaves)
         .zip(&modes)
-        .map(|((&(region, half), leaf), mode)| {
+        .zip(&domains)
+        .map(|(((&(region, half), leaf), mode), &domain)| {
             if !prepare_quality_raster
                 || !render_policy.analyze_layout
                 || mode.preserve_confirmed_photo_tones
@@ -2877,10 +2882,17 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             {
                 blankness_policy::LeafKind::Ordinary
             } else {
+                let bars = measured_bars
+                    .as_deref()
+                    .filter(|_| leaf.source_effectively_blank)
+                    .map(|mask| {
+                        domain_plane(mask, (domain != page).then_some(domain), crop_binary)
+                    });
                 let kind = blankness_policy::leaf_kind(
                     &crop_gray_cow(&canonical_routing_source, region),
                     options.dpi,
                     leaf.source_effectively_blank,
+                    bars.as_deref(),
                 );
                 // OCR preserves its own tone and polarity on kept pages.
                 if options.ocr_mode && matches!(kind, blankness_policy::LeafKind::Sparse(_)) {
