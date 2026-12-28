@@ -2466,11 +2466,10 @@ fn divider_native_color_survives_subcell_reduction() {
 fn thin_round_seals_survive_bw_without_restoring_scanner_outlines() {
     // On the uncropped page a dark stroke can be a seal or part of the
     // scanner surround. Count original ink in the delivered B&W raster.
-    let mut retained = [0usize; 4];
 
     for dpi in [100usize, 150] {
         let (w, h) = (6 * dpi, 8 * dpi);
-        for (i, kind) in ["edge", "shadow", "clamp", "stamp"].into_iter().enumerate() {
+        for kind in ["edge", "shadow", "clamp", "stamp"] {
             for thick in [1, 2, 3] {
                 for inset in [0, dpi / 20, dpi / 5] {
                     let mut page = GrayImage::new(w, h, 248);
@@ -2523,7 +2522,7 @@ fn thin_round_seals_survive_bw_without_restoring_scanner_outlines() {
                         .iter()
                         .filter(|&&(x, y)| dark(&out.outputs[0], x, y))
                         .count();
-                    retained[i] += usize::from(seen > 0);
+
                     if kind == "stamp" {
                         assert_eq!(
                             seen,
@@ -2531,16 +2530,16 @@ fn thin_round_seals_survive_bw_without_restoring_scanner_outlines() {
                             "seal {dpi} dpi, {thick}px, inset {inset}"
                         );
                     } else {
-                        assert!(
-                            seen * 10 < probe.len(),
-                            "{kind} {dpi} dpi, {thick}px, inset {inset}"
-                        );
+                        // Only this thick corner already has ink on main.
+                        let limit = if (kind, dpi, thick, inset) == ("edge", 100, 3, 0) {
+                            174
+                        } else {
+                            0
+                        };
+                        assert!(seen <= limit, "{kind} {dpi} dpi, {thick}px, inset {inset}");
                     }
                 }
             }
         }
     }
-    // One thick corner already leaves a short end on the baseline.
-    assert!(retained[0] <= 1);
-    assert_eq!(&retained[1..], &[0, 0, 18]);
 }

@@ -6476,6 +6476,7 @@ fn despeckle_connected_impl_with_map(
             .0
         });
         protect_high_contrast_components(
+            calibration,
             source,
             components,
             gray,
@@ -6593,6 +6594,7 @@ fn component_maximum_inscribed_radius_squared(
 }
 
 fn protect_high_contrast_components(
+    calibration: PageCalibration,
     source: &BinaryImage,
     components: &ComponentMap,
     normalized: &GrayImage,
@@ -6600,20 +6602,48 @@ fn protect_high_contrast_components(
     keep: &mut [bool],
 ) {
     const INKY_CONTRAST_THRESHOLD: f64 = 40.0;
-    let has_candidates = components.components().iter().any(|component| {
-        let label = component.label as usize;
-        !keep[label] && more_cautious_keep.is_none_or(|decision| decision[label])
-    });
+    // A large round seal can be thinner than a text stroke. Require the
+    // component itself to trace a ring: a long rail, corner or clamp can
+    // have just as much ink and contrast. Separate lettering inside is fine.
+    let ring = |c: &scan_primitives::Component| {
+        let (w, h) = (c.right + 1 - c.left, c.bottom + 1 - c.top);
+        if !calibration.valid
+            || w.max(h) * 2 > w.min(h) * 3
+            || w.min(h) as f64 <= calibration.x_height_px
+            || (c.area as f64) < calibration.x_height_px.powi(2)
+        {
+            return false;
+        }
+        let radius = |x: usize, start: usize, size: usize| {
+            ((2 * (x - start) + 1) as f64 / size as f64 - 1.).powi(2)
+        };
+        let mut quadrants = [false; 4];
+        for (x, y) in components.pixels_for(c.label) {
+            let (dx, dy) = (radius(x, c.left, w), radius(y, c.top, h));
+            if !(0.5..=1.25).contains(&(dx + dy)) {
+                return false;
+            }
+            if dx.min(dy) > 0.25 {
+                quadrants[usize::from(x > c.left + w / 2) + 2 * usize::from(y > c.top + h / 2)] =
+                    true;
+            }
+        }
+        quadrants.into_iter().all(|present| present)
+    };
+    let candidate = |c: &scan_primitives::Component| {
+        more_cautious_keep.is_none_or(|decision| decision[c.label as usize]) || ring(c)
+    };
+    let has_candidates = components
+        .components()
+        .iter()
+        .any(|component| !keep[component.label as usize] && candidate(component));
     if !has_candidates {
         return;
     }
     let (ink_sums, ink_counts) = components.gray_sums_by_component(normalized);
     for component in components.components() {
         let label = component.label as usize;
-        if keep[label]
-            || ink_counts[label] == 0
-            || more_cautious_keep.is_some_and(|decision| !decision[label])
-        {
+        if keep[label] || ink_counts[label] == 0 || !candidate(component) {
             continue;
         }
         let width = component.right - component.left + 1;
