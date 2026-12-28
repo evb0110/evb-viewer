@@ -241,6 +241,7 @@ struct OpeningDrafts {
 }
 
 pub struct DocumentDirectory {
+    first_copy: bool,
     id: String,
     root: PathBuf,
     dir: PathBuf,
@@ -308,6 +309,7 @@ impl DocumentDirectory {
             meanwhile: None,
             opening: None,
             running: None,
+            first_copy: false,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
@@ -354,16 +356,7 @@ impl DocumentDirectory {
 
     /// The drafts a start would take now, those written during a Save included, and the file they are in.
     pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
-        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
-        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
-            (found.manifest.drafts, found.drafts)
-        });
-        let Some(name) = name else { return Ok(None) };
-        let drafts = match drafts {
-            Some(drafts) => drafts,
-            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
-        };
-        Ok(Some((name, drafts)))
+        meanwhile::next_drafts(&self.dir, &self.manifest)
     }
 
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
@@ -426,6 +419,7 @@ impl DocumentDirectory {
         }
         let base = Manifest::new(ext.clone(), file_name);
         let mut doc = Self::blank(store, id, base.clone());
+        doc.first_copy = true;
         if !fsio::list(&doc.dir)?.is_empty() {
             return Err(StoreError::Invalid(format!(
                 "document directory {} already exists",
@@ -1539,6 +1533,11 @@ impl DocumentDirectory {
             ..self.create_revision_file(&name, Source::Move(copy), false)?
         };
         self.commit_first(name, created).map(drop)
+    }
+
+    /// Only a newly opened document can try once without an opening hash.
+    pub fn take_first_copy(&mut self) -> bool {
+        std::mem::take(&mut self.first_copy)
     }
 
     /// A name in the directory for a copy still being written, one that recovery removes.

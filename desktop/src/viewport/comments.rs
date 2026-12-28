@@ -95,8 +95,7 @@ pub(super) struct NoteList {
     generation: u64,
     query: String,
     language: usize,
-    /// Open sticky-note draft key `(id, text, color)`.
-    draft_key: Option<(String, String, Option<[u8; 3]>)>,
+    pub(super) drafts_changed: bool,
     /// The marked words the rows were prepared with.
     words: Option<super::marked_words::Key>,
     /// Total live annotations (including any uncommitted sticky draft) before filtering.
@@ -399,12 +398,18 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
             .trim()
             .to_owned()
     };
-    // Replies live in the file under the saved object: an annotation without one (new, or brought back
-    // after a saved deletion took its replies) has none.
+    // Undo can restore the thread before Save assigns the parent a new PDF object.
     let replies = entity
         .fields
         .get("replies")
-        .filter(|_| entity.identity.pdf_ref.is_some())
+        .filter(|_| {
+            entity.identity.pdf_ref.is_some()
+                || matches!(entity.kind, Kind::Note | Kind::TextMarkup)
+                    && entity
+                        .fields
+                        .get("recoveryData")
+                        .is_some_and(Value::is_string)
+        })
         .and_then(Value::as_array)
         .map(|replies| {
             replies
@@ -630,17 +635,6 @@ impl Viewer {
         let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
         let language = strings.language;
-        let live_draft = self
-            .editor
-            .sticky_draft()
-            .and_then(|_| self.editor.note_draft(cx));
-        let draft_key = live_draft.as_ref().map(|draft| {
-            (
-                draft.id().to_owned(),
-                draft.text.clone(),
-                kinds::rgb(draft.annotation().fields.get("color")),
-            )
-        });
         let sidebar = self.tab.sidebar.as_mut()?;
         let same_document = sidebar
             .notes
@@ -650,17 +644,22 @@ impl Viewer {
         if let Some(list) = previous
             && list.generation == generation
             && list.language == language
-            && list.draft_key == draft_key
+            && !list.drafts_changed
             && list.words.as_ref() == sidebar.marked_words.shown_key()
         {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
+        let drafts: HashMap<_, _> = self
+            .editor
+            .snapshots(cx)
+            .filter(|d| d.sticky_note())
+            .map(|d| (d.id().to_owned(), d))
+            .collect();
         let words = sidebar.marked_words.shown();
         let mut total = 0usize;
-        let draft_id = draft_key.as_ref().map(|(id, _, _)| id.as_str());
         let mut rows: Vec<Row> = edits
             .live()
-            .filter(|entity| Some(entity.identity.id.as_str()) != draft_id)
+            .filter(|entity| !drafts.contains_key(&entity.identity.id))
             .map(|entity| {
                 let mut row = row(entity, strings);
                 if let Some(words) = words.and_then(|words| words.get(&row.id)) {
@@ -668,10 +667,10 @@ impl Viewer {
                 }
                 row
             })
-            .chain(live_draft.map(|draft| {
-                let entity = edits.get(draft.id()).unwrap_or_else(|| draft.annotation());
+            .chain(drafts.values().map(|d| {
+                let entity = edits.get(d.id()).unwrap_or_else(|| d.annotation());
                 let mut item = row(entity, strings);
-                item.text = draft.text.trim().to_owned();
+                item.text = d.text.trim().to_owned();
                 item
             }))
             .inspect(|_| total += 1)
@@ -689,11 +688,12 @@ impl Viewer {
         // Reuse existing focus handles keyed by annotation id so edits to other
         // annotations, query changes, or language switches never drop focus, and
         // allocate handles lazily only when a row is first drawn.
+
         let focuses = match same_document {
             Some(list) => {
                 list.focuses
                     .borrow_mut()
-                    .retain(|id, _| edits.get(id).is_some() || Some(id.as_str()) == draft_id);
+                    .retain(|id, _| edits.get(id).is_some() || drafts.iter().any(|d| d.id() == id));
                 list.focuses.clone()
             }
             None => Rc::new(RefCell::new(HashMap::new())),
@@ -704,7 +704,7 @@ impl Viewer {
             generation,
             query: query.to_owned(),
             language,
-            draft_key,
+            drafts_changed: false,
             words: sidebar.marked_words.shown_key().copied(),
             total,
             rows: rows.clone(),
@@ -869,12 +869,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if self.editor.editing() {
-            let same = self
-                .editor
-                .sticky_draft()
-                .or_else(|| self.editor.label_draft())
-                .is_some_and(|draft| draft.id() == id);
+            let same =
+                self.editor.raise_card(&id) || self.editor.editing_label() == Some(id.as_str());
             if same {
+                self.focus_note(&id, window, cx);
+                self.editor.select(Some(id));
                 if let Some(focus) = self.editor.draft_focus(cx) {
                     window.focus(&focus, cx);
                 }
@@ -954,11 +953,7 @@ impl Viewer {
             .is_some_and(|(row_focus, delete_focus)| {
                 row_focus.contains_focused(window, cx) || delete_focus.is_focused(window)
             });
-        if self
-            .editor
-            .sticky_draft()
-            .is_some_and(|draft| draft.id() == id)
-        {
+        if self.editor.raise_card(id) && self.editor.sticky_draft().is_some() {
             self.delete_open_note(window, cx);
         } else {
             self.editor.select(Some(id.to_owned()));
@@ -2227,7 +2222,8 @@ mod tests {
 
         assert_eq!(press(&kept, cx), Some(kept.clone()));
         delete_in_other_view(&second, cx);
-        assert_eq!(press(&second, cx), None);
+        assert_eq!(press(&second, cx), Some(kept));
+        cx.read(|cx| assert_eq!(view.read(cx).open_note_texts(cx), ["Kept"]));
         let dir = cx.read(|cx| views.read(cx).dir.clone());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2814,6 +2810,11 @@ mod tests {
             row(&restored, &strings).replies.is_empty(),
             "no object, no replies"
         );
+        let mut recovered = restored;
+        recovered
+            .fields
+            .insert("recoveryData".into(), json!("deadbeef"));
+        assert_eq!(row(&recovered, &strings).replies, found.replies);
         let ink = entity(
             "b",
             2,
