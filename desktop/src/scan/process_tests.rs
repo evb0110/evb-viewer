@@ -80,7 +80,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
         job::Cleanup {
             profile: None,
             basis: &basis,
-            output_edits: None,
+            edited: None,
             options: &options,
             records: &records,
             pages: None,
@@ -276,7 +276,7 @@ fn cleanup(
         job::Cleanup {
             profile: None,
             basis,
-            output_edits: None,
+            edited: None,
             options,
             records,
             pages,
@@ -356,14 +356,6 @@ fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
         generation: 0,
         copy_of: None,
     };
-    let edits = PilotEdit::new(input.clone(), None).output_edits(
-        [PageBox {
-            view_box: [0., 0., 256., 256.],
-            rotation: 0,
-            user_unit: 1.,
-        }]
-        .into(),
-    );
     let mut options = Options {
         crop: true,
         ..whole_pages()
@@ -385,7 +377,7 @@ fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
         job::Cleanup {
             profile: None,
             basis: &basis,
-            output_edits: Some(&edits),
+            edited: None,
             options: &options,
             records: &records,
             pages: None,
@@ -433,7 +425,7 @@ fn a_stopped_cleanup_leaves_nothing() {
         job::Cleanup {
             profile: None,
             basis: &basis,
-            output_edits: None,
+            edited: None,
             options: &options,
             records: &records,
             pages: None,
@@ -1374,6 +1366,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
                 records: None,
                 page: written_page,
                 detail: None,
+                edited: None,
             },
             &Stop::default(),
         )
@@ -1454,13 +1447,15 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     let notes = PilotEdit::read_annotations(&before.output.path).unwrap();
     assert_eq!(notes[0].fields["contents"], "Saved scan note");
 
+    let edits = edit.output_edits([page].into());
+    let (_edited, copy) = edits.apply(&basis.input, &Stop::default()).unwrap();
     let output = job::convert(
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
             profile: None,
             basis: &basis,
-            output_edits: Some(&edit.output_edits([page].into())),
+            edited: Some((&copy, &edits.edited_pages())),
             options: &options,
             records: &records,
             pages: None,
@@ -1519,7 +1514,7 @@ fn finished_scan_restarts_once() {
                     serde_json::json!({"id":"finished-test","name":name,"revision":"one"}),
                 )),
                 basis: &basis,
-                output_edits: None,
+                edited: None,
                 options: &options,
                 records: &records,
                 pages: None,

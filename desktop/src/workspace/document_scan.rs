@@ -324,19 +324,17 @@ impl SharedDocument {
                     (!stop.stopped()).then_some(error)
                 })?;
                 let basis = basis.on_base(base.path());
-                job::convert_edited(
+                job::convert(
                     &supervisor,
                     owner,
                     job::Cleanup {
                         profile: profile.map(|root| (root, action)),
                         basis: &basis,
-                        output_edits: None,
+                        edited: Some((&edited.path, &output_edits.edited_pages())),
                         options: &options,
                         records: &records,
                         pages: pages.as_deref(),
                     },
-                    &edited.path,
-                    &output_edits.edited_pages(),
                     &stop,
                     &mut |update| {
                         let _ = progress.unbounded_send(Ran::Progress(update));
@@ -5496,6 +5494,7 @@ mod tests {
                         records: None,
                         page: idx as u32 + 1,
                         detail: None,
+                        edited: None,
                     },
                     &jobs::Stop::default(),
                 )
@@ -5636,7 +5635,7 @@ mod tests {
             let cleanup = job::Cleanup {
                 profile: None,
                 basis: &basis,
-                output_edits: None,
+                edited: None,
                 options: &options,
                 records: &records,
                 pages: None,

@@ -4682,7 +4682,7 @@ fn scan_edited_copy_is_leased_once_per_accepted_generation() {
     let read = edits.scan_read(0);
     let base = read.pin(|| true).unwrap();
     let no_edits = edits.output_edits(pages.clone()).for_scan(&read);
-    let stop = jobs::Stop::default();
+    let stop = crate::jobs::Stop::default();
     assert_eq!(no_edits.scan_copy(&base, &stop).unwrap().path, base.path());
     let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
     note.text = "accepted".into();
@@ -4743,7 +4743,7 @@ fn scan_preview_and_run_get_the_same_writer_refusal() {
     let read = edits.scan_read(0);
     let base = read.pin(|| true).unwrap();
     let frozen = || edits.output_edits([p].into()).for_scan(&read);
-    let stop = jobs::Stop::default();
+    let stop = crate::jobs::Stop::default();
     let one = frozen()
         .scan_copy(&base, &stop)
         .err()

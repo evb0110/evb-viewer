@@ -1669,6 +1669,7 @@ impl Viewer {
                         records: records.as_deref(),
                         page,
                         detail: None,
+                        edited: None,
                     };
                     let mut raw = cached_raw;
                     if raw.is_none() && cached_turned.is_empty() {
@@ -1691,14 +1692,11 @@ impl Viewer {
                     let edited = snapshot
                         .scan_copy(&base, &run)
                         .map_err(|error| (!run.stopped()).then_some(error))?;
-                    let cleaned = job::preview_cleaned_edited(
-                        &supervisor,
-                        owner,
-                        &request,
-                        &edited.path,
-                        &snapshot.edited_pages(),
-                        &run,
-                    )?;
+                    let request = job::PreviewRequest {
+                        edited: Some((&edited.path, &snapshot.edited_pages())),
+                        ..request
+                    };
+                    let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
                     let rotation = cleaned.page_metadata["rotationDegrees"]
                         .as_u64()
                         .unwrap_or(0) as u16
@@ -1929,15 +1927,16 @@ impl Viewer {
                 let supervisor = jobs::app().map_err(|error| {
                     Some(crate::engine::Error::new("start", error.to_string()))
                 })?;
+                let edited = snapshot.scan_copy(&base, &run).map_err(|error| (!run.stopped()).then_some(error))?;
                 let request = job::PreviewRequest {
                     basis: &basis,
                     options: &options,
                     records: records.as_deref(),
                     page,
                     detail: Some(&detail_req),
+                    edited: Some((&edited.path, &snapshot.edited_pages())),
                 };
-                let edited = snapshot.scan_copy(&base, &run).map_err(|error| (!run.stopped()).then_some(error))?;
-                let cleaned = job::preview_cleaned_edited(&supervisor, owner, &request, &edited.path, &snapshot.edited_pages(), &run);
+                let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run);
                 drop(lease);
                 cleaned
             },

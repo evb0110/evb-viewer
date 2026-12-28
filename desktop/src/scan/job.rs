@@ -948,7 +948,11 @@ pub struct PreviewRequest<'a> {
     pub records: Option<&'a Records>,
     pub page: u32,
     pub detail: Option<&'a Value>,
+    pub edited: Edited<'a>,
 }
+
+/// The copy that holds the edits not yet in `basis`, and the pages they touch.
+pub type Edited<'a> = Option<(&'a Path, &'a Value)>;
 
 /// Renders only the raw unturned original of `page` (`previewStage = "raw"`, PR-S13).
 pub fn preview_raw(
@@ -996,27 +1000,12 @@ pub fn preview_cleaned(
     request: &PreviewRequest<'_>,
     stop: &Stop,
 ) -> Result<CleanedPreview, Option<engine::Error>> {
-    preview_cleaned_edited(
-        supervisor,
-        owner,
-        request,
-        &request.basis.input,
-        &Value::Null,
-        stop,
-    )
-}
-
-pub fn preview_cleaned_edited(
-    supervisor: &Supervisor,
-    owner: OwnerId,
-    request: &PreviewRequest<'_>,
-    input: &Path,
-    edited_pages: &Value,
-    stop: &Stop,
-) -> Result<CleanedPreview, Option<engine::Error>> {
     let records = request
         .records
         .filter(|records| records.fits(request.basis, request.options));
+    let (input, edited_pages) = request
+        .edited
+        .unwrap_or((&request.basis.input, &Value::Null));
     let mut inputs = vec![input.to_path_buf()];
     inputs.extend(records.map(|records| records.path().to_path_buf()));
     let protocol = |what: &str| {
@@ -1110,6 +1099,7 @@ pub fn preview(
         records,
         page,
         detail: None,
+        edited: None,
     };
     let original = preview_raw(supervisor, owner, &request, stop)?;
     let cleaned = preview_cleaned(supervisor, owner, &request, stop)?;
@@ -1202,7 +1192,7 @@ fn with_edited_pages(mut job: Value, pages: &Value) -> Value {
 pub struct Cleanup<'a> {
     pub profile: Option<(PathBuf, Value)>,
     pub basis: &'a Basis,
-    pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
+    pub edited: Edited<'a>,
     pub options: &'a Options,
     pub records: &'a Records,
     pub pages: Option<&'a [u32]>,
@@ -1217,50 +1207,10 @@ pub fn convert(
     stop: &Stop,
     progress: &mut dyn FnMut(engine::Progress),
 ) -> Result<Cleaned, Option<engine::Error>> {
-    convert_with(
-        supervisor,
-        owner,
-        cleanup,
-        None,
-        &Value::Null,
-        stop,
-        progress,
-    )
-}
-
-pub fn convert_edited(
-    supervisor: &Supervisor,
-    owner: OwnerId,
-    cleanup: Cleanup<'_>,
-    input: &Path,
-    edited_pages: &Value,
-    stop: &Stop,
-    progress: &mut dyn FnMut(engine::Progress),
-) -> Result<Cleaned, Option<engine::Error>> {
-    convert_with(
-        supervisor,
-        owner,
-        cleanup,
-        Some(input),
-        edited_pages,
-        stop,
-        progress,
-    )
-}
-
-fn convert_with(
-    supervisor: &Supervisor,
-    owner: OwnerId,
-    cleanup: Cleanup<'_>,
-    edited: Option<&Path>,
-    edited_pages: &Value,
-    stop: &Stop,
-    progress: &mut dyn FnMut(engine::Progress),
-) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
         profile,
         basis,
-        output_edits,
+        edited,
         options,
         records,
         pages,
@@ -1286,11 +1236,9 @@ fn convert_with(
         .map_err(unless_stopped)?;
     #[cfg(test)]
     crate::store::drill::point("scan-input-checked").unwrap();
-    let (_edited, input) = match (edited, output_edits) {
-        (Some(edited), _) => (None, edited.to_path_buf()),
-        (None, Some(edits)) => edits.apply(&input, stop).map_err(unless_stopped)?,
-        _ => (None, input),
-    };
+    let (input, edited_pages) = edited.map_or((input, &Value::Null), |(copy, pages)| {
+        (copy.to_path_buf(), pages)
+    });
     let (output, report) = supervisor.run_with_progress(
         Spec {
             owner,
@@ -1492,7 +1440,7 @@ mod tests {
             Cleanup {
                 profile: None,
                 basis: &basis,
-                output_edits: None,
+                edited: None,
                 options: &options,
                 records: &records,
                 pages: None,
