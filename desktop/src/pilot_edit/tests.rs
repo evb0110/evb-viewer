@@ -2340,19 +2340,29 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
             ..SaveOptions::default()
         });
         crate::store::fsio::NO_CLONE.set(false);
-        let SaveResult::Saved { kept_original, .. } = saved.unwrap() else {
-            panic!("{case}: not saved");
-        };
-        assert_eq!(
-            std::fs::read(&source).unwrap(),
-            b"%PDF-1.7\nwith the note\n",
-            "{case}"
-        );
-        assert_eq!(
-            kept_original.map(|kept| std::fs::read(&kept.kept).unwrap()),
-            foreign.then_some(changed),
-            "{case}"
-        );
+        if foreign {
+            assert!(
+                matches!(saved.unwrap(), SaveResult::Conflict { .. }),
+                "{case}"
+            );
+            assert_eq!(std::fs::read(&source).unwrap(), changed, "{case}");
+        } else {
+            assert!(
+                matches!(
+                    saved.unwrap(),
+                    SaveResult::Saved {
+                        kept_original: None,
+                        ..
+                    }
+                ),
+                "{case}"
+            );
+            assert_eq!(
+                std::fs::read(&source).unwrap(),
+                b"%PDF-1.7\nwith the note\n",
+                "{case}"
+            );
+        }
     }
 }
 
@@ -4392,19 +4402,8 @@ fn recovered_input_survives_replacement_before_inventory_and_save_as() {
         let id = edits.directory_id().unwrap();
         drop(edits);
         as_an_older_version(&store, &id);
-        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
         let mut bytes = std::fs::read(&source).unwrap();
-        let replace = |bytes: &[u8]| {
-            let other = root.path().join("other.pdf");
-            std::fs::write(&other, bytes).unwrap();
-            File::options()
-                .write(true)
-                .open(&other)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-            std::fs::rename(other, &source).unwrap();
-        };
+        let replace = |bytes: &[u8]| replace_preserving_time(&source, bytes);
         bytes[10] ^= 1;
         replace(&bytes);
         let directory = DocumentDirectory::open(&store, &id).unwrap();

@@ -311,6 +311,7 @@ pub fn is_left_locked(destination: &Path) -> bool {
 
 #[derive(Default)]
 struct Table {
+    _scratch: Option<crate::engine::Scratch>,
     counts: HashMap<String, usize>,
     /// Files the manifest no longer names, kept while a lease holds them.
     retiring: HashSet<String>,
@@ -377,6 +378,14 @@ pub struct ReadLease {
 }
 
 impl ReadLease {
+    /// The recovery input stays private until its last view or worker lets go.
+    pub fn recovered(scratch: crate::engine::Scratch, length: u64) -> Self {
+        let leases = Leases::default();
+        let lease = leases.acquire(scratch.path(), "opened.pdf", length);
+        leases.table()._scratch = Some(scratch);
+        lease
+    }
+
     /// Another one of the same bytes.
     pub fn again(&self) -> Self {
         *self

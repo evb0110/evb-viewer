@@ -1459,6 +1459,7 @@ impl DocumentDirectory {
     }
 
     /// What the destination holds now, after a time in which this directory was closed.
+    #[cfg(test)]
     pub fn judge_destination(&self) -> io::Result<publication::Destination> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
@@ -1832,21 +1833,6 @@ impl DocumentDirectory {
             let sha256 =
                 witness::sha256_of_path(&self.dir.join(&current.file), current.length).ok();
             return Ok(saved_result(Some(current), sha256));
-        }
-        // The check at the replacement compares only the file's numbers. A baseline that names its content
-        // tells another version under the same ones, which only a Save As may replace.
-        if save_as.is_none()
-            && baseline
-                .as_deref()
-                .and_then(witness::content_fact)
-                .is_some()
-            && !matches!(self.judge_destination()?, publication::Destination::Same(_))
-        {
-            return Ok(SaveResult::Conflict {
-                kept_original: None,
-                acknowledgment_error: None,
-                pending_publish: None,
-            });
         }
         let mut destination = PathBuf::from(destination);
         let expected = if creates {

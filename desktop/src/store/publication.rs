@@ -113,18 +113,15 @@ impl Expected {
         }
     }
 
-    /// Whether the file at `destination` is the approved one. Under another time or other numbers its bytes
-    /// decide, where they are known: that reads the whole file.
+    /// At replacement, even matching file numbers cannot overrule known bytes.
     fn is_at(&self, destination: &Path, original: Option<&Original>) -> io::Result<bool> {
         let found = witness::path_fact(destination)?;
-        if self.matches(found.as_deref()) {
-            return Ok(true);
-        }
-        match original {
-            Some(original) if witness::same_length(found.as_deref(), self.version()) => {
-                original.compare(destination)
+        match (self, original) {
+            (Self::Version(_), Some(original)) => {
+                Ok(witness::same_length(found.as_deref(), self.version())
+                    && original.compare(destination)?)
             }
-            _ => Ok(false),
+            _ => Ok(self.matches(found.as_deref())),
         }
     }
 }
@@ -1052,7 +1049,7 @@ pub fn publish(
     }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
-    if !expected.is_at(destination, original)? {
+    if !expected.matches(existing.as_deref()) && !expected.is_at(destination, original)? {
         return Ok(Outcome::Conflict {
             kept_original: None,
         });

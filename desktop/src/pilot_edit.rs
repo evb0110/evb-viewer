@@ -233,6 +233,7 @@ struct Slot {
     revision_bytes: Mutex<BTreeMap<u64, u64>>,
     /// What the store proved about the bytes the recovered edits are shown on.
     recovery_file: RecoveryFile,
+    recovered_input: Option<lease::ReadLease>,
     /// Recovered edits whose file changed while the app was away and whose own version the store has: the
     /// views show that version, not the file.
     on_earlier_version: bool,
@@ -438,7 +439,11 @@ impl Slot {
                 || !published_destination
                 || state.protected_original.is_some(),
             pages_missing: document.snapshot().pages_missing(),
-            working: self.working_lease(document),
+            working: if state.current.is_none() {
+                self.recovered_input.as_ref().map(lease::ReadLease::again)
+            } else {
+                self.working_lease(document)
+            },
             version: state.baseline,
             token: format!(
                 "{}:{}",
@@ -457,6 +462,35 @@ impl Slot {
         .flatten()
     }
 
+    /// Geometry, page marks and the later annotation import must read the same bytes.
+    fn snapshot_recovery(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = self.opened.as_ref().unwrap().bytes()?;
+        let before = self.approval.as_ref().unwrap();
+        if !before.admits(&file) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let metadata = file.metadata()?;
+        let input = lease::ReadLease::recovered(Scratch::create()?, metadata.len());
+        let mut copy = File::create_new(&input.path)?;
+        let mut digest = witness::ContentHasher::default();
+        let mut written = Ok(());
+        witness::read_first(&mut file, metadata.len(), |bytes| {
+            digest.update(bytes);
+            if written.is_ok() {
+                written = copy.write_all(bytes);
+            }
+        })?;
+        written?;
+        if !before.admits(&file) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        copy.set_modified(metadata.modified()?)?;
+        self.content = std::sync::OnceLock::from(digest.finish());
+        self.recovered_input = Some(input);
+        Ok(())
+    }
+
     fn check_opening(
         &self,
         file: &mut File,
@@ -464,6 +498,7 @@ impl Slot {
         stored: Option<&str>,
     ) -> Result<Evidence, Error> {
         if digest.is_none()
+            && self.recovery_file != RecoveryFile::Changed
             && self.fact.is_some()
             && witness::approval_of_file(file).is_ok_and(|now| self.trusted(&now))
         {
@@ -602,8 +637,9 @@ impl Slot {
         let renumbered = held && !witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
         let found = if self.recovery_file == RecoveryFile::Changed {
-            // Even when size and time match, the old file id need not name the reopened PDF.
-            witness::path_fact(&path)?
+            self.content
+                .get()
+                .and_then(|digest| holds_content(&path, digest))
         } else if differs && !by_content {
             None
         } else if held && !by_content && !renumbered {
@@ -737,6 +773,17 @@ impl Slot {
                 kept: Kept::Working(lease),
             });
         }
+        if let Some(input) = &self.recovered_input {
+            // A second rename may leave only the held file as proof. In either
+            // case the writer reads exactly what the inventory read.
+            if destination.is_none() {
+                drop(self.opened_bytes()?);
+            }
+            return Ok(Base {
+                path: input.path.clone(),
+                kept: Kept::Recovered,
+            });
+        }
         if let Some((path, selected)) = destination {
             #[cfg(test)]
             store::drill::point("save-destination-selected").unwrap();
@@ -745,17 +792,7 @@ impl Slot {
                 return Err(changed());
             }
             self.describe_opened(directory, proof)?;
-            let known = if self.recovery_file == RecoveryFile::Changed {
-                // The manifest still protects the pre-crash destination from overwrite.
-                // The edits were reconciled against the file opened at recovery.
-                let recovered = self.content.get().ok_or_else(changed)?;
-                if self.unchanged(&path).as_deref() != Some(before.fact()) {
-                    return Err(changed());
-                }
-                Some(recovered.clone())
-            } else {
-                self.opened_content(directory)
-            };
+            let known = self.opened_content(directory);
             return Ok(Base {
                 path,
                 kept: Kept::Destination(before, known),
@@ -1053,6 +1090,7 @@ struct Base {
 }
 
 enum Kept {
+    Recovered,
     Working(#[allow(dead_code, reason = "held, never read")] store::lease::ReadLease),
     Destination(witness::Seen, Option<String>),
     Opened(#[allow(dead_code, reason = "held, never read")] Scratch),
@@ -1902,6 +1940,7 @@ impl PilotEdit {
                 sample: Default::default(),
                 revision_bytes: Default::default(),
                 recovery_file: RecoveryFile::Proven,
+                recovered_input: None,
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
@@ -2329,13 +2368,25 @@ impl PilotEdit {
 
     /// A document reopened from its store directory after a crash: recovery has run, and its drafts come
     /// back into the history once (no double replay). The note being written, if any, is returned.
+    #[cfg(test)]
     pub fn recover(
+        source: PathBuf,
+        store: &Store,
+        directory: DocumentDirectory,
+        tab: &str,
+        page: impl Fn(u32) -> Option<PageBox>,
+    ) -> Result<(Self, NoteDrafts), Unrecovered> {
+        Self::recover_reading(source, store, directory, tab, |_| page)
+            .map(|(edits, notes, _)| (edits, notes))
+    }
+
+    pub fn recover_reading<P: Fn(u32) -> Option<PageBox>>(
         source: PathBuf,
         store: &Store,
         mut directory: DocumentDirectory,
         tab: &str,
-        page: impl Fn(u32) -> Option<PageBox>,
-    ) -> Result<(Self, NoteDrafts), Unrecovered> {
+        pages: impl FnOnce(&Path) -> P,
+    ) -> Result<(Self, NoteDrafts, P), Unrecovered> {
         let mut edits = if directory.snapshot().destination.is_some() && !directory.is_away() {
             Self::new(source, Some(store.clone()))
         } else {
@@ -2402,9 +2453,19 @@ impl PilotEdit {
                 .is_some_and(|(path, baseline)| witness::holds_version(Path::new(path), baseline));
             *slot.disproved.get_mut() = held;
             *slot.replaced.get_mut() = true;
+        } else if slot.recovery_file == RecoveryFile::Changed {
+            slot.snapshot_recovery()
+                .map_err(|error| error.to_string())?;
         } else {
             let _ = slot.destination(&mut directory);
         }
+        let input = slot
+            .recovered_input
+            .as_ref()
+            .map_or(&edits.source, |file| &file.path)
+            .clone();
+        let current = directory.lease_current();
+        let page = pages(current.as_ref().map_or(&input, |file| &file.path));
         if slot.recovery_file == RecoveryFile::Changed
             && let Some(opened) = directory.snapshot().opened_pages()
         {
@@ -2438,7 +2499,7 @@ impl PilotEdit {
                 && !edits_fit(
                     directory.snapshot(),
                     matches!(now, Ok(Destination::Unproven)),
-                    &edits.source,
+                    &input,
                     &page,
                     &recovered,
                 )
@@ -2457,15 +2518,12 @@ impl PilotEdit {
                 keep_draft_copies(store, &directory)?;
             }
         }
-        if edits.changed_since_crash() {
-            edits.remember_content(u64::MAX);
-        }
         directory
             .finish_recovery()
             .map_err(|error| error.to_string())?;
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.hold() = Some(directory);
-        Ok((edits, notes))
+        Ok((edits, notes, page))
     }
 
     /// Recovered edits keep `store`, and the profile with it, from now on.
@@ -4499,7 +4557,8 @@ fn publish(
     let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         // The store would read the destination, which no longer holds the opened bytes.
-        matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
+        matches!(base.kept, Kept::Opened(_) | Kept::Recovered)
+            .then(|| (None, input.clone(), Vec::new()))
     } else {
         let labels = Some((slot, history));
         #[cfg(test)]
@@ -4582,7 +4641,7 @@ fn publish(
     }
     let opened = match base.kept {
         Kept::Opened(scratch) => Some(scratch),
-        Kept::Working(_) | Kept::Destination(..) => None,
+        Kept::Working(_) | Kept::Destination(..) | Kept::Recovered => None,
     };
     let target_destination = save_as
         .map(Path::to_path_buf)

@@ -50,10 +50,11 @@ const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 
 /// A single engine read per document on a worker, only for a valid plan
 /// that actually needs geometry. Never open paths taken from a draft.
-pub(crate) fn pages(path: &Path) -> impl Fn(u32) -> Option<PageBox> + '_ {
+pub(crate) fn pages(path: &Path) -> impl Fn(u32) -> Option<PageBox> + use<> {
+    let path = path.to_owned();
     let sizes = std::cell::OnceCell::new();
     move |index| {
-        let sizes = sizes.get_or_init(|| crate::engine::read_page_sizes(path).ok());
+        let sizes = sizes.get_or_init(|| crate::engine::read_page_sizes(&path).ok());
         let page = sizes.as_ref()?.pages.get(index as usize)?;
         Some(PageBox {
             view_box: [
