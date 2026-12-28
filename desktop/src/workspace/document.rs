@@ -788,6 +788,15 @@ impl SharedDocument {
                 && !crate::store::witness::same_version(version, Some(grant.version()))
     }
 
+    /// On a fresh clock tick the same stamp alone cannot justify reusing the live reader.
+    pub(crate) fn reopen_candidate(&self, next: &Grant) -> Option<(Grant, String)> {
+        let old = self.grant.as_ref()?;
+        if old.path != next.path || old.version() != next.version() || !old.needs_proof(next) {
+            return None;
+        }
+        Some((old.clone(), self.reopen_content(next)?))
+    }
+
     pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
         use crate::{pilot_edit::OpenedContent, store::witness};
         let version = self

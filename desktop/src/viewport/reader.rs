@@ -2013,6 +2013,12 @@ mod tests {
         pdf.into_bytes()
     }
 
+    fn explicit_grant(path: &std::path::Path) -> Result<Grant, Error> {
+        let mut grant = Grant::acquire(path.to_owned())?;
+        grant.explicit = true;
+        Ok(grant)
+    }
+
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn explicit_reopen_draws_a_fresh_tile_after_touch(cx: &mut gpui::TestAppContext) {
@@ -2026,13 +2032,10 @@ mod tests {
             cx.global::<session::Session>().readers.clone()
         });
         let show = |cx: &mut gpui::TestAppContext| {
-            let opened = crate::application::open_queued(
-                Grant::acquire(path.clone()),
-                readers.clone(),
-                None,
-            )
-            .map_err(|e| e.error)
-            .unwrap();
+            let opened =
+                crate::application::open_queued(explicit_grant(&path), readers.clone(), None)
+                    .map_err(|e| e.error)
+                    .unwrap();
             cx.update(|cx| session::present(opened, false, cx));
             cx.run_until_parked();
             cx.read(|cx| {
@@ -2082,7 +2085,7 @@ mod tests {
                 .unwrap();
         };
         let open = || {
-            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
+            crate::application::open_queued(explicit_grant(&path), readers.clone(), None)
                 .map_err(|e| e.error)
                 .unwrap()
         };
@@ -2137,7 +2140,7 @@ mod tests {
                 .unwrap()
                 .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
                 .unwrap();
-            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
+            crate::application::open_queued(explicit_grant(&path), readers.clone(), None)
                 .map_err(|e| e.error)
                 .unwrap()
         };

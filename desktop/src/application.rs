@@ -389,8 +389,7 @@ pub(crate) fn open_queued(
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Refused> {
-    let mut grant = grant.map_err(|error| Refused { error, grant: None })?;
-    grant.explicit = !grant.is_djvu();
+    let grant = grant.map_err(|error| Refused { error, grant: None })?;
     open_granted(grant.clone(), readers, recent).map_err(|error| Refused::new(error, grant))
 }
 
@@ -957,11 +956,32 @@ fn pump(cx: &mut App) {
     }
     let tasks = cx.global_mut::<Workspace>().queue.start();
     let readers = cx.global::<session::Session>().readers.clone();
-    for (id, grant) in tasks {
+    for (id, mut grant) in tasks {
+        // A first Open takes over a prepared Recent reader. Only an existing
+        // document needs to establish whether this is a different revision.
+        let candidate = grant.as_mut().ok().and_then(|next| {
+            if next.is_djvu() {
+                return None;
+            }
+            let owner = session::documents(cx).find(|owner| owner.read(cx).shows(next))?;
+            next.explicit = true;
+            owner.read(cx).reopen_candidate(next)
+        });
         let (readers, recent) = (readers.clone(), session::reading_views(cx));
         let place = grant.as_ref().map(|grant| grant.path.clone());
         let place = place.unwrap_or_default();
         let task = files::run(place, cx.background_executor(), move || {
+            if let Some((mut old, known)) = candidate
+                && let Ok(Some(((content, sha), _))) =
+                    witness::read_once(&old.path, witness::reopen_digests)
+                && (known == content || known == sha)
+                && old.recheck().is_ok()
+            {
+                // Only this owner's handle has been proved. Other owners still
+                // compare their own bytes when the queue presents the file.
+                old.explicit = true;
+                grant = Ok(old);
+            }
             open_queued(grant, readers, recent)
         });
         cx.spawn(async move |cx| {
