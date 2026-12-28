@@ -2481,6 +2481,7 @@ export default {
         exportPages: 'Esporta pagine',
         extractUnknown: 'Impossibile verificare allegati e metadati. Scegli cosa escludere.',
         extractPageItems: 'Gli elementi delle singole pagine vengono conservati.',
+        omittedAnswers: 'Non puoi eliminare o estrarre queste pagine. Il PDF potrebbe conservare le risposte delle pagine escluse.',
         extractShared: 'Una pagina o un altro elemento usa ancora i dati da escludere. Nessun PDF creato.',
         extractIncludesBoth:
             'Gli allegati dell’intero documento e i metadati del documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
