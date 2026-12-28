@@ -1664,7 +1664,11 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
         assert_eq!(convo.messages[0].text, "Number pages and add bookmarks");
         // The provider failed after the preset was dispatched. Retry must retain
         // the exact prompt and save restriction, not infer it from the label.
-        let expected = format!("{}\n\n{}", convo.messages[0].text, preset_workflow(PresetKind::DoBoth));
+        let expected = format!(
+            "{}\n\n{}",
+            convo.messages[0].text,
+            preset_workflow(PresetKind::DoBoth)
+        );
         assert!(cx.global_mut::<Assistant>().chats.as_mut().unwrap().apply(
             crate::assistant::chat::Tagged {
                 key: key.clone(),
@@ -1672,13 +1676,22 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
                 event: Ok(crate::assistant::providers::Event::Failed("Timeout".into())),
             },
         ));
-        cx.global_mut::<Assistant>().catalogs.insert("codex".into(), Catalog::Checking);
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Checking);
         super::composer::retry_last(&target, 1, window, cx);
-        let retried = &cx.global::<Assistant>().panels[&owner].pending_send.as_ref().unwrap().outgoing;
+        let retried = &cx.global::<Assistant>().panels[&owner]
+            .pending_send
+            .as_ref()
+            .unwrap()
+            .outgoing;
         assert_eq!(retried.shown, "Number pages and add bookmarks");
         assert_eq!(retried.text, expected);
         assert!(retried.leave_unsaved);
-        assert_eq!(field.read(cx).entry(), Some("Keep this draft if check fails"));
+        assert_eq!(
+            field.read(cx).entry(),
+            Some("Keep this draft if check fails")
+        );
     });
 }
 

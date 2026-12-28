@@ -1817,7 +1817,10 @@ mod tests {
             let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
             let chat = chats.open_for_test(&key, Driver::Codex);
             assert_eq!(retry_message(chat, 1), None);
-            assert_eq!(retry_message(chat, 5).map(|m| m.text.as_str()), Some("Newest question"));
+            assert_eq!(
+                retry_message(chat, 5).map(|m| m.text.as_str()),
+                Some("Newest question")
+            );
             chat.messages.truncate(4);
             assert_eq!(retry_message(chat, 3), None);
         });
