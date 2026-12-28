@@ -5122,6 +5122,37 @@ fn subset_answers_clear_only_an_omitted_radio_choice() {
             }
         }
     }
+
+    // A sibling still uses the ancestor's A, but the child selected B.
+    let first = doc.get_pages()[&1];
+    let mut sibling = doc.get_dictionary(live).unwrap().clone();
+    sibling.set("Parent", outer);
+    sibling.set("T", Object::string_literal("sibling"));
+    sibling.set("AS", "A");
+    let sibling = doc.add_object(sibling);
+    doc.get_dictionary_mut(first).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap().push(sibling.into());
+    doc.get_dictionary_mut(outer).unwrap().get_mut(b"Kids").unwrap().as_array_mut().unwrap().push(sibling.into());
+    doc.get_dictionary_mut(live).unwrap().set("AS", "Off");
+    for key in [b"V".as_slice(), b"DV"] {
+        doc.get_dictionary_mut(outer).unwrap().set(key.to_vec(), "A");
+        doc.get_dictionary_mut(parent).unwrap().set(key.to_vec(), "B");
+    }
+    let bytes = ws09_save(&mut doc);
+    for result in [delete_browser_pdf_pages(&bytes, &[2]), extract_browser_pdf_pages(&bytes, &[1])] {
+        let out = Document::load_mem(&result.unwrap().data).unwrap();
+        let outer = subset_group(&out);
+        let children = outer.get(b"Kids").unwrap().as_array().unwrap();
+        let group = out.resolved(&children[0]).unwrap().as_dict().unwrap();
+        let sibling = out.resolved(&children[1]).unwrap().as_dict().unwrap();
+        let widget = out.resolved(&group.get(b"Kids").unwrap().as_array().unwrap()[0]).unwrap().as_dict().unwrap();
+        for key in [b"V".as_slice(), b"DV"] {
+            assert_eq!(outer.get(key).unwrap().as_name().unwrap(), b"A");
+            assert_eq!(group.get(key).unwrap().as_name().unwrap(), b"Off");
+            assert!(!sibling.has(key));
+        }
+        assert_eq!(widget.get(b"AS").unwrap().as_name().unwrap(), b"Off");
+        assert_eq!(sibling.get(b"AS").unwrap().as_name().unwrap(), b"A");
+    }
 }
 
 #[test]
