@@ -142,7 +142,7 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
                 .filter(|(_, node)| {
                     node["aria"]["role"] == "Status" && node["aria"]["value"] == label
                 })
-                .map(|(id, _)| id)
+                .map(|(_, node)| node["accesskit_id"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         })
     };
