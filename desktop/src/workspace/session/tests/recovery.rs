@@ -452,14 +452,23 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
             fields.retain(|name, _| name != "current" && !name.starts_with("evbOpened"));
             std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
         }
-        std::fs::write(root.join("Book.pdf"), b"%PDF-1.4\nanother version\n").unwrap();
+        let book = root.join("Book.pdf");
+        let original = std::fs::read(&book).unwrap();
+        let modified = book.metadata().unwrap().modified().unwrap();
+        std::fs::write(&book, b"%PDF-1.4\nanother version\n").unwrap();
 
-        // The second start says the same.
-        for _ in 0..2 {
+        // Before checking whether the edits fit, the changed file has to be copied.
+        for full in [!own_version, false, false] {
+            if full {
+                drill::on("recovery-copy", || Err(io::ErrorKind::StorageFull.into()));
+            }
             disk.restore(cx);
+            drill::clear();
             let note = own_version.then(|| "Mine".to_owned());
             assert_eq!(disk.shown(cx), [[("Book.pdf".to_owned(), note)]]);
-            let key = if own_version {
+            let key = if full {
+                "errors.workspace.unsavedWorkKeptDescription"
+            } else if own_version {
                 "errors.workspace.earlierVersionShownDescription"
             } else {
                 "errors.workspace.changesDoNotFitDescription"
@@ -474,6 +483,21 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
             });
             assert_eq!(notices, [expected]);
             assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+            end(cx);
+        }
+        if !own_version {
+            std::fs::write(&book, original).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&book)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            disk.restore(cx);
+            assert_eq!(
+                disk.shown(cx),
+                [[("Book.pdf".to_owned(), Some("Mine".to_owned()))]]
+            );
             end(cx);
         }
         std::fs::remove_dir_all(root).unwrap();

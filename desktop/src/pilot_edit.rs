@@ -476,6 +476,8 @@ impl Slot {
         let mut digest = witness::ContentHasher::default();
         witness::read_first(&mut file, metadata.len(), |bytes| {
             digest.update(bytes);
+            #[cfg(test)]
+            store::drill::point("recovery-copy")?;
             copy.write_all(bytes)
         })?;
         if !before.admits(&file) {
