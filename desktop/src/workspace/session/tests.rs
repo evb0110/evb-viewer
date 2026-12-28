@@ -14586,8 +14586,13 @@ fn opening_changed_file_into_other_pane_reloads_and_receives_the_new_owner(
         viewer.shared().unwrap().clone()
     });
 
-    // Same inode, genuinely different bytes, and a different page tree.
-    std::fs::write(&path, b"%PDF-1.4\n% changed second edition\n").unwrap();
+    view.read(|cx| {
+        old.read(cx).edits.as_ref().unwrap().remember_content(1024);
+    });
+
+    // Same inode and length, genuinely different bytes and a different page tree.
+    // With a fresh file timestamp even the second pane needs the admitted reader.
+    std::fs::write(&path, b"%PDF-1.4\n% other edition\n").unwrap();
     show(&pane_a, 3, &mut view);
     view.read(|cx| {
         let workspace = handle.read(cx).unwrap();
