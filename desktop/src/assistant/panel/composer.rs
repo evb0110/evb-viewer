@@ -413,31 +413,41 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
     let Some((key, _)) = key_of(target, cx) else {
         return;
     };
-    let Some(last_user) = cx
+    let Some(mut outgoing) = cx
         .global::<Assistant>()
         .chats
         .as_ref()
         .and_then(|chats| chats.get(&key))
         .and_then(|chat| super::timeline::retry_message(chat, error_index))
-        .map(str::to_owned)
+        .cloned()
     else {
         return;
     };
     let Some(instance) = selected_instance(&target.owner, cx).filter(|i| i.enabled) else {
         return;
     };
-    let outgoing = Outgoing {
-        leave_unsaved: false,
-        shown: last_user.clone(),
-        text: last_user,
-        images: Vec::new(),
-        settings: runtime::settings_for(&target.owner, &instance, cx),
-    };
-    let Some(outgoing) = queue_pending(target, Some(instance.id), outgoing, None, window, cx)
-    else {
-        return;
-    };
-    deliver(target, outgoing, window, cx);
+    outgoing.settings = runtime::settings_for(&target.owner, &instance, cx);
+    let draft = current_draft(&cx.global::<Assistant>().panels[&target.owner], cx);
+    let same = (!outgoing.leave_unsaved
+        && draft.0 == outgoing.text
+        && draft
+            .1
+            .iter()
+            .copied()
+            .eq(outgoing.images.iter().map(|i| i.id)))
+    .then_some(draft);
+    if let Some(outgoing) = queue_pending(
+        target,
+        Some(instance.id),
+        outgoing,
+        same.clone(),
+        window,
+        cx,
+    ) && deliver(target, outgoing, window, cx)
+        && let Some(expected) = same
+    {
+        clear_composer_after_send(&target.owner, Some(&expected), cx);
+    }
 }
 
 static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

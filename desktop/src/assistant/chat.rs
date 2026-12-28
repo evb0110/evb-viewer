@@ -431,6 +431,9 @@ pub struct Conversation {
     /// The settings the running process started with (Claude fixes them).
     started_with: Option<Settings>,
     queued: Option<Queued>,
+    submission: Option<Outgoing>,
+    /// Complete requests indexed by their failure notice, never reconstructed from display text.
+    pub(super) refused: HashMap<usize, Outgoing>,
     session_key: String,
     generation: u64,
     turn: Option<u64>,
@@ -592,6 +595,8 @@ impl Chats {
                 resumable: None,
                 started_with: None,
                 queued: None,
+                submission: None,
+                refused: HashMap::new(),
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
@@ -653,6 +658,8 @@ impl Chats {
                     .filter(|t| !t.trim().is_empty())
                     .collect::<Vec<_>>()
                     .join("\n\n");
+                merged.shown.push_str("\n\n");
+                merged.shown.push_str(&outgoing.shown);
                 merged.leave_unsaved |= outgoing.leave_unsaved;
                 merged.images.extend(outgoing.images);
                 merged.settings = outgoing.settings;
@@ -707,6 +714,12 @@ impl Chats {
             )]
         });
         let turn = scopes.next_turn();
+        conversation.refused.retain(|_, old| {
+            old.text != outgoing.text
+                || old.images != outgoing.images
+                || old.leave_unsaved != outgoing.leave_unsaved
+        });
+        conversation.submission = Some(outgoing.clone());
         conversation.turn = Some(turn);
         conversation.turn_started_at = Some(std::time::Instant::now());
         for (text, images) in lines {
@@ -1058,6 +1071,10 @@ impl Chats {
                 )));
             }
         };
+        let refused = matches!(
+            &tagged.event,
+            Err(_) | Ok(Event::Failed(_) | Event::Exited(_))
+        ) && conversation.turn.is_some();
         match tagged.event {
             Err(notice) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
@@ -1227,6 +1244,13 @@ impl Chats {
                 }
                 conversation.status = Status::Idle;
             }
+        }
+        if !conversation.busy()
+            && let Some(sent) = conversation.submission.take()
+            && refused
+            && let Some(index) = conversation.messages.len().checked_sub(1)
+        {
+            conversation.refused.insert(index, sent);
         }
         true
     }

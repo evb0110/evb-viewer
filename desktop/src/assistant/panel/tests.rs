@@ -3976,3 +3976,184 @@ fn narrow_chooser_shows_distinguishing_detail_inside_button_for_long_equal_names
         }
     }
 }
+
+#[gpui::test]
+fn unsent_composer_protects_tab_window_and_quit(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+    let (_dir, owner, _key, host, visual) = setup_send_harness(cx, "unsent-close");
+    visual.update(|window, cx| {
+        let viewer = host.read(cx).viewer.clone();
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "draft", window, cx)
+        });
+        for scope in [Scope::Tab, Scope::Window, Scope::Quit] {
+            viewer.update(cx, |v, cx| {
+                assert_eq!(
+                    v.may_close(scope, false, &Confirmations::default(), window, cx),
+                    Decision::Prompted
+                );
+                assert_eq!(v.dialog_kind(), Some("confirm-close"));
+                v.call_off_close(window, cx);
+            });
+            assert_eq!(field.read(cx).entry(), Some("draft"));
+        }
+        field.update(cx, |f, cx| f.clear_text(cx));
+        let mut bytes = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes,
+        )));
+        assert!(paste_image(&owner, cx));
+        viewer.update(cx, |v, cx| {
+            assert_eq!(
+                v.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+            assert!(!v.shared().unwrap().read(cx).dirty());
+            v.call_off_close(window, cx);
+        });
+    });
+}
+
+#[gpui::test]
+fn retry_keeps_a_refused_picture_and_a_newer_draft(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{chat::Tagged, providers::Event};
+    let (_dir, owner, key, host, visual) = setup_send_harness(cx, "refused-image");
+    visual.update(|window, cx| {
+        let target = Target {
+            owner: owner.clone(),
+            viewer: host.read(cx).viewer.clone(),
+        };
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "with picture", window, cx)
+        });
+        let mut bytes = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes,
+        )));
+        assert!(paste_image(&owner, cx));
+        crate::worker::refusal::during(|| send(&target, window, cx));
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "newer", window, cx)
+        });
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        assert!(chats.apply(Tagged {
+            key: key.clone(),
+            generation: 1,
+            event: Ok(Event::Failed("timeout".into()))
+        }));
+        let original = timeline::retry_message(chats.get(&key).unwrap(), 1)
+            .unwrap()
+            .clone();
+        restore_refused(&key, cx);
+        assert_eq!(field.read(cx).entry(), Some("newer"));
+        crate::worker::refusal::during(|| composer::retry_last(&target, 1, window, cx));
+        let a = cx.global::<Assistant>();
+        let last = a
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap()
+            .messages
+            .last()
+            .unwrap();
+        assert_eq!(last.text, "with picture");
+        assert_eq!(last.images, ["Image 1"]);
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        assert!(chats.apply(Tagged {
+            key: key.clone(),
+            generation: 2,
+            event: Ok(Event::Failed("timeout".into()))
+        }));
+        assert_eq!(
+            timeline::retry_message(chats.get(&key).unwrap(), 3),
+            Some(&original)
+        );
+        field.update(cx, |f, cx| f.clear_text(cx));
+        restore_refused(&key, cx);
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.images[0].attachment, original.images[0]);
+        assert_eq!(field.read(cx).entry(), Some("with picture"));
+        field.update(cx, |f, cx| f.sync_text("newer", false, None, cx));
+        assert_eq!(field.read(cx).entry(), Some("newer"));
+    });
+}
+
+#[gpui::test]
+fn retry_preserves_both_steers_and_the_preset_workflow(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        chat::Tagged,
+        providers::{Driver, Event},
+    };
+    let (_dir, owner, key, host, visual) = setup_send_harness(cx, "refused-preset");
+    visual.update(|window, cx| {
+        let target = Target {
+            owner: owner.clone(),
+            viewer: host.read(cx).viewer.clone(),
+        };
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        cx.global_mut::<Assistant>()
+            .chats
+            .as_mut()
+            .unwrap()
+            .open_for_test(&key, Driver::Codex)
+            .status = Status::Streaming;
+        let label = "Number pages";
+        send_preset(&target, label.into(), PresetKind::NumberPages, window, cx);
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "and check them", window, cx)
+        });
+        send(&target, window, cx);
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        assert_eq!(chats.get(&key).unwrap().queued(), [label, "and check them"]);
+        crate::worker::refusal::during(|| {
+            assert!(chats.apply(Tagged {
+                key: key.clone(),
+                generation: 0,
+                event: Ok(Event::Interrupted)
+            }))
+        });
+        assert!(chats.apply(Tagged {
+            key: key.clone(),
+            generation: 1,
+            event: Ok(Event::Failed("timeout".into()))
+        }));
+        let index = chats.get(&key).unwrap().messages.len() - 1;
+        crate::worker::refusal::during(|| composer::retry_last(&target, index, window, cx));
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        assert_eq!(
+            chats.get(&key).unwrap().messages.last().unwrap().text,
+            "Number pages\n\nand check them"
+        );
+        assert!(chats.apply(Tagged {
+            key: key.clone(),
+            generation: 2,
+            event: Ok(Event::Failed("timeout".into()))
+        }));
+        let retry = timeline::retry_message(chats.get(&key).unwrap(), index + 2).unwrap();
+        assert!(retry.leave_unsaved);
+        assert_eq!(
+            retry.text,
+            format!(
+                "{label}\n\n{}\n\nand check them",
+                preset_workflow(PresetKind::NumberPages)
+            )
+        );
+    });
+}

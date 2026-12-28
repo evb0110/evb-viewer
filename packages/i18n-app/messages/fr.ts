@@ -923,6 +923,8 @@ export default {
         copyMessageCopied: 'Copié',
         working: 'En cours',
         toolPhaseFailed: 'Échec',
+        discardDraft: 'Supprimer le message',
+        unsentDraft: 'Fermer sans enregistrer supprimera le message non envoyé à l’Assistant et ses images.',
         turnRetry: 'Réessayer',
         changeModel: 'Changer de modèle',
         work: {

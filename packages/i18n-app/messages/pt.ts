@@ -922,6 +922,8 @@ export default {
         copyMessageCopied: 'Copiado',
         working: 'A trabalhar',
         toolPhaseFailed: 'Falhou',
+        discardDraft: 'Descartar mensagem',
+        unsentDraft: 'Fechar sem guardar elimina a mensagem por enviar ao Assistente e as imagens.',
         turnRetry: 'Tentar novamente',
         changeModel: 'Mudar de modelo',
         work: {

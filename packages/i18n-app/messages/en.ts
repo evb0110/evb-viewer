@@ -280,6 +280,8 @@ export default {
         copyMessageCopied: 'Copied',
         working: 'Working',
         toolPhaseFailed: 'Failed',
+        discardDraft: 'Discard message',
+        unsentDraft: 'Closing without saving will discard the unsent Assistant message and its pictures.',
         turnRetry: 'Retry',
         changeModel: 'Change model',
         work: {

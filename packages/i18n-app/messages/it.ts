@@ -921,6 +921,8 @@ export default {
         copyMessageCopied: 'Copiato',
         working: 'In corso',
         toolPhaseFailed: 'Non riuscito',
+        discardDraft: 'Scarta messaggio',
+        unsentDraft: 'Chiudendo senza salvare perderai il messaggio non inviato all’Assistente e le sue immagini.',
         turnRetry: 'Riprova',
         changeModel: 'Cambia modello',
         work: {

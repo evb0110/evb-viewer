@@ -483,9 +483,20 @@ fn install_inner(
     let apply_events = cx.spawn(async move |cx| {
         while let Some(event) = event_stream.next().await {
             cx.update(|cx| {
+                let failed = matches!(
+                    &event.event,
+                    Err(_)
+                        | Ok(
+                            super::providers::Event::Failed(_) | super::providers::Event::Exited(_)
+                        )
+                );
+                let key = event.key.clone();
                 if let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
                     && chats.apply(event)
                 {
+                    if failed {
+                        super::panel::restore_refused(&key, cx);
+                    }
                     trace(cx);
                     cx.refresh_windows();
                 }

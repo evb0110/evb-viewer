@@ -4436,6 +4436,15 @@ impl Viewer {
                                     text(cx, "tabs.closeAndStopJob"),
                                 ],
                             )
+                        } else if changes.assistant.is_some() {
+                            (
+                                text(cx, "assistant.discardDraft"),
+                                String::new(),
+                                vec![
+                                    text(cx, "common.cancel"),
+                                    text(cx, "assistant.discardDraft"),
+                                ],
+                            )
                         } else if changes.review.is_some() {
                             (
                                 text(cx, "textReview.title"),
@@ -4449,6 +4458,10 @@ impl Viewer {
                                 vec![text(cx, "common.cancel"), text(cx, "common.close")],
                             )
                         };
+                        if changes.assistant.is_some() {
+                            description =
+                                format!("{} {}", description, text(cx, "assistant.unsentDraft"));
+                        }
                         if !without_save && !changes.jobs.is_empty() {
                             description =
                                 format!("{description} {}", self.confirm_stop_copy(changes, cx).1);

@@ -1,5 +1,6 @@
 //! Closing is a decision about a particular set of edits. Keep confirmations
 //! separate from the documents until every affected view agrees to close.
+use crate::assistant::runtime::DraftSnapshot;
 use crate::pilot_edit::{NoteDraft, NoteDrafts};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,6 +47,7 @@ pub struct Changes {
     /// Document and preference generation of cleanup choices a write could not keep.
     pub scan: Option<(u64, u64)>,
     /// A composition belongs to one tab, even in a linked document.
+    pub assistant: Option<(String, DraftSnapshot)>,
     pub note: Option<(String, NoteDraft)>,
     /// The jobs that closing would stop.
     pub jobs: Vec<Job>,
@@ -54,7 +56,10 @@ pub struct Changes {
 impl Changes {
     /// Save cannot preserve a job or write the cleanup preferences.
     pub fn without_save(&self) -> bool {
-        (self.review.is_some() || self.scan.is_some() || !self.jobs.is_empty())
+        (self.assistant.is_some()
+            || self.review.is_some()
+            || self.scan.is_some()
+            || !self.jobs.is_empty())
             && self.document.is_none()
             && self.note.is_none()
     }
@@ -65,6 +70,7 @@ pub struct Confirmations {
     documents: BTreeMap<u64, u64>,
     reviews: BTreeMap<u64, u64>,
     scan: BTreeMap<u64, u64>,
+    assistant: BTreeMap<String, DraftSnapshot>,
     notes: NoteDrafts,
     jobs: BTreeSet<Job>,
 }
@@ -83,6 +89,9 @@ impl Confirmations {
         if let Some((tab, note)) = &changes.note {
             self.notes.insert(tab.clone(), note.clone());
         }
+        if let Some((tab, draft)) = &changes.assistant {
+            self.assistant.insert(tab.clone(), draft.clone());
+        }
         self.jobs.extend(&changes.jobs);
     }
 
@@ -100,6 +109,10 @@ impl Confirmations {
                 .note
                 .as_ref()
                 .is_none_or(|(tab, note)| self.notes.get(tab) == Some(note))
+            && changes
+                .assistant
+                .as_ref()
+                .is_none_or(|(tab, draft)| self.assistant.get(tab) == Some(draft))
             && changes.jobs.iter().all(|job| self.jobs.contains(job))
     }
 
@@ -119,6 +132,7 @@ impl Confirmations {
         self.documents.is_empty()
             && self.reviews.is_empty()
             && self.scan.is_empty()
+            && self.assistant.is_empty()
             && self.notes.is_empty()
             && self.jobs.is_empty()
     }
@@ -132,6 +146,7 @@ mod tests {
     fn linked_views_share_a_decision_only_for_unchanged_edits() {
         let mut answers = Confirmations::default();
         let mut changes = Changes {
+            assistant: None,
             document: Some((7, 3)),
             review: None,
             scan: None,

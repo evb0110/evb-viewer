@@ -927,6 +927,8 @@ export default {
         copyMessageCopied: 'Kopiert',
         working: 'Arbeitet',
         toolPhaseFailed: 'Fehlgeschlagen',
+        discardDraft: 'Nachricht verwerfen',
+        unsentDraft: 'Beim Schließen ohne Speichern gehen die ungesendete Nachricht an den Assistenten und ihre Bilder verloren.',
         turnRetry: 'Erneut versuchen',
         changeModel: 'Modell wechseln',
         work: {

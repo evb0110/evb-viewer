@@ -74,25 +74,14 @@ pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<E
     }
 }
 
-pub(super) fn retry_message(conversation: &Conversation, error_index: usize) -> Option<&str> {
-    let (error, earlier) = conversation.messages.split_last()?;
-    if conversation.busy() || error_index != earlier.len() || error.notice.is_none() {
+pub(super) fn retry_message(
+    conversation: &Conversation,
+    error_index: usize,
+) -> Option<&crate::assistant::chat::Outgoing> {
+    if conversation.busy() || conversation.messages.get(error_index)?.notice.is_none() {
         return None;
     }
-    let mut users = earlier
-        .iter()
-        .rev()
-        .filter(|message| message.role == Role::User);
-    let user = users.next()?;
-    if !user.images.is_empty()
-        || user.turn.is_some()
-            && users
-                .take_while(|message| message.turn == user.turn)
-                .any(|message| !message.images.is_empty())
-    {
-        return None;
-    }
-    Some(&user.text)
+    conversation.refused.get(&error_index)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1768,9 +1757,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn retry_is_available_only_for_the_latest_failed_question_without_images(
-        cx: &mut TestAppContext,
-    ) {
+    fn retry_requires_the_original_submission_even_for_text(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
@@ -1805,7 +1792,17 @@ mod tests {
             let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
             let chat = chats.open_for_test(&key, Driver::Codex);
             assert_eq!(retry_message(chat, 1), None);
-            assert_eq!(retry_message(chat, 5), Some("Newest question"));
+            assert_eq!(retry_message(chat, 5), None);
+            chat.refused.insert(
+                5,
+                crate::assistant::chat::Outgoing {
+                    shown: "Newest question".into(),
+                    text: "Actual workflow".into(),
+                    leave_unsaved: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(retry_message(chat, 5).unwrap().text, "Actual workflow");
             chat.messages.truncate(4);
             assert_eq!(retry_message(chat, 3), None);
         });

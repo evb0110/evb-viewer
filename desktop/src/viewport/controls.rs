@@ -587,7 +587,7 @@ pub(crate) enum RestartState {
 
 impl Viewer {
     pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
-        if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
+        if crate::assistant::panel::has_unsent(&self.tab.id, self, cx).is_some() {
             return RestartState::Assistant;
         }
         if self.combine_busy()
@@ -1213,6 +1213,8 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            assistant: crate::assistant::panel::has_unsent(&self.tab.id, self, cx)
+                .map(|draft| (self.tab.id.clone(), draft)),
             review: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 let generation = document.review.pending()?;
@@ -1277,6 +1279,7 @@ impl Viewer {
             && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
+            && changes.assistant.is_none()
             && changes.jobs.is_empty()
         {
             if self.editor.composing() {
@@ -3263,6 +3266,7 @@ impl Viewer {
                     let (scope, mut changes) = (*scope, changes.clone());
                     // Saving the PDF never confirms discarding its separate review draft.
                     changes.review = None;
+                    changes.assistant = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }

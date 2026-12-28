@@ -920,6 +920,8 @@ export default {
         copyMessageCopied: 'Gekopieerd',
         working: 'Bezig',
         toolPhaseFailed: 'Mislukt',
+        discardDraft: 'Bericht weggooien',
+        unsentDraft: 'Bij sluiten zonder opslaan gaan het niet-verzonden bericht aan de Assistent en de afbeeldingen verloren.',
         turnRetry: 'Opnieuw proberen',
         changeModel: 'Model wijzigen',
         work: {

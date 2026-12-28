@@ -286,6 +286,8 @@ export default {
         copyMessageCopied: 'Скопировано',
         working: 'Работает',
         toolPhaseFailed: 'Ошибка',
+        discardDraft: 'Удалить сообщение',
+        unsentDraft: 'При закрытии без сохранения неотправленное сообщение Ассистенту и изображения будут удалены.',
         turnRetry: 'Повторить',
         changeModel: 'Сменить модель',
         work: {

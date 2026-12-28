@@ -155,14 +155,15 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         .insert(owner.clone(), panel);
 }
 
-pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> bool {
+pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> Option<runtime::DraftSnapshot> {
     cx.try_global::<Assistant>()
         .and_then(|a| a.panels.get(&DocumentTab::of(tab.to_owned(), viewer, cx)))
-        .is_some_and(|p| {
+        .filter(|p| {
             p.pending_send.is_some()
                 || !p.images.is_empty()
                 || !composer::empty_message(p.field.read(cx))
         })
+        .map(|p| composer::current_draft(p, cx))
 }
 
 pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
@@ -207,6 +208,51 @@ pub fn inherit_open(
         panel.open = true;
     }
     cx.refresh_windows();
+}
+
+/// A newer draft keeps the field. The refused request remains beside it with Retry.
+pub(super) fn restore_refused(key: &Key, cx: &mut App) {
+    let a = cx.global::<Assistant>();
+    let Some(panel) = a.panels.get(&key.owner) else {
+        return;
+    };
+    if panel.pending_send.is_some()
+        || !panel.images.is_empty()
+        || panel.field.read(cx).entry() != Some("")
+    {
+        return;
+    }
+    let Some(chat) = a.chats.as_ref().and_then(|c| c.get(key)) else {
+        return;
+    };
+    let Some(sent) = chat
+        .messages
+        .len()
+        .checked_sub(1)
+        .and_then(|index| chat.refused.get(&index))
+        .filter(|s| !s.leave_unsaved)
+    else {
+        return;
+    };
+    let field = panel.field.clone();
+    let images = sent
+        .images
+        .iter()
+        .map(|attachment| Pasted {
+            thumb: std::sync::Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::from_mime_type(&attachment.mime).expect("pasted image"),
+                attachment.bytes.as_ref().clone(),
+            )),
+            attachment: attachment.clone(),
+        })
+        .collect();
+    let text = sent.text.clone();
+    cx.global_mut::<Assistant>()
+        .panels
+        .get_mut(&key.owner)
+        .unwrap()
+        .images = images;
+    field.update(cx, |field, cx| field.sync_text(&text, false, None, cx));
 }
 
 pub(super) fn complete_pending_send(
