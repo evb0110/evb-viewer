@@ -347,7 +347,12 @@ impl Manifest {
         // keeps the directory alive, but cannot make the new, acknowledged copy dirty.
         let is_open = |record: &PendingPublish| {
             !record.is_installed()
-                && (self.current.is_none()
+                && (record
+                    .witness
+                    .as_deref()
+                    .and_then(witness::content_fact)
+                    .is_none()
+                    || self.current.is_none()
                     || self
                         .destination
                         .as_ref()

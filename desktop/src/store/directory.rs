@@ -2546,6 +2546,7 @@ impl DocumentDirectory {
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
         let mut pending_sync_error = None;
+        let mut confirmed_bytes = None;
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             if reach::is_known_silent(Path::new(&record.destination))
                 || publication::owed_files(record)
@@ -2574,6 +2575,10 @@ impl DocumentDirectory {
             if let Some(error) = settled.sync_error {
                 if is_pending {
                     pending_sync_error = Some(error);
+                    confirmed_bytes = settled.witness.filter(|proof| {
+                        witness::content_fact(proof).is_some()
+                            && witness::same(Some(proof), record.witness.as_deref())
+                    });
                 }
                 return None;
             }
@@ -2649,6 +2654,11 @@ impl DocumentDirectory {
             Some(None) => pending,
             _ => None,
         };
+        // Preserve the stage identity and its verified bytes while the directory flush
+        // is still owed. An unreadable legacy transaction has no such proof.
+        if let (Some(record), Some(proof)) = (&mut next.pending_publish, confirmed_bytes) {
+            record.witness = Some(proof);
+        }
         next.unsettled = (!left.is_empty()).then_some(left);
         // A Save As created the document's file, and the app ended before it could remove the record.
         let created = next
