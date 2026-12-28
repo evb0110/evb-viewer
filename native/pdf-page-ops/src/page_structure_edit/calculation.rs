@@ -8,6 +8,13 @@ enum Token<'a> {
     Mark(char),
 }
 
+pub(super) fn reads(script: &str, mut omitted: impl FnMut(&str) -> bool) -> bool {
+    use Token::{Mark, Text, Word};
+    tokens(script).is_some_and(|items| items.windows(4).any(|call| {
+        matches!(call, [Word("getField"), Mark('('), Text(name), Mark(')')] if omitted(&script[name.clone()]))
+    }))
+}
+
 /// A bare variable can refer to a field cached by the first document. Accept
 /// only self-contained expressions, literal field reads and standard helpers.
 /// Returning None leaves the saved field value in place without the action.

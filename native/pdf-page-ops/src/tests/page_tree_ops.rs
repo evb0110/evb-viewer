@@ -5076,6 +5076,25 @@ fn subset_answers_clear_only_an_omitted_radio_choice() {
         let kid = &group.get(b"Kids").unwrap().as_array().unwrap()[0];
         assert_eq!(out.resolved(kid).unwrap().as_dict().unwrap().get(b"AS").unwrap().as_name().unwrap(), expected.as_bytes());
     }
+    let outer = doc.add_object(dictionary! {
+        "T" => Object::string_literal("outer"), "FT" => "Btn", "Ff" => 32768,
+        "Kids" => vec![Object::Reference(parent)],
+    });
+    let group = doc.get_dictionary_mut(parent).unwrap();
+    group.remove(b"FT");
+    group.remove(b"Ff");
+    group.set("Parent", outer);
+    doc.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap()
+        .set("Fields", vec![Object::Reference(outer)]);
+    let bytes = ws09_save(&mut doc);
+    for (page, expected) in [(2, "B"), (1, "Off")] {
+        let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
+        let child = &subset_group(&out).get(b"Kids").unwrap().as_array().unwrap()[0];
+        let group = out.resolved(child).unwrap().as_dict().unwrap();
+        for key in [b"V".as_slice(), b"DV"] {
+            assert_eq!(group.get(key).and_then(Object::as_name).unwrap_or(b"Off"), expected.as_bytes());
+        }
+    }
 }
 
 #[test]
@@ -5148,4 +5167,51 @@ fn subset_answers_resolve_names_aliases_and_exclusions_to_remaining_fields() {
             }
         }
     }
+}
+
+#[test]
+fn subset_answers_keep_a_complete_radio_group_without_appearances() {
+    let (mut doc, parent, _, _) = subset_family();
+    let field = doc.get_dictionary_mut(parent).unwrap();
+    field.set("FT", "Btn");
+    field.set("Ff", 32768);
+    field.set("V", "B");
+    field.set("DV", "A");
+    doc.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap().set("NeedAppearances", true);
+    let tree = doc.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+    let third = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => tree, "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+    });
+    let root = doc.get_dictionary_mut(tree).unwrap();
+    root.get_mut(b"Kids").unwrap().as_array_mut().unwrap().push(third.into());
+    root.set("Count", 3);
+    let result = delete_browser_pdf_pages(&ws09_save(&mut doc), &[3]).unwrap();
+    let out = Document::load_mem(&result.data).unwrap();
+    let group = subset_group(&out);
+    assert_eq!(group.get(b"V").unwrap().as_name().unwrap(), b"B");
+    assert_eq!(group.get(b"DV").unwrap().as_name().unwrap(), b"A");
+    assert_eq!(group.get(b"Kids").unwrap().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn subset_answers_disable_only_a_script_naming_the_removed_field() {
+    let (mut doc, _, live, gone) = subset_family();
+    doc.get_dictionary_mut(gone).unwrap().set("T", Object::string_literal("gone"));
+    let widget = doc.get_dictionary_mut(live).unwrap();
+    widget.set("T", Object::string_literal("live"));
+    widget.set("AA", dictionary! {
+        "C" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("event.value = this.getField('group.gone').value") },
+        "V" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("event.rc = this.getField('group.live').value != 'gone'") },
+    });
+    let bytes = ws09_save(&mut doc);
+    let sources = [SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap()];
+    let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
+    let report = serde_json::to_value(&subset.disabled_actions).unwrap();
+    assert_eq!(report, serde_json::json!([{"input": 0, "action": "calculation"}]));
+    let out = Document::load_mem(&subset.write(&sources, Vec::new()).unwrap()).unwrap();
+    let kid = &subset_group(&out).get(b"Kids").unwrap().as_array().unwrap()[0];
+    let widget = out.resolved(kid).unwrap().as_dict().unwrap();
+    let events = widget.get(b"AA").unwrap().as_dict().unwrap();
+    assert!(!events.has(b"C"));
+    assert!(events.has(b"V"));
 }

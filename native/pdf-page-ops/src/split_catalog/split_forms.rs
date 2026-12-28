@@ -57,7 +57,7 @@ pub(crate) fn split_form_with_copy(
             source,
             target,
             field,
-            (None, None),
+            (None, None, 0),
             annotations,
             walk,
             copy,
@@ -141,6 +141,8 @@ fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
 pub(crate) struct FieldWalk {
     pub(crate) original: Vec<ObjectId>,
     pub(crate) kept: HashMap<ObjectId, ObjectId>,
+    pub(crate) affected: Vec<(ObjectId, bool)>,
+    dropped: usize,
     state: CatalogWalkState,
     /// The fields from the root down to the one being read.
     open: HashSet<ObjectId>,
@@ -155,8 +157,7 @@ fn split_form_field(
     source: &Document,
     target: &mut Document,
     object: &Object,
-    // The parent field and the field type it passes down.
-    (parent, field_type): (Option<ObjectId>, Option<&[u8]>),
+    (parent, field_type, flags): (Option<ObjectId>, Option<&[u8]>, i64),
     annotations: &SplitAnnotationMap,
     walk: &mut FieldWalk,
     copy: &mut impl FnMut(Object) -> Result<Object>,
@@ -177,17 +178,19 @@ fn split_form_field(
     walk.original.extend(source_id);
     let field = field.as_dict()?;
     let field_type = field
-        .get(b"FT")
+        .get_deref(b"FT", source)
+        .and_then(Object::as_name)
         .ok()
-        .and_then(|value| source.resolved(value).ok())
-        .and_then(|value| value.as_name().ok())
         .or(field_type);
+    let flags = field
+        .get_deref(b"Ff", source)
+        .and_then(Object::as_i64)
+        .unwrap_or(flags);
     let source_field = field;
-    let widget = source_field
-        .get(b"Subtype")
+    let widget = field
+        .get_deref(b"Subtype", source)
+        .and_then(Object::as_name)
         .ok()
-        .and_then(|value| source.resolved(value).ok())
-        .and_then(|value| value.as_name().ok())
         == Some(b"Widget");
     let mut field = source_field.clone();
     field.remove(b"Kids");
@@ -206,6 +209,7 @@ fn split_form_field(
     let id = if widget {
         let copies = source_id.and_then(|id| annotations.get(&id));
         let Some(copies) = copies.filter(|copies| !copies.is_empty()) else {
+            walk.dropped += 1;
             return Ok(Vec::new());
         };
         if let Some(parent) = parent.filter(|_| !FIELD_KEYS.iter().any(|key| field.has(key))) {
@@ -267,6 +271,7 @@ fn split_form_field(
                 .filter(|options| field_type == Some(b"Btn") && options.len() == kids.len());
             let mut kept = Vec::new();
             let mut kept_options = Vec::new();
+            let before = walk.dropped;
             walk.open.extend(reference);
             for (index, child) in kids.iter().enumerate() {
                 if !is_form_field(source, child) {
@@ -276,7 +281,7 @@ fn split_form_field(
                     source,
                     target,
                     child,
-                    (Some(id), field_type),
+                    (Some(id), field_type, flags),
                     annotations,
                     walk,
                     copy,
@@ -296,6 +301,10 @@ fn split_form_field(
             }
             if kept.is_empty() {
                 return Ok(Vec::new());
+            }
+            if walk.dropped != before {
+                let radio = field_type == Some(b"Btn") && flags & 32768 != 0;
+                walk.affected.push((id, radio));
             }
             field.set("Kids", kept);
         }

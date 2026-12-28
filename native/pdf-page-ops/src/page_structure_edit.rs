@@ -957,11 +957,11 @@ fn page_subset<S: ByteSource>(
                     return Err("Cannot omit form answers from XFA".into());
                 }
                 let nodes = fields.original;
-                let fields = fields.kept;
                 let original = answer_objects(source, nodes.iter().copied())?;
-                for &id in fields.values() {
-                    reconcile_answers(&mut clone_context.target, id)?;
+                for (id, radio) in fields.affected {
+                    reconcile_answers(&mut clone_context.target, id, radio)?;
                 }
+                let fields = fields.kept;
                 let retained = answer_objects(&clone_context.target, fields.values().copied())?;
                 omitted.extend(
                     nodes
@@ -2272,19 +2272,13 @@ pub(crate) fn rewrite_da_font_names<'a>(
     Some(out)
 }
 
-fn reconcile_answers(doc: &mut Document, id: ObjectId) -> Result<()> {
+fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()> {
     for key in [b"V".as_slice(), b"DV", b"RV"] {
         let field = doc.get_dictionary(id)?;
         let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
             continue;
         };
         let kids = kids.as_array()?;
-        let flags = field
-            .get_deref(b"Ff", doc)
-            .and_then(Object::as_i64)
-            .unwrap_or(0);
-        let radio = flags & 32768 != 0
-            && field.get_deref(b"FT", doc).and_then(Object::as_name).ok() == Some(b"Btn");
         let mut pending = kids.clone();
         let mut used = false;
         while let Some(child) = pending.pop() {
