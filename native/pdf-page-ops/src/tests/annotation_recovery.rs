@@ -1704,7 +1704,7 @@ fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
     });
     set_annots(&mut source, page, &[root]);
     // The old record carried the group in the graph.
-    let old = capture_note_recovery(&source, (root, 0), &Default::default()).unwrap();
+    let old = capture_note_recovery(&source, (root, 0), &Default::default(), MAX_RECOVERY_BYTES).unwrap();
     let plan = serde_json::json!({"pageIndex":0,"stableKey":"box","annotationId":format_pdf_object_ref(root),
         "text":"Label","rect":[60,30,140,60],"rotation":0,"fontSize":12,"color":[0,0,0],"originalAppearance":{"recoveryData":old}});
     let changes = NativeMutationsFile {
@@ -1723,5 +1723,395 @@ fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
         assert_eq!(groups, [group]);
         let moved = saved.get_dictionary(root).unwrap();
         assert_eq!(moved.get(b"OC").unwrap().as_reference().unwrap(), group);
+    }
+}
+
+#[test]
+fn comment_thread_survives_saved_markup_deletion_and_reopen() {
+    for append in [false, true] {
+        let (mut doc, first, second) = two_page_document();
+        let rc = Object::string_literal("<p>Passage</p>");
+        let popup = doc.add_object(dictionary! {
+            "Subtype" => "Popup", "P" => first, "RC" => rc.clone(),
+            "Rect" => vec![20.into(), 20.into(), 80.into(), 80.into()],
+        });
+        let root = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight", "P" => first, "Popup" => popup,
+            "NM" => Object::string_literal("thread"), "Contents" => Object::string_literal("Passage"),
+            "RC" => rc.clone(), "Rect" => vec![20.into(), 20.into(), 90.into(), 40.into()],
+        });
+        doc.get_dictionary_mut(popup).unwrap().set("Parent", root);
+        let reply = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "IRT" => root, "P" => first,
+            "T" => Object::string_literal("Reviewer"), "Contents" => Object::string_literal("First"),
+            "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+        });
+        let paint = b"0 0 1 rg 0 0 20 20 re f";
+        let appearance = doc.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+        }, paint.to_vec()));
+        let child = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "IRT" => reply, "P" => second,
+            "T" => Object::string_literal("Editor"), "Contents" => Object::string_literal("Second"),
+            "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()], "AP" => dictionary! {"N" => appearance},
+        });
+        set_annots(&mut doc, first, &[root, popup, reply]);
+        set_annots(&mut doc, second, &[child]);
+        let bytes = saved_bytes(&mut doc);
+        let report = annotation_parse_from_source(&bytes[..], bytes.len() as u64, 1 << 20).unwrap();
+        let chunk: serde_json::Value =
+            serde_json::from_slice(report.split(|b| *b == b'\n').nth(1).unwrap()).unwrap();
+        let saved = &chunk["entries"][0];
+        assert_eq!(saved["kind"], "highlight", "{saved}");
+        assert_eq!(saved["replies"].as_array().unwrap().len(), 2);
+        let deleted = recovery_save(
+            doc,
+            &NativeMutationsFile {
+                deletes: vec![AnnotationDelete {
+                    page_index: 0,
+                    object_number: Some(root.0),
+                    generation_number: Some(root.1),
+                    stable_key: Some("thread".into()),
+                    created_at: None,
+                }],
+                ..Default::default()
+            },
+            append,
+        );
+        assert!(collect_parsed_annotations(&deleted, "").unwrap().is_empty());
+        assert!(
+            saved["recoveryData"].is_string(),
+            "Undo needs the thread after Save"
+        );
+        for text in ["Passage", "", "Edited"] {
+            let hint = serde_json::from_value(serde_json::json!({
+                "subtype": "Highlight", "pageIndex": 0, "appAnnotationId": "thread", "source": "editor",
+                "markerRect": saved["quadPoints"][0], "markupGeometry": saved["quadPoints"],
+                "color": saved["color"], "opacity": saved["opacity"], "contents": text,
+                "recoveryData": saved["recoveryData"],
+            })).unwrap();
+            let reopened = recovery_save(
+                deleted.clone(),
+                &NativeMutationsFile {
+                    markup: Some(MarkupMutation { hints: vec![hint] }),
+                    ..Default::default()
+                },
+                append,
+            );
+            let parsed = collect_parsed_annotations(&reopened, "").unwrap();
+            let [PdfAnnotationParseEntry::Highlight(mark)] = parsed.as_slice() else {
+                panic!("{parsed:?}")
+            };
+            assert_eq!(mark.contents, text);
+            assert_eq!(
+                mark.replies
+                    .iter()
+                    .map(|r| (r.author.as_deref(), r.contents.as_str()))
+                    .collect::<Vec<_>>(),
+                [(Some("Reviewer"), "First"), (Some("Editor"), "Second")]
+            );
+            let new_root = (mark.object_number as u32, mark.generation_number as u16);
+            assert_ne!(new_root, root);
+            let parent = reopened.get_dictionary(new_root).unwrap();
+            let popup = reopened
+                .get_dictionary(parent.get(b"Popup").unwrap().as_reference().unwrap())
+                .unwrap();
+            assert_eq!(
+                popup.get(b"Parent").unwrap().as_reference().unwrap(),
+                new_root
+            );
+            for annot in [parent, popup] {
+                assert_eq!(annot.get(b"RC").ok(), (text == "Passage").then_some(&rc));
+            }
+            let first_refs = get_page_annots(&reopened, first).unwrap();
+            let second_refs = get_page_annots(&reopened, second).unwrap();
+            assert_eq!((first_refs.len(), second_refs.len()), (3, 1));
+            let nested = reopened
+                .get_dictionary(second_refs[0].as_reference().unwrap())
+                .unwrap();
+            assert_eq!(nested.get(b"P").unwrap().as_reference().unwrap(), second);
+            let reply = nested.get(b"IRT").unwrap();
+            assert!(first_refs.contains(reply));
+            assert_eq!(
+                reopened
+                    .get_dictionary(reply.as_reference().unwrap())
+                    .unwrap()
+                    .get(b"IRT")
+                    .unwrap()
+                    .as_reference()
+                    .unwrap(),
+                new_root
+            );
+            let ap = nested
+                .get(b"AP")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"N")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            assert_eq!(
+                reopened
+                    .get_object(ap)
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .content,
+                paint
+            );
+        }
+    }
+}
+
+#[test]
+fn comment_thread_rich_only_text_is_never_edited_as_an_empty_string() {
+    for subtype in ["FreeText", "Highlight", "Text"] {
+        for location in ["root", "inline", "indirect"] {
+            for case in ["missing", "null", "indirect null", "empty", "dangling"] {
+                let (mut doc, page, id) = create_test_markup_pdf(subtype);
+                let null = doc.add_object(Object::Null);
+                let rc = Object::string_literal("<p>Keep this</p>");
+                let popup = dictionary! { "Subtype" => "Popup", "RC" => rc.clone() };
+                let indirect = doc.add_object(popup.clone());
+                let dict = doc.get_dictionary_mut(id).unwrap();
+                dict.set("DA", Object::string_literal("/Helv 12 Tf 0 0 0 rg"));
+                match location {
+                    "root" => dict.set("RC", rc),
+                    "inline" => dict.set("Popup", popup),
+                    _ => dict.set("Popup", indirect),
+                }
+                match case {
+                    "missing" => (),
+                    "null" => dict.set("Contents", Object::Null),
+                    "indirect null" => dict.set("Contents", null),
+                    "empty" => dict.set("Contents", Object::string_literal("")),
+                    _ => dict.set("Contents", Object::Reference((9999, 0))),
+                }
+                set_annots(&mut doc, page, &[id]);
+                let parsed = collect_parsed_annotations(&doc, "").unwrap();
+                assert!(
+                    matches!(parsed.as_slice(), [PdfAnnotationParseEntry::Foreign(_)])
+                        || matches!(parsed.as_slice(), [PdfAnnotationParseEntry::Note(note)] if note.read_only),
+                    "{subtype} {case} {location}: {parsed:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn comment_thread_popup_rich_text_follows_its_parent_on_edit_and_restore() {
+    for inline in [false, true] {
+        for append in [false, true] {
+            let (mut doc, page) = create_test_document();
+            let old = doc.add_object(Object::string_literal("hello"));
+            let rc = Object::string_literal("<p>hello</p>");
+            let popup = dictionary! { "Subtype" => "Popup", "RC" => rc.clone(), "P" => page };
+            let popup = if inline {
+                Object::Dictionary(popup)
+            } else {
+                Object::Reference(doc.add_object(popup))
+            };
+            let root = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Text", "Contents" => old, "RC" => rc.clone(), "Popup" => popup,
+                "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+            });
+            set_annots(&mut doc, page, &[root]);
+            let parsed = collect_parsed_annotations(&doc, "").unwrap();
+            let PdfAnnotationParseEntry::Note(original) = &parsed[0] else {
+                panic!("expected note")
+            };
+            for text in ["hello", "", "new"] {
+                for restore in [false, true] {
+                    let mut note = binding_note();
+                    note.text = text.into();
+                    note.recovery_data = original.recovery_data.clone();
+                    let (input, mutations) = if restore {
+                        (
+                            create_test_document().0,
+                            NativeMutationsFile {
+                                notes: vec![note],
+                                ..Default::default()
+                            },
+                        )
+                    } else {
+                        (
+                            doc.clone(),
+                            NativeMutationsFile {
+                                updates: vec![NoteTextUpdate {
+                                    object_number: root.0,
+                                    generation_number: root.1,
+                                    text: text.into(),
+                                }],
+                                ..Default::default()
+                            },
+                        )
+                    };
+                    let saved = recovery_save(input, &mutations, append);
+                    let id = get_page_annots(&saved, page)
+                        .unwrap()
+                        .into_iter()
+                        .map(|a| a.as_reference().unwrap())
+                        .find(|id| annotation_subtype(saved.get_dictionary(*id).unwrap()) == "text")
+                        .unwrap();
+                    let parent = saved.get_dictionary(id).unwrap();
+                    let popup = resolve_optional(&saved, parent, b"Popup")
+                        .unwrap()
+                        .unwrap()
+                        .as_dict()
+                        .unwrap();
+                    for dict in [parent, popup] {
+                        assert_eq!(
+                            dict.get(b"RC").ok(),
+                            (text == "hello").then_some(&rc),
+                            "inline {inline}, restore {restore}, append {append}, text {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn comment_thread_indirect_subtypes_and_an_identical_survivor_restore_separately() {
+    for append in [false, true] {
+        let (mut doc, page, first) = create_test_markup_pdf("Highlight");
+        let subtype = doc.add_object(Object::Name(b"Highlight".to_vec()));
+        let reply_type = doc.add_object(Object::Name(b"Text".to_vec()));
+        let mark = doc.get_dictionary_mut(first).unwrap();
+        mark.set("NM", Object::string_literal("N"));
+        mark.set("Subtype", subtype);
+        let mut twin = mark.clone();
+        twin.set("Subtype", Object::Name(b"Highlight".to_vec()));
+        let second = doc.add_object(twin);
+        let mut ids = Vec::new();
+        for (root, answer) in [(first, "A"), (second, "B")] {
+            let reply = doc.add_object(dictionary! {
+                "Subtype" => reply_type, "IRT" => root, "Contents" => Object::string_literal(answer),
+                "Rect" => vec![10.into(),10.into(),20.into(),20.into()],
+            });
+            ids.extend([root,reply]);
+        }
+        set_annots(&mut doc, page, &ids);
+        let parsed = collect_parsed_annotations(&doc, "").unwrap();
+        let PdfAnnotationParseEntry::Highlight(mark) = &parsed[0] else {panic!("{parsed:?}")};
+        let saved = recovery_save(doc, &NativeMutationsFile {deletes:vec![AnnotationDelete {
+            page_index:0, object_number:Some(first.0), generation_number:Some(first.1), stable_key:None, created_at:None,
+        }],..Default::default()}, append);
+        let hint = serde_json::from_value(serde_json::json!({
+            "subtype":"Highlight", "pageIndex":0, "appAnnotationId":"N", "source":"editor",
+            "markerRect":mark.quad_points[0], "markupGeometry":mark.quad_points,
+            "color":mark.color, "opacity":mark.opacity, "contents":mark.contents,
+            "recoveryData":mark.recovery_data.as_ref().unwrap(),
+        })).unwrap();
+        let restored = recovery_save(saved, &NativeMutationsFile {markup:Some(MarkupMutation {hints:vec![hint]}),..Default::default()}, append);
+        let parsed = collect_parsed_annotations(&restored, "").unwrap();
+        assert_eq!(parsed.len(),2);
+        for (entry, name, answer) in [(&parsed[0],"N","B"),(&parsed[1],"N-1","A")] {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else {panic!("{entry:?}")};
+            assert_eq!(mark.name,name);
+            assert_eq!(mark.replies[0].contents,answer);
+        }
+        let PdfAnnotationParseEntry::Highlight(mark) = &parsed[1] else { unreachable!() };
+        let edit = serde_json::from_value(serde_json::json!({
+            "subtype":"Highlight", "pageIndex":0, "appAnnotationId":"N", "source":"editor",
+            "annotationId":format!("{} {} R", mark.object_number, mark.generation_number),
+            "markerRect":mark.quad_points[0], "markupGeometry":mark.quad_points, "contents":"Edited",
+        })).unwrap();
+        let edited = recovery_save(restored, &NativeMutationsFile {
+            markup:Some(MarkupMutation { hints:vec![edit] }), ..Default::default()
+        }, append);
+        let parsed = collect_parsed_annotations(&edited, "").unwrap();
+        for (entry, text, reply) in [(&parsed[0], "", "B"), (&parsed[1], "Edited", "A")] {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("{entry:?}") };
+            assert_eq!(mark.contents, text);
+            assert_eq!(mark.replies[0].contents, reply);
+        }
+    }
+}
+
+fn reviewed_highlights(count: usize, paint_bytes: usize, shared_popup: bool) -> Document {
+    let (mut doc, page) = create_test_document();
+    let paint = doc.add_object(Stream::new(dictionary! {
+        "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),20.into(),20.into()],
+    }, vec![b' '; paint_bytes]));
+    let popup = doc.add_object(dictionary! {"Subtype" => "Popup"});
+    let mut ids = Vec::new();
+    for index in 0..count {
+        let root = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight", "NM" => Object::string_literal(format!("mark-{index}")),
+            "Rect" => vec![20.into(),20.into(),100.into(),50.into()], "C" => vec![1.into(),1.into(),0.into()],
+        });
+        if shared_popup {
+            doc.get_dictionary_mut(root).unwrap().set("Popup", popup);
+            doc.get_dictionary_mut(popup).unwrap().set("Parent", root);
+        }
+        let reply = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "IRT" => root, "Contents" => Object::string_literal(format!("answer-{index}")),
+            "Rect" => vec![10.into(),10.into(),20.into(),20.into()], "AP" => dictionary!{"N" => paint},
+        });
+        ids.extend([root, reply]);
+    }
+    set_annots(&mut doc, page, &ids);
+    doc
+}
+
+#[test]
+fn comment_thread_unrecoverable_graphs_remain_readable_and_protected() {
+    // Sixteen 1000 KiB appearances fit, the seventeenth crosses the document limit.
+    for (count, bytes, shared, admitted) in [(17, 1000 * 1024, false, 16), (1, 1024 * 1024, false, 0), (2, 64, true, 0)] {
+        let doc = reviewed_highlights(count, bytes, shared);
+        let mut seen = 0;
+        let scan = scan_parsed_annotations(&doc, "", None, |entry| {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("thread disappeared") };
+            assert_eq!(mark.replies[0].contents, format!("answer-{seen}"));
+            assert_eq!(mark.recovery_data.is_some(), seen < admitted);
+            seen += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, count);
+        assert!(scan.unreadable_pages.is_empty());
+        assert_eq!(scan.locked_reply_parents.len(), count - admitted);
+    }
+}
+
+#[test]
+fn comment_thread_six_hundred_reviewed_highlights_delete_and_restore() {
+    let mut doc = reviewed_highlights(600, 2400, false);
+    let bytes = saved_bytes(&mut doc);
+    let side = annotation_parse_from_source(&bytes[..], bytes.len() as u64, 256 << 20).unwrap();
+    assert_eq!(std::str::from_utf8(&side).unwrap().matches("\"recoveryData\"").count(), 600);
+    let mut deletes = Vec::new();
+    let mut hints = Vec::new();
+    let scan = scan_parsed_annotations(&doc, "", None, |entry| {
+        let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("missing highlight") };
+        let data = mark.recovery_data.unwrap();
+        assert!((2700..3600).contains(&(data.len()/2)));
+        deletes.push(AnnotationDelete {
+            page_index: 0, object_number: Some(mark.object_number as u32),
+            generation_number: Some(mark.generation_number as u16), stable_key: None, created_at: None,
+        });
+        hints.push(serde_json::from_value(serde_json::json!({
+            "subtype":"Highlight", "pageIndex":0, "appAnnotationId":mark.name, "source":"editor",
+            "markerRect":mark.quad_points[0], "markupGeometry":mark.quad_points,
+            "color":mark.color, "opacity":mark.opacity, "contents":mark.contents, "recoveryData":data,
+        })).unwrap());
+        Ok(())
+    }).unwrap();
+    assert_eq!(deletes.len(), 600);
+    assert!(scan.locked_reply_parents.is_empty());
+    let deleted = recovery_save(doc, &NativeMutationsFile { deletes, ..Default::default() }, false);
+    assert!(collect_parsed_annotations(&deleted, "").unwrap().is_empty());
+    let restored = recovery_save(deleted, &NativeMutationsFile {
+        markup: Some(MarkupMutation { hints }), ..Default::default()
+    }, false);
+    let entries = collect_parsed_annotations(&restored, "").unwrap();
+    assert_eq!(entries.len(), 600);
+    for (index, entry) in entries.iter().enumerate() {
+        let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("missing restored highlight") };
+        assert_eq!(mark.name, format!("mark-{index}"));
+        assert_eq!(mark.replies[0].contents, format!("answer-{index}"));
     }
 }

@@ -437,6 +437,9 @@ pub(crate) fn merge_subtype_hints(
     incoming: &MarkupSubtypeHint,
 ) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
+        create_only: false,
+        written_name: Default::default(),
+        recovery_data: None,
         subtype: existing.subtype.clone(),
         page_index: existing.page_index,
         marker_rect: existing.marker_rect,
@@ -509,7 +512,12 @@ pub(crate) fn dedupe_markup_subtype_hints(
     let mut geometry_grid: HashMap<MarkupHintGridKey, Vec<usize>> = HashMap::new();
     let mut comparisons = 0usize;
 
-    for hint in hints {
+    for hint in hints.iter().filter(|hint| !hint.requires_creation()) {
+        // Keep every bound request until its owner page and effective geometry are known.
+        if normalize_hint_annotation_ref(hint).is_some() {
+            deduped.push(hint.clone());
+            continue;
+        }
         let identity_keys: Vec<_> = hint_identity_aliases(hint)
             .into_iter()
             .map(|alias| (hint.subtype.clone(), alias))
@@ -618,56 +626,6 @@ pub(crate) fn score_subtype_hint_for_candidate(
             + (color_score * COLOR_MATCH_WEIGHT)
             + index_score,
     )
-}
-
-pub(crate) fn find_exact_ref_highlight_preservation_hint(
-    page_hints: &[MarkupHintState],
-    candidate: &MarkupAnnotationCandidate,
-    hints_by_ref: &HashMap<String, Vec<usize>>,
-) -> Option<usize> {
-    hints_by_ref
-        .get(&candidate.ref_tag)?
-        .iter()
-        .copied()
-        .find(|index| {
-            let hint_state = &page_hints[*index];
-            !hint_state.consumed && hint_state.hint.subtype == "Highlight"
-        })
-}
-
-pub(crate) fn find_best_exact_ref_hint_for_candidate(
-    page_hints: &[MarkupHintState],
-    candidate: &MarkupAnnotationCandidate,
-    hints_by_ref: &HashMap<String, Vec<usize>>,
-) -> Option<usize> {
-    let mut best: Option<(usize, f64)> = None;
-    for index in hints_by_ref
-        .get(&candidate.ref_tag)
-        .into_iter()
-        .flatten()
-        .copied()
-    {
-        let hint_state = &page_hints[index];
-        let Some(score) = score_subtype_hint_for_candidate(hint_state, candidate) else {
-            continue;
-        };
-        if best.is_none_or(|(_, best_score)| score > best_score) {
-            best = Some((index, score));
-        }
-    }
-    best.map(|(index, _)| index)
-}
-
-pub(crate) fn consume_exact_ref_hints(
-    page_hints: &mut [MarkupHintState],
-    candidate: &MarkupAnnotationCandidate,
-    hints_by_ref: &HashMap<String, Vec<usize>>,
-) {
-    if let Some(indexes) = hints_by_ref.get(&candidate.ref_tag) {
-        for index in indexes {
-            page_hints[*index].consumed = true;
-        }
-    }
 }
 
 pub(crate) fn index_markup_hints_by_ref(

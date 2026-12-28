@@ -1718,6 +1718,7 @@ fn rejects_hostile_cyclic_tiff_ifd_chain_immediately() {
         err.contains("cyclic IFD"),
         "expected cyclic IFD error, got: {err}"
     );
+    assert!(err.contains("frame 3"), "{err}");
     #[cfg(not(target_family = "wasm"))]
     assert_eq!(
         probe_tiff_pdf_peak_bytes_from_bytes(&cyclic, 1_000_000, DEFAULT_MAX_TIFF_FRAMES),
