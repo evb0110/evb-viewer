@@ -1518,6 +1518,7 @@ fn unavailable_results_are_distinct_from_an_empty_list() {
     let f = Fixture::new("unavailable-results");
     let store = crate::store::Store::open(&f.root.join("store")).unwrap();
     assert!(Output::recover(&f.root, &store).is_empty());
+    fs::create_dir_all(&f.root).unwrap();
     fs::write(f.root.join("finished-v1"), b"blocked").unwrap();
     assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
 }

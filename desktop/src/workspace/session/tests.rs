@@ -19049,3 +19049,50 @@ fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppConte
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn finished_result_discard_removes_only_the_selected_scan(cx: &mut gpui::TestAppContext) {
+    use crate::jobs::checkpoint::waiting::WAITING;
+    use std::fs;
+    let (root, handle, _visual) = window_of("finished-scan-actions", &["source.pdf"], cx);
+    let slots = root.join("finished-v1/engine-checkpoints");
+    let slot = |key: &str| slots.join(key.repeat(64));
+    for key in ["a", "b"] {
+        let dir = slot(key);
+        fs::create_dir_all(dir.join("job")).unwrap();
+        fs::write(dir.join("job/output"), b"pdf").unwrap();
+        fs::write(dir.join(WAITING),json!({"id":format!("finished-{key}"),"name":format!("{key}.pdf"),"kind":"scan-convert"}).to_string()).unwrap();
+    }
+    cx.update(|cx| {
+        use_profile(Some(root.clone()), cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        finished::refresh(cx);
+    });
+    cx.run_until_parked();
+    let toast = |key: &str| format!("scan-{}", slot(key).display());
+    let discard = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        let item = host.read(cx).item_for_test(&toast("a")).unwrap();
+        assert_eq!(item.description.as_deref(), Some("a.pdf"));
+        assert_eq!(item.actions.len(), 2);
+        item.actions
+            .iter()
+            .find(|a| a.id.as_ref() == "externalDocuments.discardResult")
+            .unwrap()
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| discard(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!slot("a").exists());
+    assert!(slot("b").join("job/output").is_file());
+    cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        assert!(!host.read(cx).contains(&toast("a")));
+        assert!(host.read(cx).contains(&toast("b")));
+    });
+    fs::remove_dir_all(root).unwrap();
+}
