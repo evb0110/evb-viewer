@@ -987,7 +987,11 @@ impl Viewer {
         self.resume_with(None, cx)
     }
 
-    pub(crate) fn resume_with(&mut self, opened: Option<Opened>, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn resume_with(
+        &mut self,
+        opened: Option<(Opened, Option<&session::Digests>)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(cold) = self.tab.cold.take() else {
             return false;
         };
@@ -1002,9 +1006,10 @@ impl Viewer {
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
-        if let Some(opened) = opened {
+        if let Some((opened, digests)) = opened {
             self.next_document += 1;
-            self.opened(self.next_document, Ok(opened), cx);
+            // The explicit reopen already compared the admitted reader with all owners.
+            self.finish_opened(self.next_document, Ok(opened), digests, cx);
         } else {
             self.start_open(cold.path, cx);
         }
@@ -1724,6 +1729,14 @@ impl Viewer {
 
     pub(super) fn implicit_open(&self) -> bool {
         self.tab.slept_at.is_some() || self.owner().is_none()
+    }
+
+    pub(super) fn joins_admitted_owner(
+        &self,
+        grant: &crate::application::grant::Grant,
+        cx: &gpui::App,
+    ) -> bool {
+        self.owner().is_none() && document::find(grant, self.tab.from_disk, cx).is_some()
     }
 
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a

@@ -1795,6 +1795,8 @@ impl Viewer {
                     && self.implicit_open()
                     && candidate.lease.is_none()
                     && !candidate.grant.is_djvu()
+                    // A new linked view can already prove its owner by the admitted grant.
+                    && !self.joins_admitted_owner(candidate.grant(), cx)
                     && session::needs_comparison(candidate.grant(), cx) =>
             {
                 candidate

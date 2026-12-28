@@ -1975,8 +1975,26 @@ fn present_checked(
             for (_, _, view, ..) in &changed {
                 view.update(cx, |v, cx| {
                     v.release_cold(cx);
-                    v.resume_with(Some(ready.for_view()), cx);
+                    v.resume_with(Some((ready.for_view(), digests.as_ref())), cx);
                 });
+            }
+            // A targeted open is also a new view when the refreshed document
+            // was only open in another pane. Use that same admitted reader.
+            if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    if !workspace.reveal_in_pane(pane, ready.grant(), false, window, cx) {
+                        workspace.open_document(
+                            ready.for_view(),
+                            false,
+                            new_tab,
+                            Some(pane),
+                            window,
+                            cx,
+                        );
+                        activate_if_inactive(window);
+                    }
+                });
+                return;
             }
         }
         let _ = window.update(cx, |w, window, cx| {
