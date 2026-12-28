@@ -177,6 +177,7 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
         ..Default::default()
     });
     let stored = Stored {
+        partial: false,
         directories: BTreeMap::new(),
         workspace: Workspace {
             native_placement: None,
