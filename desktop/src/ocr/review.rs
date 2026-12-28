@@ -1043,16 +1043,28 @@ impl Drafts {
             return Err(mismatch());
         }
         let mut next = Draft::new(&updated);
+        // Re-reading can reverse a table after a single letter changes.
+        // Apply preserves stored word ordinals, not traversal positions.
+        let before = page.word_map.as_ref().ok_or_else(mismatch)?;
+        let after = updated.word_map.as_ref().ok_or_else(mismatch)?;
+        let mut positions = BTreeMap::new();
+        for (words, paragraph) in after.iter().zip(&next.paragraphs) {
+            positions
+                .entry((words, paragraph.source.as_str()))
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(paragraph.id));
+        }
         for edited in previous
             .paragraphs
             .iter()
             .filter(|p| p.direction != Choice::Auto)
         {
-            let paragraph = next
-                .paragraphs
-                .get_mut(edited.id)
-                .filter(|paragraph| paragraph.source == edited.text)
+            let words = before.get(edited.id).ok_or_else(mismatch)?;
+            let id = positions
+                .remove(&(words, edited.text.as_str()))
+                .flatten()
                 .ok_or_else(mismatch)?;
+            let paragraph = next.paragraphs.get_mut(id).ok_or_else(mismatch)?;
             paragraph.direction = edited.direction;
         }
         self.put(&updated, next);
