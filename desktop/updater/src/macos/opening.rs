@@ -24,17 +24,14 @@ const OPEN: &str = r#"rm -f "$4"
 opener=$2
 record=$4
 patience=$5
-run_open() {
-  out="$record.out"
-  rm -f "$out"
-  # A full or locked disk loses only what the opener says, never the start itself.
-  (: >"$out") 2>/dev/null || out=/dev/null
-  "$opener" "$1" >"$out" 2>&1 </dev/null &
+bounded() {
+  budget=$1; shift
+  "$@" </dev/null &
   pid=$!
   (
     sleeper=
     trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; exit 0' TERM
-    sleep "$patience" </dev/null >/dev/null 2>&1 &
+    sleep "$budget" </dev/null >/dev/null 2>&1 &
     sleeper=$!
     wait "$sleeper" 2>/dev/null
     trap - TERM
@@ -47,6 +44,15 @@ run_open() {
   status=$?
   kill "$watcher" 2>/dev/null
   wait "$watcher" 2>/dev/null
+  return "$status"
+}
+run_open() {
+  out="$record.out"
+  rm -f "$out"
+  # A full or locked disk loses only what the opener says, never the start itself.
+  (: >"$out") 2>/dev/null || out=/dev/null
+  bounded "$patience" "$opener" "$1" >"$out" 2>&1
+  status=$?
   said=$(cat "$out" 2>/dev/null)
   rm -f "$record.out"
   # Only the watcher ends the opener by a signal.
@@ -71,9 +77,11 @@ while kill -0 "$1" 2>/dev/null; do
 done
 failed=$missing
 if run_open "$3"; then
+  deadline=$((SECONDS + patience))
   left=$patience
   while [ "$left" -gt 0 ]; do
     if opened "$3"; then exit; fi
+    if [ "$image_probe" = yes ] && [ "$SECONDS" -ge "$deadline" ]; then break; fi
     left=$((left - 1))
     sleep 1
   done
@@ -83,7 +91,24 @@ if [ -n "$6" ]; then run_open "$6"; fi
 "#;
 
 const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
-opened() { hdiutil info | grep -qF "${1##*/}"; }
+image_probe=yes
+probe() {
+  remaining=$((deadline - SECONDS))
+  [ "$remaining" -gt 0 ] && bounded "$remaining" "$@"
+}
+opened() {
+  plist="$record.out"
+  trap 'rm -f "$plist"' EXIT
+  probe hdiutil info -plist >"$plist" || return 1
+  count=$(probe plutil -extract images raw -o - "$plist") || return 1
+  index=0
+  while [ "$index" -lt "$count" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    path=$(probe plutil -extract "images.$index.image-path" raw -o - "$plist") &&
+      [ "$path" -ef "$1" ] && return 0
+    index=$((index + 1))
+  done
+  return 1
+}
 "#;
 
 /// The app has opened when it has removed `$mark`. While its main program `$main`
