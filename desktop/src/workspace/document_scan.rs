@@ -3706,7 +3706,7 @@ mod tests {
     fn a_readable_replacement_after_open_releases_the_pending_review(
         cx: &mut gpui::TestAppContext,
     ) {
-        for replace in [false, true] {
+        for (replace, identical) in [(false, false), (true, false), (true, true)] {
             let dir = tempfile::tempdir().unwrap();
             let pdf = dir.path().join("scan.pdf");
             let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
@@ -3714,19 +3714,23 @@ mod tests {
             if replace {
                 fs::rename(&pdf, dir.path().join("old.pdf")).unwrap();
             }
-            fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+            if identical {
+                fs::copy(dir.path().join("old.pdf"), &pdf).unwrap();
+            } else {
+                fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+            }
             cx.update(|cx| {
                 doc.update(cx, |d, cx| {
                     d.start_scan_review(Some(checkpoint), &revision);
-                    d.open_scan(4, cx);
+                    d.open_scan(if identical { 3 } else { 4 }, cx);
                 })
             });
             cx.run_until_parked();
             cx.read(|cx| {
                 let d = doc.read(cx);
                 assert_eq!(d.scan.load_state, LoadState::Loaded);
-                assert!(!d.scan.options.page(3).excluded);
-                assert!(d.scan_checkpoint().is_none());
+                assert_eq!(d.scan.options.page(3).excluded, identical);
+                assert_eq!(d.scan.on_disk.as_ref().unwrap().file.revision, revision);
                 assert!(!d.scan_geometry_held(cx));
             });
         }
