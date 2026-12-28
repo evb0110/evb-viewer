@@ -376,6 +376,7 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
 pub(super) struct Reduction {
     sheets: u32,
     lowest_dpi: u32,
+    sheet_dpi: Vec<u32>,
 }
 
 /// Draws every sheet in order, a group of them in one engine job. `page`
@@ -394,6 +395,7 @@ pub(super) fn draw(
     let mut reduction = Reduction {
         sheets: 0,
         lowest_dpi: dpi,
+        sheet_dpi: Vec::new(),
     };
     let step = group_size(budget);
     let mut first = 1;
@@ -541,6 +543,7 @@ impl Group {
             if !taken {
                 return Err(Error::new("printer", "the printer refused the sheet"));
             }
+            reduction.sheet_dpi.push(used);
             if used < dpi {
                 reduction.sheets += 1;
                 reduction.lowest_dpi = reduction.lowest_dpi.min(used);
@@ -1101,7 +1104,7 @@ mod tests {
         );
         assert_eq!(
             json!(reduction.unwrap()),
-            json!({"sheets":1,"lowestDpi":300})
+            json!({"sheets":1,"lowestDpi":300,"sheetDpi":[600,300,600]})
         );
         assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
         // Sheets 1..=3 ran in one group; only sheet 2 re-rendered at LEAST_DPI.
@@ -1165,7 +1168,7 @@ mod tests {
             assert_eq!(drawn, [(1, requested), (2, 164), (3, requested)]);
             assert_eq!(
                 json!(reduction.unwrap()),
-                json!({"sheets":1,"lowestDpi":164})
+                json!({"sheets":1,"lowestDpi":164,"sheetDpi":[requested,164,requested]})
             );
         }
     }
