@@ -474,11 +474,9 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
                 "errors.workspace.changesDoNotFitDescription"
             };
             let (notices, expected) = cx.read(|cx| {
-                let text = cx.global::<Settings>().active.strings.text(key).to_owned();
                 (
                     workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-                    text.replace("{fileName}", "Book.pdf")
-                        .replace("{path}", &place.to_string_lossy()),
+                    window::restore_notice(key, &place, "Book.pdf", true, cx),
                 )
             });
             assert_eq!(notices, [expected]);

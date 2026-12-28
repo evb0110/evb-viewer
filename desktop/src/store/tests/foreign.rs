@@ -805,7 +805,7 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
             }
             if local {
                 hooks::on("s3-staged", || {
-                    hooks::take_read();
+                    eprintln!("Before check: {}", hooks::take_read());
                     Ok(())
                 });
                 hooks::on("s4-checked", move || {
@@ -817,7 +817,9 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
                 });
             }
             hooks::on("installed-compare", || panic!("the new file is read"));
+            hooks::take_read();
             assert_saved(&save(&mut doc));
+            eprintln!("After check: {}", hooks::take_read());
         }
         hooks::clear();
     }

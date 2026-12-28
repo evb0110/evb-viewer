@@ -42,7 +42,7 @@ pub struct Installed {
     length: u64,
     /// The metadata fact of the staged copy.
     staged: String,
-    stamp: replace::Stamp,
+    pub(super) stamp: replace::Stamp,
     /// The approval of the file when its content was last compared and equal. Where it tells no last change, it
     /// proves nothing later, and the content is compared each time.
     compared: Option<String>,

@@ -211,7 +211,13 @@ impl<T> Look<T> {
 
     /// Waits until the volume's clock has left the step in which this look saw the file.
     fn wait(&self) {
-        let left = clock_step(&self.seen.approval).saturating_sub(self.at.elapsed());
+        self.seen.wait_since(self.at);
+    }
+}
+
+impl Seen {
+    fn wait_since(&self, at: Instant) {
+        let left = clock_step(&self.approval).saturating_sub(at.elapsed());
         if !left.is_zero() {
             let _ = super::drill::point("clock-wait");
             std::thread::sleep(left);
@@ -571,6 +577,24 @@ impl Seen {
     /// to compare, which cannot authorize skipping a later content check.
     pub fn admits(&self, file: &File) -> bool {
         approval_of_file(file).is_ok_and(|now| now == self.approval)
+    }
+
+    /// On a weak clock compare a second read of the held file, even if its name now refers elsewhere.
+    pub fn confirms_copy(
+        &self,
+        file: &mut File,
+        started: Instant,
+        digest: &str,
+    ) -> io::Result<bool> {
+        if !self.admits(file) {
+            return Ok(false);
+        }
+        if self.is_lasting {
+            return Ok(true);
+        }
+        self.wait_since(started);
+        let length = file.metadata()?.len();
+        Ok(content_of_file(file, length)? == digest && self.admits(file))
     }
 
     pub fn fact(&self) -> &str {

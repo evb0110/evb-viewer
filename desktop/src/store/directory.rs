@@ -243,6 +243,8 @@ struct OpeningDrafts {
 
 pub struct DocumentDirectory {
     first_copy: bool,
+    /// Captured at the swap. A later Save may use it only once the local clock has moved on.
+    published_stamp: Option<super::replace::Stamp>,
     id: String,
     root: PathBuf,
     dir: PathBuf,
@@ -301,6 +303,7 @@ impl DocumentDirectory {
             root: store.root.clone(),
             dir,
             manifest,
+            published_stamp: None,
             damaged: false,
             lost: None,
             byte_revision: 0,
@@ -1519,12 +1522,20 @@ impl DocumentDirectory {
                 return Ok(expected);
             };
             let fact = witness::approved_fact(version).unwrap_or(version);
-            return Ok(match self.manifest.baseline_approval() {
-                Some(stamp) if witness::same(Some(fact), self.manifest.baseline.as_deref()) => {
-                    Expected::Stamped(fact.into(), stamp.into())
+            if witness::same(Some(fact), self.manifest.baseline.as_deref()) {
+                if let Some(stamp) = self.manifest.baseline_approval() {
+                    return Ok(Expected::Stamped(fact.into(), stamp.into()));
                 }
-                _ => Expected::Version(fact.into()),
-            });
+                if let Some(stamp) = &self.published_stamp
+                    && let Some(now) =
+                        witness::Seen::at_path(target)?.and_then(witness::Seen::lasting)
+                    && witness::same(witness::approved_fact(&now), Some(fact))
+                    && stamp.proves(&now)
+                {
+                    return Ok(Expected::Stamped(fact.into(), now));
+                }
+            }
+            return Ok(Expected::Version(fact.into()));
         }
         publication::with_content(target, expected)
     }
@@ -2161,7 +2172,10 @@ impl DocumentDirectory {
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
                 match installed.witness() {
-                    Some(witness) => (Some((witness, sha256, lost_rights)), kept_original),
+                    Some(witness) => {
+                        self.published_stamp = Some(installed.stamp);
+                        (Some((witness, sha256, lost_rights)), kept_original)
+                    }
                     None => (None, kept_original),
                 }
             }

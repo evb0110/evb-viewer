@@ -474,17 +474,19 @@ impl Slot {
         let input = lease::ReadLease::recovered(Scratch::create()?, metadata.len());
         let mut copy = File::create_new(&input.path)?;
         let mut digest = witness::ContentHasher::default();
+        let started = std::time::Instant::now();
         witness::read_first(&mut file, metadata.len(), |bytes| {
             digest.update(bytes);
             #[cfg(test)]
             store::drill::point("recovery-copy")?;
             copy.write_all(bytes)
         })?;
-        if !before.admits(&file) {
+        let digest = digest.finish();
+        if !before.confirms_copy(&mut file, started, &digest)? {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         copy.set_modified(metadata.modified()?)?;
-        self.content = std::sync::OnceLock::from(digest.finish());
+        self.content = std::sync::OnceLock::from(digest);
         self.recovered_input = Some(input);
         Ok(())
     }
@@ -772,7 +774,6 @@ impl Slot {
     /// still the file they were made on. When another program has replaced or moved that file, its bytes
     /// are read through the open handle.
     fn base(&self, directory: &mut DocumentDirectory, proof: Proof) -> Result<Base, Error> {
-        let destination = self.destination(directory)?;
         if let Some(lease) = directory.lease_current() {
             return Ok(Base {
                 path: lease.path.clone(),
@@ -780,17 +781,12 @@ impl Slot {
             });
         }
         if let Some(input) = &self.recovered_input {
-            // A second rename may leave only the held file as proof. In either
-            // case the writer reads exactly what the inventory read.
-            if destination.is_none() {
-                drop(self.opened_bytes()?);
-            }
             return Ok(Base {
                 path: input.path.clone(),
                 kept: Kept::Recovered,
             });
         }
-        if let Some((path, selected)) = destination {
+        if let Some((path, selected)) = self.destination(directory)? {
             #[cfg(test)]
             store::drill::point("save-destination-selected").unwrap();
             let before = witness::Seen::at_path(&path)?.ok_or_else(changed)?;

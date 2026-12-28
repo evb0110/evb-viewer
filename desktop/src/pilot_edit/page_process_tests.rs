@@ -7287,7 +7287,15 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
         let input = recovered.working().unwrap();
         let revision = engine::file_revision(&input.path).unwrap();
         if change == "rewrite" {
+            let modified = source.metadata().unwrap().modified().unwrap();
             write_note_pair(&source, false, true);
+            fs::File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            assert_eq!(engine::file_revision(&source).unwrap(), revision);
         } else if change == "remove" {
             fs::remove_file(&source).unwrap();
         }
