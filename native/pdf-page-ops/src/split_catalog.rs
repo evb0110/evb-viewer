@@ -4,7 +4,7 @@ pub(crate) mod split_forms;
 mod split_tags;
 use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalContentSource};
 use crate::split_navigation::{
-    remap_split_catalog, remap_split_navigation, split_destination_mapper,
+    remap_split_catalog_mode, remap_split_navigation_mode, split_destination_mapper_mode,
 };
 use crate::split_output::{split_annotation_matrix, SplitAnnotationMap, SplitOutputPage};
 use lopdf::dictionary;
@@ -26,6 +26,7 @@ pub(crate) enum SplitCatalog {
 /// optional content. Dangling optional-content entries are pruned while valid
 /// groups and default visibility survive; an unreadable /D or a graph beyond
 /// the traversal ceilings fails the split.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn split_catalog(
     source: &Document,
     target: &mut Document,
@@ -34,7 +35,8 @@ pub(crate) fn split_catalog(
     kind: SplitCatalog,
     pages: &mut [SplitOutputPage],
     annotations: &SplitAnnotationMap,
-) -> Result<(Dictionary, split_forms::FieldWalk)> {
+    page_operation: bool,
+) -> Result<(Dictionary, split_forms::FieldWalk, usize)> {
     let source_catalog = source.get_dictionary(catalog_id)?;
     let mut catalog = match kind {
         SplitCatalog::Source => source_catalog.clone(),
@@ -70,36 +72,79 @@ pub(crate) fn split_catalog(
         .zip(&geometry)
         .map(|(page, instruction)| (page.source_id, page.id, instruction, page.crop))
         .collect::<Vec<_>>();
-    remap_split_catalog(source, target, &mut catalog, kind, &navigation)?;
+    remap_split_catalog_mode(source, target, &mut catalog, kind, &navigation, page_operation)?;
+    let mut dropped_links = 0;
     if matches!(kind, SplitCatalog::Source) {
-        let remap = split_destination_mapper(source, &navigation);
-        for page in pages.iter() {
-            if let Ok(annots) = page.page.get(b"Annots").and_then(Object::as_array) {
-                for annotation in annots {
-                    let Ok(id) = annotation.as_reference() else {
-                        continue;
-                    };
-                    if let Ok(annotation) = target.get_dictionary_mut(id) {
-                        if annotation.get(b"Subtype").and_then(Object::as_name).ok()
-                            == Some(b"Link")
-                        {
-                            remap_split_navigation(source, annotation, b"Dest", &remap)?;
-                            annotation.remove(RETAINED_DESTINATION_PAGE_KEY);
+        let remap = split_destination_mapper_mode(source, &navigation, page_operation);
+        let mut remap_link = |annotation: &mut Dictionary| -> Result<()> {
+            let subtype = annotation.get(b"Subtype").ok();
+            let is_link = if page_operation {
+                subtype.and_then(|value| crate::internal_destinations::deref_local(source, value))
+                    .and_then(|value| value.as_name().ok()) == Some(b"Link")
+            } else {
+                subtype.and_then(|value| value.as_name().ok()) == Some(b"Link")
+            };
+            if is_link {
+                let had_target = annotation.has(b"Dest") || annotation.has(b"A");
+                remap_split_navigation_mode(source, annotation, b"Dest", &remap, page_operation)?;
+                if had_target && !annotation.has(b"Dest") && !annotation.has(b"A") {
+                    dropped_links += 1;
+                }
+                annotation.remove(RETAINED_DESTINATION_PAGE_KEY);
+            }
+            Ok(())
+        };
+        for page in pages.iter_mut() {
+            if !page_operation {
+                if let Ok(annots) = page.page.get(b"Annots").and_then(Object::as_array) {
+                    for annotation in annots {
+                        if let Ok(id) = annotation.as_reference() {
+                            if let Ok(annotation) = target.get_dictionary_mut(id) {
+                                remap_link(annotation)?;
+                            }
                         }
                     }
+                }
+                continue;
+            }
+            let Some((array_id, annots)) = read_optional_page_annots(source, &page.page)? else {
+                continue;
+            };
+            let mut annots = annots.to_vec();
+            let mut changed = false;
+            for annotation in &mut annots {
+                if let Ok(id) = annotation.as_reference() {
+                    let id = source.dereference(annotation).ok().and_then(|(id,_)| id).unwrap_or(id);
+                    if let Ok(dict) = target.get_dictionary_mut(id) {
+                        remap_link(dict)?;
+                    }
+                } else if let Ok(dict) = annotation.as_dict_mut() {
+                    let before = dict.clone();
+                    remap_link(dict)?;
+                    dict.remove(b"StructParent");
+                    changed |= *dict != before;
+                }
+            }
+            if changed {
+                let value = Object::Array(annots);
+                if let Some(id) = array_id {
+                    target.set_object(id, value);
+                } else {
+                    page.page.set("Annots", value);
                 }
             }
         }
     }
     let mut fields = split_forms::FieldWalk::default();
+    fields.preserve_combined = page_operation;
     if let Some(form) =
         split_forms::split_form_with_copy(source, target, annotations, &mut fields, &mut Ok)?
     {
         catalog.set("AcroForm", form);
     }
-    split_tags::split_tags(source, target, &mut catalog, kind, pages, annotations)?;
+    split_tags::split_tags(source, target, &mut catalog, kind, pages, annotations, page_operation)?;
     catalog.set("Pages", pages_id);
-    Ok((catalog, fields))
+    Ok((catalog, fields, dropped_links))
 }
 
 /// Provenance augments retained source Info; an assembly has stamp-only Info.

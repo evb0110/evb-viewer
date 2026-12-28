@@ -8,7 +8,7 @@ use crate::catalog::{
 use crate::internal_destinations::{
     collect_remapped_name_tree_dests, collect_remapped_outline, deref_local,
     emit_remapped_outlines, remap_action_root, remap_open_action, remap_resolved_destination,
-    split_destination_in_view, NamedDestinations,
+    split_destination_in_view, NamedDestinations, ResolvedDestinationMode,
 };
 use crate::split_catalog::SplitCatalog;
 use lopdf::dictionary;
@@ -496,16 +496,76 @@ pub(crate) fn remap_split_catalog(
     kind: SplitCatalog,
     pages: &[OverlayPage<'_>],
 ) -> Result<()> {
+    remap_split_catalog_mode(source, target, catalog, kind, pages, false)
+}
+
+// Split Pages in Two keeps the original labels of whole pages and gives the
+// two results of a cut distinct literal labels. Scan Cleanup keeps its labels.
+fn suffix_split_label(range: &mut PageLabelRange, suffix: char, budget: &mut usize) -> Result<()> {
+    let number = range.start_number;
+    let style = range.style.as_deref();
+    let cost = match style {
+        Some("A" | "a") => ((number.saturating_sub(1) / 26) + 1) as usize,
+        Some("R" | "r") => (number / 1000) as usize + 16,
+        Some(_) => 10,
+        None => 0,
+    };
+    *budget = budget.checked_sub(range.prefix.len().saturating_add(cost).saturating_add(1))
+        .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "Split page labels exceed byte ceiling"))?;
+    match style {
+        Some("A" | "a") => {
+            let base = if style == Some("A") { b'A' } else { b'a' };
+            let index = number.saturating_sub(1);
+            range.prefix.extend(std::iter::repeat_n((base + (index % 26) as u8) as char, cost));
+        }
+        Some("R" | "r") => {
+            let mut n = number;
+            let mut roman = String::new();
+            for (value, digits) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"),
+                (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"),
+                (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+                while n >= value {
+                    n -= value;
+                    roman.push_str(digits);
+                }
+            }
+            if style == Some("R") {
+                roman.make_ascii_uppercase();
+            }
+            range.prefix.push_str(&roman);
+        }
+        Some(_) => range.prefix.push_str(&number.to_string()),
+        None => {}
+    }
+    range.prefix.push(suffix);
+    range.style = None;
+    range.start_number = 1;
+    Ok(())
+}
+
+pub(crate) fn remap_split_catalog_mode(
+    source: &Document,
+    target: &mut Document,
+    catalog: &mut Dictionary,
+    kind: SplitCatalog,
+    pages: &[OverlayPage<'_>],
+    page_operation: bool,
+) -> Result<()> {
     let source_catalog = source.catalog()?;
     catalog.remove(b"PageLabels");
-    if let Ok(labels) = source_catalog.get(b"PageLabels") {
+    let labels = source_catalog.get(b"PageLabels").ok();
+    if labels.is_some() || page_operation {
         let source_pages = source.get_pages();
         let source_count = u32::try_from(source_pages.len())?;
-        let mut ranges = read_page_label_ranges(source, labels, source_count)?;
+        let mut ranges = match labels {
+            Some(labels) => read_page_label_ranges(source, labels, source_count)?,
+            None => Vec::new(),
+        };
         add_implicit_default_page_label_range(&mut ranges, source_count);
         let source_indices = page_index_by_id(&source_pages);
         let mut nums = Vec::with_capacity(pages.len() * 2);
-        for page in pages {
+        let mut label_budget = MAX_ENCODED_PDF_BYTES;
+        for (index, page) in pages.iter().enumerate() {
             let source_index = u32::try_from(source_indices[&page.0])?;
             let range = &ranges[ranges.partition_point(|r| r.page_index <= source_index) - 1];
             let start_number = if range.style.is_some() {
@@ -517,12 +577,19 @@ pub(crate) fn remap_split_catalog(
             } else {
                 1
             };
-            let output_range = PageLabelRange {
+            let mut output_range = PageLabelRange {
                 start_page: u32::try_from(page.2.output_page_index)? + 1,
                 style: range.style.clone(),
                 prefix: range.prefix.clone().unwrap_or_default(),
                 start_number,
             };
+            if page_operation {
+                if index > 0 && pages[index - 1].0 == page.0 {
+                    suffix_split_label(&mut output_range, 'b', &mut label_budget)?;
+                } else if pages.get(index + 1).is_some_and(|next| next.0 == page.0) {
+                    suffix_split_label(&mut output_range, 'a', &mut label_budget)?;
+                }
+            }
             nums.extend([
                 Object::Integer(i64::try_from(page.2.output_page_index)?),
                 page_label_dictionary(&output_range),
@@ -530,7 +597,7 @@ pub(crate) fn remap_split_catalog(
         }
         catalog.set("PageLabels", dictionary! {"Nums" => nums});
     }
-    let remap = split_destination_mapper(source, pages);
+    let remap = split_destination_mapper_mode(source, pages, page_operation);
     catalog.remove(b"Dests");
     if let Some(dests) = source_catalog
         .get(b"Dests")
@@ -640,6 +707,14 @@ pub(crate) fn split_destination_mapper<'a>(
     source: &'a Document,
     pages: &[OverlayPage<'a>],
 ) -> impl Fn(&Object) -> Result<Option<Object>> + 'a {
+    split_destination_mapper_mode(source, pages, false)
+}
+
+pub(crate) fn split_destination_mapper_mode<'a>(
+    source: &'a Document,
+    pages: &[OverlayPage<'a>],
+    page_operation: bool,
+) -> impl Fn(&Object) -> Result<Option<Object>> + 'a {
     let mut by_source: HashMap<ObjectId, Vec<OverlayPage<'a>>> = HashMap::new();
     for page in pages {
         by_source.entry(page.0).or_default().push(*page);
@@ -652,6 +727,24 @@ pub(crate) fn split_destination_mapper<'a>(
         let Some(outputs) = by_source.get(&resolved.page_id) else {
             return Ok(None);
         };
+        if page_operation {
+            let (x, y) = match resolved.mode {
+                ResolvedDestinationMode::Xyz { left, top, .. } => (left, top),
+                ResolvedDestinationMode::FitH(top) | ResolvedDestinationMode::FitBH(top) => (None, top),
+                ResolvedDestinationMode::FitV(left) | ResolvedDestinationMode::FitBV(left) => (left, None),
+                ResolvedDestinationMode::FitR { left, bottom, right, top } =>
+                    (Some((left + right) / 2.0), Some((bottom + top) / 2.0)),
+                ResolvedDestinationMode::Fit | ResolvedDestinationMode::FitB => (None, None),
+            };
+            let distance = |page: &&OverlayPage<'_>| {
+                let rect = page.3;
+                let dx = x.map_or(0.0, |x| (rect.x1 - x).max(x - rect.x2).max(0.0));
+                let dy = y.map_or(0.0, |y| (rect.y1 - y).max(y - rect.y2).max(0.0));
+                dx.hypot(dy)
+            };
+            return Ok(outputs.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .map(|page| Object::Array(resolved.to_pdf_array(page.1))));
+        }
         Ok(outputs
             .iter()
             .find(|page| split_destination_in_view(&resolved, page))
@@ -665,6 +758,31 @@ pub(crate) fn remap_split_navigation(
     key: &[u8],
     remap: &impl Fn(&Object) -> Result<Option<Object>>,
 ) -> Result<()> {
+    remap_split_navigation_mode(source, node, key, remap, false)
+}
+
+pub(crate) fn remap_split_navigation_mode(
+    source: &Document,
+    node: &mut Dictionary,
+    key: &[u8],
+    remap: &impl Fn(&Object) -> Result<Option<Object>>,
+    page_operation: bool,
+) -> Result<()> {
+    let remap = |dest: &Object| -> Result<Option<Object>> {
+        let mapped = remap(dest)?;
+        if page_operation && mapped.is_some() {
+            let original = deref_local(source, dest);
+            if matches!(original, Some(Object::Name(_) | Object::String(_, _)))
+                || original.and_then(|value| value.as_array().ok())
+                    .and_then(|array| array.first()).is_some_and(|first|
+                        first.as_reference().is_ok() && mapped.as_ref().and_then(|value|
+                            value.as_array().ok()).and_then(|array| array.first()) == Some(first))
+            {
+                return Ok(Some(dest.clone()));
+            }
+        }
+        Ok(mapped)
+    };
     if let Some(destination) = node.remove(key) {
         if let Some(destination) = remap(&destination)? {
             node.set(key, destination);
@@ -674,7 +792,9 @@ pub(crate) fn remap_split_navigation(
         match remap_action_root(source, &action, &mut |dest| remap(dest), &mut |value| {
             Ok(value.clone())
         })? {
-            Some(remapped) => node.set("A", remapped),
+            Some(remapped) => node.set("A", if page_operation && deref_local(source, &action) == Some(&remapped) {
+                action
+            } else { remapped }),
             None => {
                 node.remove(b"A");
             }
@@ -776,6 +896,94 @@ pub(crate) fn source_annotation_entries(source: &Document, page: ObjectId) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_operation_keeps_labels_and_maps_destinations_to_the_nearest_half() {
+        let mut source = Document::with_version("1.5");
+        let pages_id = source.new_object_id();
+        let ids = (0..2).map(|_| source.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()]
+        })).collect::<Vec<_>>();
+        source.set_object(pages_id, dictionary! {
+            "Type" => "Pages", "Count" => 2,
+            "Kids" => ids.iter().copied().map(Object::Reference).collect::<Vec<_>>()
+        });
+        let catalog_id = source.add_object(dictionary! {
+            "Type" => "Catalog", "Pages" => pages_id
+        });
+        source.trailer.set("Root", catalog_id);
+        let outline = source.new_object_id();
+        let left_bookmark = source.new_object_id();
+        let right_bookmark = source.new_object_id();
+        source.set_object(outline, dictionary! {
+            "Type" => "Outlines", "First" => left_bookmark, "Last" => right_bookmark, "Count" => 2
+        });
+        source.set_object(left_bookmark, dictionary! {
+            "Title" => Object::string_literal("Left"), "Parent" => outline, "Next" => right_bookmark,
+            "Dest" => vec![Object::Reference(ids[0]), "XYZ".into(), 30.into(), 40.into(), Object::Null]
+        });
+        source.set_object(right_bookmark, dictionary! {
+            "Title" => Object::string_literal("Right"), "Parent" => outline, "Prev" => left_bookmark,
+            "Dest" => vec![Object::Reference(ids[0]), "XYZ".into(), 250.into(), 40.into(), Object::Null]
+        });
+        source.get_dictionary_mut(catalog_id).unwrap().set("Outlines", outline);
+        let mut target = Document::with_version("1.5");
+        let first = (10, 0);
+        let second = (11, 0);
+        let kept = ids[1];
+        let instructions = (0..3).map(|index| TextLayerInstruction {
+            source_page_index: if index == 2 { 1 } else { 0 },
+            output_page_index: index,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            source_region: None,
+            filter_to_output_page: false,
+            normalize_greek_micro_sign: false,
+            link_only: true,
+            unmapped_geometry: false,
+        }).collect::<Vec<_>>();
+        let left = parse_rect(&Object::Array(vec![0.into(), 0.into(), 100.into(), 200.into()])).unwrap();
+        let right = parse_rect(&Object::Array(vec![100.into(), 0.into(), 200.into(), 200.into()])).unwrap();
+        let whole = parse_rect(&Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()])).unwrap();
+        let pages = [(ids[0], first, &instructions[0], left),
+                     (ids[0], second, &instructions[1], right),
+                     (ids[1], kept, &instructions[2], whole)];
+        let mut catalog = Dictionary::new();
+        remap_split_catalog_mode(&source, &mut target, &mut catalog, SplitCatalog::Source, &pages, true).unwrap();
+        for (bookmark, expected) in [(left_bookmark, first), (right_bookmark, second)] {
+            let dest = target.get_dictionary(bookmark).unwrap().get(b"Dest").unwrap().as_array().unwrap();
+            assert_eq!(dest[0], Object::Reference(expected));
+        }
+        let labels = catalog.get(b"PageLabels").unwrap().as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
+        for (index, text) in [(1, "1a"), (3, "1b")] {
+            let label = labels[index].as_dict().unwrap();
+            assert!(label.get(b"S").is_err());
+            assert_eq!(lopdf::decode_text_string(label.get(b"P").unwrap()).unwrap(), text);
+        }
+        assert_eq!(labels[5].as_dict().unwrap().get(b"St").unwrap().as_i64().unwrap(), 2);
+        source.get_dictionary_mut(catalog_id).unwrap().set("PageLabels", dictionary! {
+            "Nums" => vec![0.into(), dictionary! {"S" => "R", "P" => Object::string_literal("App-"), "St" => 12}.into()]
+        });
+        remap_split_catalog_mode(&source, &mut target, &mut catalog, SplitCatalog::Source, &pages, true).unwrap();
+        let labels = catalog.get(b"PageLabels").unwrap().as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
+        assert_eq!(lopdf::decode_text_string(labels[1].as_dict().unwrap().get(b"P").unwrap()).unwrap(), "App-XIIa");
+        assert_eq!(labels[5].as_dict().unwrap().get(b"St").unwrap().as_i64().unwrap(), 13);
+        let map = split_destination_mapper_mode(&source, &pages, true);
+        for (x, expected) in [(-20, first), (50, first), (150, second), (250, second), (100, first)] {
+            let dest = Object::Array(vec![Object::Reference(ids[0]), "XYZ".into(), x.into(), 250.into(), Object::Null]);
+            let mapped = map(&dest).unwrap().unwrap();
+            assert_eq!(mapped.as_array().unwrap()[0], Object::Reference(expected));
+            let mut link = dictionary! {"Subtype" => "Link", "Dest" => dest};
+            remap_split_navigation_mode(&source, &mut link, b"Dest", &map, true).unwrap();
+            assert_eq!(link.get(b"Dest").unwrap(), &mapped);
+        }
+        let dest = Object::Array(vec![Object::Reference(ids[0]), "Fit".into()]);
+        assert_eq!(map(&dest).unwrap().unwrap().as_array().unwrap()[0], Object::Reference(first));
+        let dest = Object::Array(vec![Object::Reference(ids[1]), "XYZ".into(), 10.into(), 10.into(), Object::Null]);
+        let mut link = dictionary! {"Subtype" => "Link", "Dest" => dest.clone()};
+        remap_split_navigation_mode(&source, &mut link, b"Dest", &map, true).unwrap();
+        assert_eq!(link.get(b"Dest").unwrap(), &dest);
+    }
 
     #[test]
     fn remap_split_catalog_page_labels_handles_defaults_duplicates_and_large_trees() {

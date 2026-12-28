@@ -93,10 +93,11 @@ pub(super) fn split_tags(
     kind: SplitCatalog,
     pages: &mut [SplitOutputPage],
     annotations: &SplitAnnotationMap,
+    page_operation: bool,
 ) -> Result<()> {
     let source_catalog = source.catalog()?;
     let source_pages = source.get_pages();
-    let safe_tags = matches!(kind, SplitCatalog::Source)
+    let safe_tags = !page_operation && matches!(kind, SplitCatalog::Source)
         && pages.len() == source_pages.len()
         && pages
             .iter()

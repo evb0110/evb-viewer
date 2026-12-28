@@ -143,6 +143,7 @@ pub(crate) struct FieldWalk {
     pub(crate) kept: HashMap<ObjectId, ObjectId>,
     pub(crate) affected: Vec<(ObjectId, bool, bool)>,
     pub(crate) dropped: usize,
+    pub(crate) preserve_combined: bool,
     state: CatalogWalkState,
     /// The fields from the root down to the one being read.
     open: HashSet<ObjectId>,
@@ -236,7 +237,7 @@ fn split_form_field(
         }
         // A duplicated combined field/widget becomes one field with multiple
         // widget children, preserving its name and value exactly once.
-        let id = target.new_object_id();
+        let id = if walk.preserve_combined { source_id.unwrap_or_else(|| target.new_object_id()) } else { target.new_object_id() };
         let mut combined = Dictionary::new();
         for key in FIELD_KEYS.iter().copied().chain([b"AA".as_slice()]) {
             if let Ok(value) = field.get(key) {

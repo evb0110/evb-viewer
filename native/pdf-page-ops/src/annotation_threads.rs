@@ -154,6 +154,7 @@ pub(crate) fn keep_split_annotation(
     listed: &HashSet<ObjectId>,
     source_view: PdfRect,
     source_rotation: i64,
+    page_operation: bool,
 ) -> Result<bool> {
     let output = &outputs[index];
     let owner = thread_owner(source, annotation, output.source_id, listed)?;
@@ -174,13 +175,16 @@ pub(crate) fn keep_split_annotation(
             annotation_bounds(source, owner)
         },
     };
+    if page_operation && note && owner.rect.is_none() {
+        return Err("cannot keep a note on its output page".into());
+    }
     if !owner.in_kept_region(output) {
         return Ok(false);
     }
     if owner.shown_on(output) {
         return Ok(true);
     }
-    if note
+    if !page_operation && note
         && !owner
             .rect
             .is_some_and(|rect| holds_centre(source_view, rect))
@@ -203,6 +207,9 @@ pub(crate) fn keep_split_annotation(
             nearest = (Some(at), distance);
         }
     }
+    if page_operation && note && nearest.0.is_none() {
+        return Err("cannot keep a note on its output page".into());
+    }
     Ok(nearest.0 == Some(index))
 }
 
@@ -216,10 +223,13 @@ pub(crate) fn transform_split_annotations(
     pages: &mut [crate::split_output::SplitOutputPage],
     page_index: &HashMap<ObjectId, usize>,
     detach: Option<&crate::page_structure_edit::FormDetachment>,
+    poll: &mut dyn FnMut() -> Result<()>,
 ) -> Result<crate::split_output::SplitAnnotationMap> {
-    let (copies, pending) = crate::split_output::allocate_split_annotations(source, target, pages)?;
+    let (copies, pending) = crate::split_output::allocate_split_annotations(source, target, pages, detach.is_some(), poll)?;
     let named_destinations = crate::internal_destinations::NamedDestinations::new(source);
+    let mut previous = None;
     for (index, copy_id, mut annotation) in pending {
+        if previous != Some(index) { poll()?; previous = Some(index); }
         let output = &pages[index];
         for key in [b"IRT".as_slice(), b"Parent".as_slice(), b"Popup".as_slice()] {
             let Some(related) = annotation_related_ref(&annotation, key) else {
@@ -267,7 +277,6 @@ pub(crate) fn transform_split_annotations(
                 if output.preserve_page {
                     return Ok(());
                 }
-                crate::split_navigation::prepare_retained(source, &mut annotation, page_index, &named_destinations)?;
                 let note = crate::note_placement::prepare_note_copy(source, &mut annotation, source, output.source_id)?;
                 crate::note_placement::fit_note_to_view(source, &mut annotation, output.crop, note_copy.rotation, note)
             } else {
@@ -464,7 +473,7 @@ mod tests {
         reset_thread_owner_annots_scans();
         let page_index = HashMap::from([(page_id, 0)]);
         let _copies =
-            transform_split_annotations(&source, &mut target, &mut split_pages, &page_index, None)
+            transform_split_annotations(&source, &mut target, &mut split_pages, &page_index, None, &mut || Ok(()))
                 .unwrap();
         // Built ONCE for the shared source page across both split halves (not 10,000 times!).
         assert_eq!(thread_owner_annots_scans(), 1);

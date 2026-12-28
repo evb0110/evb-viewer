@@ -551,38 +551,99 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     sink: &mut W,
     append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>)> {
-    let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
-    let large = len > MAX_ENCODED_PDF_BYTES as u64;
-    let mut pdf = if large {
+    let pdf = open_split_source(source, len)?;
+    let (pages, report, incremental) =
+        split_opened_pages(pdf, len, instructions, sink, &mut |_,_| Ok(()), append)?;
+    let report = if incremental {
+        serde_json::to_vec(&serde_json::json!({ "incrementalRevision": true }))?
+    } else {
+        scan_cleanup_page_ops_report(report.accessibility_tags_removed, &[], None)?
+    };
+    Ok((pages, report))
+}
+
+fn open_split_source<S: ByteSource>(source: S, len: u64) -> Result<SourcePdf<S>> {
+    if len > MAX_ENCODED_PDF_BYTES as u64 {
         SourcePdf::open_append_base(source, len)
     } else {
         SourcePdf::open_plaintext(source, len)
     }
-    .map_err(parse_err)?;
-    let rewrite = |pdf| {
-        let (pages, accessibility_tags_removed, sink) =
-            crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
+    .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
+}
+
+pub(crate) fn split_pages_in_two_to_sink<S: ByteSource, W: Write>(
+    source: S,
+    len: u64,
+    tail: &[u8],
+    sink: &mut W,
+    mut progress: impl FnMut(u32,u32) -> Result<()>,
+    append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<(u32, Vec<u8>)> {
+    let payload: SplitPagesInTwoPayload = parse_json_sidecar_bytes(tail, "split-pages-in-two instructions")?;
+    let pdf = open_split_source(source, len)?;
+    let tree = PageTreeResolver::validated(&pdf.document)?;
+    let all = tree.validated_pages().ok_or("Missing page tree")?;
+    let pages = all.iter().enumerate().map(|(i,&id)| Ok((u32::try_from(i+1)?,id)))
+        .collect::<Result<BTreeMap<_,_>>>()?;
+    let view = DocumentWithSpellings::new(&pdf.document, Some(pdf.reals()));
+    let plan = plan_split_pages_in_two(&view, &pages, &payload)?;
+    let mut result_pages = Vec::new();
+    for page in &plan.pages {
+        let halves: &[&str] = if page.whole_page {
+            &["whole"]
+        } else {
+            match payload.direction {
+                SplitInTwoDirection::LeftRight if payload.right_first => &["right","left"],
+                SplitInTwoDirection::LeftRight => &["left","right"],
+                SplitInTwoDirection::TopBottom => &["top","bottom"],
+            }
+        };
+        for half in halves {
+            result_pages.push(serde_json::json!({"sourcePageIndex":page.source_page_index,"half":half}));
+        }
+    }
+    let (pages, report, incremental) = split_opened_pages(pdf, len, &plan, sink, &mut progress, append)?;
+    Ok((pages, serde_json::to_vec(&serde_json::json!({
+        "resultPages":result_pages,
+        "accessibilityTagsRemoved":report.accessibility_tags_removed,
+        "signaturesDetached":report.signatures_detached,
+        "xfaDropped":report.xfa_dropped,
+        "droppedLinks":report.dropped_links,
+        "incrementalRevision":incremental
+    }))?))
+}
+
+fn split_opened_pages<S: ByteSource, W: Write>(
+    mut pdf: SourcePdf<S>,
+    len: u64,
+    instructions: &SplitPagesFile,
+    sink: &mut W,
+    progress: &mut dyn FnMut(u32,u32) -> Result<()>,
+    append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<(u32, crate::split_output::SplitGraphReport, bool)> {
+    let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
+    let rewrite = |pdf, progress: &mut dyn FnMut(u32,u32) -> Result<()>| {
+        let (pages, report, sink) =
+            crate::split_output::write_split_pages_full_report(pdf, instructions, sink, progress)?;
         sink.flush().map_err(io_domain_error)?;
-        Ok((
-            pages,
-            scan_cleanup_page_ops_report(accessibility_tags_removed, &[], None)?,
-        ))
+        Ok((pages, report, false))
     };
-    if !large {
-        return rewrite(pdf);
+    if len <= MAX_ENCODED_PDF_BYTES as u64 {
+        return rewrite(pdf, progress);
     }
     // Keep the source spellings available if clipping forces a full rewrite.
     crate::pdf_source::validate_append_tree(&pdf.document).map_err(parse_err)?;
     let mut incremental = pdf.take_append_base_unchecked().map_err(parse_err)?;
-    if !split_pages_incremental(
+    let Some(report) = split_pages_incremental_report(
         &mut incremental,
         Some(&pdf as StructuralSource),
         instructions,
-    )? {
+        progress,
+    )? else {
         pdf.document = incremental.previous_document;
         drop(incremental.new_document);
-        return rewrite(pdf);
-    }
+        return rewrite(pdf, progress);
+    };
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     validate_incremental_append_bytes(
@@ -591,20 +652,17 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         incremental.previous_xref_start(),
         &expected_object_ids,
     )?;
+    let total = u32::try_from(instructions.pages.len())?;
+    if instructions.page_operation { progress(total,total)?; }
     validate_incremental_append_bytes(
         &append(&revision)?,
         len,
         incremental.previous_xref_start(),
         &expected_object_ids,
     )?;
-    let output_page_count: usize = instructions
-        .pages
-        .iter()
-        .map(|page| page.outputs.len())
-        .sum();
-    let pages = u32::try_from(output_page_count)?;
-    let report = serde_json::to_vec(&serde_json::json!({ "incrementalRevision": true }))?;
-    Ok((pages, report))
+    if instructions.page_operation { progress(total,total)?; }
+    let output_page_count: usize = instructions.pages.iter().map(|page| page.outputs.len()).sum();
+    Ok((u32::try_from(output_page_count)?, report, true))
 }
 
 /// What `split-pages` and `overlay-text` report: whether the tag tree was
@@ -631,14 +689,23 @@ pub(crate) fn scan_cleanup_page_ops_report(
 }
 
 /// False means the prepared revision would retain an omitted answer in its base.
+#[cfg(test)]
 pub(crate) fn split_pages_incremental(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &SplitPagesFile,
 ) -> Result<bool> {
+    Ok(split_pages_incremental_report(incremental, structural, instructions, &mut |_,_| Ok(()))?.is_some())
+}
+pub(crate) fn split_pages_incremental_report(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    instructions: &SplitPagesFile,
+    progress: &mut dyn FnMut(u32,u32) -> Result<()>,
+) -> Result<Option<crate::split_output::SplitGraphReport>> {
     incremental.preserve_trailer_id = matches!(instructions.catalog, SplitCatalog::Assembly);
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
-    let (origins, fields) = crate::split_output::build_split_output(
+    let (origins, fields, report) = crate::split_output::build_split_output(
         &incremental.previous_document,
         Some(&incremental.base_reals),
         &mut incremental.new_document,
@@ -646,10 +713,26 @@ pub(crate) fn split_pages_incremental(
         instructions,
         structural,
         Some(&incremental.unavailable_base_streams),
+        progress,
     )?;
+    if instructions.page_operation && report.signatures_detached {
+        // The conformance reader also visits orphan xref entries. Retire the
+        // old active signature dictionaries and values in this latest revision.
+        let source = &incremental.previous_document;
+        for (&id, object) in &source.objects {
+            let dict = match object { Object::Dictionary(dict) => dict, Object::Stream(stream) => &stream.dict, _ => continue };
+            if crate::page_structure_edit::has_signature_value(source, dict) {
+                let mut field = incremental.new_document.get_dictionary(id).cloned().unwrap_or_else(|_| dict.clone());
+                field.remove(b"V");
+                incremental.new_document.set_object(id, field);
+            } else if crate::conformance::dictionary_is_signature(source, dict) {
+                incremental.new_document.set_object(id, Object::Null);
+            }
+        }
+    }
     if matches!(instructions.catalog, SplitCatalog::Source) {
         if fields.dropped > 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let source = &incremental.previous_document;
         if crate::conformance::catalog_xfa_form(source).is_some()
@@ -658,7 +741,7 @@ pub(crate) fn split_pages_incremental(
             fields.original_answers(source)?;
         }
     }
-    Ok(true)
+    Ok(Some(report))
 }
 
 pub(crate) use crate::types::PdfMatrix;

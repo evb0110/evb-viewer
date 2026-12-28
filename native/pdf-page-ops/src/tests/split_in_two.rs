@@ -26,16 +26,33 @@ fn in_two_detaches_signature_before_appearance_and_preserves_xfa_fallback() {
     let root = doc.root_id().unwrap();
     doc.get_dictionary_mut(root).unwrap().set("AcroForm", form);
     doc.get_dictionary_mut(root).unwrap().set("Perms", dictionary! {"DocMDP" => signature});
+    let tags=doc.add_object(dictionary! {"Type"=>"StructTreeRoot","K"=>Vec::<Object>::new()});
+    doc.get_dictionary_mut(root).unwrap().set("StructTreeRoot", tags);
+    doc.get_dictionary_mut(root).unwrap().set("MarkInfo", dictionary! {"Marked"=>true});
+    doc.get_dictionary_mut(page).unwrap().set("StructParents",0);
     doc.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(signature_widget), Object::Reference(text_widget)]);
     let source = save_document_to_bytes(&mut doc).unwrap();
     let pdf = SourcePdf::open_plaintext(source.as_slice(), source.len() as u64).unwrap();
-    let (_, _, bytes) = crate::split_output::write_split_pages_full(pdf, &in_two_test_plan(), Vec::new()).unwrap();
+    let (_, report, bytes) = crate::split_output::write_split_pages_full_report(pdf, &in_two_test_plan(), Vec::new(), &mut |_,_| Ok(())).unwrap();
     let saved = Document::load_mem(&bytes).unwrap();
+    assert!(report.accessibility_tags_removed && report.signatures_detached && report.xfa_dropped);
+    assert!(!catalog(&saved).has(b"StructTreeRoot"));
     assert!(!crate::conformance::document_is_signed(&saved));
     assert!(!catalog(&saved).has(b"Perms"));
     assert!(crate::conformance::catalog_xfa_form(&saved).is_none());
     assert!(saved.objects.values().any(|obj| obj.as_dict().is_ok_and(|dict|
         dict.get(b"V").and_then(Object::as_str).ok() == Some(b"answer"))));
+    let mut pdf=SourcePdf::open_append_base(source.as_slice(),source.len() as u64).unwrap();
+    let mut inc=pdf.take_append_base().unwrap();
+    let report=crate::split_pages::split_pages_incremental_report(&mut inc,Some(&pdf as StructuralSource),&in_two_test_plan(),&mut |_,_|Ok(())).unwrap().unwrap();
+    assert!(report.accessibility_tags_removed && report.signatures_detached && report.xfa_dropped);
+    let revision=build_incremental_revision(&mut inc).unwrap();
+    let mut appended=source.clone();appended.extend_from_slice(&revision);
+    let saved=Document::load_mem(&appended).unwrap();
+    assert!(!catalog(&saved).has(b"StructTreeRoot"));
+    assert!(!catalog(&saved).has(b"Perms"));
+    assert!(crate::conformance::catalog_xfa_form(&saved).is_none());
+    assert!(!crate::conformance::pdf_conformance_facts_from_source(&appended.as_slice(),appended.len() as u64,false).unwrap().is_signed);
 
     doc.get_dictionary_mut(root).unwrap().set("NeedsRendering", true);
     let bytes = save_document_to_bytes(&mut doc).unwrap();
@@ -62,10 +79,16 @@ fn in_two_preserves_whole_page_and_crossing_marks_in_both_writers() {
     let reply = doc.add_object(dictionary! {"Type"=>"Annot", "Subtype"=>"Text", "Rect"=>vec![20.into(),20.into(),30.into(),30.into()], "P"=>first, "IRT"=>note, "Contents"=>Object::string_literal("reply")});
     let highlight = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Highlight","Rect"=>vec![80.into(),10.into(),120.into(),30.into()],"QuadPoints"=>vec![80.into(),30.into(),120.into(),30.into(),80.into(),10.into(),120.into(),10.into()]});
     let field = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Tx","T"=>Object::string_literal("one"),"Rect"=>vec![80.into(),70.into(),120.into(),90.into()],"V"=>Object::string_literal("answer"),"P"=>first});
-    doc.get_dictionary_mut(first).unwrap().set("Annots", vec![Object::Reference(note), Object::Reference(reply),Object::Reference(highlight),Object::Reference(field)]);
+    let link=doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Link","Rect"=>vec![90.into(),0.into(),110.into(),10.into()],
+        "A"=>dictionary! {"S"=>"GoTo","D"=>vec![Object::Reference(first),"XYZ".into(),150.into(),50.into(),Object::Null],
+            "Next"=>dictionary! {"S"=>"URI","URI"=>Object::string_literal("https://example.invalid/")}}});
+    doc.get_dictionary_mut(first).unwrap().set("Annots", vec![Object::Reference(note), Object::Reference(reply),Object::Reference(highlight),Object::Reference(field),Object::Reference(link)]);
     doc.get_dictionary_mut(first).unwrap().set("TrimBox", vec![50.into(),10.into(),150.into(),90.into()]);
     let kept_note = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Text","Rect"=>vec![30.into(),30.into(),45.into(),45.into()],"P"=>second,"Contents"=>Object::string_literal("kept")});
-    let annots = doc.add_object(vec![Object::Reference(kept_note)]);
+    let kept_link=doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Link","P"=>second,"Rect"=>vec![10.into(),10.into(),40.into(),20.into()],
+        "Dest"=>vec![Object::Reference(first),"XYZ".into(),150.into(),50.into(),Object::Null]});
+    let alias=doc.add_object(Object::Reference(kept_link));
+    let annots = doc.add_object(vec![Object::Reference(kept_note),Object::Reference(alias)]);
     let kept = doc.get_dictionary_mut(second).unwrap();
     kept.set("Annots", annots);
     kept.set("MediaBox",vec![(-10).into(),(-20).into(),210.into(),120.into()]);
@@ -98,12 +121,21 @@ fn in_two_preserves_whole_page_and_crossing_marks_in_both_writers() {
             assert_eq!(saved.get_dictionary(second).unwrap().get(key.as_bytes()).unwrap(),doc.get_dictionary(second).unwrap().get(key.as_bytes()).unwrap(),"{key}");
         }
         assert_eq!(saved.get_dictionary(kept_note).unwrap(),doc.get_dictionary(kept_note).unwrap());
+        assert_eq!(saved.get_dictionary(kept_link).unwrap().get(b"Dest").unwrap().as_array().unwrap()[0].as_reference().unwrap(),pages[&2]);
         let left=source_annotation_entries(&saved,pages[&1]).unwrap();
         let right=source_annotation_entries(&saved,pages[&2]).unwrap();
-        assert_eq!(left.len(),2);
-        assert_eq!(right.len(),4);
+        assert_eq!(left.len(),3);
+        assert_eq!(right.len(),5);
         let on_page=|items:&[Object],kind:&[u8]| items.iter().filter_map(|item| item.as_reference().ok())
             .find(|&id| saved.get_dictionary(id).unwrap().get(b"Subtype").and_then(Object::as_name).ok()==Some(kind)).unwrap();
+        for items in [&left,&right] {
+            let link=saved.get_dictionary(on_page(items,b"Link")).unwrap();
+            let action=saved.resolved(link.get(b"A").unwrap()).unwrap().as_dict().unwrap();
+            let dest=saved.resolved(action.get(b"D").unwrap()).unwrap().as_array().unwrap();
+            assert_eq!(dest[0].as_reference().unwrap(),pages[&2]);
+            let next=saved.resolved(action.get(b"Next").unwrap()).unwrap().as_dict().unwrap();
+            assert_eq!(next.get(b"S").unwrap().as_name().unwrap(),b"URI");
+        }
         let left_field=on_page(&left,b"Widget");
         let right_field=on_page(&right,b"Widget");
         let field_id=saved.get_dictionary(left_field).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
@@ -169,4 +201,23 @@ fn ordinary_scan_assembly_kept_pages_match_the_legacy_graph_bytes() {
     expected.prune_objects();
     let expected=crate::page_structure_edit::write_like_sources(&expected,packed,|id|pdf.stream_range(id),|_,_,_|None,Vec::new()).unwrap();
     assert_eq!(actual,expected);
+}
+
+#[test]
+fn in_two_honors_cancellation_before_emitting_a_split_book() {
+    let (mut doc, first)=create_test_document();
+    let parent=doc.get_dictionary(first).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+    let second=doc.add_object(dictionary! {"Type"=>"Page","Parent"=>parent});
+    doc.get_dictionary_mut(parent).unwrap().set("Kids",vec![Object::Reference(first),Object::Reference(second)]);
+    doc.get_dictionary_mut(parent).unwrap().set("Count",2);
+    let bytes=save_document_to_bytes(&mut doc).unwrap();
+    let mut sink=Vec::new();
+    let mut calls=Vec::new();
+    let result=split_pages_in_two_to_sink(bytes.as_slice(),bytes.len() as u64,
+        br#"{"pages":[0,1],"direction":"topBottom","cutPercent":50}"#,&mut sink,
+        |done,total| { calls.push((done,total)); if done==1 {Err("cancelled".into())}else{Ok(())} },
+        |_| panic!("small split must not append"));
+    assert!(result.unwrap_err().to_string().contains("cancelled"));
+    assert!(sink.is_empty());
+    assert_eq!(calls,vec![(0,2),(1,2)]);
 }

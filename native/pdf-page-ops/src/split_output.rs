@@ -127,6 +127,14 @@ pub(crate) struct SplitOutputPage {
 
 pub(crate) type SplitAnnotationMap = HashMap<ObjectId, Vec<(ObjectId, ObjectId)>>;
 
+#[derive(Default)]
+pub(crate) struct SplitGraphReport {
+    pub(crate) accessibility_tags_removed: bool,
+    pub(crate) signatures_detached: bool,
+    pub(crate) xfa_dropped: bool,
+    pub(crate) dropped_links: usize,
+}
+
 pub(crate) fn build_split_output(
     source: &Document,
     source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
@@ -135,7 +143,8 @@ pub(crate) fn build_split_output(
     instructions: &SplitPagesFile,
     structural: Option<StructuralSource<'_>>,
     unavailable_base_streams: Option<&HashSet<ObjectId>>,
-) -> Result<(HashMap<ObjectId, ObjectId>, split_forms::FieldWalk)> {
+    progress: &mut dyn FnMut(u32, u32) -> Result<()>,
+) -> Result<(HashMap<ObjectId, ObjectId>, split_forms::FieldWalk, SplitGraphReport)> {
     let source_view = DocumentWithSpellings::new(source, source_reals);
     let source_pages = source.get_pages();
     let detach = if instructions.page_operation {
@@ -149,7 +158,9 @@ pub(crate) fn build_split_output(
     let mut page_origins = HashMap::new();
     let mut scanned_balance = HashMap::new();
 
-    for instruction in &instructions.pages {
+    let total = u32::try_from(instructions.pages.len())?;
+    for (index, instruction) in instructions.pages.iter().enumerate() {
+        if instructions.page_operation { progress(u32::try_from(index)?, total)?; }
         if !(0..=3).contains(&instruction.rotation_quarter_turns) {
             return Err("split-pages rotationQuarterTurns must be between 0 and 3".into());
         }
@@ -268,7 +279,10 @@ pub(crate) fn build_split_output(
         }
     }
 
-    let annotations = transform_split_annotations(source, target, &mut pages, &page_index, detach.as_ref())?;
+    let annotations = transform_split_annotations(source, target, &mut pages, &page_index, detach.as_ref(), &mut || {
+        if instructions.page_operation { progress(total,total)?; }
+        Ok(())
+    })?;
     let kids = pages
         .iter()
         .map(|page| Object::Reference(page.id))
@@ -284,7 +298,7 @@ pub(crate) fn build_split_output(
     );
 
     let catalog_id = source.trailer.get(b"Root")?.as_reference()?;
-    let (mut catalog, mut fields) = split_catalog(
+    let (mut catalog, mut fields, dropped_links) = split_catalog(
         source,
         target,
         catalog_id,
@@ -292,6 +306,7 @@ pub(crate) fn build_split_output(
         instructions.catalog,
         &mut pages,
         &annotations,
+        instructions.page_operation,
     )?;
     if let Some(detach) = &detach {
         crate::page_structure_edit::detach_form_catalog(target, &mut catalog, detach);
@@ -354,6 +369,16 @@ pub(crate) fn build_split_output(
             }
         }
     }
+    if instructions.page_operation && fields.dropped > 0 {
+        return Err("Cannot retain every form field while splitting pages".into());
+    }
+    let report = SplitGraphReport {
+        accessibility_tags_removed: matches!(instructions.catalog, SplitCatalog::Source)
+            && source.catalog()?.has(b"StructTreeRoot") && !catalog.has(b"StructTreeRoot"),
+        signatures_detached: detach.as_ref().is_some_and(|d| d.signed),
+        xfa_dropped: detach.as_ref().is_some_and(|d| d.xfa),
+        dropped_links,
+    };
     for page in pages {
         if page.preserve_page {
             for entry in source_annotation_entries(source, page.source_id)? {
@@ -379,23 +404,27 @@ pub(crate) fn build_split_output(
         }
     }
     stamp_split_info(source, target, instructions)?;
-    Ok((page_origins, fields))
+    Ok((page_origins, fields, report))
 }
 
 /// Full-rewrite `split-pages` through the shared indexed writer, preserving
 /// source real spellings, exact f64 output boxes, and range-backed stream data.
+#[cfg(test)]
 pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
-    mut source: SourcePdf<S>,
+    source: SourcePdf<S>,
     instructions: &SplitPagesFile,
     output: W,
 ) -> Result<(u32, bool, W)> {
-    let has_tags = |document: &Document| {
-        document
-            .catalog()
-            .is_ok_and(|catalog| catalog.has(b"StructTreeRoot"))
-    };
-    let source_tagged =
-        matches!(instructions.catalog, SplitCatalog::Source) && has_tags(&source.document);
+    let (pages, report, output) = write_split_pages_full_report(source, instructions, output, &mut |_,_| Ok(()))?;
+    Ok((pages, report.accessibility_tags_removed, output))
+}
+
+pub(crate) fn write_split_pages_full_report<S: ByteSource, W: Write>(
+    mut source: SourcePdf<S>,
+    instructions: &SplitPagesFile,
+    output: W,
+    progress: &mut dyn FnMut(u32,u32) -> Result<()>,
+) -> Result<(u32, SplitGraphReport, W)> {
     let mut source_doc = std::mem::take(&mut source.document);
     let source_pages = source_doc.get_pages();
     let packed = packs_objects([&source_doc]);
@@ -446,7 +475,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             .filter(|(number, _)| !kept_pages.contains(number))
             .map(|(_, id)| *id),
     );
-    let (page_origins, fields) = build_split_output(
+    let (page_origins, fields, report) = build_split_output(
         &source_doc,
         Some(source.reals()),
         &mut target,
@@ -454,6 +483,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         instructions,
         Some(&source as StructuralSource),
         Some(&unread),
+        progress,
     )?;
     let subset = matches!(instructions.catalog, SplitCatalog::Source)
         && (fields.dropped > 0 || kept_pages.len() < source_pages.len());
@@ -479,13 +509,14 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
     });
     target.prune_objects();
     verify_omitted_answers(&target, &omitted)?;
-    let accessibility_tags_removed = source_tagged && !has_tags(&target);
     let pages = u32::try_from(target.get_pages().len())?;
     if matches!(instructions.catalog, SplitCatalog::Source) {
         target
             .trailer
             .set("ID", file_identifiers(None, &pages.to_le_bytes())?);
     }
+    let total = u32::try_from(instructions.pages.len())?;
+    if instructions.page_operation { progress(total,total)?; }
     let written = write_like_sources(
         &target,
         packed,
@@ -503,7 +534,8 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         },
         output,
     )?;
-    Ok((pages, accessibility_tags_removed, written))
+    if instructions.page_operation { progress(total,total)?; }
+    Ok((pages, report, written))
 }
 
 pub(crate) fn split_annotation_matrix(transform: Option<SplitContentTransform>) -> [f64; 6] {
@@ -525,21 +557,43 @@ pub(crate) fn allocate_split_annotations(
     source: &Document,
     target: &mut Document,
     pages: &mut [SplitOutputPage],
+    page_operation: bool,
+    poll: &mut dyn FnMut() -> Result<()>,
 ) -> Result<(SplitAnnotationMap, PendingSplitAnnotations)> {
     let mut copies = SplitAnnotationMap::new();
     let mut pending = Vec::new();
     let mut listed_by_page: HashMap<ObjectId, (HashSet<ObjectId>, PdfRect, i64)> = HashMap::new();
+    let mut original_owners = HashMap::new();
     for index in 0..pages.len() {
+        poll()?;
         let output = &pages[index];
         let entries = source_annotation_entries(source, output.source_id)?;
+        if page_operation && entries.iter().any(|entry| entry.as_dict().is_ok_and(|dict|
+            dict.get_deref(b"Subtype", source).and_then(Object::as_name).ok() == Some(b"Widget")
+                || [b"IRT".as_slice(), b"Parent", b"Popup"].iter().any(|key| dict.has(key))
+        )) {
+            return Err("Cannot retain a direct annotation or field relationship while splitting pages".into());
+        }
+        if page_operation {
+            for entry in &entries {
+                if let Ok((Some(id), _)) = source.dereference(entry) {
+                    if original_owners.insert(id, output.source_id).is_some_and(|owner| owner != output.source_id) {
+                        return Err("Cannot retain an annotation shared across different source pages while splitting pages".into());
+                    }
+                }
+            }
+        }
         if output.preserve_page {
             for entry in entries {
                 let Some((Some(id), annotation)) = source.dereference(&entry).ok()
                     .and_then(|(id, object)| Some((id, object.as_dict().ok()?.clone()))) else {
                     continue;
                 };
-                copies.entry(id).or_default().push((output.id, id));
-                pending.push((index, id, annotation));
+                let copies = copies.entry(id).or_default();
+                if copies.is_empty() {
+                    copies.push((output.id, id));
+                    pending.push((index, id, annotation));
+                }
             }
             continue;
         }
@@ -579,6 +633,7 @@ pub(crate) fn allocate_split_annotations(
                 listed,
                 *source_view,
                 *source_rotation,
+                page_operation,
             )? {
                 continue;
             }
@@ -604,6 +659,29 @@ pub(crate) fn allocate_split_annotations(
         let page = &mut pages[index].page;
         if page.has(b"Annots") {
             page.set("Annots", kept);
+        }
+    }
+    if page_operation {
+        let mut replacements = HashMap::new();
+        for (&source_id, copies) in &mut copies {
+            if let [(_, id)] = copies.as_mut_slice() {
+                if *id != source_id {
+                    replacements.insert(*id, source_id);
+                    *id = source_id;
+                }
+            }
+        }
+        for (_, id, _) in &mut pending {
+            if let Some(replacement) = replacements.get(id) { *id = *replacement; }
+        }
+        for page in pages.iter_mut().filter(|p| !p.preserve_page) {
+            if let Ok(Object::Array(annots)) = page.page.get_mut(b"Annots") {
+                for annotation in annots {
+                    if let Ok(id) = annotation.as_reference() {
+                        if let Some(replacement) = replacements.get(&id) { *annotation = Object::Reference(*replacement); }
+                    }
+                }
+            }
         }
     }
     Ok((copies, pending))
