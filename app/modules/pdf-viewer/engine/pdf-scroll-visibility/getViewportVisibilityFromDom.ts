@@ -15,6 +15,8 @@ import {
     getLayoutRowTop as getResolvedLayoutRowTop,
     readDocumentNavigationTopInset,
     pageVisibilityScore,
+    atDocumentEnd,
+    getLayoutContentHeight,
 } from '@app/modules/document-viewer/public';
 
 interface IVisiblePageMetrics {
@@ -184,7 +186,11 @@ export function getViewportVisibilityFromLayout(
     if (resolvedFirst === null || resolvedLast === null) {
         return null;
     }
-    const resolvedMost = mostVisiblePage ?? mostVerticalPage;
+    const resolvedMost =
+        resolvedLast === totalPages &&
+        atDocumentEnd(container.scrollTop + physicalScrollOrigin, container.clientHeight, getLayoutContentHeight(metrics))
+            ? resolvedLast
+            : (mostVisiblePage ?? mostVerticalPage);
     return {
         range: {
             start: requirePageNumber(clamp(resolvedFirst, 1, totalPages), totalPages),
@@ -270,6 +276,9 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
             }
 
             const visible = collectVisiblePageMetrics(container);
+            if (visible.range?.end === totalPages && atDocumentEnd(container.scrollTop, container.clientHeight, container.scrollHeight)) {
+                visible.mostVisiblePage = visible.range.end;
+            }
             return {
                 range: visible.range
                     ? {

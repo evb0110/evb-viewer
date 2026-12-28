@@ -351,6 +351,11 @@ export function pageVisibilityScore(visibleArea: number, pageArea: number, viewp
     return Math.round((visibleArea / Math.min(pageArea, viewportArea)) * 1_000_000);
 }
 
+/** Compare the document offset, not the end of an intermediate physical scroll segment. */
+export function atDocumentEnd(top: number, height: number, contentHeight: number) {
+    return top > 0 && contentHeight > height && top + height >= contentHeight - 0.5;
+}
+
 /** The semantic center anchor remains independent of the page indicator. */
 export function resolvePageIndicatorFromScroll(
     geometry: IPdfViewportGeometry,
@@ -364,6 +369,9 @@ export function resolvePageIndicatorFromScroll(
     const top = scroll.top + geometry.physicalScrollOrigin;
     const right = left + geometry.viewportWidth;
     const bottom = top + geometry.viewportHeight;
+    if (geometry.pageRects.length && atDocumentEnd(top, geometry.viewportHeight, geometry.contentHeight)) {
+        return geometry.pageRects.length;
+    }
     // Only intersecting rows are candidates, including both facing pages.
     let low = 0;
     let high = geometry.rows.length;
