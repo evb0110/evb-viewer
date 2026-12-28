@@ -63,7 +63,7 @@ pub struct HandoffManifest {
     pub version: String,
     pub channel: HandoffChannel,
     pub cohort: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_nightly: Option<bool>,
     /// The running app, if it is not the one at `target`. That one can be older.
     #[serde(default)]
