@@ -2236,8 +2236,6 @@ impl Viewer {
         } else {
             let ready = scope.pages > 0
                 && !loading
-                && (summary.has_current_records
-                    || self.shared().is_some_and(|d| d.read(cx).scan_base_ready()))
                 && !self
                     .shared()
                     .is_some_and(|d| d.read(cx).scan_verification_failed());

@@ -1248,6 +1248,7 @@ mod tests {
     use crate::store::drill::testing;
 
     #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn detection_and_preview_read_the_same_base_after_outside_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scan.pdf");
