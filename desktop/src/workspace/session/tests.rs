@@ -3703,6 +3703,8 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         });
     });
     assert_refused("running OCR", cx);
+    assert!(cx.read(unsaved));
+    assert_eq!(cx.read(restart_hold_key), "updates.restartHeldDescription");
     cx.update(|cx| {
         shared.update(cx, |doc, _| {
             doc.ocr.status = crate::ocr::session::Status::Idle;

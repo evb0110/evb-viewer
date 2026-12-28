@@ -234,6 +234,74 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(can_restart), "a blank message cannot be sent");
 }
 
+#[gpui::test]
+fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, Command, StateSummary, test_support};
+    use crate::assistant::runtime::Assistant;
+    use crate::shell::settings::PreferenceEdit::AssistantPanelEnabled;
+    let (root, mut view, owner, field) = assistant_with_attachment(cx);
+    view.simulate_input("Keep this");
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| Settings::set_preference(AssistantPanelEnabled(false), cx));
+    view.dispatch_action(crate::shell::commands::CombineFiles);
+    view.run_until_parked();
+    let combine = cx.read(|cx| first.read(cx).unwrap().active_viewer().unwrap().clone());
+    cx.update(|cx| {
+        combine.update(cx, |v, cx| {
+            v.queue_combine_for_test(vec![root.path().join("document.pdf")], cx)
+        });
+    });
+    move_shown_tab(first, cx);
+    cx.update(|cx| {
+        assert_eq!(workspaces(cx).len(), 2);
+        let session = cx.global_mut::<Session>();
+        session.settled = false;
+        session.inspected = None;
+    });
+    assert_eq!(ask_restart(cx).get(), Some(false));
+    let key = cx.read(restart_hold_key);
+    assert_eq!(key, "updates.draftOff");
+    cx.update(|cx| {
+        test_support::install_mock(
+            StateSummary::Held {
+                version: "0.2.2".into(),
+                key,
+            },
+            cx,
+        );
+        Settings::set_preference(AssistantPanelEnabled(true), cx);
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .images
+            .clear();
+        field.update(cx, |field, cx| field.clear_text(cx));
+    });
+    assert_eq!(cx.read(restart_hold_key), "updates.combinePending");
+    cx.update(|cx| {
+        combine.update(cx, |v, _| v.clear_combine_for_test());
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 });
+        assert_eq!(
+            update::dialog_presentation(cx).description,
+            cx.global::<Settings>().active.strings.text(key)
+        );
+        update::perform(Command::Cancel, cx);
+        assert!(matches!(
+            test_support::summary(cx),
+            StateSummary::Ready { .. }
+        ));
+        update::perform(Command::Install, cx);
+        assert!(matches!(
+            test_support::summary(cx),
+            StateSummary::Preserving { .. }
+        ));
+    });
+    let retry = ask_restart(cx);
+    cx.run_until_parked();
+    assert_eq!(retry.get(), Some(true));
+}
+
 fn dialogs(cx: &mut gpui::TestAppContext) -> usize {
     cx.read(|cx| {
         workspaces(cx)
