@@ -402,7 +402,7 @@ mod tests {
                         NoteDraft::sticky(0, page, [60., 200.], "#ffd400").unwrap();
                     open_draft.text = "Open note draft".into();
                     seed.tab.shared = Some(shared);
-                    seed.tab.note = Some(open_draft);
+                    seed.tab.notes.push(open_draft);
                 }
                 seeds.push(seed);
             }

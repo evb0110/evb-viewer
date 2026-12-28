@@ -1636,6 +1636,7 @@ export default {
         preparing: 'Afdruk voorbereiden...',
         waitingForSystem: 'Wachten op de afdrukservice…',
         submitted: 'Afdruktaak verzonden.',
+        reducedResolution: 'Vellen met lagere resolutie: {count}. Laagste resolutie: {dpi} dpi.',
         unconfirmed:
             'De afdrukservice heeft de ontvangst van de taak niet bevestigd. Controleer de wachtrij voordat u het opnieuw probeert.',
         cancelled: 'Afdrukken geannuleerd.',
@@ -2688,6 +2689,7 @@ export default {
         channel: 'Updatekanaal',
         stable: 'Stabiel',
         nightly: 'Nightly',
+        getNightly: 'Nightly-versies ontvangen',
         channelHelp: 'Nightly-versies bevatten de nieuwste wijzigingen, maar zijn soms minder betrouwbaar.',
         androidChannelHelp:
             'Bij het wisselen van kanaal blijven uw bestanden en instellingen behouden. Nightly bevat wijzigingen die nog worden getest.',
