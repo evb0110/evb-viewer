@@ -1158,3 +1158,53 @@ fn import_keeps_quiet_about_an_already_detached_widget() {
         assert!(!subset.disabled_actions.iter().any(|loss| loss.action == FormAction::Field));
     }
 }
+
+#[test]
+fn insert_outline_ignores_a_missing_colour_on_a_discarded_leaf() {
+    let (mut pdf, _) = create_outline_fixture();
+    let root = pdf.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+    let first = pdf.get_dictionary(root).unwrap().get(b"First").unwrap().as_reference().unwrap();
+    let unused = pdf.add_object(dictionary! {"Title"=>Object::string_literal("Unused"),
+        "Parent"=>root, "Next"=>first, "C"=>Object::Reference((9999,0))});
+    pdf.get_dictionary_mut(root).unwrap().set("First", unused);
+    pdf.get_dictionary_mut(first).unwrap().set("Prev", unused);
+    let out = insert_browser_pdf_pages(&saved(create_test_document().0), &saved(pdf), 1).unwrap();
+    let pdf = Document::load_mem(&out.data).unwrap();
+    let root = pdf.catalog().unwrap().get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
+    assert_eq!(root.get(b"First").unwrap(), root.get(b"Last").unwrap());
+    let kept = root.get_deref(b"First", &pdf).unwrap().as_dict().unwrap();
+    assert_eq!(lopdf::decode_text_string(kept.get(b"Title").unwrap()).unwrap(), "Parent");
+    assert!(kept.has(b"First"));
+}
+
+#[test]
+fn insert_outline_places_the_chapter_between_children_of_the_same_heading() {
+    let (mut pdf, catalog, a, b) = ws09_two_page_doc();
+    let root = pdf.new_object_id();
+    let book = pdf.new_object_id();
+    let first = pdf.new_object_id();
+    let last = pdf.new_object_id();
+    pdf.set_object(root, dictionary! {"Type"=>"Outlines", "First"=>book, "Last"=>book, "Count"=>3});
+    pdf.set_object(book, dictionary! {"Title"=>Object::string_literal("Book"), "Parent"=>root,
+        "First"=>first, "Last"=>last, "Count"=>2});
+    pdf.set_object(first, dictionary! {"Title"=>Object::string_literal("A"), "Parent"=>book,
+        "Next"=>last, "Dest"=>vec![a.into(), Object::Name(b"Fit".to_vec())]});
+    pdf.set_object(last, dictionary! {"Title"=>Object::string_literal("B"), "Parent"=>book,
+        "Prev"=>first, "Dest"=>vec![b.into(), Object::Name(b"Fit".to_vec())]});
+    pdf.get_dictionary_mut(catalog).unwrap().set("Outlines", root);
+    let out = insert_browser_pdf_pages(&saved(pdf), &saved(create_outline_fixture().0), 1).unwrap();
+    let pdf = Document::load_mem(&out.data).unwrap();
+    let root = pdf.catalog().unwrap().get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
+    assert_eq!(root.get(b"First").unwrap(), root.get(b"Last").unwrap());
+    let book = root.get_deref(b"First", &pdf).unwrap().as_dict().unwrap();
+    let mut next = book.get(b"First").ok();
+    for (title, page) in ["A", "Parent", "B"].into_iter().zip(pdf.get_pages().into_values()) {
+        let item = pdf.get_dictionary(next.unwrap().as_reference().unwrap()).unwrap();
+        assert_eq!(item.get(b"Parent").unwrap(), root.get(b"First").unwrap());
+        assert_eq!(lopdf::decode_text_string(item.get(b"Title").unwrap()).unwrap(), title);
+        assert_eq!(item.get(b"Dest").unwrap().as_array().unwrap()[0], Object::Reference(page));
+        if title == "Parent" { assert!(item.has(b"First")); }
+        next = item.get(b"Next").ok();
+    }
+    assert!(next.is_none());
+}
