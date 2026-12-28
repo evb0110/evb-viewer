@@ -6031,7 +6031,8 @@ fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
     }
 }
 
-#[cfg(unix)]
+// APFS refuses such a name itself.
+#[cfg(target_os = "linux")]
 #[test]
 fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
