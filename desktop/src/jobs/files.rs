@@ -406,6 +406,18 @@ pub(crate) fn run<T: Send + 'static>(
     run_on(&LANES, lane, work)
 }
 
+/// The worker asks the window for a reply, so even in tests it needs its own thread.
+pub(crate) fn with_reply<T: Send + 'static>(
+    lane: Lane,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Answer<T> {
+    #[cfg(test)]
+    if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
+        return run_on(lanes, lane, work);
+    }
+    run_on(&LANES, lane, work)
+}
+
 fn run_on<T: Send + 'static>(
     lanes: &'static Mutex<Lanes>,
     lane: Lane,

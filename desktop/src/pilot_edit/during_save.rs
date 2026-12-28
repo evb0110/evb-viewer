@@ -34,7 +34,6 @@ struct Latest {
     written: u64,
     /// A `write` is on its way that will take the latest state.
     writer_waits: bool,
-    previous: Option<Arc<()>>,
     place: Option<Place>,
     settling: Option<Arc<Settling>>,
 }
@@ -66,7 +65,6 @@ impl DuringSave {
                 state: 1,
                 written: 0,
                 writer_waits: false,
-                previous: None,
                 place: None,
                 settling: None,
             }),
@@ -100,11 +98,6 @@ impl DuringSave {
         latest.state += 1;
         let needs_writer = !std::mem::replace(&mut latest.writer_waits, true);
         (latest.state, needs_writer)
-    }
-
-    /// Keep the queued ordinary write valid through the first durable side write.
-    pub fn keep_writer(&self, permit: Arc<()>) {
-        self.0.latest.lock().unwrap().previous = Some(permit);
     }
 
     /// Whether the disk has exactly the present state.
@@ -170,11 +163,7 @@ impl DuringSave {
                 self.report(state, Err(error));
                 return false;
             }
-            {
-                let mut latest = self.0.latest.lock().unwrap();
-                latest.written = state;
-                latest.previous = None;
-            }
+            self.0.latest.lock().unwrap().written = state;
             self.report(state, Ok(()));
         }
     }

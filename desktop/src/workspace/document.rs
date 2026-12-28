@@ -1741,9 +1741,6 @@ impl SharedDocument {
     }
 
     pub(super) fn handover(&mut self, during: DuringSave, cx: &mut Context<Self>) {
-        if !self.saving {
-            during.keep_writer(self.drafts.permit.clone());
-        }
         let stored = self.drafts.stored.take();
         let partial = self.drafts.partial;
         self.drafts.reset();

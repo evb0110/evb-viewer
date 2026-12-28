@@ -321,8 +321,7 @@ impl SharedDocument {
                         return None;
                     }
                     let edits = document.edits.clone()?;
-                    let during = DuringSave::new(edits.clone());
-                    document.handover(during.clone(), cx);
+                    let during = Self::ocr_handover(cx);
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
@@ -335,19 +334,20 @@ impl SharedDocument {
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
                 let basis = basis.clone();
-                let committed = files::run(place, cx.background_executor(), move || {
-                    let result = edits.apply_ocr(
-                        &basis,
-                        &revision,
-                        candidate.path(),
-                        &during,
-                        None,
-                        &|| stopped.cancelled(),
-                    );
-                    drop(candidate);
-                    result
+                let (cancel, committed) = files::with_reply(place, move || {
+                    edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
+                        stopped.cancelled()
+                    })
                 })
-                .await;
+                .cancellable();
+                let _ = run.adoption.set(cancel);
+                if handle.cancelled() {
+                    cancel.cancel();
+                }
+                let Some(committed) = committed.await else {
+                    let _ = this.update(cx, |doc, cx| doc.finish_ocr(&run, Outcome::Cancelled, cx));
+                    return;
+                };
                 let _ = this.update(cx, |document, cx| {
                     document.end_handover(cx, committed.is_err());
                     match committed {
@@ -379,6 +379,28 @@ impl SharedDocument {
         Ok(admitted)
     }
 
+    /// The file worker holds the directory before asking the window to switch writers.
+    fn ocr_handover(cx: &mut Context<Self>) -> impl FnOnce() -> Option<DuringSave> + Send + use<> {
+        let (ask, asked) = futures::channel::oneshot::channel();
+        let (send, reply) = std::sync::mpsc::channel();
+        cx.spawn(async move |this, cx| {
+            if asked.await.is_ok() {
+                let _ = this.update(cx, |doc, cx| {
+                    if let Some(edits) = doc.edits.clone() {
+                        let during = DuringSave::new(edits);
+                        doc.handover(during.clone(), cx);
+                        let _ = send.send(during);
+                    }
+                });
+            }
+        })
+        .detach();
+        move || {
+            ask.send(()).ok()?;
+            reply.recv().ok()
+        }
+    }
+
     /// A25 Apply: the review's word corrections become one undoable working revision. The task
     /// answers once the document holds them, or why not.
     pub fn apply_correction(
@@ -404,41 +426,24 @@ impl SharedDocument {
         cx.notify();
         let revision = self.revision.clone();
         let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
-        let (cancel, committed) = files::run(place, cx.background_executor(), move || {
-            edits
-                .correct_ocr(&basis, &page, &correction)
-                .map(|output| (edits, basis, output))
+        let during = Self::ocr_handover(cx);
+        let (cancel, committed) = files::with_reply(place, move || {
+            let (_scratch, output) = edits.correct_ocr(&basis, &page, &correction)?;
+            let adopted = edits.apply_ocr(
+                &basis,
+                &revision,
+                &output,
+                during,
+                Some(edits.review.snapshot()),
+                &|| false,
+            )?;
+            Ok::<_, crate::engine::Error>((adopted, edits.review))
         })
         .cancellable();
         self.correction = Some((attempt, cancel));
         Some(cx.spawn(async move |this, cx| {
             let Some(committed) = committed.await else {
                 return Err("cancelled".into());
-            };
-            let committed = match committed {
-                Err(error) => Err(error),
-                Ok((edits, basis, (scratch, output))) => {
-                    let during = DuringSave::new(edits.clone());
-                    let place = this
-                        .update(cx, |doc, cx| {
-                            doc.handover(during.clone(), cx);
-                            doc.work_lane(basis.file_revision.is_none() && doc.directory.is_some())
-                        })
-                        .map_err(|_| "closed".to_owned())?;
-                    files::run(place, cx.background_executor(), move || {
-                        let result = edits.apply_ocr(
-                            &basis,
-                            &revision,
-                            &output,
-                            &during,
-                            Some(edits.review.snapshot()),
-                            &|| false,
-                        );
-                        drop(scratch);
-                        result.map(|adopted| (adopted, edits.review))
-                    })
-                    .await
-                }
             };
             this.update(cx, |document, cx| {
                 document.end_handover(cx, committed.is_err());

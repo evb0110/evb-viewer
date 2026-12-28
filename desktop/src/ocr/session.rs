@@ -51,6 +51,7 @@ pub struct Run {
     /// What applying its result changed.
     pub commit: Commit,
     handle: Handle,
+    pub(crate) adoption: OnceLock<crate::jobs::files::Cancel>,
     outcome: OnceLock<Outcome>,
 }
 
@@ -61,6 +62,7 @@ impl Run {
             pages,
             commit: Commit::default(),
             handle,
+            adoption: OnceLock::new(),
             outcome: OnceLock::new(),
         })
     }
@@ -207,6 +209,9 @@ impl Session {
             && let Some(run) = &self.run
         {
             run.handle.cancel();
+            if let Some(queued) = run.adoption.get() {
+                queued.cancel();
+            }
             self.stopping = true;
         }
     }

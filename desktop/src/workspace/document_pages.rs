@@ -1368,6 +1368,126 @@ mod draft_receipts {
         assert!(cx.read(|cx| shared.read(cx).during_save.is_none()));
     }
 
+    #[gpui::test]
+    fn queued_ocr_leaves_notes_writable_and_stops_before_admission(cx: &mut TestAppContext) {
+        use crate::ocr::{chooser::Pages, run, session::Outcome};
+        use std::{
+            fs, process,
+            time::{Duration, Instant},
+        };
+        const CHILD: &str = "EVB_QUEUED_OCR_CRASH";
+        let child = std::env::var_os(CHILD);
+        let parent = child.is_none().then(|| tempfile::tempdir().unwrap());
+        let folder = if let Some(root) = &parent {
+            let output = process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "workspace::document::pages::draft_receipts::queued_ocr_leaves_notes_writable_and_stops_before_admission",
+                    "--nocapture",
+                ])
+                .env(CHILD, root.path())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(74), "{output:?}");
+            let id = fs::read_to_string(root.path().join("id")).unwrap();
+            assert_eq!(
+                recovered_note(root.path(), &id).as_deref(),
+                Some("typed while queued")
+            );
+            root.path().join("stop")
+        } else {
+            std::path::PathBuf::from(child.as_ref().unwrap())
+        };
+        fs::create_dir_all(&folder).unwrap();
+        let shared = open_generated(&folder, cx);
+        let mut guard = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(3600));
+        guard.hold(folder.join("one/file.pdf"));
+        guard.hold(folder.join("two/file.pdf"));
+        let output = crate::jobs::Output::for_test(&folder);
+        let path = output.path.clone();
+        fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        run::NEXT_WRITTEN.with(|slot| {
+            *slot.borrow_mut() = Some((run::Candidate { output }, Default::default()))
+        });
+        let run = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.persist = true;
+                doc.start_ocr(Pages::All { count: 2 }, cx).unwrap()
+            })
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while guard.waiting_count() == 0 && Instant::now() < until {
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert_eq!(guard.waiting_count(), 1);
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "typed while queued".into();
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                fs::write(folder.join("id"), doc.directory().unwrap()).unwrap();
+                doc.set_note("right", Some(note), cx);
+            })
+        });
+        cx.run_until_parked();
+        if child.is_some() {
+            process::exit(74);
+        }
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
+        while (run.outcome().is_none() || path.exists()) && Instant::now() < until {
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
+        assert_eq!(guard.waiting_count(), 0);
+        assert!(!path.exists());
+    }
+
+    #[gpui::test]
+    fn refused_first_ocr_write_retires_both_delayed_writers(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "old".into();
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", Some(note.clone()), cx)));
+        let old = queue_draft(&shared, cx);
+        let edits = old.edits.clone();
+        let basis = edits.ocr_basis().unwrap();
+        let during = crate::pilot_edit::DuringSave::new(edits.clone());
+        let id = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.persist = true;
+                doc.handover(during.clone(), cx);
+                doc.directory().unwrap()
+            })
+        });
+        crate::store::drill::testing::on("meanwhile", || {
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        let result = edits.apply_ocr(
+            &basis,
+            &old.revision,
+            &recognized(root.path()),
+            || Some(during.clone()),
+            None,
+            &|| false,
+        );
+        crate::store::drill::testing::clear();
+        assert!(result.is_err());
+        note.text = "newest".into();
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_note("right", Some(note), cx);
+                doc.end_handover(cx, true);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("newest"));
+        let _ = old.run();
+        assert!(!during.write());
+        assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("newest"));
+    }
+
     #[test]
     fn ocr_without_copy_room_reads_in_place_and_refuses_a_changed_book() {
         let root = tempfile::tempdir().unwrap();
@@ -1538,7 +1658,14 @@ mod draft_receipts {
                 Ok(())
             });
             edits
-                .apply_ocr(&basis, &revision, &candidate, &worker, None, &|| false)
+                .apply_ocr(
+                    &basis,
+                    &revision,
+                    &candidate,
+                    || Some(worker),
+                    None,
+                    &|| false,
+                )
                 .unwrap();
         });
         snapshot.recv_timeout(limit).unwrap();
@@ -1593,7 +1720,7 @@ mod draft_receipts {
             let during = crate::pilot_edit::DuringSave::new(edits.clone());
             cx.update(|cx| shared.update(cx, |doc, cx| doc.handover(during.clone(), cx)));
             change(expected, cx);
-            assert!(queued.permit.upgrade().is_some());
+            assert!(queued.permit.upgrade().is_none());
             let _held = queued.run();
             let candidate = recognized(root.path());
             let adopt = || {
@@ -1601,7 +1728,7 @@ mod draft_receipts {
                     &basis,
                     &revision,
                     &candidate,
-                    &during,
+                    || Some(during.clone()),
                     Some(Default::default()),
                     &|| false,
                 )

@@ -154,7 +154,7 @@ impl PilotEdit {
     ) -> Result<Adopted, Error> {
         let during = DuringSave::new(self.clone());
         let _ = during.update(self.clone(), notes.clone());
-        self.apply_ocr(basis, revision, candidate, &during, None, stopped)
+        self.apply_ocr(basis, revision, candidate, || Some(during), None, stopped)
     }
 
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
@@ -164,7 +164,7 @@ impl PilotEdit {
         basis: &OcrBasis,
         revision: &str,
         candidate: &Path,
-        during: &DuringSave,
+        handover: impl FnOnce() -> Option<DuringSave>,
         review: Option<crate::ocr::review::Drafts>,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
@@ -190,6 +190,10 @@ impl PilotEdit {
         if expected.unwrap_or(1) != basis.revision() {
             return Err(changed());
         }
+        if stopped() {
+            return Err(Error::new("cancelled", "OCR stopped before adoption"));
+        }
+        let during = handover().ok_or_else(|| Error::new("cancelled", "Document closed"))?;
         let next = document.snapshot().next;
         let (files, _) = document.begin_meanwhile();
         during.begin(files.clone(), document.id(), basis.revision());
