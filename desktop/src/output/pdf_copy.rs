@@ -25,6 +25,8 @@ pub struct PdfCopy {
 /// A PDF this app wrote, by which it is known again.
 #[derive(Clone, Debug)]
 pub struct Written {
+    pub losses: Vec<crate::pilot_edit::combine::FileLoss>,
+    pub signature_warning: bool,
     pub path: PathBuf,
     /// The `content-v2` fact of its bytes.
     pub content: String,
@@ -35,11 +37,16 @@ impl PdfCopy {
     pub fn select_since(
         closed: SystemTime,
         path: PathBuf,
-        inputs: &[&Path],
-        store: &Path,
+        source: &super::Source,
         strings: &Strings,
     ) -> Result<Self, Error> {
-        let copy = Self::select(path, inputs, store, strings)?;
+        let copy = Self::select(path, &source.protected(), source.store.root(), strings)?;
+        copy.destination.check_originals(source).map_err(|error| {
+            Error::new(
+                "destination",
+                super::OutputNotice::selection_failure(&copy.path, error, strings).line,
+            )
+        })?;
         super::in_time(&copy.path, closed, strings)
             .map_err(|notice| Error::new("destination", notice.line))?;
         Ok(copy)
@@ -92,26 +99,32 @@ impl PdfCopy {
         output: &Path,
         strings: &Strings,
     ) -> Result<Written, Error> {
+        self.publish(stop, output).map_err(|failure| match failure {
+            Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
+            Failure::Failed(_) => Error::new("destination", failure.notice(strings)),
+            Failure::Kept(..) | Failure::Recovery(..) => {
+                Error::new("destination", failure.notice(strings))
+                    .with_reason(UserReason::PublicationUncertain)
+            }
+        })
+    }
+
+    pub(super) fn publish(self, stop: &Stop, output: &Path) -> Result<Written, Failure> {
         let Self {
             destination,
             path,
             store,
         } = self;
-        let content = destination
-            .write(&store, &|| check(stop), |file| {
-                io::copy(&mut File::open(output)?, file)?;
-                Ok(())
-            })
-            .map_err(|failure| match failure {
-                Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
-                Failure::Failed(_) => Error::new("destination", failure.notice(strings)),
-                // The notice says which file is where.
-                Failure::Kept(..) | Failure::Recovery(..) => {
-                    Error::new("destination", failure.notice(strings))
-                        .with_reason(UserReason::PublicationUncertain)
-                }
-            })?;
-        Ok(Written { path, content })
+        let content = destination.write(&store, &|| check(stop), |file| {
+            io::copy(&mut File::open(output)?, file)?;
+            Ok(())
+        })?;
+        Ok(Written {
+            path,
+            content,
+            signature_warning: false,
+            losses: Vec::new(),
+        })
     }
 }
 
@@ -290,6 +303,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn late_stop_preserves_both_publication_notices() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        for (kept, named) in [(true, "copy (original).pdf"), (false, "copy.pdf")] {
+            let dir = tempfile::tempdir().unwrap();
+            let candidate = dir.path().join("candidate.pdf");
+            let target = dir.path().join("copy.pdf");
+            fs::write(&candidate, b"new").unwrap();
+            fs::write(&target, b"old").unwrap();
+            let copy = PdfCopy::select(target, &[], &dir.path().join("store"), &strings).unwrap();
+            disturb_next_write(dir.path(), kept);
+            let stop = Stop::default();
+            let result = copy.publish(&stop, &candidate).map(|file| vec![file.path]);
+            testing::clear();
+            stop.stop();
+            let super::super::Outcome::Warning(notice) =
+                super::super::ConversionReport::default().published(result, &stop, &strings)
+            else {
+                panic!("late stop hid the publication result")
+            };
+            assert!(notice.line.contains(named), "{}", notice.line);
+        }
+    }
+
     /// Another program took the name while the file was put in place, and then the stop came. The answer
     /// still says where the replaced file is.
     #[test]
@@ -313,6 +351,7 @@ mod tests {
         });
         let error = copy.write_unless(&stop, &candidate, &strings).unwrap_err();
         assert_eq!(error.code, "destination");
+        assert_eq!(error.user_reason, Some(UserReason::PublicationUncertain));
         let kept = fs::read_dir(dir.path())
             .unwrap()
             .flatten()

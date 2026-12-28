@@ -1006,12 +1006,13 @@ pub(crate) fn begin(profile: &Path) {
 /// Returns the notice bound to this operation's receipt and pre-move version evidence alongside the write result;
 /// an error leaves `notice.is_owed()` true.
 pub(super) fn expect(
+    folder: Option<&Path>,
     original: &Path,
     source: &Path,
     kept: &Path,
     cause: KeptCause,
 ) -> (KeptOriginal, io::Result<()>) {
-    let Some(profile) = active_profile() else {
+    let Some(profile) = folder.map(Path::to_owned).or_else(active_profile) else {
         return (KeptOriginal::new(original, kept.to_owned(), cause), Ok(()));
     };
     if let Err(error) = reach::still_wanted() {
@@ -1021,6 +1022,12 @@ pub(super) fn expect(
     }
     let (wanted, receipt) = (Wanted::new(original), fsio::random_hex(8));
     let fact = FileState::of(source).fact().map(str::to_owned);
+    if folder.is_some() && fact.is_none() {
+        return (
+            KeptOriginal::new(original, kept.to_owned(), cause),
+            Err(super::replace::changed()),
+        );
+    }
     let [from, name] = [source, kept].map(|path| path.to_string_lossy().into_owned());
     let place = fact.as_ref().map(|fact| (from.clone(), fact.clone()));
     let listed = RefCell::new(None);
@@ -1266,7 +1273,9 @@ fn change(profile: &Path, edit: impl Fn(&mut Notices)) -> io::Result<()> {
     loop {
         drop(held);
         let mut notices = before.clone();
-        expire(&mut notices);
+        if !export_list(profile) {
+            expire(&mut notices);
+        }
         edit(&mut notices);
         let _ = drill::point("kept-list-edited");
         held = lock();
@@ -1382,11 +1391,32 @@ pub(super) fn merge(
 /// The copies of `original` on the list. For one whose file did not get its name the notice names the place where it
 /// still is. A copy that is not there now, or cannot be asked for, stays and is not told.
 pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
+    try_find(profile, Some(original)).unwrap_or_default()
+}
+
+fn export_list(folder: &Path) -> bool {
+    let parent = folder.parent().unwrap_or(folder);
+    parent.ends_with("export-recovery")
+}
+
+/// The export owner lock protects this list. Acknowledge only the presented receipt.
+pub(crate) fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<bool> {
+    let file = path(folder);
+    let mut list = read_map(&file)?;
+    for copy in copies(&list) {
+        if copy.receipt.is_some() && copy.receipt == notice.receipt {
+            remove(&mut list, &copy);
+        }
+    }
+    write_map(&file, &list)?;
+    Ok(list.is_empty())
+}
+
+/// With no plan left, read all visible copies in this export's own list.
+pub(crate) fn try_find(profile: &Path, original: Option<&Path>) -> io::Result<Vec<KeptOriginal>> {
     let found_at = next_generation();
-    let Ok(notices) = read_map(&path(profile)) else {
-        return Vec::new();
-    };
-    let wanted = Wanted::new(original);
+    let notices = read_map(&path(profile))?;
+    let wanted = original.map(Wanted::new);
     let mut told: BTreeMap<PathBuf, ((bool, u64), KeptOriginal)> = BTreeMap::new();
     let mut is_dated = true;
     for copy in copies(&notices) {
@@ -1397,28 +1427,30 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
         {
             continue;
         }
-        let mut cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
+        let claim = wanted
+            .as_ref()
+            .map_or(Claim::Sure, |w| w.claim(&copy.pdf, &copy.kept));
+        let mut cause = match (claim, copy.held) {
             (Claim::No, _) => continue,
             (Claim::Unclear, _) => KeptCause::Unclear,
             (Claim::Sure, Held::Left) => KeptCause::Earlier,
             (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
         };
-        let hidden = copy.from.as_ref().filter(|(from, _)| from != &copy.kept);
+        let source = original.and(copy.from.as_ref());
+        let hidden = source.filter(|(from, _)| from != &copy.kept);
+        let visible = PathBuf::from(&copy.kept);
         let (kept, proven, unreadable) =
             match hidden.map(|(from, fact)| (from, fact, FileState::of(Path::new(from)))) {
                 Some((from, fact, FileState::Fact(now))) if witness::is_version(&now, fact) => {
                     (PathBuf::from(from), true, false)
                 }
                 Some((from, _, FileState::Present)) => (PathBuf::from(from), false, true),
-                Some((_, _, FileState::Unknown)) => continue,
-                _ => match FileState::of(Path::new(&copy.kept)) {
-                    FileState::Fact(now) => (
-                        PathBuf::from(&copy.kept),
-                        copy.matches_fact(Some(&now)),
-                        false,
-                    ),
-                    FileState::Present => (PathBuf::from(&copy.kept), false, true),
-                    FileState::Absent | FileState::Unknown => continue,
+                Some((_, _, FileState::Unknown)) if !export_list(profile) => continue,
+                _ => match FileState::of(&visible) {
+                    FileState::Fact(now) => (visible, copy.matches_fact(Some(&now)), false),
+                    FileState::Absent => continue,
+                    FileState::Unknown if !export_list(profile) => continue,
+                    FileState::Present | FileState::Unknown => (visible, false, true),
                 },
             };
         if unreadable || (!proven && copy.receipt.is_some()) {
@@ -1427,7 +1459,7 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
         is_dated &= copy.receipt.is_none() || !is_older(copy.seen, SEEN);
         let rank = (proven, copy.seen);
         let notice = KeptOriginal {
-            original: original.to_owned(),
+            original: original.map_or_else(|| PathBuf::from(copy.pdf), Path::to_owned),
             kept: kept.clone(),
             cause,
             receipt: copy.receipt,
@@ -1445,7 +1477,7 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     if !is_dated && let Err(error) = change(profile, |notices| date(notices, &found)) {
         log::warn!("the list of kept versions keeps an old date: {error}");
     }
-    found
+    Ok(found)
 }
 
 /// Writes that `found` were seen now.
@@ -1627,7 +1659,8 @@ mod tests {
         let mut notice = None;
         for _ in 0..2 {
             begin(&dir);
-            let (expected, written) = expect(&original, &hidden, &hidden, KeptCause::FailedSave);
+            let (expected, written) =
+                expect(None, &original, &hidden, &hidden, KeptCause::FailedSave);
             written.unwrap();
             notice = Some(expected);
         }
