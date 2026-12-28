@@ -1412,28 +1412,39 @@ pub(crate) fn batch(folder: &Path) -> io::Result<ExportBatch> {
     Ok(batch)
 }
 
-// A retry can supersede an outcome if the plan had not been retired yet.
-pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<bool> {
-    let file = path(folder);
-    let mut list = read_map(&file)?;
+fn clear_batch(list: &mut Notices) {
     list.retain(
         |key, path| !matches!(parts(key, path), ("", Some(name)) if OUTCOMES.contains(&name)),
     );
+}
+
+// A retry can supersede an outcome if the plan had not been retired yet.
+pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<()> {
+    let file = path(folder);
+    let mut list = read_map(&file)?;
+    clear_batch(&mut list);
     for (kind, paths) in OUTCOMES.into_iter().zip(batch) {
         for path in paths {
             list.insert(key_of("", kind, path), path.clone());
         }
     }
-    write_map(&file, &list)?;
-    Ok(list.is_empty())
+    write_map(&file, &list)
 }
 
-/// The export owner lock protects this list. Acknowledge only the presented receipt.
-pub(crate) fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<bool> {
+/// One dismissal clears the batch and its verified copies together under the owner lock.
+pub(crate) fn acknowledge(folder: &Path, batch: bool, shown: &[KeptOriginal]) -> io::Result<bool> {
     let file = path(folder);
     let mut list = read_map(&file)?;
+    if batch {
+        clear_batch(&mut list);
+    }
+    let receipts: BTreeSet<_> = shown.iter().filter_map(|n| n.receipt.as_ref()).collect();
     for copy in copies(&list) {
-        if copy.receipt.is_some() && copy.receipt == notice.receipt {
+        if copy
+            .receipt
+            .as_ref()
+            .is_some_and(|id| receipts.contains(id))
+        {
             remove(&mut list, &copy);
         }
     }

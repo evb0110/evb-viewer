@@ -74,6 +74,25 @@ pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovere
     found
 }
 
+impl Recovered {
+    pub(crate) fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
+        self.messages(strings)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    /// These file-level tests simulate dismissal of every notice.
+    pub(crate) fn told(&self) {
+        for (_, receipt) in self.messages(&crate::shell::catalog::Strings::default()) {
+            if let Some(receipt) = receipt {
+                let _ = receipt.acknowledge();
+            }
+        }
+        self.told_problems();
+    }
+}
+
 /// The originals kept while every record under `store` was settled.
 fn settled(store: &Path) -> Vec<Kept> {
     let recovered = recover([store]);

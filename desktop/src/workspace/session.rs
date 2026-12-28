@@ -3836,15 +3836,15 @@ fn tell_exports(recovery: crate::output::Recovered, cx: &mut AsyncApp) {
             return false;
         };
         let settings = cx.global::<crate::shell::settings::Settings>();
-        let notices = recovery.notices(&settings.active.strings);
+        let notices = recovery.messages(&settings.active.strings);
         !notices.is_empty()
             && handle
-                .update(cx, |w, _, cx| w.add_persistent_notices(notices, cx))
+                .update(cx, |w, _, cx| w.push_notices(notices, true, cx))
                 .is_ok()
     });
-    if shown {
+    if shown && !recovery.problems.is_empty() {
         cx.background_executor()
-            .spawn(async move { recovery.told() })
+            .spawn(async move { recovery.told_problems() })
             .detach();
     }
 }

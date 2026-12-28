@@ -431,7 +431,7 @@ impl CopyNotice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct WindowNotice {
     pub id: u64,
     pub text: String,
@@ -439,6 +439,7 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
+    exports: Vec<crate::output::ExportReceipt>,
     /// A copy of unsaved changes. A checked copy's notice counts as told once dismissed.
     pub copy: Option<CopyNotice>,
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
@@ -2000,7 +2001,7 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices, false, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), false, cx);
     }
 
     pub(super) fn add_error_notice(
@@ -2030,11 +2031,7 @@ impl WorkspaceWindow {
                 id,
                 text,
                 detail,
-                persistent: false,
-                kept_original: None,
-                copy: None,
-                unproved: None,
-                scan_failure: None,
+                ..Default::default()
             };
             self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
@@ -2062,11 +2059,8 @@ impl WorkspaceWindow {
             id,
             text,
             detail: Some(detail),
-            persistent: false,
-            kept_original: None,
-            copy: None,
-            unproved: None,
             scan_failure: Some(failure_id),
+            ..Default::default()
         };
         self.push_window_notice_toast(&notice, false, cx);
         self.notices.push(notice);
@@ -2074,23 +2068,31 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices, true, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), true, cx);
     }
 
-    fn push_notices(&mut self, notices: Vec<String>, persistent: bool, cx: &mut Context<Self>) {
-        for text in notices {
-            if !self.notices.iter().any(|existing| existing.text == text) {
+    pub(super) fn push_notices(
+        &mut self,
+        notices: impl IntoIterator<Item = (String, Option<crate::output::ExportReceipt>)>,
+        persistent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for (text, export) in notices {
+            if let Some(shown) = self
+                .notices
+                .iter_mut()
+                .find(|existing| existing.text == text)
+            {
+                shown.exports.extend(export);
+            } else {
                 let id = self.next_notice_id;
                 self.next_notice_id += 1;
                 let notice = WindowNotice {
                     id,
                     text,
-                    detail: None,
                     persistent,
-                    kept_original: None,
-                    copy: None,
-                    unproved: None,
-                    scan_failure: None,
+                    exports: export.into_iter().collect(),
+                    ..Default::default()
                 };
                 self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
@@ -2155,12 +2157,9 @@ impl WorkspaceWindow {
             let notice = WindowNotice {
                 id,
                 text,
-                detail: None,
                 persistent: true,
                 kept_original: Some(kept),
-                copy: None,
-                unproved: None,
-                scan_failure: None,
+                ..Default::default()
             };
             self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
@@ -2184,12 +2183,9 @@ impl WorkspaceWindow {
         let notice = WindowNotice {
             id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
             text,
-            detail: None,
             persistent: true,
-            kept_original: None,
             copy: Some(copy),
-            unproved: None,
-            scan_failure: None,
+            ..Default::default()
         };
         self.push_window_notice_toast(&notice, false, cx);
         match shown {
@@ -2231,12 +2227,9 @@ impl WorkspaceWindow {
         let notice = WindowNotice {
             id: self.next_notice_id,
             text: left_out::unproved_notice(strings, &folder),
-            detail: None,
             persistent: true,
-            kept_original: None,
-            copy: None,
             unproved: Some(folder),
-            scan_failure: None,
+            ..Default::default()
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, false, cx);
@@ -2800,16 +2793,26 @@ impl WorkspaceWindow {
             {
                 stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
             }
-            if let Some(kept) = removed.kept_original
-                && let Some(profile) = session::profile(cx)
-            {
+            let forget = removed.kept_original.and_then(|kept| {
                 let display = kept.original.display().to_string();
-                let persist = kept_notices::begin_forget(profile, kept);
+                session::profile(cx)
+                    .map(|profile| (display, kept_notices::begin_forget(profile, kept)))
+            });
+            if forget.is_some() || !removed.exports.is_empty() {
                 let work = files::run_apart(cx.background_executor(), move || {
-                    if let Err(error) = persist() {
+                    if let Some((display, persist)) = forget
+                        && let Err(error) = persist()
+                    {
                         stderr_line!(
                             "evb-viewer-next: could not forget kept-original notice for {display}: {error}"
                         );
+                    }
+                    for receipt in removed.exports {
+                        if let Err(error) = receipt.acknowledge() {
+                            stderr_line!(
+                                "evb-viewer-next: could not dismiss export notice: {error}"
+                            );
+                        }
                     }
                 });
                 cx.background_executor().spawn(work).detach();

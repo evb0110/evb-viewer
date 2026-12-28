@@ -792,8 +792,28 @@ fn retire_plan(folder: &Path) -> io::Result<()> {
     }
 }
 
+fn committed(folder: &Path) -> io::Result<bool> {
+    let path = folder.join(COMMIT);
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(fsio::invalid("Invalid export commit record")),
+        Err(error) => return Err(error),
+    }
+    let mut mark = Vec::new();
+    File::open(path)?.take(2).read_to_end(&mut mark)?;
+    if mark != b"1" {
+        return Err(fsio::invalid("Invalid export commit record"));
+    }
+    Ok(true)
+}
+
 fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
-    let committed = folder.join(COMMIT).is_file();
+    // Successful promotion is definitive. A lost acknowledgement needs the marker.
+    let committed = result.is_ok()
+        || committed(folder).map_err(|error| {
+            Failure::Recovery(error, files.iter().map(|f| f.target.clone()).collect())
+        })?;
     let mut kept = Vec::new();
     let mut pending = Vec::new();
     // Another program has put its own file where an export was.
@@ -909,8 +929,18 @@ impl From<io::Error> for Problem {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExportReceipt {
+    folder: PathBuf,
+    batch: bool,
+    copies: Vec<KeptOriginal>,
+}
+
 impl Recovered {
-    pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
+    pub fn messages(
+        &self,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Vec<(String, Option<ExportReceipt>)> {
         let mut notices = Vec::new();
         let mut batches = BTreeMap::new();
         for (folder, [missing, complete, hidden]) in &self.batches {
@@ -932,39 +962,55 @@ impl Recovered {
                     &[("path", path.clone())],
                 )
             }));
-            batches.insert(folder, notices.len());
-            notices.push(lines.join("\n"));
+            let receipt = ExportReceipt {
+                folder: folder.clone(),
+                batch: true,
+                copies: Vec::new(),
+            };
+            batches.insert(folder, (lines.join("\n"), receipt));
         }
         for file in &self.kept {
             let text = file.notice(strings);
-            if let Some(index) = file.receipt.as_ref().and_then(|(dir, _)| batches.get(dir)) {
-                notices[*index].push_str(&format!("\n{text}"));
+            let Some((folder, copy)) = &file.receipt else {
+                notices.push((text, None));
+                continue;
+            };
+            let verified = (copy.cause != KeptCause::Unverified).then(|| copy.clone());
+            if let Some((message, receipt)) = batches.get_mut(folder) {
+                message.push_str(&format!("\n{text}"));
+                receipt.copies.extend(verified);
             } else {
-                notices.push(text);
+                let receipt = verified.map(|copy| ExportReceipt {
+                    folder: folder.clone(),
+                    batch: false,
+                    copies: vec![copy],
+                });
+                notices.push((text, receipt));
             }
         }
+        notices.extend(
+            batches
+                .into_values()
+                .map(|(text, receipt)| (text, Some(receipt))),
+        );
         // The reader's own file is out of sight, so this one comes at every start.
-        notices.extend(self.problems.iter().filter_map(|it| it.notice(strings)));
+        let mut plain = |text| notices.push((text, None));
+        self.problems
+            .iter()
+            .filter_map(|it| it.notice(strings))
+            .for_each(&mut plain);
         let is_new = |problem: &Problem| !problem.is_told && problem.hidden.is_empty();
         if self.problems.iter().any(is_new) {
-            notices.push(strings.text("errors.export.restoredOnNextStart").to_owned());
+            plain(strings.text("errors.export.restoredOnNextStart").to_owned());
         }
         if self.is_wait_over {
-            notices.push(strings.text("errors.export.settledOnStart").to_owned());
+            plain(strings.text("errors.export.settledOnStart").to_owned());
         }
         notices
     }
 
     /// The reader saw the notices, so a problem comes back only with another reason.
-    pub fn told(&self) {
-        for (folder, notice) in self.kept.iter().filter_map(|k| k.receipt.as_ref()) {
-            if notice.cause != KeptCause::Unverified {
-                let _ = acknowledge(folder, Some(notice));
-            }
-        }
-        for (folder, _) in &self.batches {
-            let _ = acknowledge(folder, None);
-        }
+    pub fn told_problems(&self) {
         for problem in self.problems.iter().filter(|problem| !problem.is_told) {
             let record = problem.record.as_ref();
             let Some(folder) = record.filter(|folder| folder.join(PLAN).is_file()) else {
@@ -1070,21 +1116,21 @@ pub(crate) fn settle(records: Vec<Pending>, owner: impl Clone + Send + 'static) 
     recovered
 }
 
-fn acknowledge(folder: &Path, notice: Option<&KeptOriginal>) -> io::Result<()> {
-    let owner = File::open(folder.join(scratch::OWNER_FILE))?;
-    owner.try_lock().map_err(io::Error::other)?;
-    if folder.join(PLAN).try_exists()? || folder.join(COMMIT).try_exists()? {
-        return Ok(());
+impl ExportReceipt {
+    pub fn acknowledge(&self) -> io::Result<()> {
+        let folder = &self.folder;
+        let owner = File::open(folder.join(scratch::OWNER_FILE))?;
+        owner.try_lock().map_err(io::Error::other)?;
+        if folder.join(PLAN).try_exists()? || folder.join(COMMIT).try_exists()? {
+            return Ok(());
+        }
+        let empty = kept_notices::acknowledge(folder, self.batch, &self.copies)?;
+        scratch::release(owner);
+        if empty {
+            remove_record(folder)?;
+        }
+        Ok(())
     }
-    let empty = match notice {
-        Some(copy) => kept_notices::acknowledge(folder, copy)?,
-        None => kept_notices::record_batch(folder, &Default::default())?,
-    };
-    scratch::release(owner);
-    if empty {
-        remove_record(folder)?;
-    }
-    Ok(())
 }
 
 fn remove_record(folder: &Path) -> io::Result<()> {
@@ -1215,17 +1261,7 @@ fn settle_record(
             }
         }
     }
-    let committed = match File::open(folder.join(COMMIT)) {
-        Ok(mut marker) => {
-            let mut mark = [0; 2];
-            if marker.read(&mut mark)? != 1 || mark[0] != b'1' {
-                return Err(fsio::invalid("Invalid export commit record").into());
-            }
-            true
-        }
-        Err(error) if fsio::is_missing(&error) => false,
-        Err(error) => return Err(error.into()),
-    };
+    let committed = committed(folder)?;
     // The same ordered slots as live exports and Save. Keep them on this thread even
     // when startup stops waiting in the middle of a rename.
     let _locks = lease::lock_destinations(files.iter().map(|file| file.target.as_path()))?;

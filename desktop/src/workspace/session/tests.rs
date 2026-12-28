@@ -620,7 +620,11 @@ fn recovered_export_is_named_until_its_notice_is_dismissed(cx: &mut gpui::TestAp
     crate::output::Cut::new(out.clone(), &profile, "export-installed");
     std::fs::remove_file(out.join("old.tif")).unwrap();
     std::fs::write(out.join("old.tif"), b"other program").unwrap();
-    for launch in 0..3 {
+    // This second journal has a kept original but no missing output. Dismissing
+    // the partial batch must leave that separate receipt alone.
+    let other = root.path().join("other");
+    crate::output::Cut::new(other.clone(), &profile, "export-installed#2");
+    for launch in 0..4 {
         let app = cx.new_app();
         let options = app.update(|cx| {
             let options = test_session(cx);
@@ -633,11 +637,17 @@ fn recovered_export_is_named_until_its_notice_is_dismissed(cx: &mut gpui::TestAp
         app.update(|cx| {
             let window = workspaces(cx)[0];
             let texts = window.read(cx).unwrap().notice_texts();
-            let index = texts
-                .iter()
-                .position(|text| text.contains("old (original).tif"));
+            let index = texts.iter().position(|text| text.contains("new.tif"));
             assert_eq!(index.is_some(), launch < 2, "launch {launch}: {texts:?}");
-            if launch == 1 {
+            if let Some(i) = index {
+                assert!(texts[i].contains("old (original).tif"));
+            }
+            let other = texts
+                .iter()
+                .position(|text| text.contains("old (original).tif") && !text.contains("new.tif"));
+            assert_eq!(other.is_some(), launch < 3, "launch {launch}: {texts:?}");
+            if launch == 1 || launch == 2 {
+                let index = if launch == 1 { index } else { other };
                 window
                     .update(cx, |w, _, cx| w.dismiss_notice(index.unwrap(), cx))
                     .unwrap();
@@ -645,6 +655,10 @@ fn recovered_export_is_named_until_its_notice_is_dismissed(cx: &mut gpui::TestAp
         });
         app.run_until_parked();
     }
+    assert_eq!(
+        std::fs::read(other.join("old (original).tif")).unwrap(),
+        b"old"
+    );
     assert_eq!(
         std::fs::read(out.join("old (original).tif")).unwrap(),
         b"old"
