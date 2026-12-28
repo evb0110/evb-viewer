@@ -481,7 +481,11 @@ pub(crate) fn upsert_text_boxes_with_counter(
                 .get_or_init(|| AnnotationListing::new(document))
                 .ensure_annotation_editable(document, annotation_ref)?;
         }
-        if let Some(original) = &editor.original_appearance {
+        if let Some(original) = editor
+            .original_appearance
+            .as_ref()
+            .filter(|a| !a.move_without_paint)
+        {
             let current = target
                 .map(|id| document.dictionary(id).cloned())
                 .transpose()?;
@@ -636,18 +640,39 @@ pub(crate) fn validate_text_box_targets(
         listing
             .get_or_init(|| AnnotationListing::new(document))
             .ensure_annotation_editable(document, id)?;
+        let page_view = resolve_page_view(document, source_page)?;
         crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
             id,
             u64::from(editor.page_index),
-            resolve_page_view(document, source_page)?,
+            page_view,
             resolve_page_rotation(document, source_page)?,
             &name,
         )
         .and_then(|entry| {
             if entry.read_only {
                 return Err("its border style is not editable".to_string());
+            }
+            if editor
+                .original_appearance
+                .as_ref()
+                .is_some_and(|a| a.move_without_paint)
+            {
+                let old = crate::annotation_parse::read_annotation_rect(document, dict)?;
+                let new = validate_text_box_rect(editor, page_view).map_err(|e| e.to_string())?;
+                let [r, g, b] = editor.color;
+                if entry.text != editor.text
+                    || entry.rotation != i64::from(editor.rotation)
+                    || (entry.font_size - editor.font_size).abs() > 0.0001
+                    || entry.color != format!("#{r:02x}{g:02x}{b:02x}")
+                    || (source_page == page_id && near(old, new, 1e-3))
+                    || (old.width() - new.width()).abs() > 0.01
+                    || (old.height() - new.height()).abs() > 0.01
+                {
+                    return Err("original paint unavailable for a non-translation".into());
+                }
+                crate::text_box_font::validate_text(&editor.text).map_err(|e| e.to_string())?;
             }
             // A horizontal foreign form inherits the source page's turn.
             // Only regenerate it at a different angle if the editor used

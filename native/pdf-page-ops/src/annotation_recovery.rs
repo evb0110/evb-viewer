@@ -16,7 +16,13 @@ pub(crate) fn capture_note_recovery(
         .iter()
         .map(|(&id, &at)| (id, at as i64 - page as i64))
         .collect();
-    capture_annotation_recovery(source, root, &replies, false, MAX_RECOVERY_BYTES)
+    capture_annotation_recovery(
+        source,
+        root,
+        &replies,
+        RecoveryKind::Note,
+        MAX_RECOVERY_BYTES,
+    )
 }
 
 pub(crate) fn capture_text_box_recovery(
@@ -31,7 +37,7 @@ pub(crate) fn capture_text_box_recovery(
         source,
         root,
         &[],
-        true,
+        RecoveryKind::TextBox,
         (*remaining_bytes).min(MAX_RECOVERY_BYTES),
     )?;
     *remaining_bytes -= data.len() / 2;
@@ -42,14 +48,14 @@ fn capture_annotation_recovery(
     source: &impl PdfObjectSource,
     root: ObjectId,
     related_notes: &[(ObjectId, i64)],
-    appearance_only: bool,
+    recovery: RecoveryKind,
     max_bytes: usize,
 ) -> Result<String> {
     let mut graph = capture_annotation_graph(
         source,
         root,
         related_notes,
-        appearance_only,
+        recovery,
         max_bytes,
         MAX_RECOVERY_OBJECTS,
         false,
@@ -63,11 +69,18 @@ fn capture_annotation_recovery(
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+#[derive(Clone, Copy)]
+enum RecoveryKind {
+    Note,
+    TextBox,
+    LiveTextBox,
+}
+
 fn capture_annotation_graph(
     source: &impl PdfObjectSource,
     root: ObjectId,
     related_notes: &[(ObjectId, i64)],
-    appearance_only: bool,
+    recovery: RecoveryKind,
     max_bytes: usize,
     max_objects: usize,
     allow_unavailable: bool,
@@ -78,7 +91,7 @@ fn capture_annotation_graph(
     let mut annotation_refs = Vec::new();
     let mut annotation_seen = HashSet::new();
     for (id, page) in std::iter::once((root, 0)).chain(related_notes.iter().copied()) {
-        let popup = (!appearance_only)
+        let popup = matches!(recovery, RecoveryKind::Note)
             .then(|| annotation_related_ref(source.dictionary(id).ok()?, b"Popup"))
             .flatten();
         for id in std::iter::once(id).chain(popup) {
@@ -120,8 +133,13 @@ fn capture_annotation_graph(
             if annotation_seen.contains(&reference) {
                 dict.remove(b"P");
             }
-            if appearance_only && reference == root {
-                for key in TEXT_BOX_METADATA_FIELDS {
+            if reference == root && !matches!(recovery, RecoveryKind::Note) {
+                let extra = if matches!(recovery, RecoveryKind::LiveTextBox) {
+                    TEXT_BOX_LIVE_FIELDS
+                } else {
+                    &[]
+                };
+                for key in TEXT_BOX_METADATA_FIELDS.iter().chain(extra) {
                     dict.remove(key);
                 }
             }
@@ -161,11 +179,13 @@ fn recovery_members(graph: &Document) -> Result<Vec<(ObjectId, i64)>> {
 /// Save and preview extract original paint from the parent's immutable lease.
 /// Its graph admission matches the existing retained native document budgets;
 /// ordinary inline undo snapshots keep their smaller 1 MiB/1024-object limits.
-pub(crate) fn hydrate_text_box_original_appearances<'a>(
+pub(crate) fn hydrate_text_box_original_appearances_from_source<'a, S: ByteSource>(
     editors: impl IntoIterator<Item = &'a mut TextBoxMutation>,
-    source: &impl PdfObjectSource,
+    mut source: SourcePdf<S>,
 ) -> Result<()> {
+    let mut base = source.take_append_base()?;
     let mut remaining = MAX_SIDECAR_BYTES;
+    let mut stream_budget = MAX_SIDECAR_BYTES;
     for editor in editors {
         let Some(original) = &mut editor.original_appearance else {
             continue;
@@ -175,77 +195,66 @@ pub(crate) fn hydrate_text_box_original_appearances<'a>(
         };
         let root =
             parse_pdf_object_ref(id).ok_or("Invalid original appearance source annotation id")?;
-        if annotation_subtype(source.dictionary(root)?) != "freetext" {
+        if annotation_subtype(base.dictionary(root)?) != "freetext" {
             return Err("Original appearance source is not FreeText".into());
         }
-        let graph = capture_annotation_graph(
-            source,
-            root,
-            &[],
-            true,
-            remaining,
-            MAX_COLLECTION_ITEMS,
-            false,
-        )?;
-        let mut bytes = 0;
-        for object in graph.objects.values() {
-            inspect_recovery_object_with_limit(object, 0, &mut bytes, remaining, &mut |_| {})?;
+        let live = editor.annotation_id.is_some();
+        let mut load = || -> Result<Document> {
+            let kind = if live {
+                RecoveryKind::LiveTextBox
+            } else {
+                RecoveryKind::TextBox
+            };
+            let indexed = capture_annotation_graph(
+                &base,
+                root,
+                &[],
+                kind,
+                remaining,
+                MAX_COLLECTION_ITEMS,
+                true,
+            )?;
+            for &id in indexed.objects.keys() {
+                if base.unavailable_base_streams.contains(&id) {
+                    base.materialize_base_stream(
+                        &source,
+                        id,
+                        stream_budget.min(MAX_DECOMPRESSED_PDF_STREAM_BYTES),
+                    )?;
+                    let stream = base.get_prev_documents().get_object(id)?.as_stream()?;
+                    stream_budget = stream_budget
+                        .checked_sub(stream.content.len())
+                        .ok_or("Original appearance source streams exceed their byte ceiling")?;
+                }
+            }
+            drop(indexed);
+            let graph = capture_annotation_graph(
+                &base,
+                root,
+                &[],
+                kind,
+                remaining,
+                MAX_COLLECTION_ITEMS,
+                false,
+            )?;
+            let mut bytes = 0;
+            for object in graph.objects.values() {
+                inspect_recovery_object_with_limit(object, 0, &mut bytes, remaining, &mut |_| {})?;
+            }
+            remaining -= bytes;
+            Ok(graph)
+        };
+        match load() {
+            Ok(graph) => original.source_graph = Some(graph),
+            // Only a translation verified against the live target may regenerate paint.
+            Err(_) if live => original.move_without_paint = true,
+            Err(error) => return Err(error),
         }
-        remaining = remaining.saturating_sub(bytes);
-        original.source_graph = Some(graph);
     }
     Ok(())
 }
 
-/// Hydrates from an indexed source, reading each graph's streams by range.
-pub(crate) fn hydrate_text_box_original_appearances_from_source<'a, S: ByteSource>(
-    editors: impl IntoIterator<Item = &'a mut TextBoxMutation>,
-    mut source: SourcePdf<S>,
-) -> Result<()> {
-    let mut base = source.take_append_base()?;
-    let editors: Vec<_> = editors.into_iter().collect();
-    let mut pending = HashSet::new();
-    for editor in &editors {
-        let Some(id) = editor
-            .original_appearance
-            .as_ref()
-            .and_then(|a| a.source_annotation_id.as_deref())
-        else {
-            continue;
-        };
-        let root =
-            parse_pdf_object_ref(id).ok_or("Invalid original appearance source annotation id")?;
-        let graph = capture_annotation_graph(
-            &base,
-            root,
-            &[],
-            true,
-            MAX_SIDECAR_BYTES,
-            MAX_COLLECTION_ITEMS,
-            true,
-        )?;
-        pending.extend(
-            graph
-                .objects
-                .keys()
-                .copied()
-                .filter(|id| base.unavailable_base_streams.contains(id)),
-        );
-    }
-    let mut remaining = MAX_SIDECAR_BYTES;
-    for id in pending {
-        base.materialize_base_stream(
-            &source,
-            id,
-            remaining.min(MAX_DECOMPRESSED_PDF_STREAM_BYTES),
-        )?;
-        let stream = base.get_prev_documents().get_object(id)?.as_stream()?;
-        remaining = remaining
-            .checked_sub(stream.content.len())
-            .ok_or("Original appearance source streams exceed their byte ceiling")?;
-    }
-    hydrate_text_box_original_appearances(editors, &base)
-}
+const TEXT_BOX_LIVE_FIELDS: &[&[u8]] = &[b"A", b"AA", b"AF"];
 
 pub(crate) fn original_text_box_graph(
     original: &TextBoxOriginalAppearance,
@@ -325,7 +334,12 @@ pub(crate) fn restore_text_box_recovery(
             dict.set("Rect", rect_object(bounds));
         }
     }
-    for key in TEXT_BOX_METADATA_FIELDS {
+    let extra = if current.is_some() {
+        TEXT_BOX_LIVE_FIELDS
+    } else {
+        &[]
+    };
+    for key in TEXT_BOX_METADATA_FIELDS.iter().chain(extra) {
         dict.remove(key);
         if let Some(value) = current.and_then(|dict| dict.get(key).ok()) {
             dict.set(key.to_vec(), value.clone());
