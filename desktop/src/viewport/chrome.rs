@@ -156,7 +156,7 @@ struct StatusBarKey {
 }
 
 impl Viewer {
-    fn pending_toolbar_page(&self) -> usize {
+    pub(super) fn pending_toolbar_page(&self) -> usize {
         if self.continuous
             && let Some(geometry) = &self.geometry
         {
@@ -209,6 +209,7 @@ impl Viewer {
                 opening_now
             },
             continuous: self.continuous,
+            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(page)),
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,

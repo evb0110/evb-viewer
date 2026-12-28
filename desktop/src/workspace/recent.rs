@@ -728,9 +728,11 @@ impl Recent {
 /// A stale availability hint is never a reason to forget a document.
 /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
 pub(super) fn is_missing(path: &Path) -> bool {
-    !crate::store::lease::restoring(path)
-        && fs::metadata(path).is_err_and(|error| fsio::is_missing(&error))
-        && volume_mounted(path)
+    fs::metadata(path).is_err_and(|error| missing_on_disk(path, &error))
+}
+
+pub(super) fn missing_on_disk(path: &Path, error: &io::Error) -> bool {
+    fsio::is_missing(error) && !crate::store::lease::restoring(path) && volume_mounted(path)
 }
 
 pub(super) fn availability(path: &Path) -> Availability {
@@ -746,7 +748,7 @@ pub(super) fn availability(path: &Path) -> Availability {
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
 /// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
-fn is_gone(path: &Path) -> bool {
+pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
     }

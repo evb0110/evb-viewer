@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Usar saída mista',
             delete: 'Eliminar a zona selecionada',
             resizeHandle: 'Redimensionar a zona ({direction})',
+            added: 'Zona adicionada. Use as setas para a mover.',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -923,6 +924,7 @@ export default {
         copyMessageCopied: 'Copiado',
         working: 'A trabalhar',
         toolPhaseFailed: 'Falhou',
+        toolPhaseUnconfirmed: 'Não confirmado',
         turnRetry: 'Tentar novamente',
         changeModel: 'Mudar de modelo',
         work: {
@@ -1153,6 +1155,7 @@ export default {
     annotations: {
         externalLink: 'Ligação para {url}',
         internalLink: 'Ligação para outro ponto deste documento',
+        noClipboardImage: 'A área de transferência não contém nenhuma imagem compatível.',
         clipboardImageReadBlocked:
             'O navegador bloqueou a leitura da área de transferência. Prima Ctrl+V (⌘V num Mac) para colar a imagem.',
         toolDefaults: 'Predefinições da ferramenta',
@@ -1575,6 +1578,9 @@ export default {
             compact: 'Compacto',
             quarterResolution: 'Um quarto da resolução',
             sourceDetailCompact: 'Compacto com detalhes de origem',
+            adaptiveSmall: 'Ajusta a qualidade da imagem em cada página para reduzir o PDF.',
+            adaptiveText: 'Mantém o texto pesquisável sempre que possível e adapta as imagens a cada página.',
+            jpegHint: 'Dimensões fixas em píxeis com compressão JPEG.',
             sourceDetailCompactDescription:
                 'Preserva os detalhes das imagens num PDF pequeno. O texto original é omitido; execute OCR após a exportação para tornar o PDF pesquisável.',
             sourceDetailCompactSizeNote: 'O tamanho final depende do documento.',
@@ -1609,6 +1615,22 @@ export default {
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
     print: {
+        previewFailed: 'Não foi possível carregar a pré-visualização.',
+        djvuNote: 'A conversão pode causar a perda de texto ou marcadores.',
+        exportPdf: 'Exportar PDF…',
+        printLayout: 'Imprimir esta disposição…',
+        ownSize: 'Tamanho original',
+        size: 'Tamanho da página',
+        editable: 'Manter editável',
+        planFailed: 'Não foi possível criar o PDF porque a preparação das páginas selecionadas falhou.',
+        missing: 'Não é possível mostrar um campo ou marca na página {page}. Mantenha o PDF editável ou escolha outras páginas.',
+        marks: 'Anotações e campos',
+        printable: 'Aspetos imprimíveis',
+        composedNote:
+            'São omitidas marcas não imprimíveis, comentários e respostas, hiperligações, marcadores, anexos, campos interativos e assinaturas. Podem permanecer camadas ocultas.',
+        sourcePages: 'Páginas {left} e {right}',
+        sheet: 'Folha {page} de {total}',
+        tryPreview: 'Tentar novamente',
         title: 'Imprimir',
         dialogDescription: 'Escolha que páginas e que esquema imprimir antes de abrir a caixa de diálogo de impressão do sistema.',
         action: 'Imprimir...',
@@ -2393,6 +2415,7 @@ export default {
             other: 'Eliminar {count} marcadores selecionados',
         }),
         defaultPageTitle: 'Página {page}',
+        moved: 'Marcadores movidos',
         removed: 'Marcador removido',
         removedMany: plural({
             one: '{count} marcador removido',
@@ -2450,6 +2473,7 @@ export default {
         scriptDisabled: 'Alguns scripts do documento foram desativados.',
         visibilityDisabled: 'Algumas ações de visibilidade de campos foram desativadas.',
         keystrokeDisabled: 'Alguns filtros de introdução de dados foram desativados.',
+        fieldDetached: 'Alguns campos do formulário já não podem ser editados.',
         importDisabled: 'A importação de dados de formulário foi desativada.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extrair para um novo PDF',

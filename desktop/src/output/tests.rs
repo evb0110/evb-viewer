@@ -64,7 +64,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
+pub(crate) fn fixture_source(root: &Path, name: &str) -> Source {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tests/fixtures")
         .join(name);
@@ -73,9 +73,10 @@ pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
     local_source(root, destination)
 }
 
-pub(super) fn local_source(root: &Path, destination: PathBuf) -> Source {
+pub(crate) fn local_source(root: &Path, destination: PathBuf) -> Source {
     let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
     Source {
+        preview: None,
         originals: Vec::new(),
         grant: Grant::acquire(destination.clone()).unwrap(),
         destination,
@@ -134,7 +135,13 @@ fn export_in(
 ) -> Outcome {
     let request = request(format, pages);
     match request.choose(source, path, strings) {
-        Ok(chosen) => request.run(source, chosen, &Stop::default(), strings, &mut |_, _| {}),
+        Ok(chosen) => request.run(
+            source.clone(),
+            chosen,
+            &Stop::default(),
+            strings,
+            &mut |_, _| {},
+        ),
         Err(notice) => Outcome::Warning(notice),
     }
 }
@@ -420,6 +427,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Matching grant and lease from the same revision produce an exact snapshot.
     let matching = Source {
+        preview: None,
         originals: Vec::new(),
         grant: working_grant.clone(),
         destination: original_path.clone(),
@@ -434,6 +442,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Joining an older grant with a different working lease is refused.
     let mismatched = Source {
+        preview: None,
         originals: Vec::new(),
         grant: original_grant.clone(),
         destination: original_path,
@@ -471,6 +480,52 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
     let _ = fs::remove_dir_all(root);
 }
 
+pub(crate) fn pdf_with_attachments_and_metadata() -> Vec<u8> {
+    two_page_pdf(7, "")
+}
+
+pub(super) fn two_page_pdf(stream: u32, second: &str) -> Vec<u8> {
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    let embedded = "SECRET_ATTACHMENT_DESKTOP_3578";
+    let xmp = "<x:xmpmeta>SECRET_XMP_DESKTOP_3578</x:xmpmeta>";
+    let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names 5 0 R /AF [6 0 R] /Metadata 8 0 R >>\nendobj\n"
+                .to_owned(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n"
+                .to_owned(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_owned(),
+            format!("4 0 obj\n<< /Type /Page /Parent 2 0 R {second} >>\nendobj\n"),
+            "5 0 obj\n<< /EmbeddedFiles << /Names [(note.txt) 6 0 R] >> >>\nendobj\n".to_owned(),
+            format!("6 0 obj\n<< /Type /Filespec /F (note.txt) /EF << /F {stream} 0 R >> >>\nendobj\n"),
+            format!(
+                "7 0 obj\n<< /Type /EmbeddedFile /Length {} >>\nstream\n{embedded}\nendstream\nendobj\n",
+                embedded.len()
+            ),
+            format!(
+                "8 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            ),
+            "9 0 obj\n<< /Title (Secret Title) /Author (Secret Author) >>\nendobj\n".to_owned(),
+        ];
+    for obj in &objects {
+        offsets.push(pdf.len());
+        pdf.push_str(obj);
+    }
+    let xref = pdf.len();
+    pdf.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R /Info 9 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    pdf.into_bytes()
+}
 #[test]
 fn conversion_reports_keep_sparse_source_numbers_and_limits_through_publication() {
     let export = request(Format::Pdf, &[3, 19]);
@@ -613,6 +668,7 @@ fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
     let result = ConversionReport {
         text_lost: vec![19],
         dpi_clamped: Some((600, 300, 1)),
+        ..Default::default()
     }
     .published(
         Err(publication::Failure::Kept(
@@ -627,6 +683,168 @@ fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
     };
     for part in ["retained.pdf", "19", "600", "300"] {
         assert!(notice.line.contains(part), "{}", notice.line);
+    }
+}
+
+#[test]
+fn successive_previews_share_one_private_file_and_release_it_on_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let source = local_source(&root, path.clone());
+    let frozen = PreviewSource::default();
+    let stop = Stop::default();
+    let first = frozen.read(source.clone(), &stop).unwrap().1.inputs[0].clone();
+    assert_ne!(first, path);
+    assert_eq!(
+        frozen.read(source.clone(), &stop).unwrap().1.inputs[0],
+        first
+    );
+    assert_eq!(fs::read(&first).unwrap(), fs::read(&path).unwrap());
+    fs::write(&path, b"replacement").unwrap();
+    assert!(frozen.read(source.clone(), &stop).is_err());
+    drop(frozen);
+    jobs::cleanup_done();
+    assert!(!first.exists());
+}
+
+#[test]
+fn handing_over_an_unchanged_preview_uses_only_one_copy() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let mut source = local_source(&root, path);
+    let stop = Stop::default();
+    let mut preview = PreviewSource::default();
+    let copies = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = copies.clone();
+    testing::on("copy-new-checked", move || {
+        count.set(count.get() + 1);
+        Ok(())
+    });
+    let path = preview.read(source.clone(), &stop).unwrap().1.inputs[0].clone();
+    preview.hand_over(&mut source);
+    let (source, input) = source.layout_input(&stop).unwrap();
+    testing::clear();
+    assert_eq!(copies.get(), 1);
+    assert_eq!(input.inputs[0], path);
+    drop(input);
+    drop(source);
+    jobs::cleanup_done();
+    assert!(
+        !path.exists(),
+        "the preview still held the transferred file"
+    );
+}
+
+#[test]
+fn cancelling_a_snapshot_stops_at_the_next_copy_block() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("large.pdf");
+    fs::File::create_new(&path)
+        .unwrap()
+        .set_len(2 << 20)
+        .unwrap();
+    let source = local_source(&root, path);
+    let stop = Stop::default();
+    let trigger = stop.clone();
+    let pieces = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = pieces.clone();
+    crate::store::fsio::NO_CLONE.set(true);
+    testing::on("piece-copied", move || {
+        count.set(count.get() + 1);
+        trigger.stop();
+        Ok(())
+    });
+    let preview = PreviewSource::default();
+    let result = preview.read(source.clone(), &stop);
+    testing::clear();
+    crate::store::fsio::NO_CLONE.set(false);
+    assert!(result.is_err());
+    assert_eq!(pieces.get(), 1);
+    preview.read(source, &Stop::default()).unwrap();
+}
+
+#[test]
+fn an_indirect_preview_rechecks_its_components_for_save_and_print() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let index = root.join("index.djvu");
+    let path = root.join("sheet.djvu");
+    fs::write(&index, b"index").unwrap();
+    fs::write(&path, b"original").unwrap();
+    let mut source = local_source(&root, index);
+    let grant = ComponentGrant {
+        name: "sheet.djvu".into(),
+        path: path.clone(),
+    };
+    source.components = Some(Arc::from([(
+        grant,
+        witness::path_fact(&path).unwrap().unwrap(),
+    )]));
+    let mut preview = PreviewSource::default();
+    let stop = Stop::default();
+    preview.read(source.clone(), &stop).unwrap();
+    fs::write(path, b"replacement").unwrap();
+    assert!(preview.read(source.clone(), &stop).is_err());
+    preview.hand_over(&mut source);
+    assert!(source.layout_input(&stop).is_err());
+}
+
+#[test]
+fn two_preview_readers_on_a_slow_source_make_one_copy() {
+    use crate::store::drill::testing;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let one = local_source(&root, path.clone());
+    let two = local_source(&root, path);
+    let preview = PreviewSource::default();
+    let other = preview.clone();
+    let copies = Arc::new(AtomicUsize::new(0));
+    let a = copies.clone();
+    let b = copies.clone();
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(move || {
+            testing::on("copy-new-checked", move || {
+                a.fetch_add(1, Ordering::SeqCst);
+                entered.send(()).unwrap();
+                let _ = held.recv_timeout(std::time::Duration::from_millis(500));
+                Ok(())
+            });
+            preview.read(one, &Stop::default()).unwrap().1
+        });
+        started
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let second = scope.spawn(move || {
+            testing::on("copy-new-checked", move || {
+                b.fetch_add(1, Ordering::SeqCst);
+                let _ = release.send(());
+                Ok(())
+            });
+            other.read(two, &Stop::default()).unwrap().1
+        });
+        assert_eq!(first.join().unwrap().inputs, second.join().unwrap().inputs);
+    });
+    assert_eq!(copies.load(Ordering::SeqCst), 1);
+}
+
+impl snapshot::Snapshot {
+    pub(crate) fn preview_path_for_test(&self) -> PathBuf {
+        self.inputs[0].clone()
     }
 }
 
@@ -726,7 +944,7 @@ fn stop_on_start(fixture: &str, operation: &'static str) {
     if source.components.is_some() {
         let export = request(Format::Pdf, &[1]);
         let chosen = export.choose(&source, &target, &strings).unwrap();
-        let result = export.run(&source, chosen, &stop, &strings, &mut |_, _| {});
+        let result = export.run(source, chosen, &stop, &strings, &mut |_, _| {});
         assert!(matches!(result, Outcome::Cancelled));
     } else {
         let word = docx::Request {
@@ -748,4 +966,36 @@ fn stop_on_start(fixture: &str, operation: &'static str) {
         events.borrow().last(),
         Some(&Seen::Started(operation.into()))
     );
+}
+
+#[test]
+fn layout_save_answers_when_the_preview_drive_stops_responding() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("book.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let stop = Stop::default();
+    let mut preview = PreviewSource::default();
+    let (mut source, _) = preview
+        .read(local_source(&root, path.clone()), &stop)
+        .unwrap();
+    preview.hand_over(&mut source);
+    let dest = root.join("saved.pdf");
+    let strings = Strings::default();
+    let copy = source
+        .choose_copy(std::time::SystemTime::now(), dest.clone(), &strings)
+        .unwrap();
+    let drive = crate::store::reach::drills::Dead::new(&path);
+    let outcome = request(Format::Pdf, &[1, 2]).run(
+        source,
+        Chosen::Layout(copy, PdfLayout::default()),
+        &stop,
+        &strings,
+        &mut |_, _| {},
+    );
+    drive.answer();
+    assert!(
+        matches!(outcome, Outcome::Warning(note) if note.line == "Print source stopped responding")
+    );
+    assert!(!dest.exists());
 }

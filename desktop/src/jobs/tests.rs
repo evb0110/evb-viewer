@@ -1211,7 +1211,11 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     // the 512 MiB raster-pressure threshold so no raster event occurs):
     // submitting a second long job queues it and arms the supervisor's recheck.
     let (tx2, rx2) = mpsc::channel();
-    let mut job2 = spec(2, json!({"holdUntilReleased": gate2_path}), false);
+    let mut job2 = spec(
+        2,
+        json!({"holdUntilReleased": gate2_path, "output": true}),
+        false,
+    );
     job2.job["kind"] = json!("images-to-pdf");
     let id2 = supervisor.submit(job2, tx2).unwrap();
     assert_eq!(supervisor.running(), 1);
@@ -1259,10 +1263,19 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
         "cancelling the last queued job must stop the admission recheck"
     );
 
-    drop(gate1);
+    // The newly admitted job can deliver its output while the first still holds its slot.
     drop(gate2);
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx2).report
+    else {
+        panic!("expected the queued job's output");
+    };
+    assert_eq!(fs::read_to_string(&output.path).unwrap(), "pages 1");
+    assert_eq!(supervisor.running(), 1);
+    drop(gate1);
     assert!(matches!(ending(&rx1).report, Report::Completed { .. }));
-    assert!(matches!(ending(&rx2).report, Report::Completed { .. }));
     assert!(supervisor.forget(id1));
     assert!(supervisor.forget(id2));
     assert!(supervisor.forget(id3));
@@ -1311,6 +1324,31 @@ fn adoption_has_room_from_pruned_checkpoint_before_releasing_output() {
     assert_eq!(fs::read(adopted).unwrap(), b"pages 1");
     drop(output);
     cleanup_done();
+}
+
+#[test]
+fn dropping_the_last_preview_reference_does_not_walk_its_folder_on_the_caller() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let input = root.join("input.pdf");
+    fs::write(
+        &input,
+        crate::output::tests::pdf_with_attachments_and_metadata(),
+    )
+    .unwrap();
+    let source = crate::output::tests::local_source(&root, input);
+    let preview = crate::output::PreviewSource::default();
+    let (_, snapshot) = preview.read(source, &Stop::default()).unwrap();
+    let path = snapshot.preview_path_for_test();
+    drop(preview);
+    let (tx, rx) = mpsc::sync_channel(0);
+    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+    drop(snapshot);
+    let still_present = path.exists();
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    cleanup_done();
+    assert!(still_present);
+    assert!(!path.exists());
 }
 
 fn finished_run(fixture: &Fixture, profile: &Path) -> Output {
@@ -1459,8 +1497,8 @@ fn damaged_adoption_does_not_consume_the_sound_result() {
     let store = crate::store::Store::open(&f.root.join("store")).unwrap();
     let out = finished_run(&f, &f.root);
     out.validated(json!({})).unwrap();
-    let (_, receipt) = Output::recover(&f.root, &store).pop().unwrap();
-    let id = receipt.unwrap()["id"].as_str().unwrap().to_owned();
+    let (_, receipt) = active_result(&out);
+    let id = receipt["id"].as_str().unwrap().to_owned();
     let made = crate::pilot_edit::PilotEdit::generated_as(
         &store,
         f.root.join("made.pdf"),
@@ -1490,8 +1528,8 @@ fn discard_after_retirement_needs_no_marker_write() {
     let store = Store::open(&f.root.join("store")).unwrap();
     let source = crate::pilot_edit::PilotEdit::new(f.root.join("source.pdf"), Some(store.clone()));
     let out = finished_run(&f, &f.root);
-    let (_, receipt) = Output::recover(&f.root, &store).pop().unwrap();
-    let id = receipt.unwrap()["id"].as_str().unwrap().to_owned();
+    let (_, receipt) = active_result(&out);
+    let id = receipt["id"].as_str().unwrap().to_owned();
     let made = source
         .adopt_scan(f.root.join("made.pdf"), &out, id.clone())
         .unwrap();
@@ -1517,6 +1555,12 @@ fn unavailable_results_are_distinct_from_an_empty_list() {
     assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
 }
 
+fn active_result(out: &Output) -> (PathBuf, Value) {
+    let dir = out.result_dir().unwrap();
+    let receipt = fs::read(dir.join(checkpoint::waiting::WAITING)).unwrap();
+    (dir.to_owned(), serde_json::from_slice(&receipt).unwrap())
+}
+
 #[test]
 fn only_the_listed_result_can_be_opened_or_discarded() {
     use checkpoint::waiting::act;
@@ -1524,8 +1568,8 @@ fn only_the_listed_result_can_be_opened_or_discarded() {
     let store = crate::store::Store::open(&f.root.join("store")).unwrap();
     let out = finished_run(&f, &f.root);
     out.validated(json!({})).unwrap();
-    let (dir, r) = Output::recover(&f.root, &store).pop().unwrap();
-    let r = r.unwrap();
+    assert!(Output::recover(&f.root, &store).is_empty());
+    let (dir, r) = active_result(&out);
     let discard = |r| act::<()>(&store, &dir, r, true, |_| panic!("discard opened a PDF"));
     assert!(discard(r.clone()).is_err(), "still owned by conversion");
     let path = out.path.clone();
@@ -1542,7 +1586,7 @@ fn only_the_listed_result_can_be_opened_or_discarded() {
     );
     assert_eq!(
         act(&store, &dir, r.clone(), false, |p| match p {
-            checkpoint::waiting::Selected::Pdf(path) => fs::read(path),
+            checkpoint::waiting::Selected::Pdf { file, .. } => fs::read(file),
             _ => panic!(),
         })
         .unwrap()

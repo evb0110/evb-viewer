@@ -22,7 +22,7 @@ use crate::{
     },
     ui::{self, tokens},
     workspace::{
-        checkpoint::TabState,
+        checkpoint::{ScanCheckpoint, TabState},
         close::{Changes, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
@@ -224,6 +224,7 @@ pub struct ViewState {
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
+    scan_review: Option<ScanCheckpoint>,
 }
 
 impl super::HeldView {
@@ -314,6 +315,7 @@ impl ViewState {
             history: History::default(),
             sidebar: None,
             search: None,
+            scan_review: tab.scan_review.clone(),
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
@@ -331,6 +333,7 @@ impl ViewState {
             sidebar: None,
             search: None,
             scan: false,
+            scan_review: None,
         }
     }
 }
@@ -352,6 +355,7 @@ pub(crate) fn opening_state(
             .map(|name| shown(&name.to_string_lossy()).into_owned()),
         requires_save_as_on_first_save: owner.filter(|owner| owner.requires_save_as).map(|_| true),
         was_encrypted: owner.map(|owner| owner.protected),
+        scan_review: view.and_then(|v| v.scan_review.clone()),
         current_page: view.map(|v| v.page as u64),
         zoom: view.map(|v| match v.zoom {
             Zoom::Manual(z) => z,
@@ -434,6 +438,7 @@ pub enum TabEvent {
     OpenInNewTab(PathBuf),
     /// What became of files dropped on the page list, when not all of them went in.
     DropNotice(String),
+    CommandRefused(&'static str),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -557,6 +562,7 @@ pub(super) struct Tab {
     attached: bool,
     _observe: Option<Subscription>,
     _scan_progress: Option<Subscription>,
+    _draft_receipt: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -1393,6 +1399,7 @@ impl Viewer {
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
+            scan_review: None,
         }
     }
 
@@ -1459,7 +1466,7 @@ impl Viewer {
         if shared.is_some_and(|s| s.requires_save_as) {
             return None;
         }
-        let (path, view) = if let Some(document) = &self.document {
+        let (path, mut view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
             (path, self.persisted_view(false).0)
@@ -1488,6 +1495,7 @@ impl Viewer {
                 shown
             }
         };
+        view.scan_review = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1557,6 +1565,11 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
+        if let Some(owner) = self.shared() {
+            state.scan_review = owner.read(cx).scan_checkpoint();
+        } else if let Some(tab) = &self.tab.restoring {
+            state.scan_review.clone_from(&tab.scan_review);
+        }
         if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
             state.picture = true;
             state.source_ref = Some(path.to_string_lossy().into_owned());
@@ -1670,6 +1683,12 @@ impl Viewer {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
+        self.tab._draft_receipt = Some(cx.subscribe(
+            &shared,
+            |viewer, _, event: &document::DraftReceiptChanged, cx| {
+                viewer.draft_receipt_changed(event, cx);
+            },
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
         crate::assistant::runtime::schedule_retire_documents(cx);
@@ -1738,6 +1757,13 @@ impl Viewer {
             let joins_at = self.tab.joins_at;
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
+                if shared.views() == 0 {
+                    let pending = self.tab.pending_view.as_ref().filter(|_| !replaced);
+                    shared.start_scan_review(
+                        pending.and_then(|v| v.scan_review.clone()),
+                        &document.revision,
+                    );
+                }
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
                     shared.import(cx);
@@ -1922,6 +1948,7 @@ impl Viewer {
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
+        self.refresh_pdf(false, cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             if generation != self.tab.generation
@@ -2008,6 +2035,23 @@ impl Viewer {
             #[cfg(test)]
             self.scan_progress_notify_count
                 .set(self.scan_progress_notify_count.get() + 1);
+            cx.notify();
+        }
+    }
+
+    fn draft_receipt_changed(
+        &mut self,
+        event: &document::DraftReceiptChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let clear = self.tab.lost_work.is_some()
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).directory().is_some());
+        if clear {
+            self.tab.lost_work = None;
+        }
+        if clear || event.refresh || self.controls.confirming_close() || self.save_hangs(cx) {
             cx.notify();
         }
     }
@@ -2248,6 +2292,7 @@ impl Viewer {
         }
         self.tab._observe = None;
         self.tab._scan_progress = None;
+        self.tab._draft_receipt = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -2429,6 +2474,7 @@ impl Viewer {
         };
         self.clear_quiet();
         self.wheel.fence();
+        let before = self.scroll;
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
             let clamped = [0, 1].map(|i| {
@@ -2464,6 +2510,8 @@ impl Viewer {
         );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
+            "sheet": target.sheet, "fromPage": live.page, "fromSheet": live.sheet,
+            "distancePx": (self.scroll.left - before.left).hypot(self.scroll.top - before.top),
             "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
@@ -3386,6 +3434,12 @@ pub(super) mod tests {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
+        viewer.tab._draft_receipt = Some(cx.subscribe(
+            &shared,
+            |viewer, _, event: &document::DraftReceiptChanged, cx| {
+                viewer.draft_receipt_changed(event, cx);
+            },
+        ));
         let (edits, lease) = {
             let shared = shared.read(cx);
             (shared.edits.clone(), shared.lease_for(&grant.path))
@@ -4128,6 +4182,7 @@ pub(super) mod tests {
         let [early, late] = cx.update(|cx| {
             use crate::workspace::{checkpoint, window};
             let stored = checkpoint::Stored {
+                partial: false,
                 directories: [("alpha".into(), id.clone())].into(),
                 workspace: checkpoint::Workspace {
                     native_placement: None,
@@ -4353,8 +4408,13 @@ pub(super) mod tests {
             test_tab("linked", shared, &grant, window, cx)
         });
         let mut note = NoteDraft::new(0, PAGE, [30., 50., 160., 90.], 12.).unwrap();
-        for (text, warning) in [("newest", true), ("newest final", false)] {
-            if !warning {
+        for (text, warning) in [
+            ("newest", true),
+            ("newest final", false),
+            ("another edit", false),
+        ] {
+            let before = cx.read(|cx| view.read(cx).shared_changed_count());
+            if !warning && root.is_file() {
                 fs::remove_file(&root).unwrap();
             }
             note.text = text.into();
@@ -4365,6 +4425,9 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
+            if text == "another edit" {
+                assert_eq!(cx.read(|cx| view.read(cx).shared_changed_count()), before);
+            }
             cx.update(|_, cx| {
                 view.update(cx, |v, cx| {
                     assert_eq!(v.note_draft(cx).as_ref(), Some(&note));
@@ -6349,6 +6412,90 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_scan_review_follows_the_open_tab_but_not_a_new_open(cx: &mut gpui::TestAppContext) {
+        let (dir, path, viewer, cx) = open_remembering("scan-review", cx);
+        let owner = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| owner.update(cx, |d, cx| d.open_scan(6, cx)));
+        cx.run_until_parked();
+        let (checkpoint, linked) = cx.update(|window, cx| {
+            owner.update(cx, |d, cx| {
+                d.edit_scan(
+                    6,
+                    |o| {
+                        o.edit_page(2, |p| {
+                            p.excluded = true;
+                            p.manual_split = Some(crate::scan::settings::Split {
+                                x_normalized: 0.494,
+                                rotation_degrees: 0,
+                            });
+                        })
+                    },
+                    cx,
+                );
+                d.flush_scan_preferences_sync(cx);
+            });
+            let seed = viewer.read(cx).linked_seed(cx).unwrap();
+            let linked = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+            let cp = viewer.read(cx).checkpoint_tab("review", "pane", cx);
+            viewer.update(cx, |v, cx| v.detach(false, cx));
+            (serde_json::to_vec(&cp).unwrap(), linked)
+        });
+        cx.run_until_parked();
+        let (resume, upgraded, fresh) = cx.update(|_, cx| {
+            let shared = linked.read(cx).shared().unwrap().read(cx);
+            assert!(shared.scan.options.page(2).excluded);
+            let cp: TabState = serde_json::from_slice(&checkpoint).unwrap();
+            let resume = ViewState::from_checkpoint(&cp);
+            let mut legacy: serde_json::Value = serde_json::from_slice(&checkpoint).unwrap();
+            legacy.as_object_mut().unwrap().remove("scanReview");
+            let upgraded = ViewState::from_checkpoint(&serde_json::from_value(legacy).unwrap());
+            let fresh = linked.read(cx).closed_tab_record(cx).unwrap().view;
+            linked.update(cx, |v, cx| v.detach(false, cx));
+            (resume, upgraded, fresh)
+        });
+        cx.run_until_parked();
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        let settings = crate::scan::preferences::path(&dir);
+        fs::write(&settings, json!({"schemaVersion":2,"settings":{},"documentOverrides":{
+            hash: {"lastUsedAtMs":1, "overrides":{"2":{"rotationDegrees":0,"layoutOverride":"auto",
+                "excluded":true, "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}}
+        }}).to_string()).unwrap();
+        let readers = cx.read(|cx| cx.global::<session::Session>().readers.clone());
+        for (view, expected) in [(upgraded, false), (resume, true), (fresh, false)] {
+            // A fresh reader opens its own file. A split-pane clone deliberately lacks that handle.
+            let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+            let tab = cx.update(|window, cx| {
+                let seed = TabSeed {
+                    initial: Some(Ok(opened)),
+                    path: Some(path.clone()),
+                    view: Some(view),
+                    ..Default::default()
+                };
+                cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                tab.read(cx)
+                    .shared()
+                    .unwrap()
+                    .clone()
+                    .update(cx, |d, cx| d.open_scan(6, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let p = tab.read(cx).shared().unwrap().read(cx).scan.options.page(2);
+                assert_eq!(p.excluded, expected);
+                assert_eq!(
+                    p.manual_split.map(|s| s.x_normalized),
+                    expected.then_some(0.494)
+                );
+                tab.update(cx, |v, cx| v.detach(false, cx));
+            });
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn right_to_left_book_and_reader_choice(cx: &mut gpui::TestAppContext) {
         let catalog = serde_json::from_value(serde_json::json!({"rightToLeft": true})).unwrap();
         let (dir, path, viewer, cx) = open_with_catalog("page-order", Some(catalog), cx);
@@ -7593,6 +7740,94 @@ pub(super) mod tests {
         let new_revision = engine::file_revision(&path).unwrap();
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn draft_receipts_leave_both_panes_current_without_reprojecting(cx: &mut TestAppContext) {
+        let (host, cx) = linked(cx, "draft-receipts");
+        let (shared, panes, dir) = cx.read(|cx| {
+            let host = host.read(cx);
+            (
+                host.shared.clone(),
+                [host.a.clone(), host.b.clone()],
+                host.dir.clone(),
+            )
+        });
+        let paints = panes.each_ref().map(|view| {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = count.clone();
+            let sub = cx.update(|_, cx| cx.observe(view, move |_, _| seen.set(seen.get() + 1)));
+            (count, sub)
+        });
+        let counts = |cx: &gpui::App| panes.each_ref().map(|v| v.read(cx).shared_changed_count());
+        let receipt = |cx: &mut gpui::VisualTestContext, proven, result, projection, refresh| {
+            let before = cx.read(counts);
+            for (count, _) in &paints {
+                count.set(0);
+            }
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.deliver_draft_receipt_for_test(proven, result, projection, cx);
+                })
+            });
+            assert_eq!(cx.read(counts), before);
+            for (count, _) in &paints {
+                assert_eq!(count.get() != 0, refresh);
+            }
+        };
+        cx.update(|_, cx| {
+            panes[0].update(cx, |view, _| {
+                view.tab.lost_work = Some(LostWork {
+                    directory: "old".into(),
+                    source_ref: None,
+                });
+            })
+        });
+        let stored = || Ok(Some("current".to_owned()));
+        receipt(cx, false, stored(), None, true);
+        assert!(cx.read(|cx| panes[0].read(cx).tab.lost_work.is_none()));
+
+        for undo in [false, true] {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let mut edits = doc.edits.clone().unwrap();
+                    if undo {
+                        assert!(edits.undo());
+                    } else {
+                        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                        note.text = "Review".into();
+                        edits.accept_sticky(note).unwrap();
+                    }
+                    assert!(doc.set_edits("tab-a", edits, cx));
+                })
+            });
+            receipt(cx, false, stored(), None, false);
+            for pane in &panes {
+                let edits = cx.read(|cx| pane.read(cx).edit_snapshot().unwrap().1);
+                assert_eq!(edits.live().count(), usize::from(!undo));
+            }
+        }
+        receipt(cx, true, stored(), None, true);
+        assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+        receipt(cx, false, Err(Error::new("io", "disk full")), None, true);
+        for pane in &panes {
+            assert!(cx.update(|_, cx| pane.update(cx, |v, cx| v.notice(cx).is_some())));
+        }
+        receipt(cx, false, stored(), None, true);
+        for pane in &panes {
+            assert!(cx.update(|_, cx| pane.update(cx, |v, cx| v.notice(cx).is_none())));
+        }
+
+        let before = cx.read(counts);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let mut projection = doc.edits.as_ref().unwrap().projection();
+                projection.destination = dir.join("moved.pdf");
+                doc.deliver_draft_receipt_for_test(false, stored(), Some(projection), cx);
+            })
+        });
+        assert_eq!(cx.read(counts), before.map(|n| n + 1));
         let _ = fs::remove_dir_all(dir);
     }
 

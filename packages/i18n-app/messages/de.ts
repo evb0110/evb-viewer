@@ -148,6 +148,7 @@ export default {
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
             resizeHandle: 'Bereich skalieren ({direction})',
+            added: 'Bereich hinzugefügt. Mit den Pfeiltasten verschieben.',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',
@@ -928,6 +929,7 @@ export default {
         copyMessageCopied: 'Kopiert',
         working: 'Arbeitet',
         toolPhaseFailed: 'Fehlgeschlagen',
+        toolPhaseUnconfirmed: 'Unbestätigt',
         turnRetry: 'Erneut versuchen',
         changeModel: 'Modell wechseln',
         work: {
@@ -1158,6 +1160,7 @@ export default {
     annotations: {
         externalLink: 'Link zu {url}',
         internalLink: 'Link zu einer anderen Stelle in diesem Dokument',
+        noClipboardImage: 'Die Zwischenablage enthält kein unterstütztes Bild.',
         clipboardImageReadBlocked:
             'Der Browser hat das Lesen der Zwischenablage blockiert. Drücken Sie Strg+V (⌘V auf dem Mac), um das Bild einzufügen.',
         toolDefaults: 'Werkzeugvorgaben',
@@ -1581,6 +1584,9 @@ export default {
             compact: 'Kompakt',
             quarterResolution: 'Viertel-Auflösung',
             sourceDetailCompact: 'Kompakt mit Quelldetails',
+            adaptiveSmall: 'Passt die Bildqualität für eine kleinere PDF an jede Seite an.',
+            adaptiveText: 'Erhält durchsuchbaren Text nach Möglichkeit und passt Bilder an jede Seite an.',
+            jpegHint: 'Feste Pixelmaße mit JPEG-Komprimierung.',
             sourceDetailCompactDescription:
                 'Bewahrt Bilddetails in einem kleinen PDF. Der Quelltext wird nicht übernommen; führen Sie nach dem Export OCR aus, um das PDF durchsuchbar zu machen.',
             sourceDetailCompactSizeNote: 'Die endgültige Größe hängt vom Dokument ab.',
@@ -1615,6 +1621,23 @@ export default {
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
+        previewFailed: 'Vorschau konnte nicht geladen werden.',
+        djvuNote: 'Bei der Konvertierung können Text oder Lesezeichen verloren gehen.',
+        exportPdf: 'PDF exportieren…',
+        printLayout: 'Dieses Layout drucken…',
+        ownSize: 'Originalgröße',
+        size: 'Seitengröße',
+        editable: 'Bearbeitbar lassen',
+        planFailed: 'PDF kann nicht erstellt werden. Die ausgewählten Seiten konnten nicht vorbereitet werden.',
+        missing:
+            'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
+        marks: 'Markierungen und Felder',
+        printable: 'Druckbare Darstellungen',
+        composedNote:
+            'Nicht druckbare Markierungen, Kommentare und Antworten, Links, Lesezeichen, Anhänge, interaktive Formularfelder und Signaturen entfallen. Ausgeblendete Ebenen können erhalten bleiben.',
+        sourcePages: 'Seiten {left} und {right}',
+        sheet: 'Blatt {page} von {total}',
+        tryPreview: 'Erneut versuchen',
         title: 'Drucken',
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',
@@ -2411,6 +2434,7 @@ export default {
             other: '{count} ausgewählte Lesezeichen löschen',
         }),
         defaultPageTitle: 'Seite {page}',
+        moved: 'Lesezeichen verschoben',
         removed: 'Lesezeichen entfernt',
         removedMany: plural({
             one: '{count} Lesezeichen entfernt',
@@ -2468,6 +2492,7 @@ export default {
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
         visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
         keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
+        fieldDetached: 'Einige Formularfelder können nicht mehr bearbeitet werden.',
         importDisabled: 'Der Formulardatenimport wurde deaktiviert.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',

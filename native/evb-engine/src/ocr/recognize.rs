@@ -748,6 +748,9 @@ fn finalize_page_checkpoint(
         }
     }
 
+    if request.picture_only {
+        built_layer.filter_picture_lines();
+    }
     let Some(final_layer) = built_layer.into_replacement() else {
         page_diagnostics.push(OcrDiagnostic {
             code: OcrDiagnosticCode::NoTextRecognized,
@@ -980,8 +983,7 @@ fn a_failed_optional_read_can_finish_an_empty_page_unless_cancelled() {
     let request = selection::Request {
         page_number: 1,
         languages: vec!["ara".into()],
-        painted_text_boxes: Vec::new(),
-        partly_readable: false,
+        ..Default::default()
     };
     let plan = recognition::plan(&request.languages).unwrap();
     let config = PageRecognizeConfig {

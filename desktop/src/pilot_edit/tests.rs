@@ -2242,6 +2242,11 @@ fn save_reuses_only_a_lasting_read() {
 
 #[test]
 fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
+    save_while_reading_proof(false);
+    save_while_reading_proof(true);
+}
+
+fn save_while_reading_proof(target_appears: bool) {
     use std::sync::mpsc::sync_channel;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("book.pdf");
@@ -2263,7 +2268,14 @@ fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
     .unwrap();
     store::fsio::NO_CLONE.set(false);
     let ticket = edits
-        .begin_save(Some(&target), &revision, Arc::from([]), false)
+        .begin_save_with_options(
+            Some(&target),
+            Expected::Missing,
+            &revision,
+            Arc::from([]),
+            false,
+            false,
+        )
         .unwrap();
     let (started, reading) = sync_channel(0);
     let (resume, paused) = sync_channel(0);
@@ -2281,10 +2293,18 @@ fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
     });
     reading.recv().expect("Save did not read the original");
     let available = edits.document.directory.try_lock().is_ok();
+    if target_appears {
+        std::fs::write(&target, b"another writer").unwrap();
+    }
     resume.send(()).unwrap();
-    let done = worker.join().unwrap();
-    edits.finish_save(done).unwrap();
-    assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    let result = edits.finish_save(worker.join().unwrap());
+    if target_appears {
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"another writer");
+    } else {
+        result.unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    }
     assert!(available, "Save held the directory during the source read");
 }
 
@@ -2340,19 +2360,29 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
             ..SaveOptions::default()
         });
         crate::store::fsio::NO_CLONE.set(false);
-        let SaveResult::Saved { kept_original, .. } = saved.unwrap() else {
-            panic!("{case}: not saved");
-        };
-        assert_eq!(
-            std::fs::read(&source).unwrap(),
-            b"%PDF-1.7\nwith the note\n",
-            "{case}"
-        );
-        assert_eq!(
-            kept_original.map(|kept| std::fs::read(&kept.kept).unwrap()),
-            foreign.then_some(changed),
-            "{case}"
-        );
+        if foreign {
+            assert!(
+                matches!(saved.unwrap(), SaveResult::Conflict { .. }),
+                "{case}"
+            );
+            assert_eq!(std::fs::read(&source).unwrap(), changed, "{case}");
+        } else {
+            assert!(
+                matches!(
+                    saved.unwrap(),
+                    SaveResult::Saved {
+                        kept_original: None,
+                        ..
+                    }
+                ),
+                "{case}"
+            );
+            assert_eq!(
+                std::fs::read(&source).unwrap(),
+                b"%PDF-1.7\nwith the note\n",
+                "{case}"
+            );
+        }
     }
 }
 
@@ -2776,10 +2806,25 @@ fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
     file.set_modified(modified).unwrap();
     drop(file);
     let handle = edits.document.opened_bytes().is_err();
-    let beside = edits.sha256_beside_save()(&revision);
-    let opened = edits.opened_sha256()(&revision);
+    let beside = edits.sha256_beside_save(false)(&revision);
+    let opened = edits.opened_sha256(false)(&revision);
     testing::clear();
     assert!(handle && beside.is_none() && opened.is_none());
+}
+
+#[test]
+fn a_recent_large_local_opening_can_checkpoint_scan_choices() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("large.pdf");
+    File::create_new(&source)
+        .unwrap()
+        .set_len(65 << 20)
+        .unwrap();
+    let edits = PilotEdit::new(source.clone(), None);
+    let revision = engine::file_revision(&source).unwrap();
+    edits.remember_opening(64 << 20);
+    let expected = crate::preview_cache::hash_file(&source).unwrap();
+    assert_eq!(edits.opened_sha256(true)(&revision), Some(expected));
 }
 
 #[test]
@@ -2793,9 +2838,9 @@ fn opening_scan_hash_and_content_check_share_one_large_read() {
     let revision = engine::file_revision(&source).unwrap();
     edits.remember_content(u64::MAX);
     testing::take_read();
-    let hash = edits.sha256_beside_save()(&revision).unwrap();
+    let hash = edits.sha256_beside_save(false)(&revision).unwrap();
     assert_eq!(testing::take_read(), length);
-    assert_eq!(edits.opened_sha256()(&revision), Some(hash));
+    assert_eq!(edits.opened_sha256(false)(&revision), Some(hash));
     assert_eq!(testing::take_read(), length);
 }
 
@@ -3279,6 +3324,8 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         })
         .unwrap();
         assert_eq!(drill::take_read(), 0, "{case}");
+        // The earlier frozen change time can no longer prove the destination.
+        drill::clear();
         let mut slot = edits.document.directory.lock().unwrap();
         let directory = slot.as_mut().unwrap();
         // What a page command and Undo ask before they take the file for the document's own.
@@ -3292,15 +3339,11 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
             })
             .unwrap();
         drill::clear();
-        let kept = match saved {
-            SaveResult::Conflict { .. } => source,
-            SaveResult::Saved {
-                kept_original: Some(kept),
-                ..
-            } => kept.kept,
-            saved => panic!("{case}: {saved:?}"),
-        };
-        assert_eq!(std::fs::read(kept).unwrap(), other, "{case}");
+        assert!(
+            matches!(saved, SaveResult::Conflict { .. }),
+            "{case}: {saved:?}"
+        );
+        assert_eq!(std::fs::read(source).unwrap(), other, "{case}");
     }
 }
 
@@ -3463,18 +3506,6 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                     ..SaveOptions::default()
                 })
                 .unwrap();
-            if known == Known::Copy && in_place {
-                // The store compares only the numbers here, and keeps the bytes it replaced.
-                let SaveResult::Saved {
-                    kept_original: Some(kept),
-                    ..
-                } = saved
-                else {
-                    panic!("{case}: {saved:?}");
-                };
-                assert_eq!(std::fs::read(&kept.kept).unwrap(), bytes, "{case}");
-                continue;
-            }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
         }
@@ -4184,10 +4215,14 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     note.text = "Mine".into();
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
+    // A private clone would restore the original PDF instead of reconciling with the replacement.
+    store::fsio::NO_CLONE.set(true);
     edits
         .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    assert!(!copied(&edits));
     let id = edits.directory_id().unwrap();
     drop(edits);
     let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
@@ -4394,6 +4429,78 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
             Err(error) => assert_eq!(error.code, "file-changed"),
         }
     }
+}
+
+#[test]
+fn recovery_refuses_a_rewrite_during_a_weakly_stamped_copy() {
+    use crate::store::drill::testing as drill;
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    as_an_older_version(&store, &id);
+    let original = std::fs::read(&source).unwrap();
+    let mut bytes = original.clone();
+    bytes[10] ^= 1;
+    replace_preserving_time(&source, &bytes);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let path = source.clone();
+    drill::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    drill::on("recovery-copy", move || {
+        let modified = path.metadata()?.modified()?;
+        std::fs::write(&path, &original)?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(modified)
+    });
+    let recovered = PilotEdit::recover(source, &store, directory, "tab", |_| Some(page()));
+    drill::clear();
+    assert!(matches!(recovered, Err(Unrecovered::Failed(_))));
+    assert!(
+        DocumentDirectory::open(&store, &id)
+            .unwrap()
+            .drafts()
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn recovered_input_survives_replacement_before_inventory_and_save_as() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    as_an_older_version(&store, &id);
+    let mut bytes = std::fs::read(&source).unwrap();
+    let replace = |bytes: &[u8]| replace_preserving_time(&source, bytes);
+    bytes[10] ^= 1;
+    replace(&bytes);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (edits, _, _) =
+        PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+            assert_eq!(std::fs::read(input).unwrap(), bytes);
+            |i| (i < 3).then(page)
+        })
+        .unwrap();
+    assert!(edits.changed_since_crash());
+    let mut intervening = bytes.clone();
+    intervening[11] ^= 1;
+    replace(&intervening);
+
+    let input = edits.projection().working;
+    let view = input.as_ref().map_or(&source, |lease| &lease.path);
+    assert_eq!(std::fs::read(view).unwrap(), bytes);
+
+    let mut held = edits.document.hold();
+    let base = edits.document.base(held.as_mut().unwrap(), None).unwrap();
+    assert_eq!(std::fs::read(&base.path).unwrap(), bytes);
+    base.check().unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), intervening);
 }
 
 #[test]
@@ -5435,6 +5542,38 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
     }
 }
 
+#[test]
+fn save_as_from_a_working_revision_probes_the_source_drive_once() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("far.pdf");
+    let target = root.path().join("near.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("far.pdf"),
+        None,
+        Init::Destination(&source),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+        .unwrap();
+    let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+    let probes = store::reach::drills::count_looks(&source, || {
+        edits.save(Some(&target), &revision, &[]).unwrap();
+    });
+    assert_eq!(std::fs::read(&source).unwrap(), ORIGINAL);
+    assert_eq!(
+        std::fs::read(target).unwrap(),
+        [ORIGINAL, b"an edit\n"].concat()
+    );
+    assert_eq!(probes, 1);
+}
+
 /// The drive goes silent while the document is open. Nobody has asked it since.
 #[test]
 fn a_save_elsewhere_does_without_a_drive_that_went_silent_meanwhile() {
@@ -6031,7 +6170,8 @@ fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
     }
 }
 
-#[cfg(unix)]
+// APFS refuses such a name itself.
+#[cfg(target_os = "linux")]
 #[test]
 fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -6039,10 +6179,15 @@ fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let path = root.path().join(OsStr::from_bytes(b"bad\xff.png"));
-    std::fs::write(&path, b"original").unwrap();
+    // macOS can reject the name at creation. The grant must still reject it before lookup.
+    let version = match std::fs::write(&path, b"original") {
+        Ok(()) => crate::store::witness::path_fact(&path).unwrap(),
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => None,
+        Err(error) => panic!("{error}"),
+    };
     let original = crate::workspace::document::Original {
         protected_pdf: false,
-        version: crate::store::witness::path_fact(&path).unwrap(),
+        version,
         path,
     };
     assert!(serde_json::to_value(&original).is_err());

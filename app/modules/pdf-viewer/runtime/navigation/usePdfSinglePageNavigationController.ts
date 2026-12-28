@@ -164,6 +164,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     let activeNavigationTicket: IDocumentNavigationTicket | null = null;
     let navigationRestartRequested = false;
     let pendingRelayout: IPdfPendingRelayout | null = null;
+    let jumpLanding: IPdfViewportPositionCommit | null = null;
     let heldRelayoutAnchor: {
         anchor: IPdfSemanticAnchor;
         left: number;
@@ -312,6 +313,29 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         getGeometryRevision: options.getGeometryRevision,
         resolveIndicatorPage: (anchor, previousPage) => {
             const container = options.viewerContainer.value;
+            if (
+                jumpLanding &&
+                jumpLanding.documentRevision === options.getDocumentRevision() &&
+                jumpLanding.page <= options.numPages.value
+            ) {
+                if (!container || !geometry || !options.continuousScroll.value || anchor.affinity !== 'center') {
+                    return jumpLanding.page;
+                }
+                // Pointer zoom can move the landing entirely off screen without a user scroll.
+                const rect = geometry.pageRects[jumpLanding.page - 1];
+                const top = container.scrollTop + geometry.physicalScrollOrigin;
+                const left = container.scrollLeft;
+                if (
+                    rect &&
+                    rect.top < top + geometry.viewportHeight &&
+                    rect.top + rect.height > top &&
+                    rect.left < left + geometry.viewportWidth &&
+                    rect.left + rect.width > left
+                ) {
+                    return jumpLanding.page;
+                }
+            }
+            jumpLanding = null;
             // Start anchors carry a known placement/segment transition while
             // geometry still describes the previous physical scroll origin.
             return container && geometry && options.continuousScroll.value && anchor.affinity === 'center'
@@ -440,6 +464,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             };
         },
         onPositionCommitted: (commit) => {
+            // Relayout moves the same destination to new physical coordinates.
+            if (commit.intentKind !== 'relayout' || jumpLanding) {
+                jumpLanding = commit.intentKind === 'user-scroll' ? null : commit;
+            }
             options.onViewportPositionCommitted?.(commit);
         },
         // The point is placed again only when the released layout moved it
@@ -1000,6 +1028,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 ? resolveAnchorForViewport(snapshot, toBoundedPageNumber(viewportAuthority.currentPage.value))
                 : getRequestAnchor(undefined, options.currentPage.value));
         if (!holdOpeningTicket) {
+            // Taps also interrupt navigation. Only movement releases the landing.
+            if (jumpLanding && container && (jumpLanding.left !== container.scrollLeft || jumpLanding.top !== container.scrollTop)) {
+                jumpLanding = null;
+            }
             viewportAuthority.observeUserScroll(anchor);
         }
         if (container && observeWritePort) {

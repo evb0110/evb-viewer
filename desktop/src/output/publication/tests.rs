@@ -182,10 +182,45 @@ fn a_stream_cannot_overwrite_a_later_writer_or_leave_an_incomplete_package() {
 }
 
 #[test]
+fn a_cancelled_verification_stops_reading_and_cleans_the_stage() {
+    let b = Batch::new();
+    let path = b.path("report.pdf");
+    let read = std::cell::Cell::new(0);
+    testing::take_read();
+    let size = 9 * 1024 * 1024;
+    let result = b.select("report.pdf").write(
+        &b.store,
+        &|| {
+            let seen = testing::take_read();
+            if seen != 0 {
+                read.set(seen);
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        },
+        |out| {
+            testing::take_read();
+            out.set_len(size)
+        },
+    );
+    assert!(matches!(result, Err(Failure::Failed(e)) if e.kind() == io::ErrorKind::Interrupted));
+    assert!(
+        read.get() > 0 && read.get() < size,
+        "verified {} of {size} bytes",
+        read.get()
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 2);
+    assert!(settled(&b.store).is_empty());
+}
+
+#[test]
 fn a_stream_accepts_cancel_only_before_replacement_starts() {
     for (point, saved) in [
         ("export-promote", false),
-        ("s4-checked", true),
+        ("s4-checked", false),
+        ("s4-displace", false),
+        ("s4-displaced", true),
         ("export-installed", true),
         ("export-committed", true),
     ] {
@@ -194,6 +229,9 @@ fn a_stream_accepts_cancel_only_before_replacement_starts() {
         fs::write(&path, b"before").unwrap();
         let stop = crate::jobs::Stop::default();
         let cancel = stop.clone();
+        if matches!(point, "s4-displace" | "s4-displaced") {
+            testing::on("s4-exchange", || Err(io::ErrorKind::Unsupported.into()));
+        }
         testing::on(point, move || {
             cancel.stop();
             Ok(())
@@ -648,7 +686,7 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
 fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     let batch = Batch::new();
     let (journal, files) = batch.prepare();
-    files[0].install().unwrap();
+    files[0].install(&|| Ok(())).unwrap();
     assert_eq!(fs::read(batch.path("one.png")).unwrap(), b"first");
     let folder = journal.path().with_file_name("evb-job-abandoned");
     fs::create_dir(&folder).unwrap();
@@ -702,7 +740,8 @@ fn an_original_exchanged_for_identical_bytes_survives_a_later_writer() {
     fs::write(&target, b"same").unwrap();
     let original = witness::path_fact(&target).unwrap();
     let mut file = Entry::reserve(b.select("one.png")).unwrap();
-    file.write(|out| out.write_all(b"same")).unwrap();
+    file.write(&|| Ok(()), |out| out.write_all(b"same"))
+        .unwrap();
     let folder = b.store.join("export-recovery/evb-job-abandoned");
     fs::create_dir_all(&folder).unwrap();
     File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
@@ -891,7 +930,7 @@ fn next_without_content_witnesses_cannot_discard_the_original() {
 fn a_commit_only_retires_the_original_when_both_files_are_proven() {
     for change in ["target", "backup", "missing", "contents"] {
         let (b, files, folder) = abandoned();
-        files[1].install().unwrap();
+        files[1].install(&|| Ok(())).unwrap();
         fs::write(folder.join(COMMIT), b"1").unwrap();
         let first = &files[0];
         match change {
@@ -1048,7 +1087,7 @@ fn recovery_keeps_installed_files_and_refuses_a_foreign_temp() {
             )
             .unwrap();
         } else {
-            files[0].install().unwrap();
+            files[0].install(&|| Ok(())).unwrap();
         }
         let abandoned = journal.path().with_file_name("evb-job-abandoned");
         fs::create_dir(&abandoned).unwrap();
@@ -1696,7 +1735,7 @@ fn a_waiting_export_of_new_files_only_is_not_told() {
         entry
             .stage(&mut input, size, &mut [0; 3], &|| Ok(()))
             .unwrap();
-        entry.install().unwrap();
+        entry.install(&|| Ok(())).unwrap();
         files.push(entry);
     }
     record(journal.path(), &files).unwrap();
@@ -1837,7 +1876,9 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             // The commit record is written, and the process ends before the cleanup.
             let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
             let mut files = [Entry::reserve(chosen).unwrap()];
-            files[0].write(|file| file.write_all(b"complete")).unwrap();
+            files[0]
+                .write(&|| Ok(()), |file| file.write_all(b"complete"))
+                .unwrap();
             record(journal.path(), &files).unwrap();
             change().unwrap();
             promote(&files, journal.path(), CancelUntil::Replacement, &|| Ok(())).unwrap();
@@ -2013,7 +2054,9 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
         fs::write(&path, b"approved").unwrap();
         let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
         let mut files = [Entry::reserve(b.select("book.docx")).unwrap()];
-        files[0].write(|file| file.write_all(b"complete")).unwrap();
+        files[0]
+            .write(&|| Ok(()), |file| file.write_all(b"complete"))
+            .unwrap();
         record(journal.path(), &files).unwrap();
         renumber_on_replace(path.parent().unwrap(), false);
         testing::on(stop, || Err(io::Error::other("the end")));
@@ -2170,7 +2213,9 @@ fn successful_promotion_survives_an_unreadable_marker() {
     fs::write(b.path("old.png"), b"original").unwrap();
     let files = ["new.png", "old.png"].map(|name| {
         let mut entry = Entry::reserve(b.select(name)).unwrap();
-        entry.write(|file| file.write_all(b"export")).unwrap();
+        entry
+            .write(&|| Ok(()), |file| file.write_all(b"export"))
+            .unwrap();
         entry
     });
     record(journal.path(), &files).unwrap();
@@ -2197,7 +2242,7 @@ fn successful_promotion_survives_an_unreadable_marker() {
 fn an_uncertain_export_with_an_invalid_marker_waits_for_recovery() {
     let b = Batch::new();
     let (journal, files) = b.prepare();
-    files[0].install().unwrap();
+    files[0].install(&|| Ok(())).unwrap();
     fs::write(journal.path().join(COMMIT), b"?").unwrap();
     let result = finish(
         &files,
@@ -2219,7 +2264,9 @@ fn an_export_of_many_files_waits_once_for_the_clock() {
         let name = format!("page-{number}.png");
         fs::write(b.path(&name), b"approved").unwrap();
         let mut entry = Entry::reserve(b.select(&name)).unwrap();
-        entry.write(|file| file.write_all(b"complete")).unwrap();
+        entry
+            .write(&|| Ok(()), |file| file.write_all(b"complete"))
+            .unwrap();
         files.push(entry);
     }
     record(journal.path(), &files).unwrap();
@@ -2518,7 +2565,7 @@ fn publication_flush_recovery_locks_every_destination() {
 fn publication_flush_of_the_removed_plan_protects_the_commit_on_restart() {
     for cut in ["full-sync", "export-plan-flushed", "export-mark-removed"] {
         let (batch, files, folder) = abandoned();
-        files[1].install().unwrap();
+        files[1].install(&|| Ok(())).unwrap();
         fs::write(folder.join(COMMIT), b"1").unwrap();
         let plan = folder.join(PLAN);
         let before = fs::read(&plan).unwrap();
@@ -2761,7 +2808,7 @@ fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
 #[test]
 fn an_unverified_kept_export_survives_acknowledging_its_verified_sibling() {
     let (batch, files, folder) = abandoned();
-    files[1].install().unwrap();
+    files[1].install(&|| Ok(())).unwrap();
     for file in &files {
         let other = batch.path("third.png");
         fs::write(&other, b"another program").unwrap();

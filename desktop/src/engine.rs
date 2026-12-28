@@ -916,7 +916,11 @@ pub(crate) fn layout_result(
     };
     if sheet.number == 0
         || sheet.number > sheet.output_count
-        || sheet.output_count > sources
+        || payload["sheet"]
+            .get(1)
+            .map_or(sheet.output_count > sources, |total| {
+                *total != sheet.output_count
+            })
         || payload["previewPage"] != sheet.number
         || !(1..=2).contains(&sheet.placements.len())
         || ![
@@ -1620,7 +1624,7 @@ impl Scratch {
     }
 
     /// Dropping it leaves the files, locked while this process runs.
-    fn keep(&self) {
+    pub(crate) fn keep(&self) {
         self.2.store(true, Ordering::Relaxed);
     }
 }

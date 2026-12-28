@@ -303,3 +303,34 @@ fn legacy_counts_agree_with_written_pages() {
         }
     }
 }
+
+#[test]
+fn local_preview_of_second_sheet_does_not_pair_the_cover_again() {
+    let mut plan = request();
+    plan["choice"] = "all".into();
+    plan["sheet"] = serde_json::json!([[1, 0], 3]);
+    plan["previewPage"] = 2.into();
+    plan["renderPreview"] = true.into();
+    let (count, data, pdf) = output(page_document(&[(letter(), 0); 2]), &plan.to_string());
+    assert_eq!(count, 1);
+    assert_eq!(sheet_sizes(&pdf.unwrap()), [(1224, 792)]);
+    assert_eq!(data["preview"]["outputCount"], 3);
+    assert_eq!(data["preview"]["placements"][0]["page"], 2);
+    assert_eq!(data["preview"]["placements"][1]["page"], 1);
+}
+
+#[test]
+fn local_preview_rejects_out_of_bounds_slots() {
+    let mut data = Vec::new();
+    mixed().save_to(&mut data).unwrap();
+    let error = print_layout_to_source(
+        data.as_slice(),
+        data.len() as u64,
+        &[],
+        br#"{"choice":"all","viewMode":"facing","direction":"rtl","orientation":"auto","target":"natural","renderPreview":true,"previewPage":1,"sheet":[[4,2],2]}"#,
+        |_| unreachable!(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("slots"), "{error}");
+}

@@ -1,6 +1,6 @@
 //! The words under the document's highlights, underlines and other text marks, for the annotations
-//! list. The file holds only where a mark lies, so its words come from the page's text: from the page
-//! on the screen at once, from the other pages in the background, some pages at a time.
+//! list. The file holds only where a mark lies, so its words come from the page's text in the
+//! background: from resident pages already in memory and from unread pages some pages at a time.
 use super::Viewer;
 use crate::{
     application::grant::Grant,
@@ -10,15 +10,19 @@ use crate::{
     pilot_edit::geometry::Rect,
     selection::Inventory,
     selection::copy::{COPY_PORTION_PAGES, ReadError, read_pages},
+    shell::catalog::Strings,
     ui::kept::{Kept, Stage},
 };
 use gpui::{Context, EntityId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 /// The document, the bytes this view shows, and the edits the marks were taken from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Base {
-    document: EntityId,
+pub(super) struct Base {
+    pub(super) document: EntityId,
     file: (u64, u64),
     edits: u64,
 }
@@ -46,7 +50,7 @@ impl Mark {
         Some(Self {
             id: entity.identity.id.clone(),
             page: entity.page_index as usize + 1,
-            rects: serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?,
+            rects: serde::Deserialize::deserialize(entity.fields.get("quadPoints")?).ok()?,
         })
     }
 }
@@ -80,33 +84,142 @@ impl Found {
     /// Whether this still answers for `mark`. A page that could not be read is asked again after an edit.
     fn answers(&self, mark: &Mark, base: &Base) -> bool {
         self.mark == *mark
+            && self.base.document == base.document
             && (self.base == *base || (self.text.is_some() && self.base.file == base.file))
     }
 }
 
-/// The words of each mark by annotation ID.
-#[derive(Default)]
-pub(super) struct Words {
-    found: HashMap<String, Found>,
-    /// More pages wait for the next portion.
-    more: bool,
+/// Gaps found while reading marked words across the whole document, so a filtered view or export
+/// never treats an unreadable or partly read book as a complete filter result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FilterGaps {
+    /// Marks whose page text could not be read (or were skipped after a read error).
+    pub(super) unread: usize,
+    /// True if any mark's page had partly unreadable text (words may be missing).
+    pub(super) partial: bool,
+    /// True if the file changed while reading marked text.
+    pub(super) file_changed: bool,
 }
 
-pub(super) type MarkedWords = Kept<Key, Words>;
+impl FilterGaps {
+    pub(super) const CHANGED: &'static str = "annotations.fileChangedWhileReading";
+    pub(super) fn notes(&self, strings: &Strings) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.file_changed {
+            notes.push(strings.text(Self::CHANGED).to_owned());
+        } else if self.unread > 0 {
+            notes.push(strings.count("annotations.unreadMarks", self.unread));
+        }
+        if self.partial {
+            notes.push(strings.text("annotations.partlyReadMarks").to_owned());
+        }
+        notes
+    }
+}
+
+/// The words of each mark by annotation ID. Immutable accepted entries are shared across portions
+/// via `Arc` instead of cloning strings and rectangles on the window thread.
+#[derive(Clone, Default)]
+pub(super) struct Words {
+    found: HashMap<String, Arc<Found>>,
+    /// More pages wait for the next portion.
+    pending: Arc<Unread>,
+    more: bool,
+    gaps: FilterGaps,
+}
+
+pub(super) type MarkedWords = Kept<Key, Arc<Words>>;
 
 impl Words {
-    pub(super) fn get(&self, id: &str) -> Option<&str> {
-        Some(&self.found.get(id)?.text.as_ref()?.text)
+    /// Returns accepted words for `entity` only while they still describe `entity` at `base`.
+    /// Otherwise the mark's words are pending (`None`) and never act as stale filter evidence.
+    pub(super) fn get_for(&self, entity: &Entity, base: Base) -> Option<&str> {
+        let found = self.found.get(&entity.identity.id)?;
+        if found.base != base && !found.answers(&Mark::of(entity)?, &base) {
+            return None;
+        }
+        Some(&found.text.as_ref()?.text)
     }
 
     fn add(&mut self, mark: Mark, base: Base, text: Option<Passage>) {
-        self.found
-            .insert(mark.id.clone(), Found { mark, base, text });
+        self.accept(Arc::new(Found { mark, base, text }));
+    }
+
+    fn accept(&mut self, found: Arc<Found>) {
+        if let Some(text) = &found.text {
+            self.gaps.unread -= 1;
+            self.gaps.partial |= !text.complete;
+        }
+        self.found.insert(found.mark.id.clone(), found);
     }
 }
 
 /// The marks to read by page, with the shape of each page.
 type Unread = BTreeMap<usize, (PageBox, Vec<Mark>)>;
+
+/// Resident pages whose marks are computed on the same worker without touching disk.
+type Resident = BTreeMap<usize, (PageBox, Arc<Inventory>, Vec<Mark>)>;
+
+/// A batch holds one immutable text snapshot per resident page. Only missing pages use the file.
+#[derive(Default)]
+struct Batch {
+    resident: Resident,
+    unread: Unread,
+}
+
+impl Batch {
+    fn queue(&mut self, document: &super::Document, mark: Mark) {
+        let Some(page) = document.pages.get(mark.page - 1).copied() else {
+            return;
+        };
+        if let Some(text) = document.text.resident_arc(mark.page) {
+            let (_, _, marks) = self
+                .resident
+                .entry(mark.page)
+                .or_insert_with(|| (page, Arc::clone(text), Vec::new()));
+            marks.push(mark);
+        } else {
+            self.unread
+                .entry(mark.page)
+                .or_insert((page, Vec::new()))
+                .1
+                .push(mark);
+        }
+    }
+
+    fn read(
+        self,
+        grant: Grant,
+        revision: String,
+        stop: &Stop,
+        mut progress: impl FnMut(u32),
+        mut accept: impl FnMut(Mark, Option<Passage>),
+    ) -> Result<(), ReadError> {
+        let mut pages = 0;
+        for (page, text, marks) in self.resident.into_values() {
+            for mark in marks {
+                if stop.stopped() {
+                    return Ok(());
+                }
+                let passage = Passage::under(&mark, page, &text);
+                accept(mark, Some(passage));
+            }
+            pages += 1;
+            progress(pages);
+        }
+        if self.unread.is_empty() || stop.stopped() {
+            return Ok(());
+        }
+        let (read, result) = read_marks(grant, revision, &self.unread, &|| stop.stopped(), || {
+            pages += 1;
+            progress(pages);
+        });
+        for (mark, text) in read {
+            accept(mark, text);
+        }
+        result
+    }
+}
 
 /// The words read under each mark.
 type Read = Vec<(Mark, Option<Passage>)>;
@@ -129,6 +242,7 @@ fn read_marks(
         };
         marks
             .iter()
+            .take_while(|_| !stopped())
             .map(|mark| (mark.clone(), under(mark)))
             .collect()
     });
@@ -148,18 +262,29 @@ pub(super) struct AllWords {
     pub(super) found: HashMap<String, Option<Passage>>,
     /// The file was no longer the open one, so nothing that was read from it is in `found`.
     pub(super) file_changed: bool,
-    unread: Unread,
+    batch: Batch,
 }
 
 impl AllWords {
     pub(super) fn pages_to_read(&self) -> u32 {
-        self.unread.len() as u32
+        (self.batch.resident.len() + self.batch.unread.len()) as u32
     }
 
     /// The marks whose words are here or still to read.
     pub(super) fn marks(&self) -> usize {
-        let unread = self.unread.values().map(|(_, marks)| marks.len());
-        self.found.len() + unread.sum::<usize>()
+        let resident = self
+            .batch
+            .resident
+            .values()
+            .map(|(_, _, marks)| marks.len());
+        let unread = self.batch.unread.values().map(|(_, marks)| marks.len());
+        self.found.len() + resident.sum::<usize>() + unread.sum::<usize>()
+    }
+
+    pub(super) fn resident_only(&mut self) -> Self {
+        let mut resident = Self::default();
+        resident.batch.resident = std::mem::take(&mut self.batch.resident);
+        resident
     }
 
     /// Reads the words that are missing. `progress` gets the number of pages read.
@@ -170,18 +295,10 @@ impl AllWords {
         stop: &Stop,
         progress: &dyn Fn(u32),
     ) {
-        let unread = std::mem::take(&mut self.unread);
-        if unread.is_empty() {
-            return;
-        }
-        let mut pages = 0;
-        let stopped = || stop.stopped();
-        let (read, result) = read_marks(grant, revision, &unread, &stopped, || {
-            pages += 1;
-            progress(pages);
-        });
-        self.found
-            .extend(read.into_iter().map(|(mark, text)| (mark.id, text)));
+        let result =
+            std::mem::take(&mut self.batch).read(grant, revision, stop, progress, |mark, text| {
+                self.found.insert(mark.id, text);
+            });
         self.file_changed = matches!(result, Err(ReadError::Changed(_)));
         if let Err(error) = result
             && !stop.stopped()
@@ -192,60 +309,75 @@ impl AllWords {
 }
 
 impl Viewer {
-    /// The words of the text marks among `ids`: those already found, and what is still to read.
+    pub(super) fn marked_words_base(&self) -> Option<Base> {
+        let document = self.shared()?.entity_id();
+        let doc = self.document.as_ref()?;
+        let edits = doc.edits.as_ref()?;
+        Some(Base {
+            document,
+            file: (doc.id, self.shown_generation()),
+            edits: edits.generation(),
+        })
+    }
+
+    /// None while the filter could still gain matches.
+    pub(super) fn filter_gaps(&self, filtered: bool) -> Option<FilterGaps> {
+        if !filtered || self.marked_words_base().is_none() {
+            return Some(FilterGaps::default());
+        }
+        let (key, words) = self.tab.sidebar.as_ref()?.marked_words.shown_entry()?;
+        (Some(key.base) == self.marked_words_base() && !words.more).then_some(words.gaps)
+    }
+
+    fn known_words(&self, mark: &Mark, base: Base) -> Option<Passage> {
+        let known = self.tab.sidebar.as_ref()?.marked_words.shown()?;
+        let old = known.found.get(&mark.id)?;
+        old.answers(mark, &base).then(|| old.text.clone())?
+    }
+
+    pub(super) fn word_of(&self, entity: &Entity) -> Option<Passage> {
+        let document = self.document.as_ref()?;
+        let mark = Mark::of(entity)?;
+        if let Some(text) = self.known_words(&mark, self.marked_words_base()?) {
+            return Some(text);
+        }
+        let page = document.pages.get(mark.page - 1).copied()?;
+        let text = document.text.resident(mark.page)?;
+        Some(Passage::under(&mark, page, text))
+    }
+
+    /// Collect cached passages and snapshot the pages still to read.
     pub(super) fn words_of(&self, ids: &HashSet<&str>) -> AllWords {
         let mut all = AllWords::default();
-        let generation = self.shown_generation();
-        let (Some(shared), Some(document)) = (self.shared(), self.document.as_ref()) else {
+        let (Some(base), Some(document)) = (self.marked_words_base(), &self.document) else {
             return all;
         };
-        let Some(edits) = document.edits.as_ref() else {
+        let Some(edits) = &document.edits else {
             return all;
         };
-        let base = Base {
-            document: shared.entity_id(),
-            file: (document.id, generation),
-            edits: edits.generation(),
-        };
-        let sidebar = self.tab.sidebar.as_ref();
-        let known = sidebar.and_then(|sidebar| sidebar.marked_words.shown());
-        let wanted = edits
-            .live()
-            .filter(|entity| ids.contains(entity.identity.id.as_str()));
-        for mark in wanted.filter_map(Mark::of) {
-            let old = known
-                .and_then(|known| known.found.get(&mark.id))
-                .filter(|old| old.answers(&mark, &base))
-                .and_then(|old| old.text.clone());
-            if old.is_some() {
-                all.found.insert(mark.id, old);
-                continue;
-            }
-            let Some(page) = document.pages.get(mark.page - 1).copied() else {
-                continue;
-            };
-            if let Some(text) = document.text.resident(mark.page) {
-                let text = Passage::under(&mark, page, text);
+        for mark in ids
+            .iter()
+            .filter_map(|id| edits.get(id))
+            .filter_map(Mark::of)
+        {
+            if let Some(text) = self.known_words(&mark, base) {
                 all.found.insert(mark.id, Some(text));
-            } else {
-                let (_, marks) = all.unread.entry(mark.page).or_insert((page, Vec::new()));
-                marks.push(mark);
+                continue;
             }
+            all.batch.queue(document, mark);
         }
         all
     }
 
-    /// Brings the words up to date with the marks. Only new and changed marks are read, and the words
-    /// already found stay until their replacement is here.
+    /// Reuse unchanged passages and the same immutable page descriptors across portions.
     pub(super) fn read_marked_words(&mut self, cx: &mut Context<Self>) {
         // The marks may already name pages that the view has not read yet.
         if self.reopening() {
             return;
         }
-        let Some(shared) = self.shared().map(gpui::Entity::entity_id) else {
+        let Some(base) = self.marked_words_base() else {
             return;
         };
-        let generation = self.shown_generation();
         let Some(document) = self.document.as_ref() else {
             return;
         };
@@ -256,57 +388,42 @@ impl Viewer {
             return;
         };
         let kept = &mut sidebar.marked_words;
-        let base = Base {
-            document: shared,
-            file: (document.id, generation),
-            edits: edits.generation(),
-        };
         if kept.wanted_key().is_some_and(|key| key.base == base) {
             return;
         }
         if kept
             .shown_key()
-            .is_some_and(|key| key.base.document != shared)
+            .is_some_and(|key| key.base.document != base.document)
         {
             kept.forget();
         }
-        let mut portion = 0;
-        if let Some((shown, words)) = kept.shown_entry()
+        let mut batch = Batch::default();
+        let (portion, words) = if let Some((shown, words)) = kept.shown_entry()
             && shown.base == base
         {
             if !words.more {
                 return;
             }
-            portion = shown.portion + 1;
-        }
+            (shown.portion + 1, Arc::clone(words))
+        } else {
+            let mut words = Words::default();
+            for mark in edits.live().filter_map(Mark::of) {
+                words.gaps.unread += 1;
+                if let Some(old) = kept
+                    .shown()
+                    .and_then(|known| known.found.get(&mark.id))
+                    .filter(|old| old.answers(&mark, &base))
+                {
+                    words.accept(Arc::clone(old));
+                } else {
+                    batch.queue(document, mark);
+                }
+            }
+            words.pending = Arc::new(std::mem::take(&mut batch.unread));
+            (0, Arc::new(words))
+        };
         let key = Key { base, portion };
-        let known = kept.shown();
-        let mut words = Words::default();
-        let mut unread = Unread::new();
-        for mark in edits.live().filter_map(Mark::of) {
-            let Some(page) = document.pages.get(mark.page - 1).copied() else {
-                continue;
-            };
-            let old = known.and_then(|known| known.found.get(&mark.id));
-            if let Some(old) = old {
-                words.found.insert(mark.id.clone(), old.clone());
-            }
-            if old.is_some_and(|old| old.answers(&mark, &base)) {
-                continue;
-            }
-            if let Some(text) = document.text.resident(mark.page) {
-                let text = Passage::under(&mark, page, text);
-                words.add(mark, base, Some(text));
-            } else {
-                let (_, marks) = unread.entry(mark.page).or_insert((page, Vec::new()));
-                marks.push(mark);
-            }
-        }
-        if let Some(next) = unread.keys().nth(COPY_PORTION_PAGES).copied() {
-            unread.split_off(&next);
-            words.more = true;
-        }
-        if unread.is_empty() {
+        if batch.resident.is_empty() && words.pending.is_empty() {
             kept.set_ready(key, words);
             return;
         }
@@ -322,21 +439,49 @@ impl Viewer {
                 let sidebar = viewer.tab.sidebar.as_mut()?;
                 Some(&mut sidebar.marked_words)
             },
-            move |_, _, _| Stage::Read((words, unread)),
-            move |(mut words, unread)| {
-                let stopped = || stop.stopped();
-                let (read, result) = read_marks(grant, revision, &unread, &stopped, || {});
-                for (mark, text) in read {
-                    words.add(mark, base, text);
+            move |_, _, _| Stage::Read((words, batch)),
+            move |(mut words, mut batch)| {
+                let current = Arc::make_mut(&mut words);
+                let start = portion * COPY_PORTION_PAGES;
+                batch.unread = current
+                    .pending
+                    .iter()
+                    .skip(start)
+                    .take(COPY_PORTION_PAGES)
+                    .map(|(&page, marks)| (page, marks.clone()))
+                    .collect();
+                current.more = start + batch.unread.len() < current.pending.len();
+                let result = batch.read(
+                    grant,
+                    revision,
+                    &stop,
+                    |_| {},
+                    |mark, text| current.add(mark, base, text),
+                );
+                current.more &= result.is_ok();
+                if !current.more {
+                    current.pending = Arc::default();
                 }
-                if result.is_err() {
-                    words.more = false;
-                }
-                (words, result)
+                current.gaps.file_changed = matches!(result, Err(ReadError::Changed(_)));
+                (words, result, stop.stopped())
             },
-            |_, _, (words, result), _| {
+            |viewer, key, (words, result, cancelled), cx| {
+                if cancelled || viewer.marked_words_base() != Some(key.base) {
+                    return None;
+                }
                 if let Err(error) = result {
                     crate::app_log::error(&format!("marked words could not be read: {error}"));
+                }
+                if !words.more {
+                    let handle = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |viewer, cx| {
+                            if viewer.menu_opened_by("annotations-more", cx) {
+                                let entries = viewer.annotations_more_entries(cx);
+                                viewer.update_menu(|rows| *rows = entries, cx);
+                            }
+                        });
+                    });
                 }
                 Some(words)
             },

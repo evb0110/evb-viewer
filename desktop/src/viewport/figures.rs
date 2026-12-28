@@ -854,16 +854,18 @@ impl Viewer {
             return false;
         }
         let wanted = evb_pointer::clipboard::Wanted::Picture;
-        let Some(item) = wanted.read(|| cx.read_from_clipboard()) else {
-            return false;
-        };
-        let image = item.entries().iter().find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(image) if PASTED.contains(&image.format) => {
-                Some(image.bytes.clone())
-            }
-            _ => None,
+        let image = wanted.read(|| cx.read_from_clipboard()).and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) if PASTED.contains(&image.format) => {
+                    Some(image.bytes.clone())
+                }
+                _ => None,
+            })
         });
         let Some(bytes) = image else {
+            cx.emit(super::TabEvent::CommandRefused(
+                "annotations.noClipboardImage",
+            ));
             return false;
         };
         let Some(request) = self.begin_picture(target, false, cx) else {

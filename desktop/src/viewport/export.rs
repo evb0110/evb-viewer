@@ -37,7 +37,7 @@ pub(super) mod annotations;
 
 static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn next_export_outcome_seq() -> u64 {
+pub(super) fn next_export_outcome_seq() -> u64 {
     EXPORT_OUTCOME_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -78,6 +78,8 @@ enum Running {
     Docx(Stop),
     /// Copying or saving the listed annotations. The total is zero when no page has to be read.
     Annotations(Stop),
+    /// Only the read-only destination check can be abandoned immediately.
+    Choosing(Stop, output::Format, futures::future::AbortHandle),
     Engine(Stop, output::Format),
     PreparingPrint(Stop, files::Cancel),
     SystemPrint(Option<Stop>),
@@ -103,6 +105,10 @@ impl Running {
             | Self::Annotations(stop)
             | Self::Engine(stop, _)
             | Self::SystemPrint(Some(stop)) => stop.stop(),
+            Self::Choosing(stop, _, check) => {
+                stop.stop();
+                check.abort();
+            }
             Self::PreparingPrint(stop, queued) => {
                 stop.stop();
                 queued.cancel();
@@ -150,9 +156,10 @@ impl Viewer {
     pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
         let (running, done, total) = self.export.running.as_ref()?;
         let (kind, stop) = match running {
-            Running::Docx(stop) | Running::Annotations(stop) | Running::Engine(stop, _) => {
-                (JobKind::Export, stop)
-            }
+            Running::Docx(stop)
+            | Running::Annotations(stop)
+            | Running::Choosing(stop, ..)
+            | Running::Engine(stop, _) => (JobKind::Export, stop),
             Running::PreparingPrint(stop, _) | Running::SystemPrint(Some(stop)) => {
                 (JobKind::Print, stop)
             }
@@ -500,7 +507,7 @@ impl Viewer {
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
                 Running::Annotations(_) => "annotations-cancel-requested",
-                Running::Engine(..) => "output-cancel-requested",
+                Running::Choosing(..) | Running::Engine(..) => "output-cancel-requested",
                 Running::PreparingPrint(..) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
                 }
@@ -567,7 +574,7 @@ impl Viewer {
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Annotations(_) => "annotations.annotations",
-                Running::Engine(_, format) => format.status(),
+                Running::Choosing(_, format, _) | Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(..) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
@@ -658,8 +665,8 @@ impl Viewer {
             );
         }
         if let Some(path) = reveal.clone() {
-            // A converted DjVu is already open here.
-            if path.extension().is_none_or(|extension| extension != "pdf") {
+            // Offer to open the saved file alongside the source.
+            if !self.extraction_notice() {
                 let open_path = path.clone();
                 item = item.action(
                     ToastAction::new(
@@ -737,9 +744,8 @@ impl Viewer {
     }
 }
 
-/// The same for documents made of several files: one line for each file that lost something.
-pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
-    let message = |loss: &FileLoss| match &loss.lost {
+fn loss_message(loss: &Lost, strings: &Strings) -> String {
+    match loss {
         Lost::Text(pages) => text_lost_message(pages, strings),
         Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
         Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
@@ -753,12 +759,21 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
         Lost::Script => strings.text("pageOps.scriptDisabled").to_owned(),
         Lost::Visibility => strings.text("pageOps.visibilityDisabled").to_owned(),
         Lost::Keystroke => strings.text("pageOps.keystrokeDisabled").to_owned(),
+        Lost::Field => strings.text("pageOps.fieldDetached").to_owned(),
         Lost::Import => strings.text("pageOps.importDisabled").to_owned(),
-    };
+    }
+}
+
+/// The same for documents made of several files: one line for each file that lost something.
+pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     let mut lines = Vec::new();
     for group in losses.chunk_by(|a, b| a.file == b.file && a.lost != b.lost) {
         let file = &group[0].file;
-        let text = group.iter().map(message).collect::<Vec<_>>().join(" ");
+        let text = group
+            .iter()
+            .map(|loss| loss_message(&loss.lost, strings))
+            .collect::<Vec<_>>()
+            .join(" ");
         lines.push(if file.is_empty() {
             text
         } else {
@@ -798,10 +813,19 @@ impl Viewer {
     /// Only this tab is modal. A second tab can still be created, and the result
     /// is attached to this view without focusing it in the background.
     pub(super) fn converting(&self) -> bool {
-        matches!(
-            self.export.running,
-            Some((Running::Engine(_, output::Format::Pdf), ..))
-        )
+        self.pdf_progress().is_some()
+    }
+
+    fn pdf_progress(&self) -> Option<(u32, u32)> {
+        match &self.export.running {
+            Some((
+                Running::Choosing(_, output::Format::Pdf, _)
+                | Running::Engine(_, output::Format::Pdf),
+                done,
+                total,
+            )) => Some((*done, *total)),
+            _ => None,
+        }
     }
 
     fn djvu_banner_visible(&self) -> bool {
@@ -1033,22 +1057,29 @@ impl Viewer {
         )
     }
 
-    /// The one progress display of a DjVu conversion, over its own view
-    /// (Stable `DjvuConversionOverlay`). Its keys are the viewer's: Escape,
-    /// Enter and Space cancel.
+    /// One modal for the entire PDF export. Escape, Enter and Space cancel.
     pub(super) fn conversion_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some((Running::Engine(_, output::Format::Pdf), done, total)) = &self.export.running
-        else {
-            return None;
-        };
+        let (done, total) = self.pdf_progress()?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let title = active.strings.text("djvu.overlayConverting").to_owned();
+        let title = if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)))
+        {
+            active.strings.text("djvu.overlayConverting")
+        } else {
+            active
+                .strings
+                .text("print.exportPdf")
+                .trim_end_matches(['…', '.'])
+        }
+        .to_owned();
         let cancel = active.strings.text("common.cancel").to_owned();
         let estimate = &self.export.estimate;
         let count = estimate.after(format!("{done}/{total}"), &active.strings);
-        let fill = ((*done as f32) / ((*total).max(1) as f32)).clamp(0.0, 1.0);
+        let fill = ((done as f32) / (total.max(1) as f32)).clamp(0.0, 1.0);
         let viewer = cx.entity().downgrade();
         Some(
             Dialog::new(&self.focus, title)
@@ -1105,7 +1136,7 @@ impl Viewer {
 
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
-    fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
+    pub(super) fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
         let shared = self.shared()?.read(cx);
         if shared.saving
             || shared.paging
@@ -1139,6 +1170,7 @@ impl Viewer {
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
+            preview: None,
             originals: shared.originals(),
             grant,
             destination: shared
@@ -1181,110 +1213,165 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.choose_layout(request, None, generation, window, cx)
+    }
+
+    pub(super) fn choose_layout(
+        &mut self,
+        request: output::Export,
+        clicked: Option<(output::PdfLayout, output::Source)>,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.targets_current(generation, cx) {
             return;
         }
-        let Some(source) = self.output_source(cx) else {
-            self.open_error("errors.export.writeFailed", None, cx);
-            return;
+        let (layout, source) = match clicked {
+            Some((layout, source)) => (Some(layout), source),
+            None => {
+                let Some(source) = self.output_source(cx) else {
+                    self.open_error("errors.export.writeFailed", None, cx);
+                    return;
+                };
+                (None, source)
+            }
         };
+        let revision = self.pdf_revision(cx);
         let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
+        let stem = if let Some(layout) = layout
+            && (source.components.is_none() || layout.imposed())
+        {
+            let key = if layout.print.layout != crate::layout::ViewMode::Single {
+                "print.layoutFacing"
+            } else if layout.imposed() || layout.marks {
+                "print.layoutLabel"
+            } else if request.pages.len() < source.total as usize {
+                "menu.pages"
+            } else {
+                "menu.copy"
+            };
+            format!(
+                "{stem} - {}",
+                cx.global::<Settings>().active.strings.text(key)
+            )
+        } else {
+            stem.into_owned()
+        };
         let suffix = request.format.suffix();
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
-        let previous = window.focused(cx);
-        let response = cx.prompt_for_new_path(&folder, Some(&name));
-        self.controls.set_picker(true);
+        let format = request.format;
+        let owner = source.owner;
+        let count = request.pages.len() as u32;
+        let attempt = if layout.is_some() {
+            let Some(id) = self.suspend_pdf(None, window, cx) else {
+                return;
+            };
+            if self.pane_visible {
+                window.focus(&self.focus, cx);
+            }
+            Some(id)
+        } else {
+            None
+        };
+        let stop = Stop::default();
+        let (abort, registration) = futures::future::AbortHandle::new_pair();
+        self.export.running = Some((Running::Choosing(stop.clone(), format, abort), 0, count));
+        self.export.estimate = Default::default();
         self.export.outcome = None;
         self.export.last_result = None;
         let strings = cx.global::<Settings>().active.strings.clone();
-        self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
-            let response = response.await;
-            let closed = SystemTime::now();
-            let (response, source, request) = match response {
-                Ok(Ok(Some(path))) => {
-                    // The drive can take its time to tell what is there.
-                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        let chosen = request.choose(&source, &path, &strings);
-                        let chosen = chosen.and_then(|chosen| {
-                            output::in_time(&path, closed, &strings).map(|()| chosen)
-                        });
-                        (chosen, source, request)
-                    });
-                    let (chosen, source, request) = chosen.await;
-                    (Ok(Some(chosen)), source, request)
-                }
-                Ok(Ok(None)) => (Ok(None), source, request),
-                _ => (Err(()), source, request),
-            };
-            let _ = viewer.update_in(cx, |viewer, window, cx| {
-                viewer.controls.set_picker(false);
-                cx.notify();
-                match response {
-                    Ok(Some(chosen))
-                        if viewer
-                            .shared()
-                            .is_some_and(|s| s.read(cx).key == source.owner) =>
-                    {
-                        if !viewer.targets_current(generation, cx) {
-                            return;
-                        }
-                        // The conversion dialog takes the keys, unless the
-                        // reader has moved elsewhere while choosing.
-                        if request.format == output::Format::Pdf && window.focused(cx) == previous {
-                            window.focus(&viewer.focus, cx);
-                        }
-                        viewer.run_output(source, request, chosen, cx);
-                    }
-                    Ok(_) => {}
-                    Err(()) => viewer.open_error("errors.export.writeFailed", None, cx),
-                }
-            });
-        }));
-    }
-
-    fn run_output(
-        &mut self,
-        source: output::Source,
-        request: output::Export,
-        chosen: Result<output::Chosen, output::OutputNotice>,
-        cx: &mut Context<Self>,
-    ) {
-        let strings = cx.global::<Settings>().active.strings.clone();
-        let stop = Stop::default();
-        let count = request.pages.len() as u32;
-        let pages = request.pages.clone();
-        let format = request.format;
         let readers = cx
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let owner = source.owner;
-        let progress_total = if format == output::Format::MultipageTiff {
-            count * 2
-        } else {
-            count
-        };
-        self.export.running = Some((Running::Engine(stop.clone(), format), 0, progress_total));
-        self.record(
-            serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
-        );
-        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+        let response = cx.prompt_for_new_path(&folder, Some(&name));
+        self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
+            let response = response.await;
+            let closed = SystemTime::now();
+            let choice = match response {
+                Ok(Ok(Some(path))) if !stop.stopped() => {
+                    let words = strings.clone();
+                    let drive = path.clone();
+                    let check = files::run(path.clone(), cx.background_executor(), move || {
+                        use crate::store::reach;
+                        reach::while_it_delivers(&drive, reach::patience_for(&drive), move || {
+                            let chosen = if let Some(layout) = layout {
+                                source.choose_copy(closed, path, &words)
+                                    .map(|copy| output::Chosen::Layout(copy, layout))
+                                    .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
+                            } else {
+                                request.choose(&source, &path, &words).and_then(|chosen| {
+                                    output::in_time(&path, closed, &words).map(|()| chosen)
+                                })
+                            };
+                            (chosen, source, request)
+                        }).ok_or(drive)
+                    });
+                    match futures::future::Abortable::new(check, registration).await {
+                        Ok(answer) => answer.map(Some).map_err(|path| {
+                            let file = path.file_name().unwrap_or_default().to_string_lossy();
+                            strings.text("errors.workspace.driveSilentFileDescription")
+                                .replace("{fileName}", &format!("\u{2068}{file}\u{2069}"))
+                        }),
+                        Err(_) => Ok(None),
+                    }
+                }
+                Ok(Ok(_)) => Ok(None),
+                _ => Err(strings.text("errors.export.writeFailed").to_owned()),
+            };
+            let Ok(Some((chosen, source, request))) = viewer.update_in(cx, |viewer, window, cx| {
+                cx.notify();
+                if !stop.stopped() && viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
+                    let problem = match choice {
+                        Ok(Some(_)) if layout.is_some() && revision != viewer.pdf_revision(cx) => {
+                            Some(strings.text("errors.export.documentChanged").to_owned())
+                        }
+                        Ok(Some(approved)) if viewer.targets_current(generation, cx) => {
+                            let total = if format == output::Format::MultipageTiff { count * 2 } else { count };
+                            viewer.export.running = Some((Running::Engine(stop.clone(), format), 0, total));
+                            viewer.record(serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}));
+                            return Some(approved);
+                        }
+                        Err(message) => Some(message),
+                        Ok(_) => None,
+                    };
+                    if let Some(line) = problem {
+                        viewer.export.last_result = Some(Err(line.clone()));
+                        viewer.export.outcome = Some(ExportOutcome {
+                            seq: next_export_outcome_seq(),
+                            line,
+                            description: None,
+                            detail: None,
+                            warn: true,
+                            retry: None,
+                            reveal: None,
+                        });
+                    }
+                }
+                viewer.export.running = None;
+                viewer.finish_pdf(attempt, true, window, cx);
+                None
+            }) else { return };
+            let pages = request.pages.clone();
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
+            let queue = stop.clone();
             let work = files::run(
                 source.destination.clone(),
                 cx.background_executor(),
                 move || {
+                    let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
-                            request.run(&source, chosen, &stop, &strings, &mut |done, total| {
+                            request.run(source, chosen, &stop, &strings, &mut |done, total| {
                                 let _ = tx.unbounded_send((done, total));
                             })
                         }
@@ -1292,7 +1379,9 @@ impl Viewer {
                     };
                     drop(tx);
                     let opened = match &result {
-                        output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => {
+                        output::Outcome::Saved { paths, .. }
+                            if format == output::Format::Pdf && open_conversion =>
+                        {
                             Some(
                                 super::Opened::open(paths[0].clone(), None, readers, None)
                                     .map_err(|_| paths[0].clone()),
@@ -1304,9 +1393,16 @@ impl Viewer {
                 },
             );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
-            let ((result, opened), ()) = futures::join!(work, progress);
-            let _ = viewer.update(cx, |viewer, cx| {
+            let (answer, ()) = futures::join!(queue.file(work), progress);
+            let (result, opened) = answer.unwrap_or((output::Outcome::Cancelled, None));
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
+                viewer.finish_pdf(
+                    attempt,
+                    !matches!(&result, output::Outcome::Saved { .. }),
+                    window,
+                    cx,
+                );
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     cx.notify();
                     return;
@@ -1326,6 +1422,8 @@ impl Viewer {
                 let mut detail = None;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
+                        losses,
+                        signature_warning,
                         paths,
                         text_lost,
                         dpi_clamped,
@@ -1343,6 +1441,10 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
                         }
+                        if signature_warning {
+                            summary.push_str(" · ");
+                            summary.push_str(strings.text("pageOps.rewrittenSignatures"));
+                        }
                         output::append_conversion_notes(
                             &mut summary,
                             &text_lost,
@@ -1357,7 +1459,14 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
+                        for loss in &losses {
+                            summary.push_str(" · ");
+                            summary.push_str(&loss_message(loss, strings));
+                        }
+                        let warn = !losses.is_empty()
+                            || !text_lost.is_empty()
+                            || dpi_clamped.is_some()
+                            || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
@@ -1370,7 +1479,7 @@ impl Viewer {
                         ));
                         detail = message.detail;
                         let retry = match format {
-                            output::Format::Pdf => Action::ConvertDjvu,
+                            output::Format::Pdf => Action::ExportPdf,
                             output::Format::MultipageTiff => Action::ExportTiff,
                             _ => Action::ExportImages,
                         };
@@ -1415,7 +1524,7 @@ impl Viewer {
         );
     }
 
-    fn prepare_print(
+    pub(super) fn prepare_print(
         &mut self,
         pages: Vec<u32>,
         generation: u64,
@@ -1433,11 +1542,12 @@ impl Viewer {
         if !self.targets_current(generation, cx) {
             return;
         }
-        let Some(source) = self.output_source(cx) else {
+        let Some(mut source) = self.output_source(cx) else {
             self.open_error("print.failed", None, cx);
             return;
         };
         let owner = source.owner;
+        let attempt = self.suspend_pdf(Some(&mut source), window, cx);
         let count = pages.len() as u32;
         let stop = Stop::default();
         self.export.outcome = None;
@@ -1475,11 +1585,13 @@ impl Viewer {
                     || !viewer.accepts_input()
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
+                    viewer.finish_pdf(attempt, true, window, cx);
                     viewer.print_cancelled(cx);
                     return;
                 }
                 match result {
-                    Ok((prepared, queues)) => {
+                    Ok((mut prepared, queues)) => {
+                        prepared.attempt = attempt;
                         let warning_pages: Vec<u32> =
                             prepared.warnings.iter().map(|w| w.page).collect();
                         viewer.record(serde_json::json!({
@@ -1495,7 +1607,10 @@ impl Viewer {
                             viewer.deliver_print(prepared, None, window, cx);
                         }
                     }
-                    Err(error) => viewer.print_failure(error, cx),
+                    Err(error) => {
+                        viewer.finish_pdf(attempt, true, window, cx);
+                        viewer.print_failure(error, cx)
+                    }
                 }
             });
         }));
@@ -1537,13 +1652,15 @@ impl Viewer {
         let running = Running::SystemPrint(Some(stop.clone()));
         #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
+        let attempt = prepared.attempt;
         self.export.running = Some((running, 0, prepared.sheets));
-        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+        self.export._task = Some(cx.spawn_in(_window,async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
                 prepared.deliver(printer, #[cfg(any(target_os="linux", windows))] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
-            let _ = viewer.update(cx, |viewer, cx| {
+            let _ = viewer.update_in(cx, |viewer,window, cx| {
                 viewer.export.running = None;
+                viewer.finish_pdf(attempt,result.is_err(),window,cx);
                 match result {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
@@ -1603,6 +1720,9 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let message = match error.code.as_str() {
             "no-service" => strings.text("print.noService").to_owned(),
+            "omitted" => strings
+                .text("print.missing")
+                .replace("{page}", &error.message),
             "denied" => strings.text("print.denied").to_owned(),
             _ => strings.text("print.failed").to_owned(),
         };
@@ -2190,6 +2310,39 @@ mod tests {
             cx.debug_bounds("djvu-banner").is_some(),
             "opening a new document must reset the DjVu banner dismiss state and show it again"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn pdf_progress_names_the_document_being_exported(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("pdf-progress-title", cx);
+        cx.simulate_accessibility_activation();
+        for djvu in [false, true] {
+            view.update_in(cx, |viewer, _, cx| {
+                if djvu {
+                    viewer.become_djvu_for_test(cx);
+                }
+                viewer.export.running =
+                    Some((Running::Engine(Stop::default(), output::Format::Pdf), 1, 3));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let strings = &cx.global::<Settings>().active.strings;
+                let name = if djvu {
+                    strings.text("djvu.overlayConverting")
+                } else {
+                    strings.text("print.exportPdf").trim_end_matches(['…', '.'])
+                };
+                assert!(
+                    ui::a11y_nodes(window).values().any(|node| {
+                        node["aria"]["role"] == "Dialog" && node["aria"]["label"] == name
+                    }),
+                    "missing progress dialog {name}"
+                );
+            });
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2987,6 +3140,141 @@ mod tests {
 
             let _ = fs::remove_dir_all(base);
         }
+    }
+
+    // Run the same saved-notice check in ordinary CI with the wire result
+    // from pdf-page-ops' named-action fixture, and against an installed engine.
+    #[cfg(unix)]
+    #[test]
+    fn editable_export_carries_the_engine_report_through_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("viewer-test");
+        crate::test_exec::copy_executable(&std::env::current_exe().unwrap(), &runner);
+        crate::test_exec::write_script(
+            &dir.path().join("evb-engine"),
+            r#"#!/usr/bin/env python3
+import json, os, sys
+req = json.loads(sys.stdin.readline())
+op = req["job"]["options"]["operation"]
+out = None
+if op == "readPageSizes":
+    count = 1 if os.path.basename(req["inputs"][0]) == "output" else 2
+    data = dict(pageCount=count, pages=[
+        dict(pageNumber=i+1, xPoints=0, yPoints=0, widthPoints=612, heightPoints=792, rotation=0, userUnit=1)
+        for i in range(count)])
+elif op == "extractPages":
+    assert req["job"]["options"]["pages"] == [1]
+    data = dict(disabledActions=[dict(input=0, action=a) for a in ("reset","visibility")])
+    out = "job/output"
+    os.makedirs(os.path.join(req["scratch"], "job"), exist_ok=True)
+    with open(os.path.join(req["scratch"], out), "wb") as f:
+        f.write(b"%PDF-1.7\n% subset\n")
+else:
+    data = dict(isSigned=False)
+print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=data)))))
+"#,
+        );
+        let result = std::process::Command::new(runner)
+            .args([
+                "--ignored",
+                "--exact",
+                "viewport::export::tests::editable_subset_reports_disabled_actions_like_extract",
+                "--nocapture",
+            ])
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn editable_subset_reports_disabled_actions_like_extract(cx: &mut gpui::TestAppContext) {
+        let base = crate::store::testing::scratch("editable-subset");
+        let book = base.join("form.pdf");
+        crate::pilot_edit::page_process_tests::write_pdf(&book, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 7 0 R 8 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (kept) /P 3 0 R /Rect [10 10 20 20] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (removed) /P 4 0 R /Rect [10 10 20 20] >>".into(),
+            "<< /Type /Annot /Subtype /Link /P 3 0 R /Rect [30 30 40 40] /A << /S /Hide /T (removed) >> >>".into(),
+            "<< /Type /Annot /Subtype /Link /P 3 0 R /Rect [50 50 60 60] /A << /S /ResetForm /Fields [(removed)] >> >>".into(),
+        ]);
+        let (_, viewer, view) = open_store_viewer(&base, book.clone(), cx);
+        let (source, strings) = view.read(|cx| {
+            let mut source = viewer.read(cx).text_source(cx).unwrap();
+            source.total = 2;
+            (source, cx.global::<Settings>().active.strings.clone())
+        });
+        let extracted = base.join("extract.pdf");
+        let copy = source
+            .choose_copy(SystemTime::now(), extracted.clone(), &strings)
+            .unwrap();
+        let reference = source
+            .extract(
+                vec![0],
+                Default::default(),
+                copy,
+                &strings,
+                &Stop::default(),
+            )
+            .unwrap();
+        let notice = losses_in_files(&reference.losses, &strings);
+        for (name, pages, subset) in [("one.pdf", vec![1], true), ("all.pdf", vec![1, 2], false)] {
+            let dest = base.join(name);
+            viewer.update_in(view, |viewer, window, cx| {
+                viewer.open_output(Action::ExportPdf, window, cx);
+                let request = output::Export {
+                    format: output::Format::Pdf,
+                    pages,
+                    conversion: Default::default(),
+                    bookmarks: false,
+                };
+                viewer.choose_layout(
+                    request,
+                    Some((Default::default(), source.clone())),
+                    viewer.shown_generation(),
+                    window,
+                    cx,
+                );
+            });
+            view.simulate_new_path_selection(|_| Some(dest.clone()));
+            view.run_until_parked();
+            view.read(|cx| {
+                let saved = viewer
+                    .read(cx)
+                    .export
+                    .outcome
+                    .as_ref()
+                    .expect("saved notice");
+                assert_eq!(saved.reveal.as_ref(), Some(&dest), "{}", saved.line);
+                assert_eq!(saved.warn, subset, "{}", saved.line);
+                for key in ["pageOps.resetDisabled", "pageOps.visibilityDisabled"] {
+                    assert!(notice.contains(strings.text(key)), "{notice}");
+                    assert_eq!(
+                        saved.line.contains(strings.text(key)),
+                        subset,
+                        "{}",
+                        saved.line
+                    );
+                }
+            });
+            let bytes = fs::read(dest).unwrap();
+            if subset {
+                assert_ne!(bytes, fs::read(&book).unwrap());
+                assert!(!fs::read(&extracted).unwrap().is_empty());
+            } else {
+                assert_eq!(bytes, fs::read(&book).unwrap());
+            }
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     /// Print and export never read older bytes than the reader sees: refused while OCR applies,

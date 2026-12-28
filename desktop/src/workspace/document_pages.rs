@@ -1286,7 +1286,16 @@ mod draft_receipts {
     fn prior_draft_receipt_does_not_restore_the_pre_save_as_owner(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
+        let first = write_receipt(&shared, cx);
+        deliver(&shared, first, cx);
         let receipt = write_receipt(&shared, cx);
+        let projected = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = projected.clone();
+        let _watch = cx.update(|cx| {
+            cx.observe(&shared, move |shared, cx| {
+                seen.set(Some(shared.read(cx).generation));
+            })
+        });
         let target = root.path().join("Published.pdf");
         let ticket = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
@@ -1306,7 +1315,9 @@ mod draft_receipts {
         let done = ticket.run();
         cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap()));
         let saved_generation = cx.read(|cx| shared.read(cx).generation);
+        assert_eq!(projected.take(), Some(saved_generation));
         deliver(&shared, receipt, cx);
+        assert_eq!(projected.get(), None, "the pre-save receipt expired");
         cx.read(|cx| {
             let doc = shared.read(cx);
             assert_eq!(doc.generation, saved_generation);
