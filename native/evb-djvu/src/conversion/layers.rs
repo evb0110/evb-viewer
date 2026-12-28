@@ -11,6 +11,7 @@ use jpeg_encoder::{ColorType, Encoder};
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) enum Paint {
     Photo,
+    Clip,
     Ink([u8; 3], [f64; 4]),
 }
 
@@ -134,6 +135,8 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
     let mut rgb = render(page, &RenderOptions::default())?
         .ok_or(Error::Invalid("Missing DjVu page image"))?;
     let mut inks = std::collections::BTreeMap::<[u8; 3], Vec<[u32; 4]>>::new();
+    let mut levels = [0usize; 256];
+    let (mut low, mut high, mut chroma) = (255, 0, 0);
     for (i, color) in rgb.bytes.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let (x, y) = (i as u32 % w, i as u32 / w);
         if !mask.get(x, y) {
@@ -141,6 +144,17 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
         }
         // JPEG ringing creates adjacent grays even on a single ink.
         let [r, g, b] = *color;
+        let (min, max) = (r.min(g).min(b), r.max(g).max(b));
+        low = low.min(min);
+        high = high.max(max);
+        chroma = chroma.max(max - min);
+        levels[(usize::from(r) + usize::from(g) + usize::from(b)) / 3] += 1;
+        if inks.len() > 6 {
+            if high > 128 || chroma > 24 || high - low > 48 {
+                break;
+            }
+            continue;
+        }
         if r == g && g == b {
             if let Some(&gray) = inks
                 .keys()
@@ -156,10 +170,39 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
             *b = y + 1;
         } else {
             bands.push([x, y, x + 1, y + 1]);
-            if inks.len() > 6 {
-                return Ok(None);
-            }
         }
+    }
+    if inks.len() > 6 {
+        let mut middle = levels.iter().sum::<usize>() / 2;
+        let mut gray = 0;
+        while middle >= levels[gray] {
+            middle -= levels[gray];
+            gray += 1;
+        }
+        let gray = gray as u8;
+        if high > 128 || chroma > 24 || high - gray > 24 || gray - low > 24 {
+            // Keep the native colour field behind the original full-resolution glyph edges.
+            let Some(fg) = page
+                .decoded_fg44()
+                .filter(|_| page.raw_chunk(b"FGbz").is_none())
+            else {
+                return Ok(None);
+            };
+            let raster = Raster {
+                width: fg.width as usize,
+                height: fg.height as usize,
+                bytes: fg
+                    .data
+                    .chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect(),
+            };
+            images.push(stencil(&mask, Paint::Clip)?);
+            images.push(jpeg(raster, 95)?);
+        } else {
+            images.push(stencil(&mask, Paint::Ink([gray; 3], full))?);
+        }
+        return Ok(Some(images));
     }
     // The complete base prevents a paper-coloured seam between inks.
     let base = inks.pop_first().unwrap_or_default().0;

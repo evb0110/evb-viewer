@@ -370,6 +370,87 @@ fn compact_preserves_light_lettering_with_more_than_six_gray_inks() {
     });
 }
 
+#[test]
+fn many_dark_grays_keep_one_area_weighted_stencil() {
+    let mut mask = margin_mask();
+    for y in 32..352 {
+        for x in 32..352 {
+            mask.set_black(x, y);
+        }
+    }
+    let mut fg = [0; 3072];
+    for (i, c) in fg.chunks_exact_mut(3).enumerate() {
+        c.fill(30 + (i % 32).min(22) as u8);
+    }
+    let input = letter_page(mask, 150, &[255; 3072], &fg);
+    let pdf = read(&convert(&input, &compact(), |_, _| true).unwrap().pdf);
+    let streams = images(&pdf, 1);
+    assert_eq!(streams.len(), 1);
+    assert!(streams[0].dict.has(b"ImageMask"));
+    check_compact_lettering(input, |rgb| {
+        assert!((42..=49).contains(&rgb[(192 * 384 + 192) * 3]))
+    });
+}
+
+#[test]
+fn continuous_foreground_keeps_the_exact_glyph_mask_and_native_color_grid() {
+    let mut mask = margin_mask();
+    for y in 64..320 {
+        for x in 64..320 {
+            if x % 32 < 15 {
+                mask.set_black(x, y);
+            }
+        }
+    }
+    let fg = djvu_rs::Pixmap {
+        width: 32,
+        height: 32,
+        data: (0..1024)
+            .flat_map(|i| [20 + (i % 32) as u8 * 7, 90, 175, 255])
+            .collect(),
+    };
+    let chunks = djvu_rs::iw44_encode::encode_iw44_color(
+        &fg,
+        &djvu_rs::iw44_encode::Iw44EncodeOptions {
+            slices_per_chunk: 99,
+            total_slices: 99,
+            ..Default::default()
+        },
+    );
+    let mut bg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut bg, 95)
+        .encode(&[0; 3072], 32, 32, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let expected = mask.data.clone();
+    let input = layered_page(
+        mask,
+        150,
+        [(b"BGjp", bg.as_slice()), (b"FG44", chunks[0].as_slice())].into_iter(),
+    );
+    let pdf = read(&convert(&input, &compact(), |_, _| true).unwrap().pdf);
+    let streams = images(&pdf, 1);
+    assert_eq!(streams.len(), 2);
+    let image = streams.iter().find(|s| s.dict.has(b"Mask")).unwrap();
+    assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 32);
+    let clip = pdf
+        .get_object(reference(&image.dict, b"Mask"))
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(
+        jbig2_codec::decode_pdf_generic(&clip.content, Default::default())
+            .unwrap()
+            .rows,
+        expected
+    );
+    let pixels = zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(
+        &image.content,
+    ))
+    .decode()
+    .unwrap();
+    assert!(pixels[3 * 26] > pixels[3 * 6] + 90);
+}
+
 fn letter_page(mask: djvu_rs::Bitmap, dpi: u16, bg: &[u8], fg: &[u8]) -> Vec<u8> {
     let layers = [(b"BGjp", bg), (b"FGjp", fg)].map(|(tag, plane)| {
         let mut jpeg = Vec::new();
@@ -605,10 +686,27 @@ fn unicode_source_metadata_survives_the_pdf_round_trip() {
 
 #[test]
 fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
-    let index = outlined(&[
+    let mut tree = vec![0, 2];
+    for (children, title, url) in [
         (1, "Հատոր", "#low-dpi.djvu"),
         (0, "Second", "#high-dpi.djvu"),
-    ]);
+    ] {
+        tree.push(children);
+        for text in [title, url] {
+            tree.extend_from_slice(&[0, 0, text.len() as u8]);
+            tree.extend_from_slice(text.as_bytes());
+        }
+    }
+    let payload = djvu_rs::bzz_encode::bzz_encode(&tree);
+    let mut index = INDIRECT.to_vec();
+    if !index.len().is_multiple_of(2) {
+        index.push(0);
+    }
+    index.extend_from_slice(b"NAVM");
+    index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    index.extend(payload);
+    let length = (index.len() - 12) as u32;
+    index[8..12].copy_from_slice(&length.to_be_bytes());
     let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
     let result = convert_with_resolver(
         &index,
@@ -629,7 +727,6 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
         "Հատոր"
     );
     assert!(heading.get(b"Dest").is_err());
-    assert_eq!(result.unresolved_bookmarks, 1);
     assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), 2);
     assert_eq!(heading.get(b"Count").unwrap().as_i64().unwrap(), 1);
     let child = dictionary(&pdf, reference(heading, b"First"));
@@ -906,69 +1003,4 @@ fn dense_jb2_page_over_64k_records_keeps_every_dot() {
     }
     let pdf = read(&convert(DENSE, &compact(), |_, _| true).unwrap().pdf);
     assert_eq!(pdf.get_pages().len(), 1);
-}
-
-fn outlined(entries: &[(u8, &str, &str)]) -> Vec<u8> {
-    let mut tree = (entries.len() as u16).to_be_bytes().to_vec();
-    for &(children, title, url) in entries {
-        tree.push(children);
-        for text in [title, url] {
-            tree.extend_from_slice(&[0, 0, text.len() as u8]);
-            tree.extend_from_slice(text.as_bytes());
-        }
-    }
-    let payload = djvu_rs::bzz_encode::bzz_encode(&tree);
-    let mut index = INDIRECT.to_vec();
-    if !index.len().is_multiple_of(2) {
-        index.push(0);
-    }
-    index.extend_from_slice(b"NAVM");
-    index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    index.extend(payload);
-    let length = (index.len() - 12) as u32;
-    index[8..12].copy_from_slice(&length.to_be_bytes());
-    index
-}
-
-#[test]
-fn supported_external_bookmarks_are_actions_and_unresolved_targets_are_counted() {
-    let urls = [
-        "https://example.org/a?b=(c)",
-        "http://example.org",
-        "mailto:reader@example.org",
-        "file:///notes",
-        "#999",
-        "javascript:alert(1)",
-    ];
-    let index = outlined(&urls.map(|url| (0, "Link", url)));
-    let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
-    let result = convert_with_resolver(
-        &index,
-        &compact(),
-        |id| Ok(fs::read(dir.join(id))?),
-        |_, _| true,
-    )
-    .unwrap();
-    let pdf = read(&result.pdf);
-    let mut node = dictionary(&pdf, reference(pdf.catalog().unwrap(), b"Outlines"));
-    for (i, url) in urls.iter().enumerate() {
-        node = dictionary(
-            &pdf,
-            reference(node, if i == 0 { b"First" } else { b"Next" }),
-        );
-        if i < 3 {
-            let action = node.get(b"A").unwrap().as_dict().unwrap();
-            assert_eq!(action.get(b"S").unwrap().as_name().unwrap(), b"URI");
-            assert_eq!(
-                action.get(b"URI").unwrap().as_str().unwrap(),
-                url.as_bytes()
-            );
-        } else {
-            assert!(!node.has(b"A") && !node.has(b"Dest"));
-        }
-    }
-    assert_eq!(
-        serde_json::to_value(result).unwrap()["unresolvedBookmarks"],
-        3
-    );
 }

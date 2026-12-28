@@ -289,7 +289,6 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
                 page_count: result.page_count,
                 source_text_not_preserved: result.source_text_not_preserved,
                 source_text_lost_pages: result.source_text_lost_pages,
-                unresolved_bookmarks: result.unresolved_bookmarks,
                 strategy: result.strategy,
             })
         }
