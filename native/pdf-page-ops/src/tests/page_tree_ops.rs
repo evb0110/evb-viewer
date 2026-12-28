@@ -4937,6 +4937,266 @@ fn form_page_edits_preserve_catalog_key_order_with_shared_widgets_opt_and_co() {
     }
 }
 
+fn build_raw_pdf_objects(objects: &[(u32, &[u8])], root: u32) -> Vec<u8> {
+    let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets: BTreeMap<u32, usize> = BTreeMap::new();
+    for &(id, body) in objects {
+        offsets.insert(id, pdf.len());
+        pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", max_id + 1).as_bytes());
+    for id in 1..=max_id {
+        if let Some(&off) = offsets.get(&id) {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        } else {
+            pdf.extend_from_slice(b"0000000000 65535 f \n");
+        }
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            max_id + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn written_files_keep_first_of_duplicate_keys_across_page_ops_and_save() {
+    use crate::structure::{execute, Operation, Rotation};
+
+    // 1. Page 1 has duplicate /Contents (first = printed text, second = empty),
+    //    duplicate /Annots (first = stamp note, second = empty),
+    //    and duplicate /Resources (first = Font F1, second = empty).
+    let printed = b"BT /F1 12 Tf 10 10 Td (FIRST_PAGE_TEXT) Tj ET";
+    let empty = b"";
+    let page2_text = b"BT /F1 12 Tf 10 10 Td (SECOND_PAGE) Tj ET";
+    let obj4 = [
+        format!("<< /Length {} >>\nstream\n", printed.len()).as_bytes(),
+        printed.as_slice(),
+        b"\nendstream",
+    ]
+    .concat();
+    let obj5 = [
+        format!("<< /Length {} >>\nstream\n", empty.len()).as_bytes(),
+        empty.as_slice(),
+        b"\nendstream",
+    ]
+    .concat();
+    let obj8 = [
+        format!("<< /Length {} >>\nstream\n", page2_text.len()).as_bytes(),
+        page2_text.as_slice(),
+        b"\nendstream",
+    ]
+    .concat();
+    let dup_page_pdf = build_raw_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R /Pages 9 0 R >>"),
+            (2, b"<< /Type /Pages /Count 2 /Kids [3 0 R 7 0 R] /Kids [7 0 R] >>"),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
+                   /Contents 4 0 R /Contents 5 0 R \
+                   /Annots [6 0 R] /Annots [] \
+                   /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> \
+                   /Resources << >> >>",
+            ),
+            (4, &obj4),
+            (5, &obj5),
+            (
+                6,
+                b"<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (FIRST_NOTE) >>",
+            ),
+            (
+                7,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 8 0 R \
+                   /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+            ),
+            (8, &obj8),
+            (9, b"<< /Type /Pages /Count 1 /Kids [7 0 R] >>"),
+        ],
+        1,
+    );
+
+    let assert_page1_kept_first = |label: &str, written: &[u8], expected_pages: usize| {
+        let doc = Document::load_mem(written).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let pages = doc.get_pages();
+        assert_eq!(pages.len(), expected_pages, "{label}: page count");
+        let p1_id = pages[&1];
+        let content = doc.get_page_content(p1_id);
+        assert!(
+            content.windows(b"FIRST_PAGE_TEXT".len()).any(|w| w == b"FIRST_PAGE_TEXT"),
+            "{label}: lost first /Contents stream"
+        );
+        let p1 = doc.get_dictionary(p1_id).unwrap();
+        let annots = p1.get_deref(b"Annots", &doc).unwrap().as_array().unwrap();
+        assert_eq!(annots.len(), 1, "{label}: lost first /Annots entry");
+        let annot = doc.resolved(&annots[0]).unwrap().as_dict().unwrap();
+        assert_eq!(
+            annot.get(b"Contents").unwrap().as_str().unwrap(),
+            b"FIRST_NOTE",
+            "{label}: wrong annotation contents"
+        );
+        let res = p1.get_deref(b"Resources", &doc).unwrap().as_dict().unwrap();
+        assert!(res.has(b"Font"), "{label}: lost first /Resources /Font");
+    };
+
+    // Extract page 1
+    let extracted = extract_browser_pdf_pages(&dup_page_pdf, &[1]).unwrap();
+    assert_page1_kept_first("extract", &extracted.data, 1);
+
+    // Delete page 2
+    let deleted = page_structure_bytes(PageStructureEdit::Delete(&[2]), &[&dup_page_pdf]).unwrap();
+    assert_page1_kept_first("delete", &deleted.data, 1);
+
+    // Merge with itself
+    let merged =
+        page_structure_bytes(PageStructureEdit::Merge, &[&dup_page_pdf, &dup_page_pdf]).unwrap();
+    assert_page1_kept_first("merge", &merged.data, 4);
+
+    // Save via incremental Rotate + full Rewrite
+    let mut rotated = Vec::new();
+    execute(
+        &Operation::Rotate {
+            rotations: vec![Rotation { degrees: 90, range: "1".into() }],
+        },
+        &[&dup_page_pdf],
+        &mut rotated,
+    )
+    .unwrap();
+    assert_page1_kept_first("save-rotate", &rotated, 2);
+
+    let mut rewritten = Vec::new();
+    execute(&Operation::Rewrite, &[&dup_page_pdf], &mut rewritten).unwrap();
+    assert_page1_kept_first("rewrite", &rewritten, 2);
+
+    // Viewer display slice agrees with writer on the first /Contents, /Pages, /Kids, /Resources.
+    let slice = evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(
+        dup_page_pdf.as_slice(),
+        dup_page_pdf.len() as u64,
+        1,
+        1024 * 1024,
+    )
+    .unwrap();
+    assert!(
+        slice.windows(b"FIRST_PAGE_TEXT".len()).any(|w| w == b"FIRST_PAGE_TEXT"),
+        "display slice must also take the first /Contents"
+    );
+}
+
+#[test]
+fn written_files_refuse_streams_without_endstream_including_endobject_prefix() {
+    use crate::structure::{execute, Operation, Rotation};
+
+    // Fixture A: stream with a wrong /Length, no `endstream`, and a multiline string
+    // whose line begins with `endobject` followed by more printed text and real `endobj`.
+    let body_a = b"BT (line1\nendobject\nline2_MUST_NOT_BE_TRUNCATED) Tj ET";
+    let stream_a = [b"<< /Length 9999 >>\nstream\n".as_slice(), body_a.as_slice()].concat();
+    let pdf_endobject = build_raw_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>"),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << >> >>",
+            ),
+            (4, &stream_a),
+            (
+                5,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            ),
+        ],
+        1,
+    );
+
+    // Fixture B: stream with indirect /Length, missing `endstream`, `endobject` inside
+    // content, and a subsequent object 6 that must never be swallowed.
+    let body_b = b"BT (line1\nendobject\nline2) Tj ET";
+    let stream_b = [b"<< /Length 6 0 R >>\nstream\n".as_slice(), body_b.as_slice()].concat();
+    let pdf_indirect_missing_endstream = build_raw_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>"),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << >> >>",
+            ),
+            (4, &stream_b),
+            (
+                5,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            ),
+            (6, b"9999"),
+        ],
+        1,
+    );
+
+    for (label, pdf) in [
+        ("endobject-direct-length", &pdf_endobject),
+        ("endobject-indirect-length", &pdf_indirect_missing_endstream),
+    ] {
+        assert!(
+            extract_browser_pdf_pages(pdf, &[1]).is_err(),
+            "{label}: Extract must refuse missing endstream"
+        );
+        assert!(
+            page_structure_bytes(PageStructureEdit::Delete(&[2]), &[pdf.as_slice()]).is_err(),
+            "{label}: Delete must refuse missing endstream"
+        );
+        assert!(
+            page_structure_bytes(
+                PageStructureEdit::Merge,
+                &[pdf.as_slice(), pdf.as_slice()],
+            )
+            .is_err(),
+            "{label}: Merge must refuse missing endstream"
+        );
+        assert!(
+            execute(
+                &Operation::Rotate {
+                    rotations: vec![Rotation { degrees: 90, range: "1".into() }],
+                },
+                &[pdf.as_slice()],
+                &mut Vec::new(),
+            )
+            .is_err(),
+            "{label}: Save/Rotate must refuse missing endstream"
+        );
+        assert!(
+            execute(&Operation::Rewrite, &[pdf.as_slice()], &mut Vec::new()).is_err(),
+            "{label}: Rewrite must refuse missing endstream"
+        );
+        assert!(
+            execute(
+                &Operation::OptimizeRewrite { recompress: true },
+                &[pdf.as_slice()],
+                &mut Vec::new(),
+            )
+            .is_err(),
+            "{label}: OptimizeRewrite must refuse missing endstream"
+        );
+        // Display path must recover the full stream without truncating at `endobject`.
+        let slice = evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(
+            pdf.as_slice(),
+            pdf.len() as u64,
+            1,
+            1024 * 1024,
+        )
+        .unwrap_or_else(|e| panic!("{label}: display slice should recover: {e}"));
+        assert!(
+            slice
+                .windows(b"line2".len())
+                .any(|w| w == b"line2"),
+            "{label}: display slice must not truncate at endobject prefix"
+        );
+    }
+}
+
 #[test]
 fn subset_answers_drop_removed_action_targets_without_broadening_reset() {
     let input = include_bytes!("../../../../tests/fixtures/electron/pdf-preservation/forms.pdf");

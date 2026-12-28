@@ -32,13 +32,14 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static ANNOTATION_REMOVED_SEQ: AtomicU64 = AtomicU64::new(1);
+static UNDO_NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Transient Undo notice emitted after removing an annotation from the list.
+/// One Undo action per view, valid only for this change to the document.
 #[derive(Clone, Copy)]
-pub(super) struct AnnotationRemovedNotice {
+pub(super) struct UndoNotice {
     pub(super) seq: u64,
-    pub(super) generation: u64,
+    pub(super) content: u64,
+    pub(super) pages: Option<(&'static str, usize)>,
 }
 
 #[cfg(test)]
@@ -311,8 +312,7 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
-    /// Transient Undo toast state after deleting an annotation from the list.
-    pub(super) annotation_removed: Option<AnnotationRemovedNotice>,
+    pub(super) undo_notice: Option<UndoNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -393,7 +393,7 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
-            annotation_removed: None,
+            undo_notice: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
@@ -751,10 +751,15 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
-    pub(super) fn record_annotation_removed(&mut self, generation: u64) {
-        self.controls.annotation_removed = Some(AnnotationRemovedNotice {
-            seq: ANNOTATION_REMOVED_SEQ.fetch_add(1, Ordering::Relaxed),
-            generation,
+    pub(super) fn record_undo_notice(
+        &mut self,
+        content: u64,
+        pages: Option<(&'static str, usize)>,
+    ) {
+        self.controls.undo_notice = Some(UndoNotice {
+            seq: UNDO_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
+            content,
+            pages,
         });
     }
 
@@ -762,7 +767,7 @@ impl Viewer {
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
-        self.controls.annotation_removed = None;
+        self.controls.undo_notice = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -3099,6 +3104,20 @@ impl Viewer {
             AddWhiteboardPage => {
                 window.focus(&self.focus, cx);
                 self.add_whiteboard_page(cx);
+            }
+            InsertBlankPage => {
+                window.focus(&self.focus, cx);
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                if let Some(page) = targets.pages.last() {
+                    self.run_page_op(
+                        crate::pilot_edit::PageOp::Blank {
+                            after: page + 1,
+                            whiteboard: false,
+                        },
+                        targets.generation,
+                        cx,
+                    );
+                }
             }
             InsertPagesBefore => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());

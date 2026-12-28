@@ -320,7 +320,7 @@ fn a_single_page_artifact_is_unchanged() {
             ("chroma", None),
             ("tonal", Some(0x3a5749eade93c249)),
             ("semantic", Some(0x5957779c2266217c)),
-            ("photo", Some(0x73453235aaa138c3)),
+            ("photo", None),
             ("tone", Some(0x73453235aaa138c3)),
             ("text", Some(0x4b318bce58c65d7d)),
             ("vicinity", Some(0x79396f061430a921)),

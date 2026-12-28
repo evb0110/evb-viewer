@@ -20,7 +20,7 @@ use super::ViewerSourceSession;
 use super::{slice, ViewerIndexes};
 use crate::annotation_parse::discover_stamp_image_graph;
 use crate::pdf_source::{
-    check_page_count_ceiling, corrupt, ByteSource, ObjectHeaders, TargetedLoader,
+    check_page_count_ceiling, corrupt, ByteSource, ReadPolicy, TargetedLoader,
 };
 use crate::types::{domain_error, page_tree_damaged, PageTreeResolver, PdfObjectSource, Result};
 use evb_native_support::{NativeError, NativeErrorCode};
@@ -1381,7 +1381,7 @@ pub(super) fn read_stamp_size<B: ByteSource + ?Sized>(
     page_number: u32,
     image_id: ObjectId,
 ) -> Result<Value> {
-    let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+    let (reader, index, object_streams) = indexes.reader(source, len, ReadPolicy::Display)?;
     let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
     match prepare_validated_stamp_image(&mut target, len, page_number, image_id, None) {
         Ok(prepared) => Ok(json!({
@@ -1434,7 +1434,7 @@ pub(super) fn read_stamp_slice_with_prefix<B: ByteSource + ?Sized>(
     }
 
     let prepared = {
-        let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+        let (reader, index, object_streams) = indexes.reader(source, len, ReadPolicy::Display)?;
         let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
         prepare_validated_stamp_image(&mut target, len, page_number, image_id, Some(max_bytes))
             .map_err(StampError::into_slice_error)?

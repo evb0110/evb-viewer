@@ -1616,3 +1616,33 @@ fn only_a_pdf_name_can_confirm_a_reused_object_after_an_outside_change() {
         }
     }
 }
+
+#[test]
+fn comment_thread_undo_draft_cannot_adopt_a_namesake_with_different_replies() {
+    for page in [0, 1] {
+        let mut history = DocumentHistory::default();
+        let mut draft = saved_note("same");
+        draft.kind = Kind::TextMarkup;
+        draft.identity.pdf_ref = None;
+        draft.revision += 1;
+        draft.fields.insert("recoveryData".into(), json!("aabb"));
+        draft
+            .fields
+            .insert("replies".into(), json!([{"contents":"A"}]));
+        let mut survivor = draft.clone();
+        survivor.identity.pdf_ref = Some("7 0 R".into());
+        survivor.page_index = page;
+        survivor
+            .fields
+            .insert("replies".into(), json!([{"contents":"B"}]));
+        history.recover(vec![draft], HashMap::new());
+        history
+            .read(vec![survivor], false, None, &[], Some(RecoveryFile::Proven))
+            .unwrap();
+        let save = history.begin_save(None);
+        assert_eq!(save.plan.expected.len(), 1);
+        let restored = &save.plan.expected[0];
+        assert!(restored.identity.pdf_ref.is_none());
+        assert_eq!(restored.fields["replies"][0]["contents"], "A");
+    }
+}
