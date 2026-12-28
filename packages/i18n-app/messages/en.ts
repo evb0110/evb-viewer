@@ -1583,6 +1583,7 @@ export default {
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Could not render this page',
         pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
+        selectionUnavailable: 'Could not select that text.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
