@@ -1266,6 +1266,11 @@ fn settle_record(
                 if fs::symlink_metadata(&file.temp).is_ok_and(|m| m.is_file() && m.len() > 0) {
                     batch[2].push(file.temp.display().to_string());
                 }
+            } else if let Ok(Some(copy)) = kept_notices::pending_link(folder, &file.backup) {
+                let notice = KeptOriginal::new(&file.target, copy, KeptCause::Unverified);
+                recovered
+                    .kept
+                    .push(Kept::from_notice(notice, Some(folder), false));
             }
             if !recovered.kept.is_empty() {
                 retained = true;
@@ -1289,6 +1294,8 @@ fn settle_record(
             batches: vec![(folder.to_owned(), batch)],
             ..Default::default()
         });
+    } else if receipts && kept_notices::record_batch(folder, &Default::default())? {
+        fsio::remove_on_drive(&kept_notices::path(folder))?;
     }
     retire_plan(folder)?;
     if committed {

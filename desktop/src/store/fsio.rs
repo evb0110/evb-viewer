@@ -726,24 +726,37 @@ fn move_by(
         return rename_to_missing(source, target);
     }
     // The inner result is final: a share can answer with an error after it moved the file.
-    #[cfg(windows)]
-    if let Ok(settled) = retry_windows(|| {
-        if let Err(error) = check() {
-            return Ok(Err(error));
-        }
-        let renamed = super::drill::point("move-write-through")
+    let recovery = last_way.is_none();
+    if (cfg!(windows) || recovery)
+        && let Ok(settled) = retry_windows(|| {
+            if let Err(error) = check() {
+                return Ok(Err(error));
+            }
+            let renamed = super::drill::point(if recovery {
+                "move-exclusive-rename"
+            } else {
+                "move-write-through"
+            })
             .and_then(|()| rename_to_missing(source, target));
-        let Err(error) = renamed else {
-            return Ok(Ok(()));
-        };
-        match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
-            // Nothing was moved, so another way may be tried.
-            (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
-            (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
-            _ => Ok(Err(error)),
-        }
-    }) {
+            let Err(error) = renamed else {
+                return Ok(Ok(()));
+            };
+            match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
+                // Nothing was moved, so another way may be tried.
+                (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+                (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
+                _ => Ok(Err(error)),
+            }
+        })
+    {
         return settled;
+    }
+    // A link leaves two names. Recovery must be able to prove they still agree.
+    if recovery
+        && !witness::approval(source)?
+            .is_some_and(|a| witness::file_id(&a).is_some() && witness::proves_unchanged(&a, &a))
+    {
+        return Err(io::ErrorKind::Unsupported.into());
     }
     let link = super::drill::point("move-hard-link").and_then(|()| {
         retry_windows(|| {
@@ -755,7 +768,9 @@ fn move_by(
     });
     match link {
         Ok(result) => result?,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+        Err(error) if recovery || error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(error);
+        }
         Err(_) => {
             return retry_windows(|| {
                 check()?;
@@ -782,7 +797,7 @@ fn move_by(
         }
     }
     super::drill::point("move-linked")?;
-    if last_way.is_none() {
+    if recovery {
         if !linked(source, target)? {
             return Err(invalid("The linked file changed"));
         }

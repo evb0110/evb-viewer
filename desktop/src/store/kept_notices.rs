@@ -1441,6 +1441,21 @@ pub(crate) fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<bo
     Ok(list.is_empty())
 }
 
+/// A pre-move receipt names a possible second link. Its presence proves no ownership.
+pub(crate) fn pending_link(folder: &Path, source: &Path) -> io::Result<Option<PathBuf>> {
+    for copy in copies(&read_map(&path(folder))?) {
+        if let Some((from, _)) = copy.from
+            && Path::new(&from) == source
+        {
+            let kept = PathBuf::from(copy.kept);
+            if kept != source && kept.parent() == source.parent() && kept.try_exists()? {
+                return Ok(Some(kept));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// With no plan left, read all visible copies in this export's own list.
 pub(crate) fn try_find(profile: &Path, original: Option<&Path>) -> io::Result<Vec<KeptOriginal>> {
     let found_at = next_generation();
