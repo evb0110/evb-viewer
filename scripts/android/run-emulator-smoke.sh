@@ -185,10 +185,42 @@ while true; do
   sleep 2
 done
 
-if ! timeout 180 adb -s "$serial" shell am instrument -w \
+# Every engine job has its own limit. This one ends only a runner that stands still.
+if ! timeout 420 adb -s "$serial" shell am instrument -w \
   com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner \
   | tr -d '\r' | tee .tmp/android-e2e/instrumentation.txt \
   || ! grep -Eq '^OK \([1-9][0-9]* tests?\)$' .tmp/android-e2e/instrumentation.txt; then
   adb -s "$serial" logcat -d > .tmp/android-e2e/logcat.txt
+  exit 1
+fi
+
+# Instrumentation has exited. A background engine result must reach the
+# manifest receiver even with no app process, then leave on ordinary launch.
+app=com.evbviewer.app
+adb -s "$serial" shell pm grant "$app" android.permission.POST_NOTIFICATIONS
+adb -s "$serial" shell am kill "$app"
+if adb -s "$serial" shell pidof "$app" >/dev/null; then
+  echo 'Cold notification test requires the UI process to have exited' >&2
+  exit 1
+fi
+engine_notice() {
+  adb -s "$serial" shell cmd notification list | grep -F "|$app|7403|"
+}
+if engine_notice; then
+  echo 'Stale engine alert before cold notification test' >&2
+  exit 1
+fi
+adb -s "$serial" shell am broadcast -n "$app/.EngineAlertProbe"
+deadline=$((SECONDS + 10))
+until engine_notice; do
+  if (( SECONDS >= deadline )); then
+    echo 'No engine alert after cold delivery' >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+adb -s "$serial" shell am start -W -n "$app/.MainActivity"
+if engine_notice; then
+  echo 'Engine alert survived ordinary launch' >&2
   exit 1
 fi
