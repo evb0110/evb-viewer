@@ -216,7 +216,7 @@ impl Destination {
             targets,
             CancelUntil::CommitRecord,
             check,
-            |entry, i| entry.stage(&mut input, parts[i].length, &mut buffer, check),
+            |entry, i, _| entry.stage(&mut input, parts[i].length, &mut buffer, check),
         )
     }
 
@@ -228,20 +228,48 @@ impl Destination {
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
     ) -> Result<String, Failure> {
-        publication::assert_writable(&self.path)?;
+        self.write_document(store, check, |file| write(file).map(|()| false))
+            .map(|(content, _)| content)
+    }
+
+    /// The writer learns whether the document is incomplete only at the end of the stream.
+    pub(super) fn write_document(
+        self,
+        store: &Path,
+        check: &dyn Fn() -> io::Result<()>,
+        mut write: impl FnMut(&mut File) -> io::Result<bool>,
+    ) -> Result<(String, PathBuf), Failure> {
         let mut content = None;
-        Self::install(
+        let mut paths = Self::install(
             store,
-            vec![self],
+            vec![self.resolve("", &mut BTreeSet::new())?],
             CancelUntil::Replacement,
             check,
-            |entry, _| {
-                entry.write(&mut write)?;
+            |entry, _, locks| {
+                let mut partial = false;
+                entry.write(|file| {
+                    partial = write(file)?;
+                    Ok(())
+                })?;
+                if partial && self.existed() {
+                    // The second journal record will name the actual target before promotion.
+                    let target = self.resolve(" (incomplete)", &mut BTreeSet::new())?;
+                    entry.target = target.path;
+                    entry.before = None;
+                    entry.approved = None;
+                    // Locks can cover more than one name. Never wait on our own slot.
+                    drop(locks.take());
+                    *locks = Some(lease::lock_destination(&entry.target)?);
+                    check_target(&entry.target, store)?;
+                }
                 content = entry.exported.clone();
                 Ok(())
             },
         )?;
-        Ok(content.ok_or_else(replace::changed)?)
+        Ok((
+            content.ok_or_else(replace::changed)?,
+            paths.pop().ok_or_else(replace::changed)?,
+        ))
     }
 
     fn install(
@@ -249,9 +277,9 @@ impl Destination {
         targets: Vec<Self>,
         cancel_until: CancelUntil,
         check: &dyn Fn() -> io::Result<()>,
-        mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
+        mut stage: impl FnMut(&mut Entry, usize, &mut Option<lease::DestinationLock>) -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
-        let _locks = targets_in_order(&targets)?;
+        let mut locks = Some(targets_in_order(&targets)?);
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
         let result = (|| -> io::Result<()> {
@@ -262,7 +290,7 @@ impl Destination {
             }
             record(journal.path(), &files)?;
             for (i, entry) in files.iter_mut().enumerate() {
-                stage(entry, i)?;
+                stage(entry, i, &mut locks)?;
             }
             record(journal.path(), &files)?;
             promote(&files, journal.path(), cancel_until, check)

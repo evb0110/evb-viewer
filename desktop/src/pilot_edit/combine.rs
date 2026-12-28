@@ -389,7 +389,7 @@ pub fn combine(
                 owner,
                 job,
                 inputs: files,
-                resumable: false,
+                storage: crate::jobs::Storage::Scratch,
             };
             let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
@@ -405,7 +405,7 @@ pub fn combine(
         owner,
         job,
         inputs: effective,
-        resumable: false,
+        storage: crate::jobs::Storage::Scratch,
     };
     let mut done = 0;
     let mut place = Counter::new(inputs.len());
@@ -497,12 +497,21 @@ pub fn one_pdf_reporting(
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
     pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+        Self::generated_as(store, name, bytes, None)
+    }
+
+    pub fn generated_as(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+    ) -> Result<PilotEdit, Error> {
         let file = name
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
         let directory =
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
+            DocumentDirectory::generated(store, &file, id, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::on(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.hold() = Some(directory);

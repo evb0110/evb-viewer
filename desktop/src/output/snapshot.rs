@@ -96,7 +96,7 @@ impl Source {
         } else {
             PDF_INPUT
         });
-        fsio::copy_new_working(&self.grant.path, &main)?;
+        fsio::copy_working_checked(&self.grant.path, &main, &|| check(stop))?;
         self.grant.recheck()?;
         check(stop)?;
         let (edited, input) = match &self.edits {
@@ -118,7 +118,7 @@ impl Source {
                     return Err(Error::new("revision", "A DjVu component changed"));
                 }
                 let copy = snapshot._copy.path().join(format!("component-{i}"));
-                fsio::copy_new_working(path, &copy)?;
+                fsio::copy_working_checked(path, &copy, &|| check(stop))?;
                 if witness::path_fact(path)?.as_ref() != Some(expected) {
                     return Err(Error::new("revision", "A DjVu component changed"));
                 }

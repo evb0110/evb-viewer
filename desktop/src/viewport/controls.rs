@@ -355,6 +355,17 @@ impl Controls {
             partial.then_some((NoticeText::Key("annotations.partlyReadMarks"), None));
     }
 
+    pub(super) fn review_copy_notice(&mut self, incomplete_page: Option<u32>) {
+        self.copy_notice = incomplete_page.map(|page| {
+            let mut problems = crate::selection::copy::ProblemPages::default();
+            problems.add(page as usize);
+            (
+                NoticeText::CopyPages("errors.copy.partial", problems, 1),
+                None,
+            )
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn copy_notice_key(&self) -> Option<&'static str> {
         self.copy_notice.as_ref().map(|(notice, _)| notice.key())
@@ -784,25 +795,55 @@ impl Viewer {
         self.opened(self.next_document, Ok(opened), cx);
     }
 
-    /// The pages the selection comes from as they are printed, in brackets for a quotation.
-    fn cited_pages(&self, cx: &App) -> Option<String> {
-        let document = self.document.as_ref()?;
-        let (first, last) = document.text.copied_pages()?;
-        let printed = |page: usize| {
-            let label = document.labels.label(page);
-            label.unwrap_or_else(|| page.to_string())
-        };
-        let strings = &cx.global::<Settings>().active.strings;
-        Some(if first == last {
-            strings
-                .text("contextMenu.citedPage")
-                .replace("{page}", &printed(first))
+    fn finish_copy(
+        &mut self,
+        mut outcome: crate::selection::copy::CopyOutcome,
+        labels: Option<&crate::page_labels::PageLabels>,
+        cx: &mut Context<Self>,
+    ) {
+        let copied = !outcome.text.is_empty()
+            && (outcome.problems.count == 0 || outcome.text_pages.is_some());
+        if copied {
+            if !outcome.truncated
+                && let (Some(labels), Some((first, last))) = (labels, outcome.text_pages)
+            {
+                let printed = |page| labels.label(page).unwrap_or_else(|| page.to_string());
+                let strings = &cx.global::<Settings>().active.strings;
+                let citation = if first == last {
+                    strings
+                        .text("contextMenu.citedPage")
+                        .replace("{page}", &printed(first))
+                } else {
+                    strings
+                        .text("contextMenu.citedPages")
+                        .replace("{first}", &printed(first))
+                        .replace("{last}", &printed(last))
+                };
+                outcome.text.push(' ');
+                outcome.text.push_str(&citation);
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+        }
+        let notice = if outcome.truncated {
+            Some(NoticeText::Key("errors.copy.truncated"))
+        } else if outcome.problems.count > 0 {
+            let key = if !copied {
+                "errors.copy.unreadable"
+            } else if outcome.total_pages > 1 {
+                "errors.copy.partialTotal"
+            } else {
+                "errors.copy.partial"
+            };
+            Some(NoticeText::CopyPages(
+                key,
+                outcome.problems,
+                outcome.total_pages,
+            ))
         } else {
-            strings
-                .text("contextMenu.citedPages")
-                .replace("{first}", &printed(first))
-                .replace("{last}", &printed(last))
-        })
+            None
+        };
+        self.controls.copy_notice = notice.map(|notice| (notice, None));
+        cx.notify();
     }
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
@@ -810,53 +851,20 @@ impl Viewer {
             copy::{TextSource, collapse_paragraphs as collapse, copy_file},
             layer::CopyPlan,
         };
-        let collapse_paragraphs = form != CopyForm::Lines;
-        let cited = (form == CopyForm::WithPage)
-            .then(|| self.cited_pages(cx))
-            .flatten();
-        let cite = move |mut text: String| {
-            if let Some(pages) = &cited
-                && !text.is_empty()
-            {
-                text.push(' ');
-                text.push_str(pages);
-            }
-            text
-        };
         let Some(document) = &self.document else {
             return;
         };
+        let collapse_paragraphs = form != CopyForm::Lines;
+        let labels = (form == CopyForm::WithPage).then(|| document.labels.clone());
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
         match document.text.copy_plan() {
             CopyPlan::Empty => {}
-            CopyPlan::Immediate(text) => {
-                let text = if collapse_paragraphs {
-                    collapse(&text)
-                } else {
-                    text
-                };
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
+            CopyPlan::Immediate(mut outcome) => {
+                if collapse_paragraphs {
+                    outcome.text = collapse(&outcome.text);
                 }
-            }
-            CopyPlan::Partial { text, failed_pages } => {
-                let text = if collapse_paragraphs {
-                    collapse(&text)
-                } else {
-                    text
-                };
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
-                    self.controls.copy_notice =
-                        Some((NoticeText::Count("errors.copy.partial", failed_pages), None));
-                } else {
-                    self.controls.copy_notice = Some((
-                        NoticeText::Count("errors.copy.unreadable", failed_pages),
-                        None,
-                    ));
-                }
-                cx.notify();
+                self.finish_copy(outcome, labels.as_ref(), cx);
             }
             CopyPlan::Portioned(request) => {
                 let (grant, revision) = (document.grant.clone(), document.revision.to_string());
@@ -890,31 +898,7 @@ impl Viewer {
                             return;
                         }
                         match result {
-                            Ok(outcome) => {
-                                let total_pages = outcome.total_pages();
-                                if !outcome.text.is_empty() {
-                                    // Text cut short does not reach the last page.
-                                    let text = if outcome.truncated {
-                                        outcome.text
-                                    } else {
-                                        cite(outcome.text)
-                                    };
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                }
-                                if outcome.truncated {
-                                    viewer.controls.copy_notice =
-                                        Some((NoticeText::Key("errors.copy.truncated"), None));
-                                } else if outcome.failed_pages > 0 {
-                                    viewer.controls.copy_notice = Some((
-                                        NoticeText::CountTotal(
-                                            "errors.copy.partialTotal",
-                                            outcome.failed_pages,
-                                            total_pages,
-                                        ),
-                                        None,
-                                    ));
-                                }
-                            }
+                            Ok(outcome) => viewer.finish_copy(outcome, labels.as_ref(), cx),
                             Err(error) => {
                                 crate::app_log::error(&format!("copy failed: {error}"));
                                 viewer.controls.copy_notice =
@@ -963,6 +947,7 @@ impl Viewer {
                 crate::layout::ViewMode::FacingFirstSingle
             }
         };
+        self.right_to_left = None;
         self.equalize_widths = active.equalize_page_widths;
         self.zoom = match ZOOMS[active.zoom] {
             "fit-height" => Zoom::FitHeight,
@@ -1086,6 +1071,8 @@ impl Viewer {
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
             view_mode: self.view_mode,
+            right_to_left: self.view_mode != crate::layout::ViewMode::Single
+                && self.right_to_left(),
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
             has_previous_page: previous.is_some(),
@@ -1234,10 +1221,12 @@ impl Viewer {
                 (!survives && !kept && !leaves_save && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
-            note: self
-                .unsaved_note_draft(cx)
+            notes: self
+                .unsaved_notes(cx)
+                .into_iter()
                 .filter(|_| !leaves_save)
-                .map(|note| (self.tab.id.clone(), note)),
+                .map(|n| (self.tab.id.clone(), n))
+                .collect(),
             jobs: self
                 .running_jobs(survives, cx)
                 .into_iter()
@@ -1273,17 +1262,12 @@ impl Viewer {
             .is_some_and(|shared| shared.read(cx).unresolved_copy);
         if !unresolved
             && self.is_managed_board(cx)
-            && changes.document.is_some()
+            && (changes.document.is_some() || !changes.notes.is_empty())
             && changes.review.is_none()
             && changes.scan.is_none()
-            && changes.note.is_none()
             && changes.jobs.is_empty()
         {
-            if self.editor.composing() {
-                self.cancel_note(window, cx);
-            }
-            self.controls.closing = Some((scope, changes));
-            self.save_guarded(protected::Saving::Save, window, cx);
+            self.save_and_close(scope, changes, protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
                 Decision::Prompted
             } else {
@@ -2604,6 +2588,9 @@ impl Viewer {
             .draft_focus(cx)
             .is_some_and(|focus| focus.is_focused(window))
         {
+            if self.editor.composing_sticky_note() {
+                return;
+            }
             let focus = self.focus_state(window, cx);
             if focus.saving || !focus.pdf || !(focus.editable || focus.can_annotate) {
                 return;
@@ -2806,7 +2793,8 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if (self.editor.composing() && action.finishes_note())
+        if ((self.editor.label_draft().is_some() || self.has_unsaved_note(cx))
+            && action.finishes_note())
             || (self.editor.image.is_some() && action.applies_picture())
         {
             // The action keeps its original target. Recheck availability on
@@ -2886,6 +2874,7 @@ impl Viewer {
             ViewModeFacingFirstSingle => {
                 self.set_view_mode(crate::layout::ViewMode::FacingFirstSingle)
             }
+            RightToLeftPages => self.set_right_to_left(!self.right_to_left()),
             EqualizePageWidths => {
                 let next = !self.equalize_widths;
                 self.set_equalize_widths(next);
@@ -3802,6 +3791,61 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Invoked by the scripted copy process test with its engine beside the executable.
+#[cfg(all(test, unix))]
+#[gpui::test]
+fn streamed_copy_cites_only_words_using_the_original_labels(cx: &mut gpui::TestAppContext) {
+    if std::env::var("EVB_COPY_CASE").as_deref() != Ok("quote") {
+        crate::selection::copy::process_tests::run_copy_cases(
+            "viewport::controls::streamed_copy_cites_only_words_using_the_original_labels",
+            [("quote", None)],
+        );
+        return;
+    }
+    let (dir, view, cx) = super::tab::tests::editable_tab("streamed-quote", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.labels = crate::page_labels::PageLabels::from_ranges(
+            &[crate::history::metadata::LabelRange {
+                start_page: 1,
+                style: Some("r".into()),
+                prefix: String::new(),
+                start_number: 13,
+            }],
+            4,
+        );
+        assert!(doc.text.select_all_document(4));
+        viewer.copy_selection(CopyForm::WithPage, cx);
+        viewer.document.as_mut().unwrap().labels = Default::default();
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("words (p. xiv)")
+        );
+        let toasts = view.read(cx).collect_toasts("tab", &view, cx);
+        let notice = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-copy-tab")
+            .unwrap();
+        assert_eq!(
+            notice.title.as_ref(),
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("errors.runtime.copied")
+        );
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("Some text may be missing. Affected pages (2 of 4): 1–2.")
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(test)]
 #[gpui::test]
 fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::TestAppContext) {
@@ -4063,4 +4107,46 @@ fn copy_failure_has_localized_description_and_details(cx: &mut gpui::TestAppCont
                 .is_some_and(|d| d.contains("COPY_SENTINEL"))
         );
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn copy_evidence_survives_a_resident_selection(cx: &mut gpui::TestAppContext) {
+    use crate::selection::{
+        layer,
+        tests::{inventory_empty, inventory_partial},
+    };
+    let (dir, view, cx) = super::tab::tests::editable_tab("partial-quote", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        let place = doc.text.placement(1).unwrap();
+        let mut layer = layer::Layer::default();
+        layer.place((1..=3).map(|number| layer::Placement { number, ..place }));
+        for (number, page) in [
+            (1, inventory_empty()),
+            (2, inventory_partial()),
+            (3, inventory_empty()),
+        ] {
+            layer.request(number as u64, number);
+            layer.receive(number as u64, Some(layer::PageData::Text(page)));
+        }
+        assert!(layer.select_all_document(3));
+        doc.text = layer;
+        viewer.copy_selection(CopyForm::WithPage, cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("A😀 (p. 2)")
+        );
+        let toasts = viewer.collect_toasts("tab", &cx.entity(), cx);
+        let notice = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-copy-tab")
+            .expect("missing incomplete page warning");
+        assert_eq!(notice.tone, ui::ToastTone::Warning);
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("Some text may be missing. Affected pages (1 of 3): 2.")
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

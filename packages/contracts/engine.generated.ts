@@ -44,7 +44,7 @@ export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu
 /**
  * The DjVu's own page numbers.
  */
-sourceTextLostPages: Array<number>, };
+sourceTextLostPages: Array<number>, unresolvedBookmarks: number, };
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 

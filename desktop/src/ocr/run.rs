@@ -381,7 +381,7 @@ fn recognize(
             owner: *owner,
             job: engine_options(pages, settings, &[], true),
             inputs: vec![input.clone()],
-            resumable: false,
+            storage: crate::jobs::Storage::Scratch,
         },
         &mut |_, _| {},
     );
@@ -473,7 +473,7 @@ fn recognize(
             owner: *owner,
             job: engine_options(pages, settings, &all, false),
             inputs,
-            resumable: true,
+            storage: crate::jobs::Storage::Resume,
         },
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };

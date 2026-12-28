@@ -11,6 +11,171 @@ mod tests {
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
+    fn measured_paper_preserves_a_printed_grey_footer_at_the_edge() {
+        let mut scan = rotated_text_page(0.);
+        for y in 274..280 {
+            for x in 0..360 {
+                scan.set(x, y, 136);
+            }
+        }
+        for crop_content in [false, true] {
+            let options = CleanupOptions {
+                dpi: 150.,
+                crop_content,
+                // Explicitly retain the footer while trimming the blank top.
+                manual_content_boxes: crate::ManualContentBoxes {
+                    full: crop_content.then_some(crate::NormalizedRect {
+                        x: 0.,
+                        y: 0.1,
+                        width: 1.,
+                        height: 0.9,
+                        rotation: OrthogonalRotation::None,
+                    }),
+                    ..Default::default()
+                },
+                match_page_size: false,
+                manual_skew_degrees: Some(0.),
+                layout: crate::LayoutMode::Single,
+                margins_mm: None,
+                margins_pixels: Some([0.; 4]),
+                output_mode: OutputMode::Grayscale,
+                ..Default::default()
+            };
+            let output = clean_page(&scan, &options, 0).unwrap().outputs.remove(0);
+            let image = output.image.to_gray();
+            for x in [10., 180., 350.] {
+                let p = output
+                    .metadata
+                    .forward_transform
+                    .unwrap()
+                    .apply(Point::new(x, 277.));
+                assert!(
+                    p.x >= 0.
+                        && p.y >= 0.
+                        && p.x < image.width() as f64
+                        && p.y < image.height() as f64
+                        && image.get(p.x as usize, p.y as usize) < 200,
+                    "crop={crop_content}, {p:?}, {}x{}",
+                    image.width(),
+                    image.height()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn measured_paper_keeps_a_digit_and_rule_touching_a_horizontal_bar_without_crop() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            crop_content: false,
+            match_page_size: false,
+            manual_skew_degrees: Some(0.),
+            layout: crate::LayoutMode::Single,
+            margins_mm: None,
+            margins_pixels: Some([0.; 4]),
+            output_mode: OutputMode::Bw,
+            ..Default::default()
+        };
+        for bottom in [false, true] {
+            let mut scan = rotated_text_page(0.);
+            let row = |i| if bottom { 279 - i } else { i };
+            for i in 0..6 {
+                for x in 0..360 {
+                    scan.set(x, row(i), 136);
+                }
+            }
+            for i in 6..24 {
+                scan.set(90, row(i), 0);
+                scan.set(210, row(i), 0);
+                scan.set(211, row(i), 0);
+            }
+            for x in 86..96 {
+                scan.set(x, row(23), 0);
+            }
+            let output = clean_page(&scan, &options, 0).unwrap().outputs.remove(0);
+            let image = output.image.to_gray();
+            let scale = image.width() / 360;
+            assert_eq!((image.width(), image.height()), (360 * scale, 280 * scale));
+            let pixel =
+                |x: usize, y: usize| image.get(x * scale + scale / 2, y * scale + scale / 2);
+            for i in 9..23 {
+                assert!(pixel(90, row(i)) < 128, "digit {bottom} {i}");
+                assert!(pixel(210, row(i)) < 128, "rule {bottom} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn measured_paper_distinguishes_a_scanner_edge_from_cut_print() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let intact = |image: &GrayImage| {
+            analyze_page(image, &options).unwrap().outputs[0]
+                .paper_turn
+                .is_some()
+        };
+        let mut page = GrayImage::new(720, 960, 255);
+        for y in (115..840).step_by(32) {
+            for x in (87..630).step_by(13) {
+                for i in 0..12 {
+                    for j in 0..7 {
+                        if !(2..=9).contains(&i) || j < 2 {
+                            page.set(x + j, y + i, 24);
+                        }
+                    }
+                }
+            }
+        }
+        for right in [false, true] {
+            let mut scan = page.clone();
+            for i in 0..9 {
+                for y in 0..960 {
+                    scan.set(if right { 719 - i } else { i }, y, 136);
+                }
+            }
+            assert!(intact(&scan), "right={right}");
+        }
+        for y in (115..840).step_by(32) {
+            for i in 0..11 {
+                page.set(i, y, 24);
+                page.set(i, y + 1, 24);
+                page.set(i, y + 10, 24);
+                page.set(9, y + i, 24);
+            }
+        }
+        assert!(!intact(&page));
+    }
+
+    #[test]
+    fn measured_paper_leaves_a_real_turn_to_the_full_frame_renderer() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        for angle in [0.0, 2.0] {
+            let page = rotated_text_page(angle);
+            let analysis = analyze_page(&page, &options).unwrap();
+            let leaf = &analysis.outputs[0];
+            assert!(leaf.paper_turn.is_some(), "{angle}");
+            assert_eq!(
+                leaf.paper_turn == Some(PaperTurn::Angle(0.)),
+                angle == 0.,
+                "{angle}"
+            );
+        }
+    }
+
+    #[test]
     fn short_edge_rules_keep_both_attached_digits() {
         check_short_edge_rules(false);
     }
@@ -308,6 +473,30 @@ mod tests {
                     for j in y..y + 2 {
                         page.row_mut(j)[x..x + 2].fill(20);
                     }
+                }
+                let turned = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi: 150.,
+                        source_dpi: Some(600.),
+                        layout: crate::LayoutMode::Single,
+                        output_mode: OutputMode::Grayscale,
+                        crop_content: false,
+                        manual_skew_degrees: Some(0.5),
+                        ..Default::default()
+                    },
+                );
+                let map = turned.metadata.forward_transform.unwrap();
+                for y in [5, 13] {
+                    let p = map.apply(scan_primitives::Point::new(884., y as f64 + 1.));
+                    assert!(
+                        p.x >= 0.
+                            && p.y >= 0.
+                            && p.x < turned.image.width() as f64
+                            && p.y < turned.image.height() as f64
+                            && turned.image.get(p.x as usize, p.y as usize) < 128,
+                        "turned colon lost on paper {paper}, rail {rail}, y {y} at {p:?}"
+                    );
                 }
                 let output = clean_page_on_own_grid(
                     &page,

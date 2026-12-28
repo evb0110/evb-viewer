@@ -38,6 +38,9 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
             shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
+                    written_name: Default::default(),
+                    recovery_data: None,
                     subtype: "Squiggly".to_string(),
                     page_index: 0,
                     marker_rect: MarkerRect {
@@ -114,6 +117,9 @@ fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
         &mut document,
         &MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
+                written_name: Default::default(),
+                recovery_data: None,
                 subtype: "Highlight".to_string(),
                 page_index: 0,
                 marker_rect: MarkerRect {
@@ -161,6 +167,9 @@ fn resolves_a_legacy_markup_prefix_without_rewriting_it() {
     let page_view = resolve_page_view(&document, page_id).unwrap();
     let candidate = create_markup_candidate(&document, page_view, 0, markup_id, 0).unwrap();
     let hint = MarkupSubtypeHint {
+        create_only: false,
+        written_name: Default::default(),
+        recovery_data: None,
         subtype: "Underline".to_string(),
         page_index: 0,
         marker_rect: MarkerRect {
@@ -224,6 +233,9 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
+                    written_name: Default::default(),
+                    recovery_data: None,
                     subtype: subtype.to_string(),
                     page_index: 0,
                     marker_rect,
@@ -677,6 +689,9 @@ fn creates_new_text_markup_annotations_with_quad_geometry() {
     ]
     .into_iter()
     .map(|(subtype, id, color)| MarkupSubtypeHint {
+        create_only: false,
+        written_name: Default::default(),
+        recovery_data: None,
         subtype: subtype.to_string(),
         page_index: 0,
         marker_rect,
@@ -778,6 +793,9 @@ fn recreates_markup_after_deleted_pdf_ref_in_the_same_revision() {
 
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
+            written_name: Default::default(),
+            recovery_data: None,
             subtype: "Highlight".to_string(),
             page_index: 0,
             marker_rect: MarkerRect {
@@ -823,6 +841,9 @@ fn emits_exact_identity_binding_for_new_native_markup() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
+            written_name: Default::default(),
+            recovery_data: None,
             subtype: "Highlight".to_string(),
             page_index: 0,
             marker_rect: MarkerRect {
@@ -884,6 +905,9 @@ fn rejects_new_native_markup_without_a_canonical_identity_binding() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
+            written_name: Default::default(),
+            recovery_data: None,
             subtype: "Highlight".to_string(),
             page_index: 0,
             marker_rect: MarkerRect {
@@ -994,6 +1018,9 @@ fn appends_and_upserts_all_new_text_markup_subtypes() {
             ]
             .into_iter()
             .map(|(subtype, id, color)| MarkupSubtypeHint {
+                create_only: false,
+                written_name: Default::default(),
+                recovery_data: None,
                 subtype: subtype.to_string(),
                 page_index: 0,
                 marker_rect,
@@ -1106,6 +1133,9 @@ fn appends_highlight_color_rewrite_as_display_rgb() {
             shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
+                    written_name: Default::default(),
+                    recovery_data: None,
                     subtype: "Highlight".to_string(),
                     page_index: 0,
                     marker_rect: MarkerRect {
@@ -1175,6 +1205,9 @@ fn appends_existing_markup_geometry_for_all_text_markup_subtypes() {
             &NativeMutationsFile {
                 markup: Some(MarkupMutation {
                     hints: vec![MarkupSubtypeHint {
+                        create_only: false,
+                        written_name: Default::default(),
+                        recovery_data: None,
                         subtype: subtype.to_string(),
                         page_index: 0,
                         marker_rect,
@@ -1228,6 +1261,9 @@ fn opacity_only_markup_rewrite_updates_a_foreign_appearance() {
         &mut document,
         &MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
+                written_name: Default::default(),
+                recovery_data: None,
                 subtype: "Highlight".to_string(),
                 page_index: 0,
                 marker_rect: MarkerRect {
@@ -1279,6 +1315,9 @@ fn recreates_managed_markup_after_an_incremental_delete_retired_its_object() {
     let managed_highlight = |app_annotation_id: &str| NativeMutationsFile {
         markup: Some(MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
+                written_name: Default::default(),
+                recovery_data: None,
                 subtype: "Highlight".to_string(),
                 page_index: 0,
                 marker_rect: MarkerRect {
@@ -1389,6 +1428,9 @@ fn imported_markup_note_mutation(markup_id: ObjectId) -> NativeMutationsFile {
     NativeMutationsFile {
         markup: Some(MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
+                written_name: Default::default(),
+                recovery_data: None,
                 subtype: "Highlight".to_string(),
                 page_index: 0,
                 marker_rect: MarkerRect {
@@ -1584,6 +1626,9 @@ fn rewrites_high_index_markup_by_page_hint_without_a_page_walk() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
+            written_name: Default::default(),
+            recovery_data: None,
             subtype: "Underline".to_string(),
             page_index: 999_999,
             marker_rect: MarkerRect {
@@ -1639,6 +1684,9 @@ fn stale_markup_page_hint_uses_the_annotation_owner_without_a_page_walk() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
+            written_name: Default::default(),
+            recovery_data: None,
             subtype: "Squiggly".to_string(),
             page_index: 0,
             marker_rect: MarkerRect {
@@ -1722,6 +1770,9 @@ fn recolours_a_highlight_whose_page_reference_names_another_page() {
         let mut incremental = IncrementalDocument::from_document(document, 0, None);
         let mutation = MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
+                written_name: Default::default(),
+                recovery_data: None,
                 subtype: "Highlight".to_string(),
                 page_index: 1,
                 marker_rect: MarkerRect {
@@ -1961,6 +2012,9 @@ fn validates_required_shape_color() {
 
 fn test_markup_hint(index: usize) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
+        create_only: false,
+        written_name: Default::default(),
+        recovery_data: None,
         subtype: "Highlight".to_string(),
         page_index: 0,
         marker_rect: MarkerRect {
@@ -1986,6 +2040,12 @@ fn test_markup_hint(index: usize) -> MarkupSubtypeHint {
 
 #[test]
 fn preserves_distinct_markup_identities_when_geometry_is_identical() {
+    let mut bound = test_markup_hint(0);
+    bound.annotation_id = Some("5 0 R".into());
+    let mut other = bound.clone();
+    other.annotation_id = Some("5 1 R".into());
+    assert_eq!(dedupe_markup_subtype_hints(&[bound, other]).unwrap().len(), 2);
+
     for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
         let mut first = test_markup_hint(0);
         first.subtype = subtype.to_string();
@@ -2199,6 +2259,9 @@ fn spatial_markup_assignment_preserves_best_geometry_matches() {
         .copied()
         .enumerate()
         .map(|(index, marker_rect)| MarkupSubtypeHint {
+            create_only: false,
+            written_name: Default::default(),
+            recovery_data: None,
             subtype: if index == 0 { "Underline" } else { "StrikeOut" }.to_string(),
             page_index: 0,
             marker_rect,
@@ -4290,6 +4353,79 @@ fn copies_of_a_shape_with_one_key_each_keep_their_own_edit() {
         } else {
             assert_eq!(on_copied_page.len(), 2);
             assert_eq!(document.get_dictionary(copy).unwrap(), &copy_before);
+        }
+    }
+}
+
+#[test]
+fn a_valid_edit_cannot_hide_a_stale_bound_markup_on_another_page() {
+    let (mut doc, first, second) = two_page_document();
+    let mut hints = Vec::new();
+    for page in [first, second] {
+        let id = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight",
+            "Rect" => vec![20.into(),20.into(),100.into(),50.into()],
+        });
+        set_annots(&mut doc, page, &[id]);
+        let mut hint = test_markup_hint(0);
+        hint.annotation_id = Some(format_pdf_object_ref(id));
+        hint.contents = Some("Edited".into());
+        hints.push(hint);
+    }
+    let error = apply_markup_mutations(&mut doc, &MarkupMutation { hints }, "D:20260831130000Z").unwrap_err();
+    assert!(error.to_string().contains("Stale text-markup target"), "{error}");
+}
+
+#[test]
+fn explicit_markup_creation_reports_a_new_object_beside_a_namesake() {
+    let (mut doc, page, existing) = create_test_markup_pdf("Highlight");
+    doc.get_dictionary_mut(existing).unwrap().set("NM", Object::string_literal("M"));
+    let hint = serde_json::from_value(serde_json::json!({
+        "subtype":"Highlight","source":"editor","appAnnotationId":"M","createOnly":true,
+        "pageIndex":0,"markerRect":{"left":0.1,"top":0.2,"width":0.3,"height":0.1},"contents":"Edited"
+    })).unwrap();
+    let mut bindings = Vec::new();
+    apply_markup_mutations_with_bindings(&mut doc, &MarkupMutation { hints: vec![hint] }, "D:20260831130000Z", &mut bindings).unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].annotation_id, "M");
+    let new = parse_pdf_object_ref(&bindings[0].pdf_ref).unwrap();
+    assert_ne!(new, existing);
+    assert_eq!(get_page_annots(&doc, page).unwrap().len(), 2);
+    assert_eq!(read_annotation_name(doc.get_dictionary(new).unwrap()).as_deref(), Some("M-1"));
+    assert!(!doc.get_dictionary(existing).unwrap().has(b"Contents"));
+}
+
+#[test]
+fn shared_markup_edits_must_agree_on_text_and_pdf_geometry() {
+    for subtype in ["Underline", "StrikeOut", "Highlight"] {
+        for conflict in ["none", "text", "geometry"] {
+            let (mut doc, owner, other) = two_page_document();
+            let id = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => subtype, "P" => owner,
+                "Rect" => vec![20.into(),20.into(),100.into(),50.into()],
+                "QuadPoints" => vec![20.into(),50.into(),100.into(),50.into(),20.into(),20.into(),100.into(),20.into()],
+            });
+            for page in [owner, other] { set_annots(&mut doc, page, &[id]); }
+            let hints = (0..2).map(|page| {
+                let text = if page == 1 && conflict == "text" { "Different" } else { "Edited" };
+                let left = if page == 1 && conflict == "geometry" { 0.2 } else { 0.1 };
+                let rect = serde_json::json!({"left":left,"top":0.5,"width":0.4,"height":0.3});
+                serde_json::from_value(serde_json::json!({
+                    "subtype":subtype, "source":"editor", "pageIndex":page, "contents":text,
+                    "appAnnotationId":format!("local-{page}"), "annotationId":format_pdf_object_ref(id),
+                    "markerRect":rect, "markupGeometry":[rect], "color":"#00ff00"
+                })).unwrap()
+            }).collect();
+            let markup = MarkupMutation { hints };
+            if conflict == "none" {
+                let saved = recovery_save(doc, &NativeMutationsFile { markup: Some(markup), ..Default::default() }, false);
+                let mark = saved.get_dictionary(id).unwrap();
+                assert_eq!(mark.get(b"Contents").ok().and_then(pdf_string_to_text).as_deref(), Some("Edited"));
+                assert_eq!(canonical_markup_subtype(mark).as_deref(), Some(subtype));
+            } else {
+                let error = apply_markup_mutations(&mut doc, &markup, "D:20260831130000Z").unwrap_err();
+                assert!(error.to_string().contains("Conflicting edits to shared text markup"), "{error}");
+            }
         }
     }
 }

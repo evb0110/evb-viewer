@@ -133,6 +133,8 @@ impl DuringSave {
             };
             // A start after a crash finds the one revision or the other.
             let states = || -> Result<_, Error> {
+                let (notes, oversized) =
+                    recovery::recoverable(&notes, || place.files.next_drafts())?;
                 let mut states = Vec::new();
                 if let Some(settling) = &settling {
                     let revision = settling.revision;
@@ -148,10 +150,13 @@ impl DuringSave {
                 let revision = place.revision;
                 let before = record(edits, &notes, None, &place.document, revision)?;
                 states.push((revision, before));
-                Ok(states)
+                Ok((states, oversized))
             };
-            let written = states().and_then(|states| {
+            let written = states().and_then(|(states, oversized)| {
                 let written = place.files.write(&states);
+                if let Some(error) = oversized {
+                    return Err(error);
+                }
                 written.map_err(|error| store_error(StoreError::Io(error)))
             });
             if let Err(error) = written {
