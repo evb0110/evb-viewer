@@ -193,7 +193,7 @@ pub fn seeds(
                     holders: tab.holders,
                     shared: document,
                     view,
-                    silent: is_silent.then(|| Silent {
+                    silent: is_silent.then_some(Silent {
                         unsaved,
                         asking: false,
                         arrives,
