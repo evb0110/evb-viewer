@@ -34,7 +34,7 @@ use crate::{
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
-    workspace::checkpoint::{Record, Stored, WORKSPACES_DIR},
+    workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -238,18 +238,7 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                 }
                 WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
-                    let stored = match inspection::window(&place)?.0 {
-                        Record::Window(stored) => stored,
-                        // No view to carry. A missing directory can be one an interrupted
-                        // import still brings.
-                        Record::DirectoryOnly(ids) => {
-                            let documents = root.join(DOCUMENTS_DIR);
-                            if !ids.values().all(|id| documents.join(id).is_dir()) {
-                                return Ok(None);
-                            }
-                            continue;
-                        }
-                    };
+                    let (stored, _) = inspection::window(&place)?;
                     if stored.partial {
                         return Ok(None);
                     }
