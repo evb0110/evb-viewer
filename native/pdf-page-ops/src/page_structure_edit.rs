@@ -908,7 +908,7 @@ fn page_subset<S: ByteSource>(
                     while let Some(&parent) = siblings.iter().rev().find(|&&i| keep[i]) {
                         siblings = &tree.nodes[parent].children;
                         let at = cut(siblings);
-                        if at > 0 && at < siblings.len() {
+                        if at < siblings.len() {
                             insertion = Some((Some(parent), at));
                         }
                     }
