@@ -1515,7 +1515,10 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {
         match job {
             Job::Write { window, stored, .. } => checkpoints.write(&window, &stored).unwrap(),
-            Job::Remove { window, heir, .. } => checkpoints.hand_over(&window, &[heir]).unwrap(),
+            Job::Remove { window, transfer } => match transfer {
+                Some((heir, _)) => checkpoints.hand_over(&window, &[heir]).unwrap(),
+                None => checkpoints.remove(&window).unwrap(),
+            },
             Job::Barrier(done) => {
                 let _ = done.send(true);
             }

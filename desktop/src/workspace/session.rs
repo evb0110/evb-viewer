@@ -86,8 +86,7 @@ enum Job {
     Remove {
         window: String,
         /// The window its last tab went to.
-        heir: String,
-        tag: &'static str,
+        transfer: Option<(String, &'static str)>,
     },
     /// Answers once every job queued before it is done: true when every open window's last write succeeded.
     Barrier(oneshot::Sender<bool>),
@@ -184,7 +183,13 @@ impl Ledger {
                 let _ = done.send(self.failed.lock().unwrap().is_empty());
                 None
             }
-            Job::Remove { window, heir, tag } => self.remove(&window, Some(&heir)).then_some(tag),
+            Job::Remove { window, transfer } => match transfer {
+                Some((heir, tag)) => self.remove(&window, Some(&heir)).then_some(tag),
+                None => {
+                    self.remove(&window, None);
+                    None
+                }
+            },
         };
         // Crash drills (BGK only): end the process the moment this write is durable.
         if let Some(tag) = tag {
@@ -802,30 +807,36 @@ fn unprotected_reason(cx: &App) -> Option<Error> {
     })
 }
 
-/// A window closed for good: its checkpoint goes now, and no queued write brings it back
-/// (`discardWorkspaceCheckpoint`).
-pub fn retire_checkpoint(window: &str, cx: &App) {
-    if let Some(writer) = &cx.global::<Session>().writer {
-        writer.ledger.remove_left();
-        writer.ledger.remove(window, None);
+/// The writer retires the window in order and rejects later writes for it.
+fn queue_removal(writer: &Writer, window: &str, transfer: Option<(String, &'static str)>) {
+    if writer
+        .sender
+        .send(Job::Remove {
+            window: window.to_owned(),
+            transfer,
+        })
+        .is_err()
+    {
+        stderr_line!("evb-viewer-next: checkpoint writer stopped before workspace removal");
     }
 }
 
-/// As `retire_checkpoint`, in order after the writes already queued: the source of a move whose last tab
-/// left for `heir`. `tag` names a crash drill point.
+pub fn retire_checkpoint(window: &str, cx: &App) {
+    if let Some(writer) = &cx.global::<Session>().writer {
+        if quit_ended(cx) || ends_app(Scope::Window, cx) {
+            // At shutdown the process must not exit ahead of the final removal.
+            writer.ledger.remove_left();
+            writer.ledger.remove(window, None);
+        } else {
+            queue_removal(writer, window, None);
+        }
+    }
+}
+
+/// The last tab moved to `heir`. Mark the move durable only after the handover succeeds.
 pub fn retire_checkpoint_tagged(window: &str, heir: String, tag: &'static str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
-        writer
-            .ledger
-            .closed
-            .lock()
-            .unwrap()
-            .insert(window.to_owned());
-        let _ = writer.sender.send(Job::Remove {
-            window: window.to_owned(),
-            heir,
-            tag,
-        });
+        queue_removal(writer, window, Some((heir, tag)));
     }
 }
 
