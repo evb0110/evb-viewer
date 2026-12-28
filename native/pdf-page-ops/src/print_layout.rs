@@ -1125,13 +1125,26 @@ fn build_print_layout_with_spellings(
     if groups.len == 0 {
         return Err("PDF print layout produced no pages".into());
     }
-    let preview = export
-        .and_then(|p| p.preview_page)
-        .map(|n| groups.resolve(n, choice).map(|group| (n, group)))
-        .transpose()?;
+    let preview = match export.and_then(|p| p.preview_page.map(|n| (p, n))) {
+        Some((plan, n)) => {
+            let (group, count) = if let Some((slots, count)) = plan.sheet {
+                (
+                    print_plan::Resolved {
+                        pages: (1..=page_ids.len() as u32).collect(),
+                        slots,
+                    },
+                    count as usize,
+                )
+            } else {
+                (groups.resolve(n, choice)?, groups.len)
+            };
+            Some((n, group, count))
+        }
+        None => None,
+    };
     let mut placed = Vec::with_capacity(preview.as_ref().map_or_else(
         || choice.count(page_ids.len()),
-        |(_, group)| group.pages.len(),
+        |(_, group, _)| group.pages.len(),
     ));
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
@@ -1177,7 +1190,7 @@ fn build_print_layout_with_spellings(
         )?);
         Ok(())
     };
-    if let Some((_, group)) = &preview {
+    if let Some((_, group, _)) = &preview {
         group.pages.iter().copied().try_for_each(embed)?;
     } else {
         choice.pages(page_ids.len()).try_for_each(embed)?;
@@ -1193,7 +1206,7 @@ fn build_print_layout_with_spellings(
     };
     for index in range {
         let spread = match &preview {
-            Some((_, group)) => group.slots,
+            Some((_, group, _)) => group.slots,
             None => groups.at(index).unwrap(),
         };
         let sheet = if export.is_none() && view_mode == PrintViewMode::Single {
@@ -1201,8 +1214,8 @@ fn build_print_layout_with_spellings(
         } else {
             spread_sheet(&placed, spread, orientation, export.map(|plan| plan.target))?
         };
-        if let Some((number, _)) = &preview {
-            report.preview = Some(sheet.preview_data(&placed, *number, groups.len));
+        if let Some((number, _, count)) = &preview {
+            report.preview = Some(sheet.preview_data(&placed, *number, *count));
         }
         sheet_ids.push(add_sheet(
             document,
@@ -1845,11 +1858,11 @@ mod tests {
         }
     }
 
-    fn sheet_with_empty_widget(
+    fn widget_paint(
         mut field: Dictionary,
         value: Option<Stream>,
         refresh: Option<bool>,
-    ) -> Vec<u8> {
+    ) -> (Vec<u8>, Vec<u8>) {
         let mut doc = page_document(&[(letter(), 0)]);
         let page = doc.get_pages()[&1];
         let empty = doc.add_object(Stream::new(
@@ -1858,14 +1871,15 @@ mod tests {
             },
             Vec::new(),
         ));
-        let value_is_choice = value.is_none();
+
         if let Some(stream) = value {
             field.set("V", doc.add_object(stream));
+        } else {
+            field.set("AP", dictionary! { "N" => empty });
         }
         field.set("Subtype", "Widget");
         field.set("F", 4);
         field.set("Rect", vec![10.into(), 10.into(), 210.into(), 70.into()]);
-        field.set("AP", dictionary! { "N" => empty });
         let id = doc.add_object(field);
         doc.get_dictionary_mut(page)
             .unwrap()
@@ -1881,25 +1895,17 @@ mod tests {
             form.set("NeedAppearances", refresh);
         }
         doc.catalog_mut().unwrap().set("AcroForm", form);
-        if value_is_choice {
-            let mut bytes = Vec::new();
-            doc.clone().save_to(&mut bytes).unwrap();
-            let screen = crate::pdf_source::viewer::read_viewer_slice(
-                bytes.as_slice(),
-                bytes.len() as u64,
-                1,
-                br#"{"intent":"display"}"#,
-            )
-            .unwrap();
-            let mut screen = Document::load_mem(&screen).unwrap();
-            screen.decompress();
-            let visible = screen
-                .objects
-                .values()
-                .filter_map(|v| v.as_stream().ok())
-                .any(|s| String::from_utf8_lossy(&s.content).contains("<42> Tj"));
-            assert_eq!(visible, refresh == Some(true));
-        }
+        let mut bytes = Vec::new();
+        doc.clone().save_to(&mut bytes).unwrap();
+        let screen = crate::pdf_source::viewer::read_viewer_slice(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            1,
+            br#"{"intent":"display"}"#,
+        )
+        .unwrap();
+        let mut screen = Document::load_mem(&screen).unwrap();
+        screen.decompress();
         let report = build_print_layout(
             &mut doc,
             None,
@@ -1908,11 +1914,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.omitted_annotation_count, 0);
-        doc.objects
-            .values()
-            .filter_map(|v| v.as_stream().ok())
-            .flat_map(|s| s.content.iter().copied())
-            .collect()
+        let paint = |doc: &Document| {
+            doc.objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .flat_map(|s| s.content.iter().copied())
+                .collect()
+        };
+        (paint(&screen), paint(&doc))
     }
 
     #[test]
@@ -1927,25 +1936,29 @@ mod tests {
             };
             field.set(key, value);
             for refresh in [None, Some(false), Some(true)] {
-                let paint = sheet_with_empty_widget(field.clone(), None, refresh);
-                assert_eq!(
-                    String::from_utf8_lossy(&paint).contains("<42> Tj"),
-                    refresh == Some(true),
-                    "{key} {refresh:?}"
-                );
+                let (screen, sheet) = widget_paint(field.clone(), None, refresh);
+                for paint in [screen, sheet] {
+                    assert_eq!(
+                        String::from_utf8_lossy(&paint).contains("<42> Tj"),
+                        refresh == Some(true),
+                        "{key} {refresh:?}"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn composed_sheets_preserve_multiline_stream_answers() {
-        let paint = sheet_with_empty_widget(
+        let (screen, sheet) = widget_paint(
             dictionary! { "FT" => "Tx", "Ff" => 1 << 12 },
             Some(Stream::new(Dictionary::new(), b"First\nSecond".to_vec())),
             Some(true),
         );
-        let text = String::from_utf8_lossy(&paint);
-        assert!(text.contains("<4669727374> Tj") && text.contains("<5365636F6E64> Tj"));
+        for paint in [screen, sheet] {
+            let text = String::from_utf8_lossy(&paint);
+            assert!(text.contains("<4669727374> Tj") && text.contains("<5365636F6E64> Tj"));
+        }
     }
 
     #[test]

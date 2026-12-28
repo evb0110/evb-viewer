@@ -40,11 +40,31 @@ pub struct ReadingView {
     pub page_count: usize,
     pub zoom: f64,
     pub zoom_mode: String,
-    pub view_mode: String,
+    #[serde(flatten)]
+    pub view_mode: ReadingMode,
     pub continuous_scroll: bool,
     pub view_rotation: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+}
+
+/// Keep the shared viewMode values readable by earlier versions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingMode {
+    #[serde(rename = "viewMode")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_to_left: Option<bool>,
+}
+
+impl From<&str> for ReadingMode {
+    fn from(mode: &str) -> Self {
+        Self {
+            name: mode.into(),
+            right_to_left: None,
+        }
+    }
 }
 
 impl ReadingView {
@@ -724,7 +744,7 @@ pub(super) fn availability(path: &Path) -> Availability {
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
 /// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
-fn is_gone(path: &Path) -> bool {
+pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
     }

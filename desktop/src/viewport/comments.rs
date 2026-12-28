@@ -88,11 +88,10 @@ struct Row {
     deletable: bool,
 }
 
-/// One preparation per document, edit generation, filter and language.
+/// One preparation per document, file revision, edit generation, filter and language.
 /// Selection is painted by the row renderer and leaves scroll and layout intact.
 pub(super) struct NoteList {
-    document: gpui::EntityId,
-    generation: u64,
+    base: super::marked_words::Base,
     query: String,
     language: usize,
     pub(super) drafts_changed: bool,
@@ -630,19 +629,18 @@ impl Viewer {
         query: &str,
         cx: &gpui::App,
     ) -> Option<(Rc<Vec<Row>>, RowFocusMap, ListState)> {
-        let document = self.shared()?.entity_id();
+        let base = self.marked_words_base()?;
         let edits = self.document.as_ref()?.edits.as_ref()?;
-        let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
         let language = strings.language;
         let sidebar = self.tab.sidebar.as_mut()?;
         let same_document = sidebar
             .notes
             .as_ref()
-            .filter(|list| list.document == document);
+            .filter(|list| list.base.document == base.document);
         let previous = same_document.filter(|list| list.query == query);
         if let Some(list) = previous
-            && list.generation == generation
+            && list.base == base
             && list.language == language
             && !list.drafts_changed
             && list.words.as_ref() == sidebar.marked_words.shown_key()
@@ -660,7 +658,7 @@ impl Viewer {
             .live()
             .map(|entity| {
                 let mut row = row(entity, strings);
-                if let Some(words) = words.and_then(|words| words.get(&row.id)) {
+                if let Some(words) = words.and_then(|words| words.get_for(entity, base)) {
                     words.clone_into(&mut row.words);
                 }
                 row
@@ -697,8 +695,7 @@ impl Viewer {
         };
         let rows = Rc::new(rows);
         sidebar.notes = Some(NoteList {
-            document,
-            generation,
+            base,
             query: query.to_owned(),
             language,
             drafts_changed: false,
@@ -710,6 +707,14 @@ impl Viewer {
         });
         self.clear_note_bounds();
         Some((rows, focuses, state))
+    }
+
+    /// Whether the Annotations panel currently has a non-empty text filter.
+    pub(super) fn annotations_filter_active(&mut self, cx: &mut Context<Self>) -> bool {
+        self.tab.sidebar.as_mut().is_some_and(|sidebar| {
+            let filter = sidebar.notes_filter(cx);
+            !filter.read(cx).text(cx).trim().is_empty()
+        })
     }
 
     /// The annotations the list shows that say something outside the document.
@@ -748,16 +753,16 @@ impl Viewer {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Vec<ui::MenuEntry<Choice>> {
+        self.read_marked_words(cx);
         let taken_count = self.annotations_to_take_out(cx).len();
-        let filtered = self.tab.sidebar.as_mut().is_some_and(|sidebar| {
-            let filter = sidebar.notes_filter(cx);
-            !filter.read(cx).text(cx).trim().is_empty()
-        });
+        let filtered = self.annotations_filter_active(cx);
+        let filter_reading = self.filter_gaps(filtered).is_none();
         let nothing_to_take = self.exporting()
             || self.reopening()
             || self
                 .shared()
                 .is_none_or(|shared| shared.read(cx).importing_annotations())
+            || filter_reading
             || taken_count == 0;
         let keeps_every_tool = self.keep_every_tool(cx);
         let is_whiteboard = self.is_whiteboard(cx);
@@ -768,7 +773,9 @@ impl Viewer {
         let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
         let keep_active_disabled = !self.can_toggle_keep_tool_active(cx);
         let pen_tablet_checked = active.pen_tablet_mode;
-        let copy = if filtered
+        let copy = if filter_reading {
+            strings.text("common.loading").to_owned()
+        } else if filtered
             || self
                 .shared()
                 .is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete))
@@ -1027,7 +1034,11 @@ impl Viewer {
             .and_then(|sidebar| sidebar.notes.as_ref())
             .map_or(count, |list| list.total);
         let filtered = !normalized_query.is_empty();
-        let count_text = if filtered {
+        let filter_gaps = self.filter_gaps(filtered);
+        let filter_reading = filter_gaps.is_none();
+        let count_text = if filter_reading {
+            strings.text("common.loading").to_owned()
+        } else if filtered {
             strings
                 .text("annotations.filteredCount")
                 .replace("{shown}", &strings.format_uint(count as u64))
@@ -1035,7 +1046,11 @@ impl Viewer {
         } else {
             format!("({})", strings.format_uint(count as u64))
         };
-        let count_voice = notes_count_voice(filtered, count);
+        let count_voice = if filter_reading {
+            Voice::Status
+        } else {
+            notes_count_voice(filtered, count)
+        };
         let count_id = if count_voice == Voice::Status {
             "notes-count-filtered"
         } else {
@@ -1208,13 +1223,25 @@ impl Viewer {
                     }),
             );
         }
+        let detail = filter_gaps.unwrap_or_default().notes(&strings).join(" ");
+        if !detail.is_empty() {
+            panel = panel.child(
+                div()
+                    .id("notes-filter-incomplete")
+                    .message(Voice::Status, detail.clone())
+                    .p_2()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(detail),
+            );
+        }
         let Some((rows, focuses, state)) = rows else {
             self.clear_note_bounds();
             return panel.into_any_element();
         };
         if rows.is_empty() {
             self.clear_note_bounds();
-            if loading || inventory.is_some() {
+            if loading || inventory.is_some() || filter_reading {
                 return panel.into_any_element();
             }
             let title = if filtered {
@@ -2368,6 +2395,11 @@ mod tests {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
                 viewer.read_marked_words(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
                 let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
                     let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
                     let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());

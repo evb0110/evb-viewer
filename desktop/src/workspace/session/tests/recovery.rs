@@ -1082,12 +1082,29 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
         ticket
     });
     cx.run_until_parked();
+    let mut early = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(early.try_recv().unwrap(), None);
     cx.update(|cx| {
         shared.update(cx, |shared, cx| {
             shared.age_save_for_test();
+            shared.settle_flushes();
             cx.notify();
         });
     });
+    assert_eq!(early.try_recv().unwrap(), Some(false));
+
+    // Tab close and update restart stop before preservation. Quit and system
+    // end ask for a flush, which must answer without an outer deadline.
+    for scope in [
+        crate::workspace::close::Scope::Tab,
+        crate::workspace::close::Scope::UpdateRestart,
+    ] {
+        assert!(cx.read(|cx| viewer.read(cx).is_close_blocked(scope, false, cx)));
+    }
+    let mut stalled = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(stalled.try_recv().unwrap(), Some(false));
 
     let long_save_title = |cx: &mut TestAppContext| -> String {
         cx.update(|cx| {
@@ -1212,6 +1229,14 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     );
 
     drill::clear();
+    let mut retry = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        retry.try_recv().unwrap(),
+        Some(true),
+        "no edit or retry timer"
+    );
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
     drop(answer);
     save.join().unwrap();
     drop((shared, viewer));
@@ -2753,6 +2778,22 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!is_refused(cx), "the words are on the disk");
 
+    // Disk space returns before the window has received the failed write.
+    testing::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let mut retry = cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Retry unchanged"), cx);
+            assert_eq!(during.write(), Some(false));
+            testing::clear();
+            document.flush_drafts(cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(retry.try_recv().unwrap(), Some(true));
+    assert!(!is_refused(cx));
+
     // A write fails, but the reader has typed on, and those words arrive.
     testing::on("manifest-temp-written", || {
         Err(std::io::ErrorKind::StorageFull.into())
@@ -2760,7 +2801,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         shared.update(cx, |document, cx| {
             document.set_note(&tab, write("Typed on"), cx);
-            assert!(!during.write());
+            assert_eq!(during.write(), Some(false));
             testing::clear();
             document.set_note(&tab, write("And on"), cx);
         })
@@ -3276,6 +3317,181 @@ fn retry_drive_click(cx: &mut TestAppContext, linked: bool) {
     end(cx);
     files.iter().for_each(|file| drills::next_start(file));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_restored_split_picture_converts_once_and_keeps_one_note_history(cx: &mut TestAppContext) {
+    restore_split_picture(false, cx);
+}
+
+#[gpui::test]
+fn linked_extensionless_picture_retries_once_for_both_panes(cx: &mut TestAppContext) {
+    restore_split_picture(true, cx);
+}
+
+fn restore_split_picture(retry: bool, cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let source = root.path().join(if retry { "photo" } else { "photo.jpg" });
+    image::RgbImage::new(16, 16)
+        .save_with_format(&source, image::ImageFormat::Jpeg)
+        .unwrap();
+    let converted = || {
+        let pdf = root.path().join("converted.pdf");
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        PilotEdit::viewed_picture(&disk.store, &source, &pdf).unwrap()
+    };
+    cx.update(|cx| {
+        let edits = converted();
+        let path = edits.working().unwrap().path.clone();
+        let mut seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        seed.tab.shared = Some(document::recovered(
+            "photo.pdf".into(),
+            edits,
+            Default::default(),
+            cx,
+        ));
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    cx.read(|cx| workspaces(cx)[0])
+        .update(cx, |workspace, window, cx| {
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    disk.settle(cx);
+    let stored = disk.ledger.checkpoints.read_all().unwrap()[0]
+        .1
+        .clone()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.directories.len(), 2);
+    assert_eq!(
+        stored.directories.values().collect::<BTreeSet<_>>().len(),
+        1
+    );
+    end(cx);
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    disk.restore(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    if retry {
+        cx.update(|cx| {
+            replies.pop().unwrap()(Err(Some(Error::new("not-found", "Disconnected"))), cx)
+        });
+        disk.settle(cx);
+        PICTURE_REPLIES.set(Some(Vec::new()));
+        cx.read(|cx| workspaces(cx)[0])
+            .update(cx, |workspace, window, cx| {
+                let tabs = workspace.agent_tabs().1;
+                assert_eq!(tabs.len(), 2);
+                for tab in tabs {
+                    let notice = tab
+                        .3
+                        .update(cx, |v, cx| v.notice(cx))
+                        .expect("failed pane has Retry");
+                    let retry = notice
+                        .actions
+                        .iter()
+                        .find(|action| action.id.as_ref() == "retry-open")
+                        .unwrap();
+                    (retry.on_click)(window, cx);
+                }
+            })
+            .unwrap();
+        disk.settle(cx);
+        replies = PICTURE_REPLIES.take().unwrap();
+        assert_eq!(replies.len(), 1, "two Retry clicks share one new attempt");
+    }
+    let edits = converted();
+    let _reader = cx.update(|cx| {
+        let reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(edits.working().unwrap().path.clone(), PAGE);
+        replies.pop().unwrap()(Ok((edits, "photo.pdf".into())), cx);
+        reader
+    });
+    disk.settle(cx);
+    let owners = cx.read(|cx| {
+        workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .iter()
+            .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(owners.len(), 2);
+    assert_eq!(owners[0].entity_id(), owners[1].entity_id());
+    owners[0].update(cx, |doc, cx| {
+        doc.set_note("first", Some(written("linked")), cx)
+    });
+    cx.read(|cx| {
+        let doc = owners[1].read(cx);
+        assert_eq!(doc.note("first").unwrap().text, "linked");
+        assert_eq!(doc.save_as_name().as_deref(), Some("photo.pdf"));
+    });
+    disk.settle(cx);
+    end(cx);
+}
+
+#[gpui::test]
+fn cancelling_picture_restore_answers_both_windows(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let group = Rc::new(PictureGroup::default());
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    cx.update(|cx| {
+        for _ in 0..2 {
+            let seed = Seed::of(crate::viewport::TabSeed {
+                picture_open: Some(group.clone()),
+                path: Some(root.path().join("scan.jpg")),
+                ..Default::default()
+            });
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
+    disk.settle(cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        for handle in windows {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            let viewer = tabs[0].3.read(cx);
+            assert!(viewer.settled() && !viewer.opened_ok() && viewer.owner().is_none());
+        }
+    });
+    end(cx);
+}
+
+#[gpui::test]
+fn an_unclassified_extensionless_jpeg_is_converted_on_open(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("scan");
+    image::RgbImage::new(16, 16)
+        .save_with_format(&path, image::ImageFormat::Jpeg)
+        .unwrap();
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    cx.update(|cx| {
+        let seed = Seed::of(crate::viewport::TabSeed {
+            path: Some(path),
+            ..Default::default()
+        });
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
+    disk.settle(cx);
+    end(cx);
 }
 
 #[gpui::test]

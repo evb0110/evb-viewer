@@ -804,13 +804,6 @@ fn text_field_body(
         Some(value @ Object::String(..)) => {
             pdf_string_to_text(value).ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
         }
-        Some(Object::Stream(stream)) => {
-            let bytes =
-                crate::decompressed_stream_with_limit(stream, MAX_STAMP_APPEARANCE_STREAM_BYTES)
-                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?;
-            let temp = Object::string_literal(bytes);
-            pdf_string_to_text(&temp).ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
-        }
         _ => return Err(PrintAnnotationOmissionReason::InvalidAppearance),
     };
     let multiline = (field.ff & FIELD_FLAG_MULTILINE) != 0;
@@ -1144,14 +1137,8 @@ pub(crate) fn materialize_print_appearances_for_layout(
                     continue;
                 }
                 annotation = paint;
-                // The slice projector only carries scalars. Keep a text stream
-                // for text_field_body's bounded decoder and password masking.
-                if !(inherited.ft.as_deref() == Some(b"Tx")
-                    && matches!(inherited.v, Some(Object::Stream(_))))
-                {
-                    inherited =
-                        collect_inherited_widget_field(document, &annotation, widget_id, page_id);
-                }
+                inherited =
+                    collect_inherited_widget_field(document, &annotation, widget_id, page_id);
                 has_usable_ap = false;
             }
             field = Some(inherited);

@@ -589,7 +589,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=e20784fd8d46a5cb3160b3d49b88bcd1430456fb#e20784fd8d46a5cb3160b3d49b88bcd1430456fb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=017571c0b05ade4212ab5bb6b46be80723b2a164#017571c0b05ade4212ab5bb6b46be80723b2a164"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -624,7 +624,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=e20784fd8d46a5cb3160b3d49b88bcd1430456fb#e20784fd8d46a5cb3160b3d49b88bcd1430456fb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=017571c0b05ade4212ab5bb6b46be80723b2a164#017571c0b05ade4212ab5bb6b46be80723b2a164"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=e20784fd8d46a5cb3160b3d49b88bcd1430456fb#e20784fd8d46a5cb3160b3d49b88bcd1430456fb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=017571c0b05ade4212ab5bb6b46be80723b2a164#017571c0b05ade4212ab5bb6b46be80723b2a164"
 dependencies = [
  "serde",
  "serde_json",
@@ -686,8 +686,8 @@ dependencies = [
 name = "evb-scan-job"
 version = "0.1.0"
 dependencies = [
- "evb-ocr-policy",
  "evb-native-support",
+ "evb-ocr-policy",
  "evb-pdf-image-combine",
  "evb-pdf-page-ops",
  "evb-pdf-tile",
@@ -892,7 +892,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=e20784fd8d46a5cb3160b3d49b88bcd1430456fb#e20784fd8d46a5cb3160b3d49b88bcd1430456fb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=017571c0b05ade4212ab5bb6b46be80723b2a164#017571c0b05ade4212ab5bb6b46be80723b2a164"
 dependencies = [
  "bitflags",
  "hayro-ccitt",
@@ -1797,7 +1797,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.4.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=e20784fd8d46a5cb3160b3d49b88bcd1430456fb#e20784fd8d46a5cb3160b3d49b88bcd1430456fb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=017571c0b05ade4212ab5bb6b46be80723b2a164#017571c0b05ade4212ab5bb6b46be80723b2a164"
 dependencies = [
  "bytemuck",
  "fearless_simd",
