@@ -45,7 +45,7 @@ export function readIgnoreNotes(folder) {
             continue;
         }
         const source = readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
-        for (const [, note, name] of source.matchAll(/#\[ignore = "([^"]+)"\][^;{}]*?\bfn (\w+)/gu)) {
+        for (const [, note, name] of source.matchAll(/\bignore = "([^"]+)"\s*\)?\][^;{}]*?\bfn (\w+)/gu)) {
             notes.set(name, (notes.get(name) ?? new Set()).add(note));
         }
     }

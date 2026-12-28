@@ -2070,7 +2070,7 @@ fn a_private_copy_stops_if_another_writer_uses_the_reserve() {
         || true,
     )
     .unwrap();
-    assert_eq!(copied, CopyAttempt::Interrupted);
+    assert_eq!(copied, CopyAttempt::Filled);
     assert!(target.metadata().unwrap().len() < length);
 }
 
@@ -4661,6 +4661,35 @@ fn scan_read_leases_one_proven_base_across_requests_and_replacement() {
     crate::jobs::cleanup_done();
     assert!(!path.exists(), "the last reader released the copy");
     assert!(edits.scan_read(1).pin(|| true).is_err());
+}
+
+#[test]
+fn a_new_scan_check_does_not_wait_behind_one_that_hangs() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let edits = PilotEdit::new(source, None);
+    edits.remember_content(u64::MAX);
+    let hung = edits.scan_read(0);
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (end, ends) = std::sync::mpsc::channel::<()>();
+    let hanging = std::thread::spawn(move || {
+        hung.pin(|| {
+            let _ = begun.send(());
+            let _ = ends.recv();
+            false
+        })
+        .is_err()
+    });
+    begins.recv().unwrap();
+    edits.leave_busy_scan_base();
+    let next = edits.scan_read(0).pin(|| true).unwrap();
+    assert_eq!(std::fs::read(next.path()).unwrap(), ORIGINAL);
+    edits.leave_busy_scan_base();
+    let same = edits.scan_read(0).pin(|| true).unwrap();
+    assert!(Arc::ptr_eq(&next, &same), "a base nobody waits for stays");
+    drop(end);
+    assert!(hanging.join().unwrap());
 }
 
 #[test]

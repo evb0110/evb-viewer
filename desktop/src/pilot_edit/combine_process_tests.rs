@@ -1035,7 +1035,7 @@ fn viewed_picture_preserves_all_tiff_pages() {
 }
 
 #[test]
-#[ignore = "paired image-open timing with evb-engine, EVB_PAGES_CHECK_DIR and EVB_NEXT_STORE_DIR"]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and EVB_NEXT_STORE_DIR"]
 fn viewed_picture_open_timings() {
     let (docs, store) = root("picture-timing");
     let jpeg = docs.join("12mp.jpg");

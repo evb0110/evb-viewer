@@ -822,6 +822,8 @@ impl Slot {
 #[derive(Debug, Eq, PartialEq)]
 enum CopyAttempt {
     NoRoom,
+    /// The room was there at the start and went to another program meanwhile.
+    Filled,
     Interrupted,
     Stopped,
     Copied,
@@ -894,7 +896,7 @@ fn copy_version(
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             if !space.fits(folder, room) {
-                return Ok(CopyAttempt::Interrupted);
+                return Ok(CopyAttempt::Filled);
             }
             unsynced = 0;
         }
@@ -2182,7 +2184,9 @@ impl PilotEdit {
             if !progress.description_only {
                 match attempt {
                     CopyAttempt::NoRoom => (),
-                    CopyAttempt::Interrupted => progress.description_only = true,
+                    CopyAttempt::Filled | CopyAttempt::Interrupted => {
+                        progress.description_only = true;
+                    }
                     _ => return false,
                 }
             }

@@ -634,6 +634,9 @@ impl SharedDocument {
         if self.pending_scan.is_some() || !self.scan.wants_detection(self.generation) {
             return;
         }
+        if let Some(edits) = &self.edits {
+            edits.leave_busy_scan_base();
+        }
         let Some((basis, lease)) = self.scan_basis() else {
             return;
         };

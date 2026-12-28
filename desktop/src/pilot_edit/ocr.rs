@@ -102,7 +102,7 @@ impl OcrBasis {
             || match super::copy_version(&self.input, fact, None, path, store::leaves_room, &wanted)
             {
                 Ok(CopyAttempt::Copied) => true,
-                Ok(CopyAttempt::NoRoom) => false,
+                Ok(CopyAttempt::NoRoom | CopyAttempt::Filled) => false,
                 Ok(CopyAttempt::Interrupted | CopyAttempt::Stopped) => return Err(changed()),
                 Err(e) if full(&e) => false,
                 Err(e) => return Err(e.into()),
@@ -449,6 +449,22 @@ impl PilotEdit {
                 .filter(|(g, _)| *g == generation)
                 .is_some_and(|(_, cache)| cache.base.try_lock().is_ok_and(|base| base.is_some()))
         })
+    }
+
+    /// A check that was stopped can still hang on a silent drive with the base in hand.
+    /// The next one starts with a base of its own instead of waiting behind it.
+    pub(crate) fn leave_busy_scan_base(&self) {
+        if let Some(originals) = self.document.originals.get() {
+            let mut owner = originals.scan.lock().unwrap();
+            if owner.as_ref().is_some_and(|(_, cache)| {
+                matches!(
+                    cache.base.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                )
+            }) {
+                owner.take();
+            }
+        }
     }
 
     pub(crate) fn release_scan_base(&self) {

@@ -483,7 +483,7 @@ mod tree_process_tests {
     #[test]
     #[cfg_attr(
         windows,
-        ignore = "requires evb-windows-job-launcher beside the test executable"
+        ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"
     )]
     fn ending_a_run_ends_what_its_child_started_too() {
         #[cfg(unix)]

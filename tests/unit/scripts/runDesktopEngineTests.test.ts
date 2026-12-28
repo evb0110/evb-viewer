@@ -20,7 +20,7 @@ const SOURCE = `
 fn combines() {}
 #[gpui::test]
 #[ignore = "requires evb-engine beside the test executable"]
-#[cfg(unix)]
+#[cfg_attr(unix, serial)]
 fn saves(cx: &mut TestAppContext) {}
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
@@ -28,6 +28,12 @@ fn scans_a_book() {}
 #[test]
 #[ignore = "started by another test"]
 fn child() {}
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"
+)]
+fn ends_its_child() {}
 #[test]
 #[ignore]
 fn silent() {}
@@ -70,6 +76,7 @@ describe('desktop engine tests', () => {
             'a::combines: test\r\nb::saves: test\nb::scans_a_book: test\nc::child: test\nd: benchmark\n\n4 tests\n',
         );
         expect(selectEngineTests(names, notes)).toEqual(['a::combines', 'b::saves']);
+        expect(selectEngineTests(['c::ends_its_child'], notes)).toEqual(['c::ends_its_child']);
         expect(() => selectEngineTests([...names, 'd::silent'], notes)).toThrow('d::silent');
         expect(() => selectEngineTests(['c::child'], notes)).toThrow('no engine tests');
     });
