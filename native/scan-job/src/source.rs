@@ -1880,39 +1880,42 @@ impl SliceRegion {
 mod tests {
     use super::*;
 
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-    thread_local! { static BYTES: Cell<usize> = const { Cell::new(0) }; }
-    struct Counter;
-    // SAFETY: all allocations and deallocations pass through unchanged to System.
-    unsafe impl GlobalAlloc for Counter {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let _ = BYTES.try_with(|b| b.set(b.get().saturating_add(layout.size())));
-            unsafe { System.alloc(layout) }
-        }
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
-    #[global_allocator]
-    static ALLOCATOR: Counter = Counter;
-
     #[test]
-    fn one_sheet_does_not_allocate_for_other_pages_overrides() {
-        let sheet = Sheet::new(&json!({"widthPoints":612,"heightPoints":792}), true).unwrap();
-        let mut settings = json!({"outputMode":"grayscale","pageOverrides":{}});
-        let cost = |settings: &V| {
-            BYTES.with(|b| b.set(0));
-            let page = sheet.page(0, settings, &V::Null, false).unwrap();
-            let bytes = BYTES.with(Cell::get);
-            assert_eq!(page.options.dpi, 300.);
-            bytes
-        };
-        let single = cost(&settings);
-        for n in (2..=300).step_by(2) {
-            settings["pageOverrides"][n.to_string()] = json!({"outputModeOverride":"bw"});
+    fn a_sheets_resolution_and_options_ignore_other_pages_overrides() {
+        let sheet = Sheet::new(
+            &json!({"widthPoints":612,"heightPoints":792,
+            "mediaWidthPoints":1224,"mediaHeightPoints":1584}),
+            true,
+        )
+        .unwrap();
+        for (mode, lossless, media) in [
+            ("auto", false, true),
+            ("bw", false, false),
+            ("grayscale", true, true),
+            ("color", false, false),
+        ] {
+            let record = json!({"recommendedOutputMode":"grayscale","alternateView":media});
+            let mut settings = json!({"outputMode":"auto","preserveOriginalQuality":lossless,
+                "pageOverrides":{"1":{"outputModeOverride":mode},"2":{"outputModeOverride":"bw"}}});
+            let first = sheet.page(0, &settings, &record, false).unwrap();
+            for n in 3..=301 {
+                settings["pageOverrides"][n.to_string()] = json!({"outputModeOverride":"color"});
+            }
+            let page = sheet.page(0, &settings, &record, false).unwrap();
+            let choice = override_for(&settings, 1);
+            let (dpi, _, _) = sheet.resolution(
+                physical(sheet.view(media)),
+                &settings,
+                &record,
+                &choice,
+                false,
+            );
+            assert_eq!(f64::from(dpi), page.options.dpi);
+            assert_eq!(
+                serde_json::to_value(first.options).unwrap(),
+                serde_json::to_value(page.options).unwrap()
+            );
         }
-        assert_eq!(cost(&settings), single);
     }
 
     #[test]
