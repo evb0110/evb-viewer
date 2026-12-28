@@ -129,7 +129,7 @@ interface IChangedAreaClassifierModule {
         },
     ) => IChangedAreaSelection;
     expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
-    expandDesktopNativeMatrix: (desktopSelected: boolean, completeSet: boolean) => IDesktopNativeMatrixEntry[];
+    expandDesktopNativeMatrix: (desktopSelected: boolean, completeSet: boolean, event?: string) => IDesktopNativeMatrixEntry[];
     expandSplitBrowserIntegrationShards: (browserSpecs: readonly string[]) => {
         esbuild: IBrowserShardEntry[];
         nuxt: IBrowserShardEntry[];
@@ -325,12 +325,13 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
         inputs: readonly string[];
         platform: string;
         reason: string;
+        afterMerge?: true;
     }[];
     CI_POLICY_MODE: 'desktop-focus' | 'full';
     listAfterMergeLaneIds: () => string[];
     listDeclaredWorkflowJobIds: (file: 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml') => string[];
-    selectBreakpointJobs: (mode?: 'desktop-focus' | 'full') => string[];
-    selectBreakpointLanes: (mode?: 'desktop-focus' | 'full') => readonly { id: string }[];
+    selectBreakpointJobs: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => string[];
+    selectBreakpointLanes: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => readonly { id: string }[];
     selectReleaseGateRequirements: (
         channel: 'stable' | 'nightly-electron' | 'android' | 'nightly-next',
         mode?: 'desktop-focus' | 'full',
@@ -661,8 +662,12 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('keeps full browser coverage on push and dispatch and scopes a test-only PR', () => {
-        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
+    it('keeps full browser coverage on schedule and dispatch, reduces push under desktop-focus, and scopes a test-only PR', () => {
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual([]);
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push', desktopFocus: false }).browser_specs).toEqual(
+            ALL_BROWSER_SPECS,
+        );
+        expect(classifyChangedFiles([], { event: 'schedule' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([], { event: 'workflow_dispatch' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], COMPLETE_PR).browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
     });
@@ -785,15 +790,24 @@ describe('changed-area classifier', () => {
             writeFileSync(join(root, 'README.md'), '# Fixture\n');
             const head = await commitAllAsync(root, 'base');
             const base = 'unavailable-push-base';
-            const [hosted, local] = await Promise.all([
+            const [hostedPush, hostedDispatch, local] = await Promise.all([
                 runClassifierForRangeAsync(root, base, head, { event: 'push' }),
+                runClassifierForRangeAsync(root, base, head, { event: 'workflow_dispatch' }),
                 runLocalClassifierAsync([`--base=${base}`, `--head=${head}`], root),
             ]);
-            expect(hosted).toMatchObject({
+            expect(hostedPush).toMatchObject({
                 files: null,
-                selected: ALL_JOBS,
+                selected: ALL_JOBS.filter((job) => !AFTER_MERGE_JOBS.includes(job)),
+                lanes: [],
+                browser_specs: [],
+                complete_set: false,
+            });
+            expect(hostedDispatch).toMatchObject({
+                files: null,
+                selected: [...ALL_GATED_JOBS],
                 lanes: ALL_LANES,
                 browser_specs: ALL_BROWSER_SPECS,
+                complete_set: true,
             });
             expect(local).toMatchObject({
                 files: null,
@@ -871,7 +885,7 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('requests packaged smoke for packaging changes or an unavailable diff, on a push as on a complete PR', () => {
+    it('requests packaged smoke for packaging changes or an unavailable diff on complete runs, and skips it on reduced PR/push', () => {
         const packaging = 'app/platform/browser-api/engine.worker.ts';
         const pullRequest = COMPLETE_PR;
         expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
@@ -882,7 +896,9 @@ describe('changed-area classifier', () => {
         });
         expect(classifyChangedFiles(['unknown-folder/new-file.txt', packaging], pullRequest).packaged_smoke).toBe(true);
         expect(classifyChangedFiles(null, pullRequest).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles([packaging], { event: 'push' }).packaged_smoke).toBe(true);
+        expect(classifyChangedFiles([packaging], { event: 'schedule' }).packaged_smoke).toBe(true);
+        expect(classifyChangedFiles([packaging], { event: 'push', desktopFocus: false }).packaged_smoke).toBe(true);
+        expect(classifyChangedFiles([packaging], { event: 'push' }).packaged_smoke).toBe(false);
         expect(classifyChangedFiles([packaging], { event: 'pull_request', desktopFocus: true }).packaged_smoke).toBe(false);
     });
 
@@ -1148,9 +1164,14 @@ describe('changed-area classifier', () => {
             expect(selection.lanes, file).toEqual(ALL_LANES);
         }
 
-        const nullDiff = classifyChangedFiles(null, { event: 'push' });
-        expect(nullDiff.selected).toEqual(['publication_policy', ...ALL_GATED_JOBS]);
-        expect(nullDiff.lanes).toEqual(ALL_LANES);
+        const nullDiffSchedule = classifyChangedFiles(null, { event: 'schedule' });
+        expect(nullDiffSchedule.selected).toEqual([...ALL_GATED_JOBS]);
+        expect(nullDiffSchedule.lanes).toEqual(ALL_LANES);
+
+        const nullDiffPush = classifyChangedFiles(null, { event: 'push' });
+        expect(nullDiffPush.selected).toEqual(ALL_JOBS.filter((job) => !AFTER_MERGE_JOBS.includes(job)));
+        expect(nullDiffPush.lanes).toEqual([]);
+        expect(nullDiffPush.complete_set).toBe(false);
     });
 
     it('keeps review config, dead-code config, and non-CI workflows on baseline unit and lint checks', () => {
@@ -1305,7 +1326,7 @@ describe('changed-area classifier', () => {
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
             const packagingScripts = selectsPackagingScripts(files, event);
             const nativeBuildSelected =
-                (selection.complete_set && selection.selected.includes('desktop_native')) ||
+                selection.selected.includes('desktop_native') ||
                 ['strict_build', 'native_pdf_integration', 'unit_wasm'].some((job) => selection.selected.includes(job));
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
@@ -1318,6 +1339,9 @@ describe('changed-area classifier', () => {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
                 desktop_engine_tests: {
+                    result: selection.selected.includes('desktop_native') ? 'success' : 'skipped',
+                },
+                desktop_engine_tests_windows: {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
@@ -1344,7 +1368,7 @@ describe('changed-area classifier', () => {
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                         desktop_crates: JSON.stringify(selection.desktop_crates),
                         desktop_matrix: JSON.stringify(
-                            expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set),
+                            expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set, event),
                         ),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                     },
@@ -1403,12 +1427,13 @@ describe('changed-area classifier', () => {
                     'desktop_native_linux_roundtrip',
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
+                    'desktop_engine_tests_windows',
                     'browser_integration_esbuild',
                     'packaging_scripts',
                     ...ALL_JOBS,
                 ]),
             );
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 9);
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 10);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
@@ -1861,6 +1886,7 @@ describe('changed-area classifier', () => {
                 'desktop_native_linux_build',
                 'desktop_native_linux_tests',
                 'desktop_native_linux_roundtrip',
+                'desktop_engine_tests',
             ] as const) {
                 for (const result of ['failure', 'cancelled', 'skipped'] as const) {
                     const broken = makeNeeds(['desktop/src/main.rs']);
@@ -1903,8 +1929,8 @@ describe('changed-area classifier', () => {
             mixedNeeds.changed_areas.outputs.desktop_only = 'true';
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
 
-            const tamperedMatrix = makeNeeds(['desktop/src/main.rs'], 'push');
-            tamperedMatrix.changed_areas.outputs.desktop_matrix = JSON.stringify(expandDesktopNativeMatrix(true, false));
+            const tamperedMatrix = makeNeeds(['desktop/src/main.rs'], 'push', { desktopFocus: true });
+            tamperedMatrix.changed_areas.outputs.desktop_matrix = JSON.stringify(expandDesktopNativeMatrix(true, true, 'push'));
             expect(() => requireWorkflowGates(tamperedMatrix, 'push')).toThrow('Invalid desktop_native matrix selection');
         });
 
@@ -1940,7 +1966,7 @@ describe('changed-area classifier', () => {
                 }
             });
 
-            it.each(['push', 'workflow_dispatch', 'schedule', ''])('never reduces the selection for event "%s"', (event) => {
+            it.each(['workflow_dispatch', 'schedule', ''])('never reduces the selection for event "%s"', (event) => {
                 for (const files of [
                     null,
                     ['unknown-folder/new-file.txt'],
@@ -1962,15 +1988,20 @@ describe('changed-area classifier', () => {
                 }
             });
 
-            it('accepts a reduced set on a pull request only, so a green push run always proves the complete set', () => {
+            it('accepts a reduced Linux set on pull_request and push, and requires the complete set on schedule and workflow_dispatch', () => {
                 for (const files of [['app/app.vue'], ['desktop/src/main.rs'], ['unknown-folder/new-file.txt']]) {
-                    const reduced = makeNeeds(files, 'pull_request', mergeGate);
-                    expect(reduced.changed_areas.outputs.complete_set).toBe('false');
-                    expect(() => requireWorkflowGates(reduced, 'pull_request')).not.toThrow();
-                    for (const event of ['push', 'workflow_dispatch', 'schedule', 'merge_group', '']) {
-                        expect(() => requireWorkflowGates(reduced, event), event).toThrow();
+                    const reducedPr = makeNeeds(files, 'pull_request', mergeGate);
+                    expect(reducedPr.changed_areas.outputs.complete_set).toBe('false');
+                    expect(() => requireWorkflowGates(reducedPr, 'pull_request')).not.toThrow();
+
+                    const reducedPush = makeNeeds(files, 'push', mergeGate);
+                    expect(reducedPush.changed_areas.outputs.complete_set).toBe('false');
+                    expect(() => requireWorkflowGates(reducedPush, 'push')).not.toThrow();
+
+                    for (const event of ['workflow_dispatch', 'schedule', 'merge_group', '']) {
+                        expect(() => requireWorkflowGates(reducedPr, event), event).toThrow();
                     }
-                    expect(() => requireWorkflowGates(reduced, 'push')).toThrow('Only a pull request under desktop-focus');
+                    expect(() => requireWorkflowGates(reducedPr, 'merge_group')).toThrow('Only pull_request or push under desktop-focus');
                 }
             });
 
@@ -1985,12 +2016,15 @@ describe('changed-area classifier', () => {
                 expect(() => requireWorkflowGates(mislabelled, 'pull_request')).toThrow('Incomplete changed-area job selection');
             });
 
-            it('compiles for Windows and tests on Linux before merge, and runs every desktop platform after it', () => {
-                expect(expandDesktopNativeMatrix(true, false).map(({ label }) => label)).toEqual([
+            it('runs Linux engine tests in parallel on PRs and main pushes, Linux-only clippy on main pushes, and all 3 desktop OSes on complete runs', () => {
+                expect(expandDesktopNativeMatrix(true, false, 'pull_request').map(({ label }) => label)).toEqual([
                     'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
                     'Desktop Native Check (x86_64-pc-windows-msvc)',
                 ]);
-                const complete = expandDesktopNativeMatrix(true, true);
+                expect(expandDesktopNativeMatrix(true, false, 'push').map(({ label }) => label)).toEqual([
+                    'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
+                ]);
+                const complete = expandDesktopNativeMatrix(true, true, 'schedule');
                 expect(complete).toHaveLength(3);
                 expect(complete).toEqual(
                     expect.arrayContaining([
@@ -2012,7 +2046,17 @@ describe('changed-area classifier', () => {
                 expect(jobs.desktop_native_linux_roundtrip?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
                 expect(gate.steps.some(({ name }) => name === 'Verify Linux desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
-                expect(jobs.desktop_engine_tests?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
+                expect(jobs.desktop_engine_tests?.needs).toEqual(['changed_areas', 'desktop_native_linux_build', 'build_native_linux']);
+                expect(jobs.desktop_engine_tests?.if).toContain(
+                    "contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native')",
+                );
+                expect(jobs.desktop_engine_tests?.if).not.toContain("&& needs.changed_areas.outputs.complete_set == 'true'");
+                expect(jobs.desktop_engine_tests_windows?.needs).toEqual([
+                    'changed_areas',
+                    'desktop_engine_windows_build',
+                    'windows_atomic_pdf_replacement',
+                ]);
+                expect(jobs.desktop_engine_tests_windows?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
             });
 
             it('runs the desktop lanes for an engine change on main, where the engine tests need them', () => {
@@ -2049,15 +2093,10 @@ describe('changed-area classifier', () => {
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
                 jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
             };
-            // The macOS build consumes the shared WASM build; a cold build inside it passed its time limit.
-            const macosBuild = nightly.jobs.electron_e2e_macos_build;
-            expect(macosBuild?.needs).toBe('nightly_browser_wasm');
-            expect(macosBuild?.steps?.filter((step) => step.with?.wasm !== undefined)).toEqual([]);
-            expect(macosBuild?.steps?.some((step) => step.run?.includes('run-wasm-transfer.mjs restore browser'))).toBe(true);
-            expect(nightly.jobs.nightly_browser_wasm?.steps?.find((step) => step.with?.wasm === 'true')?.with).toMatchObject({
-                'scan-simd-oracle': 'true',
-            });
-            expect(nightly.jobs.report?.needs).toContain('nightly_browser_wasm');
+            expect(nightly.jobs.nightly_browser_wasm).toBeUndefined();
+            expect(nightly.jobs.electron_e2e_macos_build).toBeUndefined();
+            expect(nightly.jobs.nightly_electron_e2e_macos).toBeUndefined();
+            expect(nightly.jobs.nightly_electron_e2e_macos_extended).toBeUndefined();
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
             expect(nightly.jobs.report?.needs).toContain('nightly_desktop_native_release');
             // Android runs once a day, in the daily full ci.yml run.
@@ -2221,6 +2260,7 @@ describe('changed-area classifier', () => {
                 desktop_native_linux_roundtrip: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_engine_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
+                desktop_engine_tests_windows: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -2797,9 +2837,13 @@ describe('changed-area classifier', () => {
                 }
 
                 const mainResult = classifyChangedFiles([nativeFile], mainFocus);
+                expect(mainResult.complete_set, nativeFile).toBe(false);
                 expect(mainResult.selected, nativeFile).toEqual(
-                    expect.arrayContaining(['rust', 'scan_cleanup_catastrophe', 'unit_wasm', 'strict_build', 'electron_e2e']),
+                    expect.arrayContaining(['publication_policy', 'rust', 'scan_cleanup_catastrophe', 'desktop_native']),
                 );
+                for (const dailyOnly of ['strict_build', 'electron_e2e', 'browser_integration', 'android_build', 'android_e2e']) {
+                    expect(mainResult.selected, `${nativeFile} on main should defer ${dailyOnly}`).not.toContain(dailyOnly);
+                }
             }
 
             const combinedPr = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], prFocus);
@@ -2815,15 +2859,19 @@ describe('changed-area classifier', () => {
             expect(mixedNativeTs.selected).not.toContain('scan_cleanup_oracles');
             expect(mixedNativeTs.selected).not.toContain('android_build');
 
-            // Android, web/renderer, and Electron run on main when their own sources change.
-            for (const androidFile of ['android/app/build.gradle', '.github/actions/setup-android/action.yml']) {
-                const androidRes = classifyChangedFiles([androidFile], mainFocus);
-                expect(androidRes.selected, androidFile).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
-            }
-            for (const file of ['app/app.vue', 'electron/main.ts']) {
-                const { selected } = classifyChangedFiles([file], mainFocus);
-                expect(selected, file).toEqual(expect.arrayContaining(['strict_build', 'electron_e2e']));
+            // Android, web/renderer, and Electron are deferred off main pushes to daily schedule and Stable candidates.
+            for (const file of [
+                'android/app/build.gradle',
+                '.github/actions/setup-android/action.yml',
+                'app/app.vue',
+                'electron/main.ts',
+            ]) {
+                const { selected, complete_set } = classifyChangedFiles([file], mainFocus);
+                expect(complete_set, file).toBe(false);
+                expect(selected, file).not.toContain('strict_build');
+                expect(selected, file).not.toContain('electron_e2e');
                 expect(selected, file).not.toContain('android_build');
+                expect(selected, file).not.toContain('browser_integration');
             }
 
             // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.
@@ -2889,6 +2937,7 @@ describe('changed-area classifier', () => {
                     'desktop_native_linux_roundtrip',
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
+                    'desktop_engine_tests_windows',
                     'scan_cleanup_catastrophe',
                     'strict_build',
                     'native_pdf_integration',
@@ -3037,12 +3086,50 @@ describe('changed-area classifier', () => {
             );
             expect(plainNodeCheck.status, plainNodeCheck.stderr).toBe(0);
 
+            // Closed list of pull-request-blocking lanes in ci.yml (every ci.yml lane
+            // without afterMerge, excluding the schedule-only failure notifier).
+            // One in, one out: this array may change, never grow.
+            const prBlockingLanes = [
+                'build_native_linux',
+                'build_wasm',
+                'changed_areas',
+                'desktop_engine_tests',
+                'desktop_native_linux_build',
+                'desktop_native_linux_clippy',
+                'desktop_native_linux_roundtrip',
+                'desktop_native_linux_tests',
+                'desktop_native_windows_check',
+                'gates_ok',
+                'landing',
+                'lint',
+                'native_pdf_integration',
+                'packaging_scripts',
+                'publication_policy',
+                'rust',
+                'scan_cleanup_catastrophe',
+                'typecheck',
+                'unit',
+                'unit_app',
+                'unit_wasm',
+            ] as const;
+            expect(
+                lanesTable.CI_LANES.filter(
+                    (lane) =>
+                        lane.workflows.some((ref) => ref.file === 'ci.yml') &&
+                        lane.id !== 'notify_scheduled_failure' &&
+                        lane.afterMerge !== true,
+                )
+                    .map((lane) => lane.id)
+                    .sort(),
+            ).toEqual([...prBlockingLanes]);
+
             expect(lanesTable.selectBreakpointJobs('desktop-focus')).toEqual([
                 'linux_package_dry_run',
                 'macos_desktop_native',
                 'windows_desktop_exe',
                 'windows_desktop_native',
             ]);
+            expect(lanesTable.selectBreakpointJobs('desktop-focus', 'mac')).toEqual(['macos_desktop_native']);
             expect(lanesTable.selectReleaseGateRequirements('stable', 'desktop-focus').requireFullCi).toBe(true);
             expect(lanesTable.selectReleaseGateRequirements('stable', 'full').requireFullCi).toBe(false);
             expect(lanesTable.selectReleaseGateRequirements('nightly-next', 'desktop-focus').requirePlatformBreakpoint).toBe(true);

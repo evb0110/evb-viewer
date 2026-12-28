@@ -43,19 +43,20 @@ export interface ICiLaneDefinition {
     readonly platform: TCiPlatform;
     readonly reason: string;
     readonly matrix?: IDesktopMatrixSpec;
-    /** Skipped on pull requests while merges are gated by the small set; every push to main runs it. */
+    /** Deferred to daily full CI and Stable candidates (and breakpoints for macOS/Windows desktop). */
     readonly afterMerge?: true;
 }
 
 /**
  * One-line policy switch for the EVB Viewer Next (GPUI) desktop parity programme (D45).
  *
- * - `'desktop-focus'`: a pull request runs the merge gate, which is the complete
- *   set for its changed paths without the `afterMerge` lanes (and only the Rust
- *   lanes for `native/**`). The `full-ci` label asks for the complete set.
- *   Pushes to `main` always run the complete set for every path changed since
- *   the last green push run.
- * - `'full'`: pull requests run the complete set as well.
+ * - `'desktop-focus'`: pull requests and pushes to `main` run the Linux lanes
+ *   and Linux engine tests for their changed paths (PRs also run a Windows
+ *   `cargo check`). The `afterMerge` lanes (macOS, Windows, Windows engine,
+ *   Electron, browser, Android) run daily (`schedule`) and on Stable candidates
+ *   (`workflow_dispatch`). Label a PR `full-ci` only for engine file writing,
+ *   updater, or packaging changes.
+ * - `'full'`: pull requests and pushes run the complete set.
  */
 export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';
 
@@ -232,7 +233,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'windows-x64',
-        reason: 'Fast cached Windows cargo check on pull requests; main runs the full Windows lane instead',
+        reason: 'Fast cached Windows cargo check on pull requests; daily CI and Stable candidates run the full Windows lane',
         matrix: {
             os: 'windows-2025',
             target: 'x86_64-pc-windows-msvc',
@@ -249,7 +250,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'macos-arm64',
-        reason: 'macOS clippy and tests; after every merge and at breakpoints',
+        reason: 'macOS clippy and tests; daily, on Stable candidates, and at breakpoints',
         matrix: {
             os: 'macos-15',
             target: 'aarch64-apple-darwin',
@@ -267,7 +268,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'windows-x64',
-        reason: 'Windows clippy and tests; after every merge and at breakpoints',
+        reason: 'Windows clippy and tests; daily, on Stable candidates, and at breakpoints',
         matrix: {
             os: 'windows-2025',
             target: 'x86_64-pc-windows-msvc',
@@ -285,20 +286,28 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'windows-x64',
-        reason: 'Windows x64 Next executable (-O1 leaf) + DLL allowlist gate; after every merge and at breakpoints',
+        reason: 'Windows x64 Next executable (-O1 leaf) + DLL allowlist gate; daily, on Stable candidates, and at breakpoints',
         afterMerge: true,
     },
 
     {
         id: 'desktop_engine_tests',
-        workflows: [
-            { file: 'ci.yml', jobId: 'desktop_engine_tests' },
-            { file: 'ci.yml', jobId: 'desktop_engine_windows_build' },
-        ],
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_engine_tests' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: [...DESKTOP_NATIVE_INPUTS, 'native/**'],
         platform: 'linux-x64',
-        reason: 'Page, combine and protected-file tests of EVB Viewer Next against the real evb-engine on Linux and Windows; after every merge',
+        reason: 'Real evb-engine tests on Linux in the PR gate and on main; depends only on Linux build jobs',
+    },
+    {
+        id: 'desktop_engine_tests_windows',
+        workflows: [
+            { file: 'ci.yml', jobId: 'desktop_engine_windows_build' },
+            { file: 'ci.yml', jobId: 'desktop_engine_tests_windows' },
+        ],
+        tier: { full: 'push', 'desktop-focus': 'daily' },
+        inputs: [...DESKTOP_NATIVE_INPUTS, 'native/**'],
+        platform: 'windows-x64',
+        reason: 'Real evb-engine tests on Windows; runs daily and on Stable candidates',
         afterMerge: true,
     },
     {
@@ -571,44 +580,12 @@ export const CI_LANES = [
         reason: 'Native parser fuzz canaries',
     },
     {
-        id: 'nightly_browser_wasm',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_browser_wasm' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Browser WASM producer for the nightly macOS build',
-    },
-    {
-        id: 'electron_e2e_macos_build',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'electron_e2e_macos_build' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'macos-arm64',
-        reason: 'macOS Electron bundle producer for nightly macOS E2E lanes',
-    },
-    {
-        id: 'nightly_electron_e2e_macos',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_macos' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'macos-arm64',
-        reason: 'macOS Electron real-app E2E matrix',
-    },
-    {
         id: 'nightly_electron_e2e_search_match_scroll',
         workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_search_match_scroll' }],
         tier: { full: 'daily', 'desktop-focus': 'daily' },
         inputs: [],
         platform: 'linux-x64',
         reason: 'Electron search-match scroll regression witness',
-    },
-    {
-        id: 'nightly_electron_e2e_macos_extended',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_macos_extended' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'macos-arm64',
-        reason: 'macOS Electron large-PDF and visible-window extended suite',
     },
     {
         id: 'warm_windows_arm64_cache',
@@ -715,35 +692,40 @@ export function listDeclaredWorkflowJobIds(file: TCiWorkflowFile): string[] {
     return [...ids].sort();
 }
 
-/** ci.yml lanes that a pull request leaves to the push run on `main`. */
+/** ci.yml lanes deferred to daily full CI and Stable candidates under `desktop-focus`. */
 export function listAfterMergeLaneIds(): string[] {
     return CI_LANES.filter((lane: ICiLaneDefinition) => lane.afterMerge === true).map((lane) => lane.id);
 }
 
-/** The complete set runs the full Windows lane, which includes everything the pull request check compiles. */
-export function selectDesktopMatrixLanes(desktopSelected: boolean, completeSet: boolean): IDesktopMatrixSpec[] {
+/** Pull requests run Linux clippy + Windows check; main pushes run Linux clippy only; complete sets run all three OSes. */
+export function selectDesktopMatrixLanes(desktopSelected: boolean, completeSet: boolean, event = 'pull_request'): IDesktopMatrixSpec[] {
     if (!desktopSelected) {
         return [];
     }
     return CI_LANES.flatMap((lane: ICiLaneDefinition) => {
-        const runs = completeSet ? lane.id !== 'desktop_native_windows_check' : lane.afterMerge !== true;
+        const runs = completeSet
+            ? lane.id !== 'desktop_native_windows_check'
+            : lane.afterMerge !== true && (event !== 'push' || lane.id !== 'desktop_native_windows_check');
         return lane.matrix && runs ? [{ ...lane.matrix }] : [];
     });
 }
 
-export function selectBreakpointLanes(mode: TCiPolicyMode = CI_POLICY_MODE): ICiLaneDefinition[] {
+export type TBreakpointPlatform = 'all' | 'mac';
+
+export function selectBreakpointLanes(mode: TCiPolicyMode = CI_POLICY_MODE, platform: TBreakpointPlatform = 'all'): ICiLaneDefinition[] {
     return CI_LANES.filter(
         (lane) =>
             lane.workflows.some((ref) => ref.file === 'platform-breakpoint.yml') &&
             lane.id !== 'breakpoint_select' &&
             lane.id !== 'breakpoint_ok' &&
-            (getLaneTier(lane, mode) === 'breakpoint' || lane.id.startsWith('package_dry_run_')),
+            (getLaneTier(lane, mode) === 'breakpoint' || lane.id.startsWith('package_dry_run_')) &&
+            (platform === 'all' || lane.platform === 'macos-arm64'),
     );
 }
 
-export function selectBreakpointJobs(mode: TCiPolicyMode = CI_POLICY_MODE): string[] {
+export function selectBreakpointJobs(mode: TCiPolicyMode = CI_POLICY_MODE, platform: TBreakpointPlatform = 'all'): string[] {
     const jobIds = new Set<string>();
-    for (const lane of selectBreakpointLanes(mode)) {
+    for (const lane of selectBreakpointLanes(mode, platform)) {
         for (const ref of lane.workflows) {
             if (ref.file === 'platform-breakpoint.yml') {
                 jobIds.add(ref.jobId);
@@ -845,7 +827,7 @@ export function buildCiRunLaneSummary(options: {
     readonly packagingScripts: boolean;
 }): string {
     const matrixLabels = new Set(
-        selectDesktopMatrixLanes(options.selected.includes('desktop_native'), options.completeSet).map(({ label }) => label),
+        selectDesktopMatrixLanes(options.selected.includes('desktop_native'), options.completeSet, options.event).map(({ label }) => label),
     );
     const runs = (lane: ICiLaneDefinition) => {
         if (lane.matrix) {
@@ -854,11 +836,12 @@ export function buildCiRunLaneSummary(options: {
         if (
             lane.id === 'desktop_native_linux_build' ||
             lane.id === 'desktop_native_linux_tests' ||
-            lane.id === 'desktop_native_linux_roundtrip'
+            lane.id === 'desktop_native_linux_roundtrip' ||
+            lane.id === 'desktop_engine_tests'
         ) {
             return options.selected.includes('desktop_native');
         }
-        if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests') {
+        if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests_windows') {
             return options.completeSet && matrixLabels.size > 0;
         }
         if (lane.id === 'packaging_scripts') {
@@ -874,15 +857,11 @@ export function buildCiRunLaneSummary(options: {
         why: lane.reason,
     });
     return formatLaneSelectionSummary({
-        title: options.completeSet ? 'CI Lane Selection (complete set)' : 'CI Lane Selection (merge gate)',
+        title: options.completeSet ? 'CI Lane Selection (complete set)' : 'CI Lane Selection (Linux gate)',
         mode: options.mode,
         event: options.event,
         running: ciLanes.filter(runs).map(toEntry),
-        deferred: options.completeSet
-            ? []
-            : ciLanes
-                  .filter((lane: ICiLaneDefinition) => lane.afterMerge === true)
-                  .map((lane) => ({ ...toEntry(lane), tier: 'push' as const })),
+        deferred: options.completeSet ? [] : ciLanes.filter((lane: ICiLaneDefinition) => lane.afterMerge === true).map(toEntry),
     });
 }
 
@@ -891,10 +870,14 @@ function runCli(argv = process.argv.slice(2)) {
     const summaryFile = process.env.GITHUB_STEP_SUMMARY ?? '';
     if (argv.includes('--select-breakpoint')) {
         const modeArg = argv.find((arg) => arg.startsWith('--mode='))?.slice('--mode='.length);
+        const platformArg = argv.find((arg) => arg.startsWith('--platform='))?.slice('--platform='.length) || 'all';
+        if (platformArg !== 'all' && platformArg !== 'mac') {
+            throw new Error(`Unknown breakpoint platform: ${platformArg}`);
+        }
         const mode = resolvePolicyMode(modeArg ?? null);
         const event = process.env.EVENT_NAME ?? 'workflow_dispatch';
-        const lanes = selectBreakpointLanes(mode);
-        const jobs = selectBreakpointJobs(mode);
+        const lanes = selectBreakpointLanes(mode, platformArg);
+        const jobs = selectBreakpointJobs(mode, platformArg);
         const payload = {
             mode,
             jobs,

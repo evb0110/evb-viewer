@@ -14,6 +14,7 @@ import {
     planNext,
     publishNextRelease,
     readFailedTests,
+    startPlatformBreakpointIfNeeded,
 } from '@scripts/release/cut-next.mjs';
 import { compareSemverTags, parseNightlyTag } from '@scripts/release/releaseTag.mjs';
 import { nativeInstallerNames, nativeMatrix, nativeTargets, stageNativeLeg, type TNativePlatforms } from '@scripts/release/nativeArtifacts';
@@ -486,7 +487,7 @@ describe('EVB Viewer native Nightly', () => {
     };
     const windows = 'Desktop Native (x86_64-pc-windows-msvc)';
 
-    it('publishes a Mac-only build on the macOS job and names every other red or missing lane', () => {
+    it('publishes a Mac-only build on Linux gate + breakpoint macOS job + signed check and names skipped/red lanes', () => {
         const mac = publishMac(
             {
                 breakpointRuns: [
@@ -494,85 +495,58 @@ describe('EVB Viewer native Nightly', () => {
                         id: 505,
                         head_branch: 'main',
                         head_sha: sha,
-                        status: 'in_progress',
-                        conclusion: null,
+                        status: 'completed',
+                        conclusion: 'success',
                         html_url: 'https://example/505',
                     },
                 ],
-                breakpointJobs: [greenMac, job(2, 'Desktop Native (Windows)', null)],
-                ciJobs: [job(3, windows), job(4, 'Lint'), job(5, 'Android Build', 'cancelled'), job(6, 'gates_ok')],
+                breakpointJobs: [
+                    greenMac,
+                    job(2, 'Desktop Native (Windows)', 'skipped'),
+                    job(9, 'Desktop Native Windows Exe & Package Dry-Run', 'skipped'),
+                    job(10, 'Linux Package Dry-Run', 'skipped'),
+                ],
+                ciJobs: [job(6, 'gates_ok', 'success'), job(8, 'Desktop Engine Tests (Linux)', 'success'), job(4, 'Lint')],
             },
-            { 3: 'running 1 test\ntest updates::tests::real_selector ... FAILED\n', 4: 'error: unused variable' },
+            { 4: 'error: unused variable' },
         );
         expect(mac.publish().published).toBe(true);
         expect(mac.body()).toContain('Back up your work before installing.');
-        expect(mac.body()).toContain(`Failed on this commit:\n- ${windows}: updates::tests::real_selector\n- Lint`);
-        expect(mac.body()).toContain('Not run on this commit:\n- Desktop Native (Windows)\n- Android Build');
-        expect(mac.body()).not.toContain('gates_ok');
-
-        const withoutPush = publishMac({ ciRuns: [] });
-        expect(withoutPush.publish().published).toBe(true);
-        expect(withoutPush.body()).toContain("Not run on this commit:\n- main's full checks");
-    });
-
-    const pushMac = 'Desktop Native (aarch64-apple-darwin)';
-    const desktopCrates = (...lists: string[]) => lists.map((list) => `2026-12-26T20:19:33.0384040Z   DESKTOP_CRATES: ${list}\n`).join('');
-
-    it.for([
-        ['stopped at its time limit', { breakpointJobs: [job(1, macJob, 'cancelled')] }],
-        ['still running', { breakpointJobs: [job(1, macJob, null)] }],
-    ] as const)('publishes on the macOS job of push CI when the breakpoint job is %s', ([, options]) => {
-        const mac = publishMac(
-            { breakpointJobs: [...options.breakpointJobs], ciJobs: [job(7, pushMac, 'success')] },
-            { 7: desktopCrates('[]', '[]') },
+        expect(mac.body()).toContain('Checked on this commit: Linux gate and Linux engine tests, macOS desktop tests and package dry-run');
+        expect(mac.body()).toContain('Failed on this commit:\n- Lint');
+        expect(mac.body()).toContain(
+            'Not run on this commit:\n- Desktop Native (Windows)\n- Desktop Native Windows Exe & Package Dry-Run\n- Linux Package Dry-Run',
         );
-        expect(mac.publish().published).toBe(true);
-        expect(mac.body()).not.toContain('Not run on this commit');
+        expect(mac.body()).not.toContain('gates_ok');
     });
 
-    it('names a breakpoint that never started', () => {
-        const mac = publishMac({ breakpointRuns: [], ciJobs: [job(7, pushMac, 'success')] }, { 7: desktopCrates('[]') });
-        expect(mac.publish().published).toBe(true);
-        expect(mac.body()).toContain('Not run on this commit:\n- the platform breakpoint');
-    });
-
+    const greenGate = job(6, 'gates_ok', 'success');
     const refusals: ReadonlyArray<readonly [string, IPublishFixtureOptions, Readonly<Record<number, string>>, RegExp]> = [
         ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, {}, /no green job 'Start, open and save/u],
         ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, {}, /No green .*macOS/u],
         ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, {}, /No green .*macOS/u],
-        [
-            'a push job that tested only some crates',
-            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac, 'success')] },
-            { 7: desktopCrates('[]', '["evb-desktop"]') },
-            /whole desktop workspace/u,
-        ],
-        [
-            'a push job that does not say what it tested',
-            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac, 'success')] },
-            { 7: 'done < <(jq -er \'.[]\' <<< "${DESKTOP_CRATES:-[]}")\n' },
-            /whole desktop workspace/u,
-        ],
-        [
-            'a red push job beside an unfinished breakpoint job',
-            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac)] },
-            { 7: desktopCrates('[]') },
-            /No green .*macOS/u,
-        ],
+        ['a missing push CI run', { ciRuns: [] }, {}, /No green push CI job 'gates_ok'/u],
+        ['a red push CI gate', { ciJobs: [job(6, 'gates_ok')] }, {}, /No green push CI job 'gates_ok'/u],
         [
             'a recovery failure on Windows',
-            { ciJobs: [job(3, windows)] },
+            { breakpointJobs: [greenMac, job(3, windows)], ciJobs: [greenGate] },
             { 3: 'test workspace::session::tests::recovery::reopens ... FAILED' },
             /recovery::reopens/u,
         ],
         [
             'a save failure in an engine lane',
-            { ciJobs: [job(3, 'Rust (other)')] },
+            { ciJobs: [greenGate, job(3, 'Rust (other)')] },
             { 3: 'test tests::saves_twice ... FAILED' },
             /saves_twice/u,
         ],
-        ['a red save lane', { ciJobs: [job(3, 'Native PDF Save Integration')] }, { 3: '' }, /Native PDF Save/u],
-        ['tests that stop without a name', { ciJobs: [job(3, windows)] }, { 3: 'running 3155 tests\n' }, /without naming every test/u],
-        ['a red lane without a log', { ciJobs: [job(3, windows)] }, {}, /No log/u],
+        ['a red save lane', { ciJobs: [greenGate, job(3, 'Native PDF Save Integration')] }, { 3: '' }, /Native PDF Save/u],
+        [
+            'tests that stop without a name',
+            { breakpointJobs: [greenMac, job(3, windows)], ciJobs: [greenGate] },
+            { 3: 'running 3155 tests\n' },
+            /without naming every test/u,
+        ],
+        ['a red lane without a log', { breakpointJobs: [greenMac, job(3, windows)], ciJobs: [greenGate] }, {}, /No log/u],
     ];
     it.for(refusals)('refuses a Mac-only build with %s', ([, options, logs, error]) => {
         const mac = publishMac(options, logs);
@@ -580,13 +554,73 @@ describe('EVB Viewer native Nightly', () => {
         expect(mac.state().patchCalls).toBe(0);
     });
 
-    it('keeps the full gates for a build of all platforms', () => {
-        const faults: IPublishFixtureOptions[] = [{ ciGatesOk: 'failure' }, { breakpointJobs: [greenMac] }];
+    it('keeps the full gates for a build of all platforms and rejects a Mac-only breakpoint run', () => {
+        const faults: IPublishFixtureOptions[] = [
+            { ciGatesOk: 'failure' },
+            { breakpointJobs: [greenMac] },
+            {
+                breakpointJobs: [
+                    greenMac,
+                    job(2, 'Desktop Native (Windows)', 'skipped'),
+                    { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' },
+                ],
+            },
+        ];
         for (const fault of faults) {
             const all = publishMac({ ...fault, platforms: 'all' });
             expect(all.publish).toThrow();
             expect(all.state().patchCalls).toBe(0);
         }
+
+        const dispatched: string[][] = [];
+        const dispatchOnly = (_command: string, args: string[]) => {
+            if (args.includes('workflow') && args.includes('run')) {
+                dispatched.push(args);
+                return '';
+            }
+            if (args.some((arg) => arg.includes('workflows/platform-breakpoint.yml/runs'))) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        {
+                            id: 505,
+                            head_branch: 'main',
+                            head_sha: sha,
+                            status: 'completed',
+                            conclusion: 'success',
+                            html_url: 'https://example/505',
+                        },
+                    ],
+                });
+            }
+            return JSON.stringify({
+                jobs: [
+                    greenMac,
+                    job(2, 'Desktop Native (Windows)', 'skipped'),
+                    { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' },
+                ],
+            });
+        };
+        expect(
+            startPlatformBreakpointIfNeeded({ sha, platform: 'mac', runCommand: dispatchOnly, stderr: { write: () => {} } })
+                .breakpointStatus,
+        ).toBe('green');
+        expect(
+            startPlatformBreakpointIfNeeded({ sha, platform: 'all', runCommand: dispatchOnly, stderr: { write: () => {} } })
+                .breakpointStatus,
+        ).toBe('dispatched');
+        expect(dispatched).toEqual([['workflow', 'run', 'platform-breakpoint.yml', '--ref', 'main']]);
+        const emptyDispatch: string[][] = [];
+        const emptyRuns = (_command: string, args: string[]) => {
+            if (args.includes('workflow') && args.includes('run')) {
+                emptyDispatch.push(args);
+                return '';
+            }
+            return JSON.stringify({ workflow_runs: [] });
+        };
+        expect(
+            startPlatformBreakpointIfNeeded({ sha, platform: 'mac', runCommand: emptyRuns, stderr: { write: () => {} } }).breakpointStatus,
+        ).toBe('dispatched');
+        expect(emptyDispatch).toEqual([['workflow', 'run', 'platform-breakpoint.yml', '--ref', 'main', '-f', 'platform=mac']]);
     });
 
     describe('failed tests in a job log', () => {
@@ -641,12 +675,14 @@ describe('EVB Viewer native Nightly', () => {
                 stopped: false,
                 unfinished: '',
             });
-            expect(publishMac({ ciJobs: [job(3, 'Rust (pdf-page-ops)')] }, { 3: log + summary }).publish).toThrow(/saves_twice/u);
+            expect(publishMac({ ciJobs: [greenGate, job(3, 'Rust (pdf-page-ops)')] }, { 3: log + summary }).publish).toThrow(
+                /saves_twice/u,
+            );
         });
 
         it('blocks a Rust lane that was killed', () => {
             const log = 'Starting 1295 tests across 14 binaries\n';
-            expect(publishMac({ ciJobs: [job(3, 'Rust (engine)')] }, { 3: log }).publish).toThrow(/without naming every test/u);
+            expect(publishMac({ ciJobs: [greenGate, job(3, 'Rust (engine)')] }, { 3: log }).publish).toThrow(/without naming every test/u);
         });
 
         it('sees a crashed test program beside a named failure', () => {
@@ -1016,6 +1052,11 @@ describe('EVB Viewer Next delivery', () => {
                     ],
                 });
             }
+            if (line.includes('/509/jobs?')) {
+                return JSON.stringify({
+                    jobs: [{ name: 'Desktop Native (Windows)', status: 'in_progress', conclusion: null }],
+                });
+            }
             if (line.startsWith('gh workflow run platform-breakpoint.yml')) {
                 runningBpDispatched = true;
                 return '';
@@ -1060,6 +1101,11 @@ describe('EVB Viewer Next delivery', () => {
             if (line.includes('/510/jobs?')) {
                 return JSON.stringify({
                     jobs: [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
+                });
+            }
+            if (line.includes('/509/jobs?')) {
+                return JSON.stringify({
+                    jobs: [{ name: 'Desktop Native (Windows)', status: 'in_progress', conclusion: null }],
                 });
             }
             if (line.startsWith('gh workflow run platform-breakpoint.yml')) {

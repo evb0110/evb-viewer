@@ -1,13 +1,12 @@
 name: Platform Breakpoint
 
-# Runs the slower cross-OS EVB Viewer Next gates (macOS clippy/tests, Windows
+# Runs the cross-OS EVB Viewer Next gates (macOS clippy/tests, Windows
 # clippy/tests, Windows x64 exe + DLL policy gate, and unsigned package.mjs
 # dry-runs across Linux, macOS, and Windows) at breakpoints:
-#   1. Daily on main (skipped when main HEAD already passed green). Every push to
-#      main already runs the macOS and Windows tests and the Windows exe in ci.yml.
-#   2. In parallel with Next Nightly builds via `cut-next.mjs --build` (required green by `--publish`).
-#   3. On demand via `workflow_dispatch` on main or any pushed topic branch
-#      (producing the `evb-viewer-next-x86_64-pc-windows-msvc` artifact).
+#   1. Daily on main (skipped when main HEAD already passed a full breakpoint).
+#   2. In parallel with Next/Nightly builds via `cut-next.mjs --build` (macOS only
+#      for Mac-only Nightlies via `-f platform=mac`, full for all-platform cuts).
+#   3. On demand via `workflow_dispatch` on main or any pushed topic branch.
 # Lane selection and tier definitions live in scripts/ci/lanes.ts.
 
 concurrency:
@@ -18,6 +17,14 @@ on:
   schedule:
     - cron: '30 5 * * *'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform subset (all, or mac for Mac-only Nightly cuts)
+        type: choice
+        default: all
+        options:
+          - all
+          - mac
 
 permissions:
   actions: read
@@ -50,25 +57,26 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          BREAKPOINT_PLATFORM: ${{ inputs.platform || 'all' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          node scripts/ci/lanes.ts --select-breakpoint
+          node scripts/ci/lanes.ts --select-breakpoint "--platform=${BREAKPOINT_PLATFORM}"
           should_run="true"
           if [ "$EVENT_NAME" = "schedule" ]; then
-            existing_run_id="$(gh api "repos/${GH_REPO}/actions/workflows/platform-breakpoint.yml/runs?branch=main&status=completed&per_page=20" \
-              --jq ".workflow_runs[] | select(.head_sha == \"${HEAD_SHA}\" and .conclusion == \"success\") | .id" | head -n 1 || true)"
-            if [ -n "$existing_run_id" ]; then
-              verdict="$(gh api "repos/${GH_REPO}/actions/runs/${existing_run_id}/jobs?per_page=100" \
-                --jq '.jobs[] | select(.name == "breakpoint_ok") | .conclusion' | head -n 1 || true)"
-              if [ "$verdict" = "success" ]; then
+            for existing_run_id in $(gh api "repos/${GH_REPO}/actions/workflows/platform-breakpoint.yml/runs?branch=main&status=completed&per_page=20" \
+              --jq ".workflow_runs[] | select(.head_sha == \"${HEAD_SHA}\" and .conclusion == \"success\") | .id" || true); do
+              is_full="$(gh api "repos/${GH_REPO}/actions/runs/${existing_run_id}/jobs?per_page=100" \
+                --jq '([.jobs[] | select(.name == "breakpoint_ok" and .conclusion == "success")] | length) == 1 and ([.jobs[] | select(.conclusion == "skipped")] | length) == 0' || true)"
+              if [ "$is_full" = "true" ]; then
                 should_run="false"
-                echo "Skipping scheduled breakpoint: main HEAD ${HEAD_SHA:0:10} already proved green in run ${existing_run_id}."
-                echo "Skipping scheduled breakpoint: \`main\` HEAD \`${HEAD_SHA:0:10}\` already passed in run ${existing_run_id}." >> "$GITHUB_STEP_SUMMARY"
+                echo "Skipping scheduled breakpoint: main HEAD ${HEAD_SHA:0:10} already proved green in full run ${existing_run_id}."
+                echo "Skipping scheduled breakpoint: \`main\` HEAD \`${HEAD_SHA:0:10}\` already passed in full run ${existing_run_id}." >> "$GITHUB_STEP_SUMMARY"
+                break
               fi
-            fi
+            done
           fi
           echo "should_run=${should_run}" >> "$GITHUB_OUTPUT"
 
