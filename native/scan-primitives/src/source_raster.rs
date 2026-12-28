@@ -908,6 +908,8 @@ impl<'p> Scaler<'p> {
                 }
                 let col_min = columns.first().map_or(0, |group| group.start);
                 let col_max = columns.last().map_or(0, |group| group.end);
+                // Consecutive floor endpoints give only q or q + 1 pixels.
+                // Clipping keeps whole groups, so widths are min_cw or min_cw + 1.
                 let min_cw = fewest_columns as usize;
                 let uniform_cw = (fewest_columns == most_columns
                     && columns.iter().enumerate().all(|(i, group)| {
@@ -1019,8 +1021,7 @@ impl<'p> Scaler<'p> {
                             let src_off = row_group.start.wrapping_mul(row_stride);
                             let src = &plane.samples[src_off + span_start..src_off + span_end];
                             average_horiz_u8_c1(
-                                src, columns, *col_min, *min_cw, div0, div1, *numerator, rh_u64,
-                                out_row,
+                                src, columns, *col_min, *min_cw, div0, div1, out_row,
                             );
                         } else if rh <= 257 {
                             vert_u16.resize(span_len, 0);
@@ -1036,8 +1037,7 @@ impl<'p> Scaler<'p> {
                                 average_horiz_u16_c1_cw2(&vert_u16, div0, out_row);
                             } else {
                                 average_horiz_u16_c1(
-                                    &vert_u16, columns, *col_min, *min_cw, div0, div1, *numerator,
-                                    rh_u64, out_row,
+                                    &vert_u16, columns, *col_min, *min_cw, div0, div1, out_row,
                                 );
                             }
                         } else {
@@ -1051,12 +1051,11 @@ impl<'p> Scaler<'p> {
                                 &mut vert_u32,
                             );
                             average_horiz_u32_c1(
-                                &vert_u32, columns, *col_min, *min_cw, div0, div1, *numerator,
-                                rh_u64, out_row,
+                                &vert_u32, columns, *col_min, *min_cw, div0, div1, out_row,
                             );
                         }
                     }
-                } else if channels == 3 {
+                } else {
                     let mut vert_u16 = Vec::new();
                     let mut vert_u32 = Vec::new();
                     for (out_y, row_group) in row_groups[rows].iter().enumerate() {
@@ -1070,8 +1069,7 @@ impl<'p> Scaler<'p> {
                             let src_off = row_group.start.wrapping_mul(row_stride);
                             let src = &plane.samples[src_off + span_start..src_off + span_end];
                             average_horiz_u8_c3(
-                                src, columns, *col_min, *min_cw, div0, div1, *numerator, rh_u64,
-                                out_row,
+                                src, columns, *col_min, *min_cw, div0, div1, out_row,
                             );
                         } else if rh <= 257 {
                             vert_u16.resize(span_len, 0);
@@ -1087,8 +1085,7 @@ impl<'p> Scaler<'p> {
                                 average_horiz_u16_c3_cw2(&vert_u16, div0, out_row);
                             } else {
                                 average_horiz_u16_c3(
-                                    &vert_u16, columns, *col_min, *min_cw, div0, div1, *numerator,
-                                    rh_u64, out_row,
+                                    &vert_u16, columns, *col_min, *min_cw, div0, div1, out_row,
                                 );
                             }
                         } else {
@@ -1102,33 +1099,8 @@ impl<'p> Scaler<'p> {
                                 &mut vert_u32,
                             );
                             average_horiz_u32_c3(
-                                &vert_u32, columns, *col_min, *min_cw, div0, div1, *numerator,
-                                rh_u64, out_row,
+                                &vert_u32, columns, *col_min, *min_cw, div0, div1, out_row,
                             );
-                        }
-                    }
-                } else {
-                    let mut sums = vec![0u64; channels];
-                    for (out_y, row_group) in row_groups[rows].iter().enumerate() {
-                        for (out_x, column_group) in columns.iter().enumerate() {
-                            let count = (row_group.len() * column_group.len()) as u64;
-                            sums.fill(0);
-                            for source_y in row_group.clone() {
-                                let row = &plane.samples[source_y * row_stride..];
-                                for source_x in column_group.clone() {
-                                    for channel in 0..channels {
-                                        sums[channel] = sums[channel].wrapping_add(u64::from(
-                                            row[source_x * channels + channel],
-                                        ));
-                                    }
-                                }
-                            }
-                            let divisor = numerator / count;
-                            let base = (out_y * visible_width + out_x) * channels;
-                            for channel in 0..channels {
-                                output[base + channel] =
-                                    ((sums[channel].wrapping_mul(divisor)) >> 23) as u8;
-                            }
                         }
                     }
                 }
@@ -1156,40 +1128,17 @@ impl<'p> Scaler<'p> {
                             }
                         }
                     }
-                } else if channels == 3 {
-                    let gain = *gain;
+                } else {
                     for (out_y, &source_y) in sources[rows].iter().enumerate() {
                         let row =
                             &plane.samples[source_y * row_stride..(source_y + 1) * row_stride];
                         let out_row =
                             &mut output[out_y * visible_width * 3..(out_y + 1) * visible_width * 3];
-                        if gain == 1 {
-                            for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter())
-                            {
-                                let src = source_x.wrapping_mul(3);
-                                dst[0] = row[src];
-                                dst[1] = row[src + 1];
-                                dst[2] = row[src + 2];
-                            }
-                        } else {
-                            for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter())
-                            {
-                                let src = source_x.wrapping_mul(3);
-                                dst[0] = row[src].wrapping_mul(gain);
-                                dst[1] = row[src + 1].wrapping_mul(gain);
-                                dst[2] = row[src + 2].wrapping_mul(gain);
-                            }
-                        }
-                    }
-                } else {
-                    for (out_y, &source_y) in sources[rows].iter().enumerate() {
-                        let row = &plane.samples[source_y * row_stride..];
-                        for (out_x, &source_x) in columns.iter().enumerate() {
-                            let base = (out_y * visible_width + out_x) * channels;
-                            for channel in 0..channels {
-                                output[base + channel] =
-                                    row[source_x * channels + channel].wrapping_mul(*gain);
-                            }
+                        for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
+                            let src = source_x.wrapping_mul(3);
+                            dst[0] = row[src];
+                            dst[1] = row[src + 1];
+                            dst[2] = row[src + 2];
                         }
                     }
                 }
@@ -1804,7 +1753,6 @@ fn average_horiz_u16_c3_cw2(vert: &[u16], div: u32, out: &mut [u8]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn average_horiz_u8_c1(
     src: &[u8],
@@ -1813,19 +1761,11 @@ fn average_horiz_u8_c1(
     min_cw: usize,
     div0: u32,
     div1: u32,
-    numerator: u64,
-    rh_u64: u64,
     out_row: &mut [u8],
 ) {
     for (dst, column_group) in out_row.iter_mut().zip(columns.iter()) {
         let cw = column_group.len();
-        let div = if cw == min_cw {
-            div0
-        } else if cw == min_cw + 1 {
-            div1
-        } else {
-            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
-        };
+        let div = if cw == min_cw { div0 } else { div1 };
         let s = column_group.start.wrapping_sub(col_min);
         let sum = match cw {
             1 => u32::from(src[s]),
@@ -1845,7 +1785,6 @@ fn average_horiz_u8_c1(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn average_horiz_u16_c1(
     vert: &[u16],
@@ -1854,19 +1793,11 @@ fn average_horiz_u16_c1(
     min_cw: usize,
     div0: u32,
     div1: u32,
-    numerator: u64,
-    rh_u64: u64,
     out_row: &mut [u8],
 ) {
     for (dst, column_group) in out_row.iter_mut().zip(columns.iter()) {
         let cw = column_group.len();
-        let div = if cw == min_cw {
-            div0
-        } else if cw == min_cw + 1 {
-            div1
-        } else {
-            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
-        };
+        let div = if cw == min_cw { div0 } else { div1 };
         let s = column_group.start.wrapping_sub(col_min);
         let sum = match cw {
             1 => u32::from(vert[s]),
@@ -1886,7 +1817,6 @@ fn average_horiz_u16_c1(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn average_horiz_u32_c1(
     vert: &[u32],
@@ -1895,19 +1825,11 @@ fn average_horiz_u32_c1(
     min_cw: usize,
     div0: u32,
     div1: u32,
-    numerator: u64,
-    rh_u64: u64,
     out_row: &mut [u8],
 ) {
     for (dst, column_group) in out_row.iter_mut().zip(columns.iter()) {
         let cw = column_group.len();
-        let div = if cw == min_cw {
-            div0
-        } else if cw == min_cw + 1 {
-            div1
-        } else {
-            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
-        };
+        let div = if cw == min_cw { div0 } else { div1 };
         let s = column_group.start.wrapping_sub(col_min);
         let mut sum = 0u32;
         for &v in &vert[s..s + cw] {
@@ -1917,7 +1839,6 @@ fn average_horiz_u32_c1(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn average_horiz_u8_c3(
     src: &[u8],
@@ -1926,19 +1847,11 @@ fn average_horiz_u8_c3(
     min_cw: usize,
     div0: u32,
     div1: u32,
-    numerator: u64,
-    rh_u64: u64,
     out_row: &mut [u8],
 ) {
     for (dst, column_group) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
         let cw = column_group.len();
-        let div = if cw == min_cw {
-            div0
-        } else if cw == min_cw + 1 {
-            div1
-        } else {
-            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
-        };
+        let div = if cw == min_cw { div0 } else { div1 };
         let s = column_group.start.wrapping_sub(col_min).wrapping_mul(3);
         let (s0, s1, s2) = match cw {
             1 => (
@@ -1978,7 +1891,6 @@ fn average_horiz_u8_c3(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn average_horiz_u16_c3(
     vert: &[u16],
@@ -1987,19 +1899,11 @@ fn average_horiz_u16_c3(
     min_cw: usize,
     div0: u32,
     div1: u32,
-    numerator: u64,
-    rh_u64: u64,
     out_row: &mut [u8],
 ) {
     for (dst, column_group) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
         let cw = column_group.len();
-        let div = if cw == min_cw {
-            div0
-        } else if cw == min_cw + 1 {
-            div1
-        } else {
-            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
-        };
+        let div = if cw == min_cw { div0 } else { div1 };
         let s = column_group.start.wrapping_sub(col_min).wrapping_mul(3);
         let (s0, s1, s2) = match cw {
             1 => (
@@ -2039,7 +1943,6 @@ fn average_horiz_u16_c3(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn average_horiz_u32_c3(
     vert: &[u32],
@@ -2048,19 +1951,11 @@ fn average_horiz_u32_c3(
     min_cw: usize,
     div0: u32,
     div1: u32,
-    numerator: u64,
-    rh_u64: u64,
     out_row: &mut [u8],
 ) {
     for (dst, column_group) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
         let cw = column_group.len();
-        let div = if cw == min_cw {
-            div0
-        } else if cw == min_cw + 1 {
-            div1
-        } else {
-            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
-        };
+        let div = if cw == min_cw { div0 } else { div1 };
         let s = column_group.start.wrapping_sub(col_min).wrapping_mul(3);
         let (mut a0, mut a1, mut a2) = (0u32, 0u32, 0u32);
         for px in vert[s..s + cw * 3].chunks_exact(3) {
@@ -2092,7 +1987,7 @@ fn expand_bilinear_row(
                         as u8
                 };
             }
-        } else if channels == 3 {
+        } else {
             for (out, &(index, next, fraction)) in dst.chunks_exact_mut(3).zip(columns.iter()) {
                 let i3 = index.wrapping_mul(3);
                 if fraction == 0.0 {
@@ -2109,21 +2004,6 @@ fn expand_bilinear_row(
                         as u8;
                 }
             }
-        } else {
-            for (out, &(index, next, fraction)) in
-                dst.chunks_exact_mut(channels).zip(columns.iter())
-            {
-                let omf = 1.0 - fraction;
-                for channel in 0..channels {
-                    let first = row[index * channels + channel];
-                    out[channel] = if fraction == 0.0 {
-                        first
-                    } else {
-                        let second = row[next * channels + channel];
-                        f64::from(first).mul_add(omf, f64::from(second) * fraction) as u8
-                    };
-                }
-            }
         }
     }
     #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
@@ -2132,7 +2012,7 @@ fn expand_bilinear_row(
             for (out, &(index, next, fraction)) in dst.iter_mut().zip(columns.iter()) {
                 *out = weighted_fast(row[index], row[next], fraction);
             }
-        } else if channels == 3 {
+        } else {
             for (out, &(index, next, fraction)) in dst.chunks_exact_mut(3).zip(columns.iter()) {
                 let i3 = index.wrapping_mul(3);
                 if fraction == 0.0 {
@@ -2147,18 +2027,6 @@ fn expand_bilinear_row(
                         weighted_split(row[i3 + 1], row[n3 + 1], omf, omf_hi, omf_lo, fraction);
                     out[2] =
                         weighted_split(row[i3 + 2], row[n3 + 2], omf, omf_hi, omf_lo, fraction);
-                }
-            }
-        } else {
-            for (out, &(index, next, fraction)) in
-                dst.chunks_exact_mut(channels).zip(columns.iter())
-            {
-                for channel in 0..channels {
-                    out[channel] = weighted_fast(
-                        row[index * channels + channel],
-                        row[next * channels + channel],
-                        fraction,
-                    );
                 }
             }
         }
@@ -2841,6 +2709,17 @@ mod tests {
             height,
             device: [1.0, 0.0, 0.0, -1.0, 0.0, height as f64],
         };
+        for channels in [2, 4] {
+            let paint = Paint::Image {
+                image: noise(4, 4, channels, 10, |state| state as u8),
+                soft_mask: None,
+                placement: rect(height, [0.0, 0.0, 16.0, 16.0]),
+            };
+            assert!(matches!(
+                rasterize(&grid, &[paint], 1 << 20),
+                Err(SourceRasterError::Invalid(_))
+            ));
+        }
         // Averaged coverage is partial, and the two stencils meet only on the
         // page's last rows, below the first band.
         let stencil = |top: f64| Paint::Stencil {
