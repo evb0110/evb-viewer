@@ -999,6 +999,32 @@ fn claude_without_a_session_id_restarts_after_failure_and_reports_lost_context()
 }
 
 #[test]
+fn interrupting_claude_without_a_session_retires_the_process_and_its_grant() {
+    let mut rig = rig("no-session-id");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    rig.chats
+        .send(
+            &key,
+            &claude,
+            1,
+            rig.guard("tab-a"),
+            say("[slow] first", None),
+        )
+        .unwrap();
+    let pid = rig.pid_once_running();
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.resumable.is_none());
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    rig.chats.stop(&key);
+    rig.settle(&key);
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    assert!(gone(pid));
+    assert!(rig.last(&key).starts_with("Claude could not continue"));
+    rig.chats.shutdown();
+}
+
+#[test]
 fn pi_keeps_its_conversation_after_a_settled_network_error() {
     let mut rig = rig("");
     let key = rig.key("pi", "tab-a");
@@ -1504,6 +1530,36 @@ fn claude_restarts_with_resume_when_its_fixed_settings_change() {
     let args: Vec<String> = serde_json::from_value(launches[1]["args"].clone()).unwrap();
     assert!(args.windows(2).any(|w| w == ["--effort", "max"]));
     assert!(args.windows(2).any(|w| w == ["--resume", "session-1"]));
+}
+
+#[test]
+fn an_interrupt_delayed_until_the_queued_turn_cannot_stop_it() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        streaming(rig, &key);
+    };
+    send(&mut rig, "[slow] first");
+    let chat = rig.chats.get(&key).unwrap();
+    let pid = chat.process_id().unwrap();
+    let delayed = chat.interrupt_task();
+    send(&mut rig, "[slow] second");
+    assert_eq!(rig.chats.get(&key).unwrap().process_id(), Some(pid));
+    delayed();
+    let interrupts = rig
+        .records()
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .count();
+    assert_eq!(
+        interrupts, 1,
+        "only the first turn should have been interrupted"
+    );
+    rig.chats.shutdown();
 }
 
 #[test]

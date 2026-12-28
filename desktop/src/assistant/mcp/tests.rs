@@ -878,6 +878,29 @@ fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
 }
 
 #[test]
+fn a_document_read_finishing_after_its_turn_returns_no_text() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
+        scopes.unbind(&binding.session, binding.turn);
+    }));
+    let read = tool(
+        &cx,
+        "evb_read_action",
+        json!({"id":"document.read_pages","input":{"pages":[1]}}),
+    );
+    assert_eq!(read["isError"], true, "{read}");
+    assert!(!read.to_string().contains("tab-a page 1"));
+}
+
+#[test]
 fn a_cancelled_request_applies_nothing() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let cancel = Cancel::default();
