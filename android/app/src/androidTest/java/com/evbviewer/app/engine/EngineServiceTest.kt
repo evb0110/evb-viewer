@@ -21,6 +21,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.evbviewer.app.ENGINE_ALERT
 import com.evbviewer.app.MainActivity
+import com.evbviewer.app.R
+import com.evbviewer.app.UPDATE_ALERT
+import com.evbviewer.app.UPDATE_ROUTE
+import com.evbviewer.app.postAlert
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -49,6 +53,40 @@ class EngineServiceTest {
             )
         }
         app.getSystemService(NotificationManager::class.java)?.cancel(ENGINE_ALERT)
+    }
+
+    @Test
+    fun returningWithoutTappingClearsBothAlertsAndVisibleJobsStayQuiet() {
+        val manager = requireNotNull(app.getSystemService(NotificationManager::class.java))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.moveToState(Lifecycle.State.CREATED)
+            app.postAlert(R.string.engine_paused)
+            app.postAlert(R.string.update_ready, UPDATE_ROUTE)
+            awaitAlertNotification(manager)
+            awaitAlertNotification(manager, UPDATE_ALERT)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitCleared(manager)
+            app.postAlert(R.string.engine_failed)
+            app.postAlert(R.string.update_failed, UPDATE_ROUTE)
+            assertQuiet(manager)
+        }
+    }
+
+    private fun awaitCleared(manager: NotificationManager) {
+        val deadline = SystemClock.elapsedRealtime() + 3_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (manager.activeNotifications.none { it.id in setOf(ENGINE_ALERT, UPDATE_ALERT, EngineService.NOTIFICATION) }) return
+            SystemClock.sleep(50)
+        }
+        fail("A document or update notice survived return to the app")
+    }
+
+    private fun assertQuiet(manager: NotificationManager) {
+        val deadline = SystemClock.elapsedRealtime() + 500
+        while (SystemClock.elapsedRealtime() < deadline) {
+            assertTrue(manager.activeNotifications.none { it.id == ENGINE_ALERT || it.id == UPDATE_ALERT })
+            SystemClock.sleep(25)
+        }
     }
 
     @Test
@@ -438,6 +476,8 @@ class EngineServiceTest {
                     state = current
                 }
 
+                awaitCleared(notifications)
+                assertQuiet(notifications)
                 assertEquals(state.toString(), id, state.optString("id"))
                 assertEquals(state.toString(), "complete", state.optString("phase"))
 
@@ -479,13 +519,13 @@ class EngineServiceTest {
         }
     }
 
-    private fun awaitAlertNotification(notifications: NotificationManager) {
+    private fun awaitAlertNotification(notifications: NotificationManager, id: Int = ENGINE_ALERT) {
         val deadline = SystemClock.elapsedRealtime() + 3_000
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (notifications.activeNotifications.any { it.id == ENGINE_ALERT }) return
+            if (notifications.activeNotifications.any { it.id == id }) return
             SystemClock.sleep(50)
         }
-        fail("Expected completion alert notification ($ENGINE_ALERT) after background job")
+        fail("Expected completion alert notification ($id) after background job")
     }
 
     private fun verifyOutputRoute(id: String, output: File, expectPdfHeader: Boolean) {
