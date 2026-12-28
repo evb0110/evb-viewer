@@ -3370,6 +3370,7 @@ impl WorkspaceWindow {
                 }
             }
             TabEvent::PagesExtracted(written) => {
+                self.push_losses("extract-losses", &written.losses, cx);
                 if let Some(handle) = WorkspaceHandle::of(window.window_handle())
                     && let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone())
                 {

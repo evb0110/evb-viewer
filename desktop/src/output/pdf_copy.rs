@@ -25,6 +25,7 @@ pub struct PdfCopy {
 /// A PDF this app wrote, by which it is known again.
 #[derive(Clone, Debug)]
 pub struct Written {
+    pub losses: Vec<crate::pilot_edit::combine::FileLoss>,
     pub signature_warning: bool,
     pub path: PathBuf,
     /// The `content-v2` fact of its bytes.
@@ -122,6 +123,7 @@ impl PdfCopy {
             path,
             content,
             signature_warning: false,
+            losses: Vec::new(),
         })
     }
 }
