@@ -782,6 +782,14 @@ export default {
         noModelsFound: 'Aucun modèle trouvé',
         showMore: 'Afficher plus',
         showLess: 'Afficher moins',
+        effortNone: 'Aucun',
+        effortOff: 'Désactivé',
+        effortMinimal: 'Minimal',
+        effortLow: 'Faible',
+        effortMedium: 'Moyen',
+        effortHigh: 'Élevé',
+        effortExtraHigh: 'Très élevé',
+        effortMax: 'Maximal',
         effortDefault: 'Par défaut',
         noEffortLevels: 'Aucun niveau de raisonnement',
         selectInstance: 'Sélectionner une instance',
@@ -2443,6 +2451,7 @@ export default {
         submitDisabled: 'Certaines actions d’envoi du formulaire ont été désactivées.',
         resetDisabled: 'Certaines actions de réinitialisation du formulaire ont été désactivées.',
         buttonDisabled: 'Certaines actions des boutons du formulaire ont été désactivées.',
+        rewrittenSignatures: 'Les signatures numériques de l’original ne s’appliquent pas à ce nouveau PDF.',
         signatureRemoved: 'Les signatures numériques ont été supprimées. Vérifiez les originaux.',
         xfaRemoved: 'XFA a été retiré. Vérifiez les champs restants du formulaire.',
         scriptDisabled: 'Certains scripts du document ont été désactivés.',
@@ -2817,7 +2826,15 @@ export default {
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
         restartHeldDescription:
-            'EVB Viewer est resté ouvert, car une partie de votre travail n’a pas pu être enregistrée. Enregistrez vos documents, puis redémarrez pour mettre à jour.',
+            'D’autres tâches étaient en cours. Une fois celles-ci terminées, fermez cet avis et relancez l’application.',
+        draftPending:
+            'Un message était en attente dans EVB Assistant. Envoyez-le ou effacez-le, puis fermez cet avis et relancez l’application.',
+        draftOff:
+            'EVB Assistant est désactivé, mais un message est resté en attente. Réactivez-le pour envoyer ou effacer le message, puis fermez cet avis et relancez l’application.',
+        combinePending:
+            'Il restait des fichiers à combiner. Combinez-les ou videz la liste, puis fermez cet avis et relancez l’application.',
+        draftNotKept:
+            'Certaines modifications n’ont pas pu être enregistrées. Enregistrez le document, puis fermez cet avis et relancez l’application.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },
@@ -3110,6 +3127,8 @@ export default {
         annotation: {
             gone: 'Cette annotation n’est plus disponible.',
             lockedNote: 'Ce commentaire est verrouillé dans le fichier. Il peut être lu ici, mais pas modifié.',
+            unmatchedNote: 'Cette note n’a pas pu être identifiée et n’a donc pas été supprimée.',
+            keptThread: 'Lors de la récupération, un commentaire a été conservé car une réponse empêche sa suppression.',
             lockedReply: 'Ce commentaire a une réponse verrouillée dans le fichier et ne peut donc pas être supprimé.',
             readOnlyLabel:
                 'Le style de bordure de cette zone de texte ne peut pas être modifié ici. Son apparence d’origine est conservée.',

@@ -1133,10 +1133,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     let failed = app.begin_install().unwrap();
     assert!(!app.accepts_mutations());
     assert!(matches!(
-        app.preservation_finished(failed.clone(), Err("active note".into())),
+        app.preservation_finished(failed.clone(), Err("active note")),
         InstallStep::Held
     ));
-    assert!(matches!(app.state(), State::Held { reason, .. } if reason == "active note"));
+    assert!(matches!(app.state(), State::Held { reason, .. } if *reason == "active note"));
     assert!(!app.accepts_mutations());
     assert!(app.cancel_install());
     assert!(app.accepts_mutations());
@@ -1147,7 +1147,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     probe.uncharged();
     let retry = app.begin_install().unwrap();
     assert!(matches!(
-        app.preservation_finished(retry.clone(), Err("busy".into())),
+        app.preservation_finished(retry.clone(), Err("busy")),
         InstallStep::Held
     ));
     let fresh = app.retry_preservation().unwrap();

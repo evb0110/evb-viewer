@@ -63,6 +63,13 @@ pub struct Entity {
     pub fields: Map<String, Value>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryFile {
+    Proven,
+    Metadata,
+    Changed,
+}
+
 impl Entity {
     /// Moves an inline `fields.image.dataBase64` payload into the shared
     /// `image_data` handle so cloning and command byte estimation never copy or
@@ -126,6 +133,21 @@ impl Entity {
 
     pub fn is_dirty(&self) -> bool {
         self.revision > self.persisted_revision
+    }
+
+    pub(crate) fn same_note_object(&self, other: &Entity, file: RecoveryFile) -> bool {
+        let local =
+            |e: &Entity| e.fields.contains_key("generatedName") || e.id().starts_with("pdf:");
+        self.kind == Kind::Note
+            && other.kind == Kind::Note
+            && self.page_index == other.page_index
+            && self.identity.pdf_ref.is_some()
+            && self.identity.pdf_ref == other.identity.pdf_ref
+            && match file {
+                RecoveryFile::Proven => true,
+                RecoveryFile::Metadata => local(self) || local(other) || self.id() == other.id(),
+                RecoveryFile::Changed => !local(self) && self.id() == other.id(),
+            }
     }
 
     fn id(&self) -> &str {
@@ -331,6 +353,12 @@ struct PersistenceIdentity {
 struct LiveIndex {
     pages: HashMap<u32, Vec<Arc<Entity>>>,
     pictures: Vec<Arc<Entity>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Withdrawals {
+    pub locked: bool,
+    pub unmatched: bool,
 }
 
 /// Each view holds a copy of the store it paints, so the next edit copies the whole store: what an edit
@@ -613,6 +641,17 @@ impl AnnotationStore {
     pub fn has_locked_reply(&self, entity: &Entity) -> bool {
         super::plan::normalize_object_ref(entity.identity.pdf_ref.as_deref())
             .is_some_and(|pdf_ref| self.locked_reply_refs.contains(&pdf_ref))
+    }
+
+    pub(crate) fn holds_label_paint(
+        &self,
+        label: &Entity,
+        rounding: Option<super::semantic::PageRounding>,
+    ) -> bool {
+        label.identity.pdf_ref.is_some()
+            && self.working.get(label.id()).is_some_and(|entry| {
+                !entry.deleted() && entry.snapshot.matches_label_paint(label, rounding)
+            })
     }
 
     /// The entities whose revision the working bytes do not hold.
@@ -1328,8 +1367,11 @@ impl AnnotationStore {
         preserve_saved_baseline: bool,
         read_revision: Option<String>,
         pages: &[PageBox],
-        recovering: bool,
-    ) -> Result<BTreeSet<String>, Error> {
+        recovery: Option<RecoveryFile>,
+    ) -> Result<(BTreeSet<String>, Withdrawals), Error> {
+        let recovering = recovery.is_some();
+        let file = recovery.unwrap_or(RecoveryFile::Proven);
+        let mut withdrawn = Withdrawals::default();
         let rounding_for = |page_index: u32| {
             pages
                 .get(page_index as usize)
@@ -1348,16 +1390,27 @@ impl AnnotationStore {
             HashMap<super::semantic::ReconcileKey, BTreeSet<String>>,
         > = None;
         let mut parsed_by_id: Vec<(String, Entity)> = Vec::with_capacity(parsed.len());
-        for mut entity in parsed {
+        // /NM is page-local. After a saved deletion its name can pass to a
+        // different note while Undo still owns the original history id.
+        let needs_object = |e: &Entity| {
+            e.kind == Kind::Note && (recovering || (e.is_dirty() && e.identity.pdf_ref.is_none()))
+        };
+        let mut parsed = parsed.into_iter();
+        while let Some(mut entity) = parsed.next() {
             entity.detach_image_data();
             let mut id = entity.id().to_owned();
-            if !scoped.is_empty() && !self.entities.contains_key(&id) {
+            let named = self.get(&id);
+            if !scoped.is_empty()
+                && named.is_none_or(|e| e.kind == Kind::Note && !entity.same_note_object(e, file))
+            {
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
                     let pdf_ref = pdf_ref.trim();
                     (!pdf_ref.is_empty())
                         .then(|| {
                             self.list().find(|current| {
-                                !current.deleted
+                                (!current.deleted || (recovering && current.kind == Kind::Note))
+                                    && (!needs_object(current)
+                                        || entity.same_note_object(current, file))
                                     && !indices.contains_key(current.id())
                                     && current.identity.pdf_ref.as_deref() == Some(pdf_ref)
                             })
@@ -1366,6 +1419,9 @@ impl AnnotationStore {
                         .map(|current| current.id().to_owned())
                 });
                 let matched = by_reference.or_else(|| {
+                    if let Some(current) = named.filter(|e| !needs_object(e)) {
+                        return Some(current.id().to_owned());
+                    }
                     let buckets = reconcile_buckets.get_or_insert_with(|| {
                         let mut buckets: HashMap<super::semantic::ReconcileKey, BTreeSet<String>> =
                             HashMap::new();
@@ -1377,6 +1433,7 @@ impl AnnotationStore {
                                 !self.read_whole_document && self.retained.contains_key(id);
                             let rebind_shape = current.kind == Kind::Shape && !new_stroke;
                             if current.deleted
+                                || needs_object(current)
                                 || indices.contains_key(id)
                                 || (current.persisted_revision < 0 && !rebind_shape)
                             {
@@ -1406,8 +1463,21 @@ impl AnnotationStore {
                 });
                 if let Some(matched) = matched {
                     id = matched;
-                    entity.identity.id = id.clone();
+                } else if named.is_some() {
+                    // Reserve names of later file entries too.
+                    let mut suffix = parsed_by_id.len();
+                    loop {
+                        id = format!("pdf:{}:{suffix}", entity.page_index);
+                        if !self.entities.contains_key(&id)
+                            && !indices.contains_key(&id)
+                            && !parsed.as_slice().iter().any(|other| other.id() == id)
+                        {
+                            break;
+                        }
+                        suffix += 1;
+                    }
                 }
+                entity.identity.id.clone_from(&id);
             }
             if indices.insert(id.clone(), parsed_by_id.len()).is_some() {
                 return Err(Error::DuplicateParse(id));
@@ -1429,8 +1499,31 @@ impl AnnotationStore {
             .collect();
         let mut forgotten = BTreeSet::new();
         for id in scoped.iter() {
-            let current: &Entity = &self.entities[id];
+            let mut current: &Entity = &self.entities[id];
             let parsed = parsed_of(id);
+            // Withdraw only the forbidden deletion. Other edits still reconcile below.
+            let mut kept;
+            if recovering
+                && current.deleted
+                && current.is_dirty()
+                && parsed.map_or(current.kind == Kind::Note, |e| self.has_locked_reply(e))
+            {
+                withdrawn.locked |= parsed.is_some();
+                withdrawn.unmatched |= parsed.is_none();
+                let changes = recovered_changes.get(id);
+                if changes.is_some_and(|keys| keys.len() == 1 && keys.contains("deleted")) {
+                    let Some(file) = parsed else {
+                        forgotten.insert(id.clone());
+                        next_saved.push((id.clone(), None));
+                        continue;
+                    };
+                    current = file;
+                } else {
+                    kept = current.clone();
+                    kept.deleted = false;
+                    current = &kept;
+                }
+            }
             let saved = self.saved.get(id).cloned();
             let rounding = parsed
                 .filter(|parsed| parsed.page_index == current.page_index)
@@ -1527,7 +1620,12 @@ impl AnnotationStore {
                     && current.identity.pdf_ref.is_none()
                     && current.materialized;
                 if current.is_dirty() && !materialized_local_shape_tombstone {
-                    next.push(current.clone());
+                    let mut pending = current.clone();
+                    if recovering && current.kind == Kind::Note {
+                        pending.identity.pdf_ref = None;
+                        pending.persisted_revision = -1;
+                    }
+                    next.push(pending);
                     next_saved.push((id.clone(), saved));
                 } else {
                     forgotten.insert(id.clone());
@@ -1636,6 +1734,6 @@ impl AnnotationStore {
         }
         self.read_whole_document = true;
         self.read_revision = read_revision;
-        Ok(forgotten)
+        Ok((forgotten, withdrawn))
     }
 }

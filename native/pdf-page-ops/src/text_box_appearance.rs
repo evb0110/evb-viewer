@@ -341,7 +341,6 @@ pub(crate) fn build_text_box_appearance_pdf(
         crate::annotations::set_text_box_fields(
             &mut dict,
             &editor,
-            &text_box_name(&editor),
             rect,
             "D:19700101000000Z",
             appearance,
@@ -693,6 +692,9 @@ pub(crate) fn build_text_box_appearance(
     shared: &mut crate::text_box_font::SharedFonts,
     existing: Option<&ExistingTextBox>,
 ) -> Result<TextBoxAppearance> {
+    if editor.annotation_id.is_some() {
+        text_box_font::validate_text(&editor.text)?;
+    }
     let [x1, y1, x2, y2] = editor.rect;
     let source = PdfRect { x1, y1, x2, y2 };
     // A framed box fits its text inside the frame, which it draws first.
@@ -800,7 +802,7 @@ pub(crate) fn validate_text_boxes(editors: &[TextBoxMutation]) -> Result<()> {
                 (None, Some(id)) if parse_pdf_object_ref(id).is_some() => {}
                 _ => return Err("Original appearance must identify one recovery graph or retained source annotation".into()),
             }
-        } else {
+        } else if editor.annotation_id.is_none() {
             crate::text_box_font::validate_text(&editor.text)?;
         }
     }
@@ -866,12 +868,7 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
         };
         let dict = document.dictionary(annot_ref)?;
         let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
-        validate_annotation_text_fields(
-            dict,
-            &editor.text,
-            &effective_modified_at,
-            "FreeText editor",
-        )?;
+        validate_annotation_modified_at(dict, &effective_modified_at, "FreeText editor")?;
         if editor.author.is_some() {
             validate_optional_author(dict, editor.author.as_deref(), "FreeText editor")?;
         }
@@ -885,11 +882,10 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
                 return Err("FreeText editor creation timestamp did not match".into());
             }
         }
-        let actual_rect = if editor.original_appearance.is_some() {
-            read_annotation_rect(document, dict)?
-        } else {
-            parse_rect(dict.get(b"Rect")?)?
-        };
+        let preserved = editor.original_appearance.is_some()
+            || (editor.annotation_id.is_some()
+                && crate::text_box_font::editor_geometry(dict).is_none());
+        let actual_rect = read_annotation_rect(document, dict)?;
         validate_rect_approximately(actual_rect, expected_rect, "FreeText editor Rect")?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let rotation = i64::from(editor.rotation);
@@ -906,7 +902,7 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
         let [x1, y1, x2, y2] = editor.rect;
         let requested = PdfRect { x1, y1, x2, y2 };
         validate_rect_approximately(source_rect, requested, "FreeText canonical Rect")?;
-        if editor.original_appearance.is_none() && dict.get(b"Rotate")?.as_i64()? != rotation {
+        if !preserved && dict.get(b"Rotate")?.as_i64()? != rotation {
             return Err("FreeText editor rotation did not match the requested rotation".into());
         }
         // The box reopens at the size its appearance draws, and in its color.
@@ -919,7 +915,10 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
             page_rotation,
             &expected_name,
         )?;
-        if editor.original_appearance.is_some() {
+        if reopened.text != editor.text {
+            return Err("FreeText editor Contents did not match requested text".into());
+        }
+        if preserved {
             let [r, g, b] = editor.color;
             if (reopened.font_size - editor.font_size).abs() > 0.0001
                 || reopened.rotation != rotation
