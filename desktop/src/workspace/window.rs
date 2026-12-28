@@ -3324,6 +3324,12 @@ impl WorkspaceWindow {
             TabEvent::InsertLost(lost) => {
                 self.push_losses("insert-losses", lost, cx);
             }
+            TabEvent::CommandRefused(key) => {
+                let reason = cx.global::<Settings>().active.strings.text(key).to_owned();
+                self.toasts.update(cx, |host, cx| {
+                    host.push(ui::ToastItem::new(*key, ui::ToastTone::Warning, reason), cx)
+                });
+            }
             TabEvent::DropNotice(text) => {
                 let item =
                     ui::ToastItem::new("page-list-drop", ui::ToastTone::Warning, text.clone());

@@ -438,6 +438,7 @@ pub enum TabEvent {
     OpenInNewTab(PathBuf),
     /// What became of files dropped on the page list, when not all of them went in.
     DropNotice(String),
+    CommandRefused(&'static str),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,

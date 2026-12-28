@@ -1152,6 +1152,7 @@ export default {
     annotations: {
         externalLink: 'Enlace a {url}',
         internalLink: 'Enlace a otro lugar de este documento',
+        noClipboardImage: 'El portapapeles no contiene ninguna imagen compatible.',
         clipboardImageReadBlocked: 'El navegador bloqueó la lectura del portapapeles. Pulsa Ctrl+V (⌘V en Mac) para pegar la imagen.',
         toolDefaults: 'Valores de la herramienta',
         selectedProperties: 'Propiedades de las anotaciones seleccionadas',

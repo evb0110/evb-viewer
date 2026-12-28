@@ -1159,6 +1159,7 @@ export default {
     annotations: {
         externalLink: 'Lien vers {url}',
         internalLink: 'Lien vers un autre endroit de ce document',
+        noClipboardImage: 'Le presse-papiers ne contient aucune image prise en charge.',
         clipboardImageReadBlocked:
             'Le navigateur a bloqué la lecture du presse-papiers. Appuyez sur Ctrl+V (⌘V sur Mac) pour coller l’image.',
         toolDefaults: 'Paramètres de l’outil',

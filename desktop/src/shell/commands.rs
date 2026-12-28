@@ -277,6 +277,7 @@ pub struct Focus {
     pub fullscreen: bool,
     pub continuous: bool,
     pub actual_size: bool,
+    pub blocked_zoom_step: Option<Action>,
     pub fit_width: bool,
     pub fit_height: bool,
     pub equalize_widths: bool,
@@ -838,9 +839,8 @@ impl Action {
             PreviousPage => (open, focus.has_previous_page && !composing),
             NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
-            Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
-                (open, true)
-            }
+            Reader(Zoom) | ZoomOut => (open, focus.blocked_zoom_step != Some(self)),
+            Reader(ActualSize | FitWidth | FitHeight) | EqualizePageWidths => (open, true),
             Reader(ContinuousScroll | PageNavigation | DragMode | ViewMode | TextSelect)
             | ViewModeSingle
             | ViewModeFacing

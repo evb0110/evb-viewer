@@ -1160,6 +1160,7 @@ export default {
     annotations: {
         externalLink: 'Link zu {url}',
         internalLink: 'Link zu einer anderen Stelle in diesem Dokument',
+        noClipboardImage: 'Die Zwischenablage enthält kein unterstütztes Bild.',
         clipboardImageReadBlocked:
             'Der Browser hat das Lesen der Zwischenablage blockiert. Drücken Sie Strg+V (⌘V auf dem Mac), um das Bild einzufügen.',
         toolDefaults: 'Werkzeugvorgaben',

@@ -1155,6 +1155,7 @@ export default {
     annotations: {
         externalLink: 'Ligação para {url}',
         internalLink: 'Ligação para outro ponto deste documento',
+        noClipboardImage: 'A área de transferência não contém nenhuma imagem compatível.',
         clipboardImageReadBlocked:
             'O navegador bloqueou a leitura da área de transferência. Prima Ctrl+V (⌘V num Mac) para colar a imagem.',
         toolDefaults: 'Predefinições da ferramenta',

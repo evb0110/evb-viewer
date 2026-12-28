@@ -1153,6 +1153,7 @@ export default {
     annotations: {
         externalLink: 'Collegamento a {url}',
         internalLink: 'Collegamento a un altro punto di questo documento',
+        noClipboardImage: 'Gli appunti non contengono immagini supportate.',
         clipboardImageReadBlocked: 'Il browser ha bloccato la lettura degli appunti. Premi Ctrl+V (⌘V su Mac) per incollare l’immagine.',
         toolDefaults: 'Impostazioni dello strumento',
         selectedProperties: 'Proprietà delle annotazioni selezionate',
