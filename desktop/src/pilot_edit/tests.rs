@@ -3861,6 +3861,93 @@ fn late_inventory_keeps_a_failed_edit_while_ocr_waits_for_the_window() {
 }
 
 #[test]
+fn ocr_accepts_the_background_copy_but_rechecks_the_proven_destination() {
+    for replace in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+        let revision = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        assert!(basis.expected.is_none());
+        assert_ne!(basis.pin(|| true).unwrap(), &source);
+        let candidate = root.path().join("recognized.pdf");
+        std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let result = edits.apply_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            || {
+                edits.document.keep_copy(|_, _| true).unwrap();
+                assert!(copied(&edits));
+                if replace {
+                    std::fs::write(&source, b"new file after proof").unwrap();
+                }
+                Some(DuringSave::new(edits.clone()))
+            },
+            None,
+            &|| false,
+        );
+        if replace {
+            assert_eq!(result.unwrap_err().code, "file-changed");
+            assert_eq!(edits.ocr_basis().unwrap().revision(), 1);
+        } else {
+            assert_eq!(result.unwrap().after, 2);
+            assert_eq!(edits.ocr_basis().unwrap().revision(), 2);
+        }
+    }
+}
+
+#[test]
+fn stopped_ocr_comparison_leaves_the_directory_free_and_cannot_commit_late() {
+    use crate::store::reach::drills;
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let revision = engine::file_revision(&source).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    assert_ne!(basis.pin(|| true).unwrap(), &source);
+    let manifest = edits
+        .document
+        .hold()
+        .as_ref()
+        .unwrap()
+        .path("manifest.json");
+    let before = std::fs::read(&manifest).unwrap();
+    let candidate = root.path().join("recognized.pdf");
+    std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let stop = crate::jobs::Stop::default();
+    let (signal, watching) = mpsc::channel();
+    let (send, drive) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let dead = drills::Dead::in_reads(&source);
+            send.send(dead).unwrap();
+            drills::WATCHED.set(Some(signal));
+            edits.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| {
+                stop.stopped()
+            })
+        });
+        let drive = drive.recv_timeout(limit).unwrap();
+        let alive = watching.recv_timeout(limit).unwrap();
+        assert!(edits.document.directory.try_lock().is_ok());
+        let since = Instant::now();
+        stop.stop();
+        assert_eq!(reader.join().unwrap().unwrap_err().code, "cancelled");
+        assert!(since.elapsed() < limit);
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        drive.answer();
+        while alive.upgrade().is_some() && since.elapsed() < limit {
+            std::thread::yield_now();
+        }
+        assert!(alive.upgrade().is_none());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    });
+}
+
+#[test]
 fn ocr_rechecks_stop_and_revision_before_writing_after_the_window_replies() {
     for stop in [true, false] {
         let root = tempfile::tempdir().unwrap();
