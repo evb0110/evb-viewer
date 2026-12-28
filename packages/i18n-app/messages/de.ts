@@ -540,6 +540,7 @@ export default {
             failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
+        waitingCopyKept: 'Die wartende Kopie bleibt erhalten, bis sie geprüft werden kann.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
             '„Speichern unter“ ist über diese Benachrichtigung nicht mehr verfügbar. Verwenden Sie „Speichern unter“ im Tab des bereinigten PDFs oder öffnen Sie das PDF erneut.',
@@ -788,6 +789,14 @@ export default {
         noModelsFound: 'Keine Modelle gefunden',
         showMore: 'Mehr anzeigen',
         showLess: 'Weniger anzeigen',
+        effortNone: 'Keine',
+        effortOff: 'Aus',
+        effortMinimal: 'Minimal',
+        effortLow: 'Niedrig',
+        effortMedium: 'Mittel',
+        effortHigh: 'Hoch',
+        effortExtraHigh: 'Sehr hoch',
+        effortMax: 'Maximal',
         effortDefault: 'Standard',
         noEffortLevels: 'Keine Denkstufen',
         selectInstance: 'Instanz auswählen',
@@ -1600,6 +1609,7 @@ export default {
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
         pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
+        selectionUnavailable: 'Dieser Text konnte nicht ausgewählt werden.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
@@ -1634,6 +1644,7 @@ export default {
         preparing: 'Druck wird vorbereitet...',
         waitingForSystem: 'Warten auf den Druckdienst…',
         submitted: 'Druckauftrag übermittelt.',
+        reducedResolution: 'Blätter mit geringerer Auflösung: {count}. Niedrigste Auflösung: {dpi} dpi.',
         unconfirmed:
             'Der Druckdienst hat die Annahme des Auftrags nicht bestätigt. Prüfen Sie vor einem erneuten Versuch die Warteschlange.',
         cancelled: 'Drucken abgebrochen.',
@@ -2449,6 +2460,7 @@ export default {
         submitDisabled: 'Einige Aktionen zum Senden des Formulars wurden deaktiviert.',
         resetDisabled: 'Einige Aktionen zum Zurücksetzen des Formulars wurden deaktiviert.',
         buttonDisabled: 'Einige Schaltflächenaktionen im Formular wurden deaktiviert.',
+        rewrittenSignatures: 'Digitale Signaturen des Originals gelten nicht für diese neue PDF-Datei.',
         signatureRemoved: 'Digitale Signaturen wurden entfernt. Prüfen Sie die Originale.',
         xfaRemoved: 'XFA wurde entfernt. Prüfen Sie die verbleibenden Formularfelder.',
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
@@ -2461,6 +2473,7 @@ export default {
         rotateCcw: 'Gegen den Uhrzeigersinn drehen',
         insertBefore: 'Seiten davor einfügen',
         insertAfter: 'Seiten danach einfügen',
+        insertBlankPage: 'Leere Seite einfügen',
         setOpeningPage: 'Als Startseite festlegen',
         resetOpeningPage: 'Startseite zurücksetzen',
         selectAll: 'Alle auswählen',
@@ -2487,6 +2500,8 @@ export default {
         exportPages: 'Seiten exportieren',
         extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
         extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        omittedAnswers:
+            'Diese Seiten lassen sich nicht löschen oder extrahieren. Die PDF könnte Antworten von ausgelassenen Seiten behalten.',
         extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
         extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
         extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
@@ -2495,6 +2510,18 @@ export default {
         extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
         extractOmitMetadata: 'Dokument-Metadaten weglassen',
         extractAction: 'Extrahieren…',
+        deletedDone: plural({
+            one: '{count} Seite gelöscht',
+            other: '{count} Seiten gelöscht',
+        }),
+        movedDone: plural({
+            one: '{count} Seite verschoben',
+            other: '{count} Seiten verschoben',
+        }),
+        rotatedDone: plural({
+            one: '{count} Seite gedreht',
+            other: '{count} Seiten gedreht',
+        }),
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -2681,6 +2708,7 @@ export default {
         channel: 'Update-Kanal',
         stable: 'Stabil',
         nightly: 'Nightly',
+        getNightly: 'Nightly-Versionen erhalten',
         channelHelp: 'Nightly-Versionen enthalten die neuesten Änderungen, können aber weniger zuverlässig sein.',
         androidChannelHelp:
             'Beim Kanalwechsel bleiben Dateien und Einstellungen erhalten. Nightly enthält Änderungen, die noch getestet werden.',
@@ -2819,8 +2847,15 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription:
-            'EVB Viewer bleibt geöffnet, weil ein Teil Ihrer Arbeit nicht gespeichert werden konnte. Speichern Sie Ihre Dokumente und starten Sie dann zum Aktualisieren neu.',
+        restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftPending:
+            'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftOff:
+            'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Schließen Sie den Hinweis und starten Sie neu.',
+        combinePending:
+            'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Schließen Sie dann den Hinweis und starten Sie neu.',
+        draftNotKept:
+            'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, schließen Sie diesen Hinweis und starten Sie neu.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },
@@ -3132,6 +3167,8 @@ export default {
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
             lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
+            unmatchedNote: 'Diese Notiz konnte nicht mehr zugeordnet werden und wurde deshalb nicht gelöscht.',
+            keptThread: 'Bei der Wiederherstellung wurde ein Kommentar beibehalten, weil eine Antwort das Löschen verhindert.',
             lockedReply: 'Dieser Kommentar hat eine gesperrte Antwort in der Datei und kann daher nicht gelöscht werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
@@ -3366,6 +3403,9 @@ export default {
         scopeSelectedPage: 'Ausgewählte Seite ({page})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
+        mirrorMargins: 'Linken und rechten Rand auf ungeraden und geraden Seiten spiegeln',
+        previewEven: 'Gerade',
+        previewOdd: 'Ungerade',
     },
     equalizeSizes: {
         dialogTitle: 'Seiten auf gleiche Größe bringen',

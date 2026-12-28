@@ -117,17 +117,18 @@ impl LateEdit {
 }
 
 impl PilotEdit {
-    /// Of the editors whose tab is none of `owners`, one opens in `tab` and the others become edits.
+    /// Keep every orphan card and at most one inline label on the fallback tab.
     pub(crate) fn seat_notes(&mut self, notes: &mut NoteDrafts, tab: &str, owners: &[&String]) {
-        let (owned, strays): (NoteDrafts, NoteDrafts) = std::mem::take(notes)
-            .into_iter()
-            .partition(|(id, _)| owners.contains(&id));
-        *notes = owned;
-        for (_, note) in strays {
-            if notes.is_empty() {
-                notes.insert(tab.to_owned(), note);
-            } else {
+        // An owned label has priority over an orphan, without moving the cards around it.
+        let mut has_label = notes.for_tab(tab).any(|n| !n.sticky_note());
+        for (owner, note) in std::mem::take(&mut notes.0) {
+            if owner == tab || owners.contains(&&owner) {
+                notes.0.push((owner, note));
+            } else if has_label && !note.sticky_note() {
                 self.late.extend(LateEdit::of_note(note));
+            } else {
+                has_label |= !note.sticky_note();
+                notes.0.push((tab.to_owned(), note));
             }
         }
     }
@@ -169,6 +170,9 @@ impl PilotEdit {
                 patch.retain(|key, _| !PLACE.contains(&key.as_str()));
             }
             target
+        } else if edit.base.kind == Kind::Note {
+            self.recovered_sticky(&edit.base)
+                .map(|held| held.identity.id.clone())
         } else {
             self.get(&identity.id)
                 .or_else(|| {

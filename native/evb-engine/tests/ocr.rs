@@ -1186,6 +1186,15 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
 /// One page of 24 pt lines. `/F1` is an ordinary Helvetica; `/F2` is the same
 /// font with `second` in its dictionary.
 fn page_with_two_fonts(content: &[u8], second: &str, objects: &[Vec<u8>]) -> Vec<u8> {
+    page_with_resources(content, "/Font << /F1 5 0 R /F2 6 0 R >>", second, objects)
+}
+
+fn page_with_resources(
+    content: &[u8],
+    resources: &str,
+    second: &str,
+    objects: &[Vec<u8>],
+) -> Vec<u8> {
     let stream = |data: &[u8]| {
         [
             format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
@@ -1197,9 +1206,7 @@ fn page_with_two_fonts(content: &[u8], second: &str, objects: &[Vec<u8>]) -> Vec
     let mut bodies: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources \
-          << /Font << /F1 5 0 R /F2 6 0 R >> >> >>"
-            .to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << {resources} >> >>").into_bytes(),
         stream(content),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_vec(),
@@ -1396,6 +1403,39 @@ fn a_word_read_in_part_is_not_added_a_second_time() {
     assert_eq!(text.matches('M').count(), 1, "{text}");
     assert_eq!(text.matches("village").count(), 1, "{text}");
     assert_eq!(text.matches("forgotten").count(), 1, "{text}");
+}
+
+#[test]
+fn missing_only_refuses_an_unreadable_font() {
+    let pdf = page_with_resources(
+        b"BT /F 12 Tf 72 720 Td (unreadable) Tj ET",
+        "/Font << /F 7 0 R >>",
+        "",
+        &[b"<< /Type /Font /Subtype /Type3 /BaseFont /Helvetica >>".to_vec()],
+    );
+    assert_unsafe_text_skipped(pdf);
+}
+
+#[test]
+fn missing_only_refuses_a_form_without_a_stream() {
+    let pdf = page_with_resources(
+        b"/Fm Do",
+        "/XObject << /Fm 7 0 R >>",
+        "",
+        &[b"<< /Type /XObject /Subtype /Form >>".to_vec()],
+    );
+    assert_unsafe_text_skipped(pdf);
+}
+
+fn assert_unsafe_text_skipped(pdf: Vec<u8>) {
+    let host = MemoryHost::new(vec![pdf], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::MissingOnly, true);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Failed, "{report:?}");
+    assert!(report.diagnostics.iter().any(|d| d.page_number == Some(1)
+        && d.code == OcrDiagnosticCode::ExistingTextSkipped
+        && d.severity == OcrDiagnosticSeverity::Warning));
+    assert!(host.output().is_none());
 }
 
 #[test]

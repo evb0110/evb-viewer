@@ -2390,8 +2390,9 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // The Start page shows the mark in its own line (`start_hint`).
-        if !self.opening_delay.is_shown() || self.keeping_start_while_opening(cx) {
+        // Combine can cover the Start hint while another picture is still opening.
+        let in_start = !self.is_combine_page() && self.keeping_start_while_opening(cx);
+        if !self.opening_delay.is_shown() || in_start {
             return None;
         }
         let label = self.opening_label(cx)?;
@@ -2431,10 +2432,43 @@ impl Viewer {
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
 
-    fn can_undo_annotation_removal(&self, generation: u64, cx: &App) -> bool {
-        self.shared()
-            .and_then(|shared| shared.read(cx).edits.as_ref())
-            .is_some_and(|edits| edits.generation() == generation && edits.can_undo())
+    fn current_undo_notice(&self, notice: super::UndoNotice, cx: &App) -> bool {
+        self.controls
+            .undo_notice
+            .is_some_and(|now| now.seq == notice.seq)
+            && self
+                .shared()
+                .and_then(|shared| shared.read(cx).edits.as_ref())
+                .is_some_and(|edits| edits.content() == notice.content && edits.can_undo())
+    }
+
+    fn page_undo_available(&self, notice: super::UndoNotice, cx: &App) -> bool {
+        let Some(shared) = self.shared().map(|doc| doc.read(cx)) else {
+            return false;
+        };
+        let Some(edits) = self.document.as_ref().and_then(|doc| doc.edits.as_ref()) else {
+            return false;
+        };
+        !self.reopening()
+            && !self.editor.busy()
+            && !self.editor.composing()
+            && self.editor.image.is_none()
+            && !self.review_open()
+            && !self.scan_open()
+            && !self.modal_open(cx)
+            && !self.controls.picking()
+            && !self.converting()
+            && application::update::accepting(cx)
+            && shared.pages_blocked().is_none()
+            && !shared.has_open_note()
+            && !shared.has_open_picture()
+            && shared.current(self.shown_generation()).is_ok()
+            && edits.content() == notice.content
+            && edits.can_undo()
+            && edits.editable()
+            && shared.edits.as_ref().is_some_and(|live| {
+                live.shares_store(edits) && live.generation() == edits.generation()
+            })
     }
 
     pub(in crate::viewport) fn notice_toasts(
@@ -2465,9 +2499,13 @@ impl Viewer {
             if !silent.asking && !silent.arrives {
                 let retry_viewer = weak.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
-                    if let Some(viewer) = retry_viewer.upgrade() {
-                        crate::workspace::session::ask_drive_again(&viewer, cx);
-                    }
+                    // The search for tabs sharing this draft must also read the clicked window.
+                    let weak = retry_viewer.clone();
+                    cx.defer(move |cx| {
+                        if let Some(viewer) = weak.upgrade() {
+                            crate::workspace::session::ask_drive_again(&viewer, cx);
+                        }
+                    });
                 };
                 let label = text(cx, "common.retry");
                 item = item.action(ToastAction::new("retry-drive", label, retry).primary());
@@ -2518,66 +2556,71 @@ impl Viewer {
             );
         }
 
-        if let Some(notice) = self.controls.annotation_removed
-            && self.can_undo_annotation_removal(notice.generation, cx)
+        if let Some(notice) = self.controls.undo_notice
+            && (notice.pages.is_none() || !self.keeping_start_while_opening(cx))
+            && self.current_undo_notice(notice, cx)
         {
-            let seq = notice.seq;
-            let undo_viewer = weak.clone();
-            let dismiss_viewer = weak.clone();
-            let expire_viewer = weak.clone();
-            items.push(
-                ToastItem::new(
-                    format!("viewer-annotation-removed-{tab_id}"),
-                    ToastTone::Info,
-                    text(cx, "annotations.removed"),
-                )
-                .revision(seq)
+            let clear = move |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+                if viewer
+                    .controls
+                    .undo_notice
+                    .is_some_and(|now| now.seq == notice.seq)
+                {
+                    viewer.controls.undo_notice = None;
+                    cx.notify();
+                }
+            };
+            let (id, title) = match notice.pages {
+                Some((key, count)) => (
+                    "page-op",
+                    cx.global::<Settings>().active.strings.count(key, count),
+                ),
+                None => ("annotation-removed", text(cx, "annotations.removed")),
+            };
+            let dismiss = weak.clone();
+            let expire = weak.clone();
+            let mut toast = ToastItem::new(format!("viewer-{id}-{tab_id}"), ToastTone::Info, title)
+                .revision(notice.seq)
                 .lifetime(ToastLifetime::SavedFile)
-                .action(
-                    ToastAction::new("undo", text(cx, "menu.undo"), move |_, cx| {
-                        let _ = undo_viewer.update(cx, |viewer, cx| {
-                            if let Some(notice) = viewer.controls.annotation_removed
-                                && notice.seq == seq
-                            {
-                                // Another pane can advance shared history after this toast renders.
-                                if viewer.can_undo_annotation_removal(notice.generation, cx) {
-                                    viewer.history(false, cx);
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss.update(cx, clear);
+                })
+                .on_expire(move |cx| {
+                    let _ = expire.update(cx, clear);
+                });
+            if notice.pages.is_none() || self.page_undo_available(notice, cx) {
+                let undo = weak.clone();
+                toast = toast.action(
+                    ToastAction::new("undo", text(cx, "menu.undo"), move |window, cx| {
+                        let _ = undo.update(cx, |viewer, cx| {
+                            if !viewer.current_undo_notice(notice, cx) {
+                                clear(viewer, cx);
+                                return;
+                            }
+                            if notice.pages.is_some() {
+                                if !viewer.page_undo_available(notice, cx) {
+                                    return;
                                 }
-                                // Keep the action if a busy editor temporarily blocked Undo.
-                                if !viewer.can_undo_annotation_removal(notice.generation, cx) {
-                                    viewer.controls.annotation_removed = None;
-                                    cx.notify();
+                                viewer.commit_inline_editors(window, cx);
+                                if !viewer.current_undo_notice(notice, cx)
+                                    || !viewer.page_undo_available(notice, cx)
+                                    || !Action::Reader(Command::Undo)
+                                        .state(viewer.focus_state(window, cx))
+                                        .enabled
+                                {
+                                    return;
                                 }
+                            }
+                            viewer.history(false, cx);
+                            if !viewer.current_undo_notice(notice, cx) {
+                                clear(viewer, cx);
                             }
                         });
                     })
                     .primary(),
-                )
-                .on_dismiss(move |_, cx| {
-                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                        if viewer
-                            .controls
-                            .annotation_removed
-                            .is_some_and(|n| n.seq == seq)
-                        {
-                            viewer.controls.annotation_removed = None;
-                            cx.notify();
-                        }
-                    });
-                })
-                .on_expire(move |cx| {
-                    let _ = expire_viewer.update(cx, |viewer, cx| {
-                        if viewer
-                            .controls
-                            .annotation_removed
-                            .is_some_and(|n| n.seq == seq)
-                        {
-                            viewer.controls.annotation_removed = None;
-                            cx.notify();
-                        }
-                    });
-                }),
-            );
+                );
+            }
+            items.push(toast);
         }
 
         if let Some(id) = self.controls.form_notice
@@ -3164,12 +3207,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { key, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text(update::held_description(refusal)).to_owned())
+            .description(strings.text(key).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -4122,7 +4165,7 @@ impl Viewer {
             return Some(self.output_overlay(dialog, output, window, cx));
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
-            return Some(self.crop_overlay(dialog, window, cx));
+            return Some(self.crop_overlay(window, cx));
         }
         if let Panel::Extract(extract) = &dialog.panel {
             return Some(self.extract_overlay(dialog, extract, window, cx));
@@ -4522,10 +4565,11 @@ impl Viewer {
                     .iter()
                     .find(|(now, _)| now == job)
                     .and_then(|(_, pages)| *pages);
-                [
-                    pages.map(|pages| pages_done(pages, cx)),
-                    Some(text(cx, words(job.kind).1)),
-                ]
+                let mut description = text(cx, words(job.kind).1);
+                if let Some(name) = crate::workspace::session::extracted_from(job, cx) {
+                    description = format!("\u{2068}{name}\u{2069} · {description}");
+                }
+                [pages.map(|pages| pages_done(pages, cx)), Some(description)]
             })
             .flatten()
             .collect();
@@ -4606,6 +4650,7 @@ fn opening_status(
             el.child(
                 div()
                     .id("dismiss-open")
+                    .debug_selector(|| "dismiss-open".into())
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(cancel.clone())
@@ -4658,6 +4703,38 @@ mod chrome_layout_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn stalled_picture_can_be_cancelled_over_combine_after_start(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready.png");
+        std::fs::write(&ready, b"\x89PNG\r\n\x1a\n").unwrap();
+        let options = cx.update(session::tests::test_session);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Viewer::new(options, "start".into(), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("start-page").is_some());
+        cx.update(|window, cx| {
+            application::submit(vec![dir.path().join("slow.png")], cx);
+            view.update(cx, |viewer, cx| {
+                viewer.open_combine_page(window, cx);
+                viewer.queue_combine_for_test(vec![ready], cx);
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                assert!(viewer.opening_label(cx).unwrap().contains("slow.png"));
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("combine-row-0").is_some());
+        let cancel = cx
+            .debug_bounds("dismiss-open")
+            .expect("Cancel over Combine");
+        cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(application::pending), 0);
+        assert!(cx.debug_bounds("combine-row-0").is_some());
+    }
 
     #[gpui::test]
     fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {
@@ -6402,19 +6479,28 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             let held_toast = Viewer::update_toast(false, cx).expect("held toast");
             assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(
+                held_toast.description.as_deref(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("updates.draftOff")
+                )
+            );
             assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
             assert!(held_toast.actions.is_empty());
             (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);

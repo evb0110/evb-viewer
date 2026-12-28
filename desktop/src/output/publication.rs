@@ -3,9 +3,10 @@
 //! order. After the commit record, only cleanup remains. Never claim a later writer's bytes: a file is
 //! removed only when it holds the recorded content. Size and time can survive a change, and a move can give
 //! a file another id on FAT and some shares.
+use crate::store::kept_notices::{self, KeptCause, KeptOriginal};
 use crate::{
     jobs::scratch::{self, OwnedScratch},
-    store::{drill, fsio, guard, lease, publication, replace, witness},
+    store::{drill, fsio, guard, lease, publication, reach, replace, witness},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -48,10 +49,25 @@ pub struct Kept {
     pub copy: PathBuf,
     /// The export is at `target`. Otherwise another program's file is.
     pub exported: bool,
+    receipt: Option<(PathBuf, KeptOriginal)>,
 }
 
 impl Kept {
+    pub(super) fn from_notice(notice: KeptOriginal, folder: Option<&Path>, exported: bool) -> Self {
+        Self {
+            target: notice.original.clone(),
+            copy: notice.kept.clone(),
+            exported,
+            receipt: folder.map(|dir| (dir.to_owned(), notice)),
+        }
+    }
+
     pub fn notice(&self, strings: &crate::shell::catalog::Strings) -> String {
+        if let Some((_, notice)) = &self.receipt
+            && notice.cause == KeptCause::Unverified
+        {
+            return kept_notices::format_notice(notice, strings);
+        }
         if self.exported {
             let name = self.copy.file_name().unwrap_or_default();
             return crate::ocr::session::fill(
@@ -101,6 +117,18 @@ fn is_source(input: &Path, path: &Path) -> bool {
 }
 
 impl Destination {
+    /// Compare with the chooser's witness, even when a protected file has moved.
+    pub(super) fn check_originals(&self, source: &super::Source) -> io::Result<()> {
+        if source
+            .originals
+            .iter()
+            .any(|own| own.matches(&self.path, self.before.as_deref()))
+        {
+            return Err(fsio::invalid("The output cannot replace its source"));
+        }
+        Ok(())
+    }
+
     pub(super) fn existed(&self) -> bool {
         self.before.is_some()
     }
@@ -298,7 +326,12 @@ impl Looks {
     fn at(files: &[&Entry]) -> Self {
         let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
         let mut looks: HashMap<_, _> = paths
-            .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
+            .filter_map(|path| {
+                #[cfg(test)]
+                reach::drills::read(path);
+                reach::advanced();
+                Some((path.clone(), witness::first_look(path)?))
+            })
             .collect();
         // One wait from the last look on serves them all.
         let now = Instant::now();
@@ -479,7 +512,7 @@ impl Entry {
         } else {
             current()?;
             fsio::move_to_new(&self.temp, &self.target)?;
-            fsio::sync_parent(&self.target);
+            fsio::sync_install(&self.target)?;
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
         if !is_moved(
@@ -528,7 +561,13 @@ impl Entry {
     }
 
     /// Answers whether the export is at its target.
-    fn settle(&self, looks: &Looks, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
+    fn settle(
+        &self,
+        looks: &Looks,
+        committed: bool,
+        kept: &mut Vec<Kept>,
+        folder: Option<&Path>,
+    ) -> io::Result<bool> {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
@@ -547,6 +586,7 @@ impl Entry {
                 && !(stat.nlink > 1
                     && fsio::is_proved_same_file(&self.temp, &self.target).unwrap_or(false));
             if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
+                reach::still_wanted()?;
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
@@ -570,43 +610,48 @@ impl Entry {
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
             self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
+        let target = &self.target;
+        let mut restore = |path: &Path, exported| -> io::Result<()> {
+            if fsio::is_proved_same_file(path, target).unwrap_or(false) {
+                return fsio::remove_on_drive(path);
+            }
+            match fsio::move_to_missing(path, target, false) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let cause = folder.map(|_| KeptCause::FailedSave);
+                    let notice =
+                        publication::keep_beside(path, target, cause, None, false, folder)?;
+                    kept.push(Kept::from_notice(notice, folder, exported));
+                    Ok(())
+                }
+                result => result,
+            }
+        };
         if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
             if self.is_export(&self.temp)? {
+                reach::still_wanted()?;
                 fs::remove_file(&self.temp)?;
             } else {
-                restore(&self.temp, &self.target, false, kept)?;
+                restore(&self.temp, false)?;
             }
         }
         if self.backup.try_exists()? {
             if committed && installed && looks.hold(&self.backup, self.approved.as_deref()) {
+                reach::still_wanted()?;
                 fs::remove_file(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
-                restore(&self.backup, &self.target, committed && installed, kept)?;
+                restore(&self.backup, committed && installed)?;
             }
         }
-        fsio::sync_parent(&self.target);
+        let flushed = fsio::sync_install(target);
+        if !committed || !installed || !kept.is_empty() {
+            flushed?;
+        }
         Ok(installed)
     }
-}
-
-fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
-    if fsio::is_proved_same_file(path, target).unwrap_or(false) {
-        fs::remove_file(path)?;
-    } else if let Err(error) = fsio::move_to_missing(path, target, false) {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Err(error);
-        }
-        kept.push(Kept {
-            target: target.to_owned(),
-            copy: publication::keep_original_beside(path, target, None)?.kept,
-            exported,
-        });
-    }
-    Ok(())
 }
 
 fn promote(
@@ -643,6 +688,7 @@ fn volume(files: &[Entry]) -> io::Result<Option<u64>> {
 fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
     let volume = volume(files)?;
     for file in files {
+        reach::advanced();
         for hidden in [&file.temp, &file.backup] {
             if witness::path_stat(hidden)?.is_some() {
                 return Ok(volume);
@@ -665,14 +711,19 @@ fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
 /// start undo the export, so while another program holds the plan, or its removal is not on the disk yet, the
 /// rest of the record waits for that start.
 fn close(journal: OwnedScratch) {
-    let plan = journal.path().join(PLAN);
-    let removed = match fsio::retry_windows(|| fs::remove_file(&plan)) {
-        Err(error) if fsio::is_missing(&error) => Ok(()),
-        result => result.and_then(|()| fsio::sync_dir(journal.path())),
-    };
-    match removed {
+    match retire_plan(journal.path()) {
         Ok(()) => drop(journal),
         Err(_) => journal.retain(),
+    }
+}
+
+fn retire_plan(folder: &Path) -> io::Result<()> {
+    let plan = folder.join(PLAN);
+    match fsio::retry_windows(|| fs::remove_file(&plan)) {
+        Err(error) if fsio::is_missing(&error) => Ok(()),
+        result => result
+            .and_then(|()| drill::point("export-plan-removed"))
+            .and_then(|()| fsio::sync_dir(folder)),
     }
 }
 
@@ -698,7 +749,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
         for group in groups(files) {
             let looks = Looks::at(&group);
             for file in group {
-                match file.settle(&looks, committed, &mut kept) {
+                match file.settle(&looks, committed, &mut kept, None) {
                     Ok(installed) => is_replaced |= committed && !installed,
                     Err(_) => pending.push(file.target.clone()),
                 }
@@ -735,8 +786,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     Ok(files.iter().map(|entry| entry.target.clone()).collect())
 }
 
-/// What start-up did with the records of interrupted writes. The record of a kept original is gone,
-/// so the reader must be told of it now, whatever went wrong with another record.
+/// Kept names survive retirement of the rollback plan until the reader is told.
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
@@ -819,6 +869,11 @@ impl Recovered {
 
     /// The reader saw the notices, so a problem comes back only with another reason.
     pub fn told(&self) {
+        for (folder, notice) in self.kept.iter().filter_map(|k| k.receipt.as_ref()) {
+            if notice.cause != KeptCause::Unverified {
+                let _ = acknowledge(folder, notice);
+            }
+        }
         for problem in self.problems.iter().filter(|problem| !problem.is_told) {
             let record = problem.record.as_ref();
             let Some(folder) = record.filter(|folder| folder.join(PLAN).is_file()) else {
@@ -843,7 +898,9 @@ impl Recovered {
 
     /// The folder that holds these records has another name now.
     pub fn follow(&mut self, from: &Path, to: &Path) {
-        for record in self.problems.iter_mut().filter_map(|p| p.record.as_mut()) {
+        let problems = self.problems.iter_mut().filter_map(|p| p.record.as_mut());
+        let kept = self.kept.iter_mut().filter_map(|k| k.receipt.as_mut());
+        for record in problems.chain(kept.map(|(folder, _)| folder)) {
             if let Ok(inner) = record.strip_prefix(from) {
                 *record = to.join(inner);
             }
@@ -854,8 +911,9 @@ impl Recovered {
 /// Settles the records under every root. A problem under one does not hold up the others.
 pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
     let mut recovered = Recovered::default();
+    let mut silent = BTreeSet::new();
     for root in roots {
-        if let Err(error) = recover_root(root, &mut recovered) {
+        if let Err(error) = recover_root(root, &mut recovered, &mut silent) {
             recovered.problems.push(error.into());
         }
     }
@@ -864,7 +922,11 @@ pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovere
 
 /// Only a dead owner's plan can be settled. Do not let the ordinary job sweep remove the only
 /// record of a displaced file. An unavailable volume or a sharing violation can wait for restart.
-fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
+fn recover_root(
+    store: &Path,
+    recovered: &mut Recovered,
+    silent: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
     let root = store.join("export-recovery");
     fsio::assert_no_symlink(&root)?;
     let entries = match fs::read_dir(root) {
@@ -885,7 +947,7 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
         let told = fs::read(folder.join(TOLD)).ok();
         let kept = recovered.kept.len();
         let unfinished = recovered.unfinished.len();
-        match recover_one(store, &folder, recovered) {
+        match recover_one(store, &folder, recovered, silent) {
             // A kept original has a notice of its own.
             Ok(()) => {
                 recovered.is_wait_over |= told.is_some()
@@ -904,42 +966,110 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
     Ok(())
 }
 
-fn recover_one(store: &Path, folder: &Path, recovered: &mut Recovered) -> Result<(), Problem> {
+fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    let owner = File::open(folder.join(scratch::OWNER_FILE))?;
+    owner.try_lock().map_err(io::Error::other)?;
+    let done = !folder.join(PLAN).try_exists()? && !folder.join(COMMIT).try_exists()?;
+    let empty = kept_notices::acknowledge(folder, notice)?;
+    scratch::release(owner);
+    if empty && done {
+        remove_record(folder)?;
+    }
+    Ok(())
+}
+
+fn remove_record(folder: &Path) -> io::Result<()> {
+    fsio::remove_on_drive(&kept_notices::path(folder))?;
+    fs::remove_file(folder.join(scratch::OWNER_FILE))?;
+    fs::remove_dir(folder)
+}
+
+fn recover_one(
+    store: &Path,
+    folder: &Path,
+    recovered: &mut Recovered,
+    silent: &mut BTreeSet<PathBuf>,
+) -> Result<(), Problem> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
-    for path in [&owner, &plan, &folder.join(COMMIT)] {
+    let receipts = kept_notices::path(folder);
+    for path in [&owner, &plan, &folder.join(COMMIT), &receipts] {
         fsio::assert_no_symlink(path)?;
     }
-    if !owner.is_file() || !plan.is_file() {
+    if !owner.is_file() {
+        let _ = fs::remove_dir(folder);
         return Ok(());
     }
     let Some(lock) = scratch::lock_owner(folder)? else {
         return Ok(());
     };
-    let settled = settle_record(store, folder, recovered);
-    // A record that waits has no owner either.
-    scratch::release(lock);
-    settled?;
-    fs::remove_file(owner)?;
-    fs::remove_dir(folder)?;
-    Ok(())
-}
-
-/// Settles the files of a record that this process has locked, and removes the record itself.
-fn settle_record(store: &Path, folder: &Path, recovered: &mut Recovered) -> Result<(), Problem> {
-    let input = File::open(folder.join(PLAN))?;
+    if !plan.try_exists()? {
+        fsio::sync_dir(folder)?;
+        fsio::remove_on_drive(&folder.join(COMMIT))?;
+        fsio::remove_on_drive(&folder.join(TOLD))?;
+        let copies = kept_notices::try_find(folder, None)?;
+        scratch::release(lock);
+        if copies.is_empty() {
+            remove_record(folder)?;
+        }
+        for copy in copies {
+            recovered
+                .kept
+                .push(Kept::from_notice(copy, Some(folder), false));
+        }
+        return Ok(());
+    }
+    let input = File::open(plan)?;
     if input.metadata()?.len() > MAX_PLAN_BYTES {
         return Err(fsio::invalid("Export recovery record is too large").into());
     }
     let files: Vec<Entry> = serde_json::from_reader(io::BufReader::new(input.take(MAX_PLAN_BYTES)))
         .map_err(io::Error::from)?;
-    let mut names = BTreeSet::new();
     if files.is_empty() || files.len() > 100_000 {
         return Err(fsio::invalid("Invalid export file count").into());
     }
+    let drive = files[0]
+        .target
+        .parent()
+        .ok_or_else(|| fsio::invalid("Invalid export folder"))?
+        .to_owned();
+    if silent.contains(&drive) {
+        return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+    }
+    let (store, record) = (store.to_owned(), folder.to_owned());
+    // Send notices as each file settles. A later file may never answer.
+    let (send, notices) = std::sync::mpsc::channel();
+    let result = reach::while_progressing(&drive, move || {
+        let settled = settle_record(&store, &record, &files, send);
+        scratch::release(lock);
+        settled
+    });
+    for notice in notices.try_iter() {
+        recovered.extend(notice);
+    }
+    let Some(settled) = result else {
+        silent.insert(drive);
+        return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+    };
+    settled?;
+    if !receipts.try_exists()? {
+        remove_record(folder)?;
+    }
+    Ok(())
+}
+
+fn settle_record(
+    store: &Path,
+    folder: &Path,
+    files: &[Entry],
+    notices: std::sync::mpsc::Sender<Recovered>,
+) -> Result<(), Problem> {
+    let mut names = BTreeSet::new();
     // Validate the whole record before acting on any path. An output can only have two
     // distinct, app-generated sibling names. A reservation cannot authorize removing a target.
-    for file in &files {
+    for file in files {
+        reach::advanced();
+        reach::still_wanted()?;
         if !names.insert(lease::lookup_key(&file.target))
             || file.staged.as_deref().is_some_and(|fact| {
                 !fact.starts_with("file-v2:")
@@ -976,6 +1106,9 @@ fn settle_record(store: &Path, folder: &Path, recovered: &mut Recovered) -> Resu
         Err(error) if fsio::is_missing(&error) => false,
         Err(error) => return Err(error.into()),
     };
+    // The same ordered slots as live exports and Save. Keep them on this thread even
+    // when startup stops waiting in the middle of a rename.
+    let _locks = lease::lock_destinations(files.iter().map(|file| file.target.as_path()))?;
     let waits = |error: io::Error| Problem {
         is_told: files.iter().all(|file| file.before.is_none()),
         hidden: files.iter().filter_map(Entry::hidden_original).collect(),
@@ -988,17 +1121,54 @@ fn settle_record(store: &Path, folder: &Path, recovered: &mut Recovered) -> Resu
         );
         waits(io::Error::new(io::ErrorKind::NotFound, error))
     };
-    for file in &files {
+    // An exclusive move can finish after the receiver has gone. Only a kept
+    // file matching its pre-export identity can also establish the volume.
+    let receipts = kept_notices::path(folder).try_exists()?;
+    let mut previous = Recovered::default();
+    let mut found = None;
+    for file in files {
+        reach::advanced();
+        reach::still_wanted()?;
         check_target(&file.target, store).map_err(waits)?;
+        if !receipts {
+            continue;
+        }
+        for notice in kept_notices::try_find(folder, Some(&file.target))? {
+            let copy = &notice.kept;
+            if !matches!(notice.cause, KeptCause::FailedSave | KeptCause::Unverified)
+                || copy == &file.temp
+                || copy == &file.backup
+                || copy.parent() != file.target.parent()
+            {
+                continue;
+            }
+            if notice.cause == KeptCause::FailedSave
+                && file.before.is_some()
+                && witness::path_fact(copy)? == file.before
+            {
+                found = volume(files)?;
+            }
+            let exported = committed && file.is_export(&file.target)?;
+            previous
+                .kept
+                .push(Kept::from_notice(notice, Some(folder), exported));
+        }
     }
-    let proven = proven_volume(&files).map_err(waits)?.ok_or_else(absent)?;
+    let _ = notices.send(previous);
+    let proven = proven_volume(files)
+        .map_err(waits)?
+        .or(found)
+        .ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
-    for group in groups(&files) {
+    for group in groups(files) {
         let looks = Looks::at(&group);
         for file in group {
+            reach::still_wanted()?;
+            reach::advanced();
+            let mut recovered = Recovered::default();
             let result = drill::point("export-settle")
-                .and_then(|()| file.settle(&looks, committed, &mut recovered.kept));
+                .and_then(|()| file.settle(&looks, committed, &mut recovered.kept, Some(folder)));
             // FAT on macOS can give the first write a new file number before
             // the plan records the staged bytes. A different file could also
             // have taken the name. Name what remains, never claim or remove it.
@@ -1008,18 +1178,23 @@ fn settle_record(store: &Path, folder: &Path, recovered: &mut Recovered) -> Resu
             {
                 recovered.unfinished.push(file.temp.clone());
             }
+            if !recovered.kept.is_empty() || !recovered.unfinished.is_empty() {
+                let _ = notices.send(recovered);
+            }
             settled = settled.and(result.map(drop));
         }
     }
     settled.map_err(waits)?;
     // A drive that went away meanwhile looks settled too.
-    if volume(&files).map_err(waits)? != Some(proven) {
+    if volume(files).map_err(waits)? != Some(proven) {
         return Err(absent());
     }
-    fsio::remove(&folder.join(TOLD))?;
-    fs::remove_file(folder.join(PLAN))?;
+    fsio::remove_on_drive(&folder.join(TOLD))?;
+    retire_plan(folder)?;
     if committed {
+        drill::point("export-plan-flushed")?;
         fs::remove_file(folder.join(COMMIT))?;
+        drill::point("export-mark-removed")?;
     }
     Ok(())
 }

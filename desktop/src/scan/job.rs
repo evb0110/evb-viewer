@@ -11,7 +11,7 @@
 //! Conversion takes a private copy when the input is still the file the reader opened.
 mod cache;
 
-use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
+use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, ReadingOrder, Rect};
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
@@ -471,6 +471,7 @@ pub struct Records {
     /// The last settled `matchedSizeReview` of these records, under its matched-size signature:
     /// detection's, then that of a preview which measured other settings.
     matched_size: Mutex<Option<(String, MatchedSizeReview)>>,
+    pub book_order: Option<ReadingOrder>,
     pub pages: Vec<PageRecord>,
 }
 
@@ -525,6 +526,7 @@ impl Records {
             detection,
             calibration: String::new(),
             summary: Value::Null,
+            book_order: None,
             matched_size: Mutex::default(),
             pages,
         }
@@ -567,7 +569,10 @@ impl Records {
 }
 
 /// Reads every record of a detection's output file (`scanSession.ts` `range`).
-fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Error> {
+fn read_records(
+    path: &Path,
+    count: u32,
+) -> Result<(Vec<PageRecord>, Option<ReadingOrder>), engine::Error> {
     let invalid = |what: &str| engine::Error::new("protocol", format!("scan records: {what}"));
     let io = |error: std::io::Error| engine::Error::new("io", error.to_string());
     let mut file = File::open(path).map_err(io)?;
@@ -587,6 +592,7 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
     if offsets[0] != table_len {
         return Err(invalid("table start"));
     }
+    let mut book_order = None;
     let mut pages = Vec::with_capacity(count as usize);
     for (index, pair) in offsets.windows(2).enumerate() {
         let (start, end) = (pair[0], pair[1]);
@@ -597,9 +603,12 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
         let mut data = vec![0u8; (end - start) as usize];
         file.read_exact(&mut data).map_err(io)?;
         let value: Value = serde_json::from_slice(&data).map_err(|_| invalid("record JSON"))?;
+        if index == 0 {
+            book_order = serde_json::from_value(value["bookReadingOrder"].clone()).ok();
+        }
         pages.push(PageRecord::read(&value, index as u32 + 1)?);
     }
-    Ok(pages)
+    Ok((pages, book_order))
 }
 
 /// Only an unprotected, published file can back a persistent analysis.
@@ -644,7 +653,7 @@ pub fn detect(
             owner,
             job: json!({"kind": "scan-detect", "options": {"settings": settings}}),
             inputs: vec![basis.input.clone()],
-            resumable: true,
+            storage: crate::jobs::Storage::Resume,
         },
         stop,
         progress,
@@ -659,7 +668,7 @@ pub fn detect(
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| Some(engine::Error::new("protocol", "scan detection page count")))?;
-    let pages = read_records(&output.path, count).map_err(Some)?;
+    let (pages, book_order) = read_records(&output.path, count).map_err(Some)?;
     if stop.stopped() {
         return Err(None);
     }
@@ -667,6 +676,7 @@ pub fn detect(
     // the live size, but the saved report must keep its original signature.
     let size_signature = matched_size_signature(options);
     let records = Records {
+        book_order,
         output,
         basis,
         detection: options.detection_signature(),
@@ -953,7 +963,7 @@ pub fn preview_raw(
             owner,
             job: preview_job(request.options, records, request.page, "raw"),
             inputs,
-            resumable: false,
+            storage: crate::jobs::Storage::Scratch,
         },
         stop,
     )?;
@@ -998,7 +1008,7 @@ pub fn preview_cleaned(
                 request.detail,
             ),
             inputs,
-            resumable: false,
+            storage: crate::jobs::Storage::Scratch,
         },
         stop,
     )?;
@@ -1077,7 +1087,7 @@ pub fn preview(
 }
 
 /// `SCAN_CLEANUP_SUMMARY_SCHEMA`: what a run reports about its output.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub input_pages: u32,
@@ -1113,7 +1123,7 @@ impl Summary {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Omission {
     pub count: u32,
     #[serde(default)]
@@ -1142,6 +1152,7 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
 /// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
 /// (every page when none).
 pub struct Cleanup<'a> {
+    pub profile: Option<(PathBuf, Value)>,
     pub basis: &'a Basis,
     pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
     pub options: &'a Options,
@@ -1159,6 +1170,7 @@ pub fn convert(
     progress: &mut dyn FnMut(engine::Progress),
 ) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
+        profile,
         basis,
         output_edits,
         options,
@@ -1195,7 +1207,9 @@ pub fn convert(
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
-            resumable: true,
+            storage: profile.map_or(jobs::Storage::Resume, |(root, action)| {
+                jobs::Storage::Result(root, action)
+            }),
         },
         stop,
         progress,
@@ -1206,9 +1220,6 @@ pub fn convert(
     let read = engine::read_page_sizes(&output.path).map_err(Some)?;
     if read.page_count != summary.output_pages || summary.output_pages == 0 {
         return Err(protocol("page count"));
-    }
-    if stop.stopped() {
-        return Err(None);
     }
     Ok(Cleaned { output, summary })
 }
@@ -1322,6 +1333,7 @@ mod tests {
             &jobs::app().unwrap(),
             1,
             Cleanup {
+                profile: None,
                 basis: &basis,
                 output_edits: None,
                 options: &options,
@@ -1395,7 +1407,7 @@ mod tests {
             "good",
             &[record(1, "single-uncut-page"), record(2, "two-page-spread")],
         );
-        let pages = read_records(&good, 2).unwrap();
+        let (pages, _) = read_records(&good, 2).unwrap();
         assert_eq!(pages[1].layout, Layout::Spread);
         assert_eq!(pages[1].cut, Some(0.5));
         assert_eq!(pages[1].recommended, Some(OutputMode::Bw));

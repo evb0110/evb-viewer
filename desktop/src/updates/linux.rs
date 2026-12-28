@@ -223,14 +223,15 @@ fn unblock(pipe: &impl AsRawFd) -> io::Result<()> {
 /// even while nobody reads, and so tells the installer.
 pub(super) fn send(
     mut pipe: ChildStdin,
-    mut content: impl Read,
+    mut content: io::Take<impl Read>,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<ChildStdin> {
     unblock(&pipe)?;
     let mut buffer = vec![0; 64 * 1024];
     loop {
         let length = match content.read(&mut buffer) {
-            Ok(0) => return Ok(pipe),
+            Ok(0) if content.limit() == 0 => return Ok(pipe),
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             length => length?,
         };
@@ -499,6 +500,7 @@ impl Installer for Linux {
         let mut line = serde_json::to_vec(&Request {
             schema: HANDOFF_SCHEMA,
             tag: stage.tag().to_string(),
+            native_nightly: request.native_nightly,
             cohort: request.cohort.map(str::to_owned),
             proxy: proxy(),
             size,
@@ -520,7 +522,8 @@ impl Installer for Linux {
         // the pipe, and the answer below says why.
         let sender = attempt.clone();
         let sent = thread::spawn(move || {
-            let content = io::Cursor::new(line).chain(deb.take(size));
+            let total = line.len() as u64 + size;
+            let content = io::Cursor::new(line).chain(deb).take(total);
             send(stdin, content, || sender.cancelled())
         });
         let (line, stdout) = first_line(stdout, &|| attempt.cancelled())?;

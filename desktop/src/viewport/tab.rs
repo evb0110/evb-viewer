@@ -87,7 +87,7 @@ pub struct TabSeed {
     /// taken from a view. The document can move on before the new view joins it.
     pub generation: Option<u64>,
     pub view: Option<ViewState>,
-    pub note: Option<NoteDraft>,
+    pub notes: Vec<NoteDraft>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
@@ -566,11 +566,11 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
-    pub(super) whiteboard_append: Option<(u64, u32)>,
+    pub(super) blank_insert: Option<(u64, u32)>,
     /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
     /// and has gone there.
     pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
-    pending_note: Option<NoteDraft>,
+    pending_notes: Vec<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
     /// What the checkpoint keeps of a tab whose document is still opening.
@@ -658,7 +658,7 @@ impl Viewer {
             shared,
             generation,
             mut view,
-            note,
+            notes,
             cold_checkpoint,
             stand_ins,
             preview_seed,
@@ -718,7 +718,7 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
-        viewer.tab.pending_note = note;
+        viewer.tab.pending_notes = notes;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
         if silent.is_some() {
@@ -1003,7 +1003,7 @@ impl Viewer {
         let path = match &shared {
             Some(shared) => {
                 let shared = shared.read(cx);
-                self.tab.pending_note = shared.note(&self.tab.id).cloned();
+                self.tab.pending_notes = shared.notes_for(&self.tab.id);
                 self.tab.joins_at = Some(shared.generation);
                 self.tab.from_disk = false;
                 self.tab.lost_work = None;
@@ -1020,7 +1020,8 @@ impl Viewer {
     /// The document the next open joins: the working copy an open prepared (M18).
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
-            self.tab.whiteboard_append = None;
+            self.tab.blank_insert = None;
+            self.controls.undo_notice = None;
             self.tab.changed_places = None;
         }
         self.tab.shared = Some(shared);
@@ -1208,6 +1209,11 @@ impl Viewer {
         self.rail.thumb_drag_for_test()
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_note_texts(&self, cx: &gpui::App) -> Vec<String> {
+        self.editor.snapshots(cx).map(|n| n.text).collect()
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -1227,7 +1233,7 @@ impl Viewer {
         }
     }
 
-    fn whiteboard_append_anchor(
+    fn blank_insert_anchor(
         intent: Option<(u64, u32)>,
         generation: u64,
         moved: &Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
@@ -1237,10 +1243,9 @@ impl Viewer {
             return None;
         };
         (from.checked_add(1) == Some(generation)
-            && map.previous_count() == after
-            && map.slots().len() == after as usize + 1
+            && map.slots().len() == map.previous_count() as usize + 1
             && matches!(
-                map.slots().last(),
+                map.slots().get(after as usize),
                 Some(crate::history::pages::Slot::Inserted)
             ))
         .then(|| Anchor::page_start(after as usize + 1))
@@ -1304,7 +1309,7 @@ impl Viewer {
 
     /// What a move to another window carries, or `None` while the view is busy.
     pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
-        if !self.movable() {
+        if !self.movable() || self.composing_card(cx).is_some() {
             return None;
         }
         if self.document.is_some() {
@@ -1408,7 +1413,7 @@ impl Viewer {
     /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
-        seed.note = None;
+        seed.notes.clear();
         if let Some(view) = seed.view.as_mut() {
             view.zoom = Zoom::FitWidth;
             if let Some(sidebar) = view.sidebar.as_mut() {
@@ -1428,7 +1433,7 @@ impl Viewer {
                 search: self.search_to_repeat(),
                 ..self.persisted_view(history).0
             }),
-            note: self.editor.note_draft(cx),
+            notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -1631,8 +1636,8 @@ impl Viewer {
             if !self.tab.attached {
                 // Another pane can take or commit a recovered draft while this tab opens.
                 // Read it at attachment. A moved tab already carries its own editor.
-                if self.tab.pending_note.is_none() {
-                    self.tab.pending_note = shared.read(cx).note(&self.tab.id).cloned();
+                if self.tab.pending_notes.is_empty() {
+                    self.tab.pending_notes = shared.read(cx).notes_for(&self.tab.id);
                 }
                 self.bind_owner(shared, cx);
             }
@@ -1725,8 +1730,10 @@ impl Viewer {
         } else if let Some(pending) = self.tab.pending_all_jump.take() {
             self.apply_pending_all_jump(pending, cx);
         }
-        if let Some(note) = self.tab.pending_note.take() {
-            self.editor.restore_note(note, cx);
+        if !self.tab.pending_notes.is_empty() {
+            for note in std::mem::take(&mut self.tab.pending_notes) {
+                self.editor.restore_note(note, cx);
+            }
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
         }
@@ -1846,11 +1853,8 @@ impl Viewer {
                 cold.path = path;
                 cold.revision = None;
                 cold.search_source = None;
-                let append = Self::whiteboard_append_anchor(
-                    self.tab.whiteboard_append.take(),
-                    generation,
-                    &moved,
-                );
+                let append =
+                    Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved);
                 match &moved {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, map);
@@ -1945,7 +1949,7 @@ impl Viewer {
             Self::follow(&mut view, map);
         }
         if let Some(anchor) =
-            Self::whiteboard_append_anchor(self.tab.whiteboard_append.take(), generation, &moved)
+            Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved)
         {
             view.go_to(anchor);
             self.tab.reopen_at = None;
@@ -2123,7 +2127,8 @@ impl Viewer {
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.tab.cold = None;
-        self.tab.whiteboard_append = None;
+        self.tab.blank_insert = None;
+        self.controls.undo_notice = None;
         self.tab.changed_places = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
@@ -2134,6 +2139,7 @@ impl Viewer {
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
+                shared.release_cards(view.entity_id());
                 shared.leave_scan(&view, cx);
                 shared.detach(discarded, cx);
             });
@@ -4101,9 +4107,13 @@ pub(super) mod tests {
             let (_, recovered_notes) =
                 PilotEdit::recover(path.clone(), &store, directory, "zeta", |_| Some(PAGE))
                     .unwrap();
-            assert_eq!(recovered_notes.len(), 1);
+            assert_eq!(recovered_notes.values().count(), 1);
             assert_eq!(
-                recovered_notes["zeta"].text,
+                recovered_notes
+                    .for_tab("zeta")
+                    .find(|n| n.id() == note_id)
+                    .unwrap()
+                    .text,
                 "recovered in alpha -> edited in zeta"
             );
         };
@@ -4920,14 +4930,14 @@ pub(super) mod tests {
                 let mut view = viewer.capture_view(true);
                 let map = crate::history::pages::PageMap::insert(4, 4, 1).unwrap();
                 let moved = Ok(Some(map));
-                let anchor = Viewer::whiteboard_append_anchor(Some((7, 4)), 8, &moved).unwrap();
+                let anchor = Viewer::blank_insert_anchor(Some((7, 4)), 8, &moved).unwrap();
                 Viewer::follow(&mut view, moved.as_ref().unwrap().as_ref().unwrap());
                 view.go_to(anchor);
                 assert_eq!(view.page(), 5);
                 assert_eq!(view.zoom, Zoom::Manual(1.45));
                 assert_eq!(viewer.editor.tool, Some(super::super::editor::Tool::Draw));
-                assert!(Viewer::whiteboard_append_anchor(Some((7, 4)), 9, &moved).is_none());
-                assert!(Viewer::whiteboard_append_anchor(None, 8, &moved).is_none());
+                assert!(Viewer::blank_insert_anchor(Some((7, 4)), 9, &moved).is_none());
+                assert!(Viewer::blank_insert_anchor(None, 8, &moved).is_none());
             });
             assert_ne!(b.read(cx).page, 5);
         });
@@ -5221,9 +5231,10 @@ pub(super) mod tests {
                         "rotate-pages-ccw",
                         "crop",
                         "insert-pages-before",
-                        "insert-pages-after"
+                        "insert-pages-after",
+                        "insert-blank-page",
                     ],
-                    "the opening page waits for the catalog the test document has none of"
+                    "page commands are available before the catalog enables Set Opening Page"
                 );
             })
         });

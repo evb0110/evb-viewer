@@ -597,7 +597,7 @@ impl Candidate {
 
 /// What a run found.
 pub enum Optimized {
-    Ready(Candidate),
+    Ready(Box<Candidate>),
     /// The copy would be `optimized` bytes, not smaller than `original`.
     NotSmaller {
         original: u64,
@@ -697,7 +697,7 @@ fn optimize_file(
         owner,
         job: json!({"kind": "optimize", "options": options}),
         inputs: vec![input.to_owned()],
-        resumable: false,
+        storage: crate::jobs::Storage::Scratch,
     };
     let (output, report) = match supervisor.run(spec, stop, progress) {
         Ok(ran) => ran,
@@ -726,7 +726,7 @@ fn optimize_file(
                     optimized,
                 });
             }
-            Ok(Optimized::Ready(Candidate {
+            Ok(Optimized::Ready(Box::new(Candidate {
                 output: output.into(),
                 original,
                 optimized,
@@ -744,7 +744,7 @@ fn optimize_file(
                             .collect()
                     })
                     .unwrap_or_default(),
-            }))
+            })))
         }
         (Some("not-smaller"), _) => Ok(Optimized::NotSmaller {
             original,

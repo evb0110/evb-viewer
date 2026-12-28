@@ -15,6 +15,7 @@ pub(in crate::selection) mod structure;
 
 use link::Target;
 pub(crate) use link::{Destination, LinkTarget, address as link_address};
+pub use reading::{PublishedRun, resolve_text_selection};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -1675,6 +1676,33 @@ impl Layer {
         }
     }
 
+    pub fn select_accessible(&mut self, anchor: (usize, usize), focus: (usize, usize)) -> bool {
+        let endpoint = |(page, byte)| {
+            let offset = self.resident(page)?.utf16_at_byte(byte)?;
+            Some(End { page, offset })
+        };
+        let (Some(anchor_end), Some(focus_end)) = (endpoint(anchor), endpoint(focus)) else {
+            return false;
+        };
+        // A tagged scalar can fall inside an indivisible glyph or DjVu zone.
+        // Require the exact slice Copy and markup would use, without widening.
+        let (first, last) = (anchor_end.min(focus_end), anchor_end.max(focus_end));
+        let exact = |page| {
+            self.resident(page)
+                .and_then(|text| self.slice_page(text, page, first, last))
+                .is_some_and(|slice| {
+                    (page != first.page || slice.utf16.start == first.offset)
+                        && (page != last.page || slice.utf16.end == last.offset)
+                })
+        };
+        if !exact(first.page) || (first.page != last.page && !exact(last.page)) {
+            return false;
+        }
+        self.end();
+        self.set_focus(anchor_end, focus_end);
+        true
+    }
+
     /// As in M03, supply real descendants for the platform accessibility
     /// interfaces. Node IDs stay stable through zoom and view rotation.
     /// Each page's annotations follow its text.
@@ -1687,7 +1715,8 @@ impl Layer {
         strings: &crate::shell::catalog::Strings,
         labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
-    ) -> Vec<PageAction> {
+    ) -> (Vec<PageAction>, Vec<PublishedRun>) {
+        let mut runs = Vec::new();
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
@@ -1716,6 +1745,7 @@ impl Layer {
                             builder,
                             &mut selection,
                             &mut actions,
+                            &mut runs,
                             top,
                             |key| {
                                 let Target::Ready(target) = &page.links.get(key.index)?.target
@@ -1763,12 +1793,19 @@ impl Layer {
                             node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
                             previous = Some(id);
                         }
+                        let published = PublishedRun::from_untagged(
+                            number,
+                            id,
+                            start,
+                            node.character_lengths(),
+                        );
                         let mut mapped = selection;
                         if let Some(range) = &mut mapped {
                             range.run(number, id, start, node.character_lengths());
                         }
                         if builder.push_child(id, node) {
                             selection = mapped;
+                            runs.push(published);
                             if let Some(top) = &mut top_children {
                                 top.push(id);
                             }
@@ -1874,7 +1911,7 @@ impl Layer {
         #[cfg(test)]
         self.active_descendant
             .set(builder.parent_node().active_descendant());
-        actions
+        (actions, runs)
     }
 }
 

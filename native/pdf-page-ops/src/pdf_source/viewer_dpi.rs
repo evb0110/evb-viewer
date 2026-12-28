@@ -286,7 +286,11 @@ fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> Ex
             }
         }
     }
-    let coverage = if uses.is_empty()
+    if inspected.has_overlay {
+        picture_dpi = picture_dpi.max(bilevel_scan_dpi.take());
+    }
+    let coverage = if inspected.has_overlay
+        || uses.is_empty()
         || (source_dpi.is_some() && measurable && possible_area < full_page)
     {
         ExportPageCoverage::Mixed

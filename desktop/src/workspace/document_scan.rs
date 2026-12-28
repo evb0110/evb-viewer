@@ -95,6 +95,17 @@ struct PendingDocumentWrite {
     pre_load: bool,
 }
 
+fn notify_order_failure(error: &std::io::Error, cx: &mut gpui::App) {
+    if let Some(settings) = cx.try_global::<crate::shell::settings::Settings>() {
+        let title = settings
+            .active
+            .strings
+            .text("scanCleanup.choicesNotStored.title")
+            .to_owned();
+        session::add_error_notice(title, Some(error.to_string()), cx);
+    }
+}
+
 fn notify_choices_not_stored(
     write_id: u64,
     path: std::path::PathBuf,
@@ -273,6 +284,7 @@ impl SharedDocument {
         };
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
+        let profile = session::profile(cx);
         let name = output::path(&self.destination(), partial);
         let running = self
             .scan
@@ -290,10 +302,14 @@ impl SharedDocument {
         let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
             let progress = tx.clone();
+            let id = format!("finished-{}", crate::store::fsio::random_uuid());
+            let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
+                "generation":generation,"copyOf":basis.copy_of});
             let cleaned = job::convert(
                 &supervisor,
                 owner,
                 job::Cleanup {
+                    profile: profile.map(|root| (root, action)),
                     basis: &basis,
                     output_edits: Some(&output_edits),
                     options: &options,
@@ -307,16 +323,18 @@ impl SharedDocument {
             );
             drop(lease);
             let result = match cleaned {
-                Ok(cleaned) if !stop.stopped() => edits
-                    .generated(name.clone(), &cleaned.output.path)
-                    .map(|made| (made, cleaned.summary, name))
-                    .map_err(|error| {
-                        crate::app_log::error(&format!(
-                            "cannot store scan cleanup output: {error}"
-                        ));
+                Ok(cleaned) => {
+                    if let Err(error) = cleaned.output.validated(json!(cleaned.summary)) {
+                        crate::app_log::error(&format!("scan result receipt: {error}"));
+                    }
+                    edits.adopt_scan(name.clone(), &cleaned.output, id).map(|made| {
+                        (made, cleaned.summary, name)
+                    }).map_err(|error| {
+                        crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));
                         RunEnd::Failed(store_failure_key(&error), None)
-                    }),
-                Ok(_) | Err(None) => Err(RunEnd::Stopped),
+                    })
+                }
+                Err(None) => Err(RunEnd::Stopped),
                 Err(Some(error)) => {
                     crate::app_log::error(&format!(
                         "scan cleanup failed: [{}] {}",
@@ -327,14 +345,6 @@ impl SharedDocument {
                         failure_detail(&error),
                     ))
                 }
-            };
-            // A stop that came while the output was being kept still wins: nothing opens.
-            let result = match result {
-                Ok((made, _, _)) if stop.stopped() => {
-                    let _ = made.retire(true);
-                    Err(RunEnd::Stopped)
-                }
-                other => other,
             };
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
         })
@@ -462,19 +472,10 @@ impl SharedDocument {
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) {
-        let stopped = self
-            .scan
-            .run
-            .as_ref()
-            .is_some_and(|run| run.serial == serial && run.stop.stopped());
-        let result = match result {
-            Ok((made, _, _)) if stopped => {
-                let _ = made.retire(true);
-                Err(RunEnd::Stopped)
-            }
-            other => other,
-        };
-        let outcome = match &result {
+        if result.is_err() {
+            session::finished::refresh(cx);
+        }
+        let mut outcome = match &result {
             Ok((_, summary, _)) => json!({"outcome": "opened", "input": summary.input_pages,
                 "output": summary.output_pages, "spreads": summary.spreads_split,
                 "tagsRemoved": summary.accessibility_tags_removed == Some(true)}),
@@ -483,12 +484,10 @@ impl SharedDocument {
             Err(RunEnd::Opened(_)) => json!({"outcome": "opened"}),
         };
         let (end, made) = match result {
-            Ok((made, summary, name)) => (RunEnd::Opened(summary), Some((made, name))),
+            Ok((made, summary, name)) => {
+                (RunEnd::Opened(summary.clone()), Some((made, name, summary)))
+            }
             Err(end) => (end, None),
-        };
-        let summary = match &end {
-            RunEnd::Opened(summary) => Some(summary.clone()),
-            _ => None,
         };
         // Pages changed since the run read them no longer tell what it cleaned.
         let run = self.scan.run.as_ref();
@@ -505,9 +504,8 @@ impl SharedDocument {
             })
         });
         if !self.scan.end_run(serial, end) {
-            if let Some((made, _)) = made {
-                let _ = made.retire(true);
-            }
+            // The original run no longer owns a pane. Its committed document
+            // remains available through normal unsaved-document recovery.
             return;
         }
         crate::app_log::job(
@@ -522,12 +520,9 @@ impl SharedDocument {
         );
         self.scan_run = None;
         self.scan_progress.clear();
-        let mut line = json!({"event": "scan-run-finished"});
-        if let (Some(line), Some(outcome)) = (line.as_object_mut(), outcome.as_object()) {
-            line.extend(outcome.clone());
-        }
-        session::log(line, cx);
-        if let Some((made, name)) = made {
+        outcome["event"] = "scan-run-finished".into();
+        session::log(outcome, cx);
+        if let Some((made, name, summary)) = made {
             let document = super::recovered(name, made, Default::default(), cx);
             let from_text = source
                 .upgrade()
@@ -535,16 +530,14 @@ impl SharedDocument {
             // The text of a source page that was cut may all be on one of its parts.
             let offers_ocr = !from_text
                 || kept_half
-                || summary.as_ref().is_none_or(|summary| {
-                    summary.spreads_split > 0
-                        || summary.offcuts_discarded > 0
-                        || summary
-                            .source_text_omission
-                            .as_ref()
-                            .is_some_and(|omission| omission.count > 0)
-                });
+                || summary.spreads_split > 0
+                || summary.offcuts_discarded > 0
+                || summary
+                    .source_text_omission
+                    .as_ref()
+                    .is_some_and(|omission| omission.count > 0);
             document.update(cx, |document, _| {
-                document.scan.made = summary;
+                document.scan.made = Some(summary);
                 document.scan.made_partial = partial;
                 document.scan.ocr_offer = offers_ocr.then(|| {
                     OcrOffer::new(document.edits.as_ref().map_or(1, PilotEdit::file_revision))
@@ -1577,7 +1570,12 @@ impl SharedDocument {
                             document.settle_prefs_flushes_after_writes(cx);
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        if patch.reading_order.is_some()
+                            && document.scan.prefs_retries == PREFS_RETRY_MAX
+                        {
+                            notify_order_failure(&error, cx);
+                        }
                         // Keep `prefs_dirty > prefs_saved` and preserve unwritten fields under any
                         // newer edits so retries never lose a field.
                         let mut combined = patch;
@@ -1642,15 +1640,18 @@ impl SharedDocument {
         let target = self.scan.prefs_dirty;
         let patch = std::mem::take(&mut self.scan.pending_prefs_patch);
         let written = preferences::update_patch(&profile, &patch, preferences::now_ms());
-        if written.is_ok() {
-            self.scan.prefs_saved = self.scan.prefs_saved.max(target);
-            self.scan.prefs_retries = 0;
-            self.settle_prefs_flushes_after_writes(cx);
-        } else {
+        if let Err(error) = written {
+            if patch.reading_order.is_some() {
+                notify_order_failure(&error, cx);
+            }
             let mut combined = patch;
             combined.merge_from(&self.scan.pending_prefs_patch);
             self.scan.pending_prefs_patch = combined;
             self.scan.settle_prefs_flushes(false);
+        } else {
+            self.scan.prefs_saved = self.scan.prefs_saved.max(target);
+            self.scan.prefs_retries = 0;
+            self.settle_prefs_flushes_after_writes(cx);
         }
     }
 
@@ -3339,7 +3340,7 @@ mod tests {
                 .unwrap();
             // Not what this machine's disk has: a nearly full one makes no copy.
             crate::store::ROOM.set(Some(true));
-            edits.clone().keep_copy();
+            edits.clone().keep_copy(&mut Default::default());
             crate::store::ROOM.set(None);
 
             let (copy, _) = doc.scan_basis().unwrap();
@@ -4399,9 +4400,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cancel_cleanup_before_ui_accepts_result_retires_output_and_opens_nothing(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn stop_after_adoption_opens_the_finished_scan(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("cancel-before-accept.pdf");
         let generated_src = dir.path().join("cleaned-output.pdf");
@@ -4438,13 +4437,9 @@ mod tests {
                     cx,
                 );
 
-                assert!(doc.scan.output.is_none());
-                assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
-                assert!(doc.scan.processed_pages.is_empty());
-                assert!(
-                    !backing_file.exists(),
-                    "cancelled cleanup must retire its generated candidate"
-                );
+                assert!(doc.scan.output.is_some());
+                assert!(matches!(doc.scan.ran, Some(RunEnd::Opened(_))));
+                assert!(backing_file.exists());
             });
         });
     }

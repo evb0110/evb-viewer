@@ -38,6 +38,7 @@ use std::{
     ffi::OsString,
     io::Read as _,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Mutex,
     time::Duration,
 };
@@ -133,13 +134,19 @@ pub(crate) struct OpenTarget {
     pub(crate) pane: String,
 }
 
+#[derive(PartialEq)]
+pub(crate) struct PictureSelection {
+    pub first: u64,
+    pub tab: std::cell::RefCell<Option<String>>,
+}
+
 struct Request<G, T> {
     id: u64,
     path: PathBuf,
     started: bool,
     skippable: bool,
     /// First request of a selection that may consist entirely of pictures.
-    pictures: Option<u64>,
+    pictures: Option<Rc<PictureSelection>>,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
@@ -236,7 +243,12 @@ impl<G, T> Queue<G, T> {
             && paths
                 .iter()
                 .all(|path| ending(path).is_none_or(crate::pilot_edit::combine::image_format)))
-        .then_some(self.next + 1);
+        .then(|| {
+            Rc::new(PictureSelection {
+                first: self.next + 1,
+                tab: Default::default(),
+            })
+        });
         for path in paths {
             self.next += 1;
             self.items.push_back(Request {
@@ -244,7 +256,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
-                pictures,
+                pictures: pictures.clone(),
                 new_tab,
                 target: target.clone(),
                 external,
@@ -400,10 +412,10 @@ impl<T> Queue<Result<Grant, Error>, T> {
                 .items
                 .iter()
                 .find(|r| r.id == id)
-                .and_then(|r| r.pictures)
+                .and_then(|r| r.pictures.clone())
         {
             for request in &mut self.items {
-                if request.pictures == Some(group) {
+                if request.pictures.as_ref() == Some(&group) {
                     request.pictures = None;
                 }
             }
@@ -411,24 +423,28 @@ impl<T> Queue<Result<Grant, Error>, T> {
         self.probed(id, result);
     }
 
-    fn ready_pictures(&self) -> Option<u64> {
+    fn ready_pictures(&self) -> Option<Rc<PictureSelection>> {
         self.items.iter().find_map(|item| {
-            let group = item.pictures?;
-            (item.id == group
+            let group = item.pictures.as_ref()?;
+            // After the batch deadline, each ready subset can go to the same list.
+            if item.skippable {
+                return item.grant.is_some().then(|| group.clone());
+            }
+            (item.id == group.first
                 && self
                     .items
                     .iter()
-                    .filter(|r| r.pictures == Some(group))
+                    .filter(|r| r.pictures.as_ref() == Some(group))
                     .all(|r| r.grant.is_some()))
-            .then_some(group)
+            .then(|| group.clone())
         })
     }
 
-    fn take_pictures(&mut self, group: u64) -> Vec<PathBuf> {
+    fn take_pictures(&mut self, group: &Rc<PictureSelection>) -> Vec<(u64, PathBuf)> {
         let mut paths = Vec::new();
         self.items.retain(|item| {
-            if item.pictures == Some(group) {
-                paths.push(item.path.clone());
+            if item.pictures.as_ref() == Some(group) && item.grant.is_some() {
+                paths.push((item.id, item.path.clone()));
                 return false;
             }
             true
@@ -631,7 +647,7 @@ pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
 
 /// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
 pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
-    let Written { path, content } = written;
+    let Written { path, content, .. } = written;
     submit_with(vec![path], Some(target), true, Some(content), false, cx);
 }
 
@@ -999,11 +1015,11 @@ fn pump(cx: &mut App) {
     }
     while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
         let workspace = cx.global_mut::<Workspace>();
-        let paths = workspace.queue.take_pictures(group);
-        for path in &paths {
+        let paths = workspace.queue.take_pictures(&group);
+        for (_, path) in &paths {
             workspace.ahead.settled(path);
         }
-        session::combine(paths, cx);
+        session::combine_input(session::CombineInput::Picked(group, paths), cx);
     }
     let workspace = cx.global_mut::<Workspace>();
     if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
@@ -1623,10 +1639,84 @@ mod tests {
                 assert_eq!(queue.start().len(), 2);
             } else {
                 let group = queue.ready_pictures().unwrap();
-                assert_eq!(queue.take_pictures(group), files);
+                assert_eq!(
+                    queue.take_pictures(&group),
+                    [(1, files[0].clone()), (2, files[1].clone())]
+                );
                 assert!(queue.items.is_empty());
             }
         }
+    }
+
+    #[gpui::test]
+    fn stalled_picture_leaves_the_others_in_picker_order(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(cx, &["z.png", "slow.png", "a.png"], false);
+    }
+
+    #[gpui::test]
+    fn stalled_picture_cancel_ignores_a_late_answer(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(cx, &["z.png", "slow.png"], true);
+    }
+
+    fn check_stalled_picture(cx: &mut gpui::TestAppContext, chosen: &[&str], cancel_slow: bool) {
+        use crate::workspace::window::{self, Seed};
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = chosen.iter().map(|name| dir.path().join(name)).collect();
+        for path in &files {
+            std::fs::write(path, b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let options = cx.update(session::tests::test_session);
+        cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+        cx.run_until_parked();
+        let names = |cx: &gpui::TestAppContext| {
+            cx.read(|cx| {
+                let window = session::workspaces(cx)[0].read(cx).unwrap();
+                window
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .combine_names_for_test()
+            })
+        };
+        let slow = cx.update(|cx| {
+            submit(files.clone(), cx);
+            // The test workspace reserves the probe slots. Return real probes in reverse
+            // order, withholding just the second until after the batch deadline.
+            let workspace = cx.global_mut::<Workspace>();
+            workspace.presenting = false;
+            let queue = &mut workspace.queue;
+            queue.probing = 0;
+            let mut probes = queue.start_probes();
+            let slow = probes.remove(1);
+            for (id, path) in probes.into_iter().rev() {
+                queue.identified(id, probe(path));
+            }
+            pump(cx);
+            slow
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FIRST_BATCH_BUDGET);
+        cx.run_until_parked();
+        let mut ready = chosen.to_vec();
+        ready.remove(1);
+        assert_eq!(names(cx), ready);
+        cx.read(|cx| assert_eq!(pending_file(cx), files[1].file_name()));
+        cx.update(|cx| {
+            if cancel_slow {
+                cancel(cx);
+            }
+            cx.global_mut::<Workspace>()
+                .queue
+                .identified(slow.0, probe(slow.1));
+            pump(cx);
+        });
+        cx.run_until_parked();
+        if cancel_slow {
+            assert_eq!(names(cx), ready);
+        } else {
+            assert_eq!(names(cx), chosen);
+        }
+        cx.read(|cx| assert_eq!(pending(cx), 0));
     }
 
     #[test]

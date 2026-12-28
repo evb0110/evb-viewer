@@ -92,9 +92,8 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         for key in [
             "textToneDiagnostics",
             "printLandmarks",
-            "intactStraightFrame",
+            "paperTurn",
             "trimMarginSpecks",
-            "straightConfirmed",
         ] {
             if !out[key].is_null() {
                 plan["outputs"][half][key] = out[key].clone();
@@ -271,12 +270,22 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             let len = if let Some(existing_len) = preserved_record_len(host, index)? {
                 existing_len
             } else {
-                let record = project(
+                let mut record = project(
                     m,
                     &chunk[i],
                     index + 1,
                     options.settings["autoDewarp"] != true,
                 );
+                let media = record["alternateView"] == true;
+                let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
+                if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
+                    let page = chunk[i].page(index, &options.settings, &record, false)?;
+                    let check = chunk[i].plain_perimeter(host, &mut source, &page, media, a);
+                    if !check.unwrap_or(false) {
+                        record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
+                    }
+                    host.progress((base + chunk.len()) as u32, count)?;
+                }
                 let data = serde_json::to_vec(&record)?;
                 host.checkpoint(&format!("record-{index}"), &data)?;
                 data.len() as u64
@@ -284,18 +293,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             offsets.push(offsets.last().ok_or("Missing index")? + len);
         }
     }
-    let mut file = host.create("output")?;
-    for offset in offsets {
-        file.write_all(&offset.to_le_bytes())?;
-    }
-    for i in 0..count {
-        file.write_all(
-            &host
-                .scratch(&format!("record-{i}"))?
-                .ok_or("Missing record")?,
-        )?;
-    }
-    file.flush()?;
+    let mut spreads = Vec::new();
     // Calibration may visit the records twice. Tally each sheet once.
     let mut collect_sizes = options.settings["matchPageSize"] == true;
     let mut canvas_acc = CanvasAccumulator::new(false);
@@ -305,6 +303,22 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
+            if spreads.last().is_none_or(|(n, _)| *n < i + 1)
+                && record["classification"] == "two-page-spread"
+                && record["sourcePageMetadata"]["rotation"] == 0
+                && record["pagePlanEvidence"]["rotationDegrees"] == 0
+            {
+                let page = &record["sourcePageMetadata"];
+                spreads.push((
+                    i + 1,
+                    [
+                        num(&page["xPoints"]),
+                        num(&page["yPoints"]),
+                        num(&page["widthPoints"]),
+                        num(&page["heightPoints"]),
+                    ],
+                ));
+            }
             if collect_sizes {
                 let page =
                     sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
@@ -315,6 +329,33 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         collect_sizes = false;
         Ok(())
     })?;
+    // Record zero is the book header. Keep the resumable per-sheet checkpoints unchanged.
+    let order = crate::order::detect(&mut source, &spreads);
+    let mut first = None;
+    if let Some(order) = order {
+        let bytes = host.scratch("record-0")?.ok_or("Missing first record")?;
+        let mut record: V = serde_json::from_slice(&bytes)?;
+        record["bookReadingOrder"] = json!(order);
+        let data = serde_json::to_vec(&record)?;
+        for offset in offsets.iter_mut().skip(1) {
+            *offset = *offset - bytes.len() as u64 + data.len() as u64;
+        }
+        first = Some(data);
+    }
+    let mut file = host.create("output")?;
+    for offset in offsets {
+        file.write_all(&offset.to_le_bytes())?;
+    }
+    for i in 0..count {
+        let data = match first.take() {
+            Some(data) => data,
+            None => host
+                .scratch(&format!("record-{i}"))?
+                .ok_or("Missing record")?,
+        };
+        file.write_all(&data)?;
+    }
+    file.flush()?;
     let (_, matched_size_review) = canvas_acc.finish_with_review(true);
     Ok(Report {
         page_count: count,
@@ -370,6 +411,7 @@ mod tests {
             annotated: true,
             annotations: vec![[400., 300., 430., 320.]],
             complete: true,
+            turn_pixels: Some(0),
             binary: false,
             facing: false,
             background: None,

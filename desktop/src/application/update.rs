@@ -1,5 +1,5 @@
 //! One update owner per interactive profile. Only the foreground thread
-//! changes offers, preferences, shutdown admission and the install marker.
+//! changes offers, preferences, shutdown admission and install approval.
 //!
 //! Ongoing update state (status bar pill, `Panel::Updates`, Settings Updates
 //! section) is strictly separated from one-time update events (toasts).
@@ -38,22 +38,10 @@ pub(crate) enum StateSummary {
     Downloading { version: String, percent: u8 },
     Ready { version: String },
     Preserving { version: String },
-    Held { version: String, refusal: bool },
+    Held { version: String, key: &'static str },
     Rechecking { version: String },
     Exiting { version: String },
     Suppressed,
-}
-
-/// The reason of a `State::Held` that waits for `Settings::refusal_unsaved`.
-const REFUSAL_UNSAVED: &str = "a refusal in the settings is not saved";
-
-/// Tells why a restart is held.
-pub(crate) fn held_description(refusal: bool) -> &'static str {
-    if refusal {
-        "errors.settings.refusalNotKept"
-    } else {
-        "updates.restartHeldDescription"
-    }
 }
 
 impl From<&State> for StateSummary {
@@ -77,7 +65,7 @@ impl From<&State> for StateSummary {
             },
             State::Held { tag, reason } => Self::Held {
                 version: tag.version().to_owned(),
-                refusal: reason == REFUSAL_UNSAVED,
+                key: reason,
             },
             State::Rechecking(tag) => Self::Rechecking {
                 version: tag.version().to_owned(),
@@ -291,7 +279,7 @@ pub(crate) enum UpdateToastKind {
     /// Previous update successfully applied after relaunch; no action button.
     Applied { version: String },
     /// Restart postponed due to unsaved/busy work; dismissing cancels `State::Held`.
-    RestartHeld { version: String, refusal: bool },
+    RestartHeld { version: String, key: &'static str },
     /// Failure with details and copy. `retry` is what its button does: try
     /// again, or open the download page.
     Error {
@@ -315,6 +303,7 @@ impl UpdateToastKind {
 
 #[cfg(test)]
 struct MockUpdates {
+    native_build: Option<bool>,
     state: StateSummary,
     obstacle: Option<Blocked>,
     way: Way,
@@ -1765,8 +1754,8 @@ fn project_panel_status(
             error: false,
             percent: None,
         }),
-        StateSummary::Held { refusal, .. } => Some(PanelStatus {
-            text: strings.text(held_description(*refusal)).to_owned(),
+        StateSummary::Held { key, .. } => Some(PanelStatus {
+            text: strings.text(key).to_owned(),
             detail: None,
             error: true,
             percent: None,
@@ -1980,9 +1969,9 @@ fn project_dialog(
                 close_item(),
             ],
         },
-        StateSummary::Held { refusal, .. } => DialogPresentation {
+        StateSummary::Held { key, .. } => DialogPresentation {
             title: strings.text("updates.restartHeldTitle").to_owned(),
-            description: strings.text(held_description(*refusal)).to_owned(),
+            description: strings.text(key).to_owned(),
             detail: None,
             error: true,
             progress: None,
@@ -2532,6 +2521,15 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
+    // Keep following Nightly after crossing to a Stable with no previous choice.
+    if command == Command::Install
+        && nightly_choice(cx) == Some(true)
+        && cx.global::<Settings>().native_nightly().is_none()
+        && let StateSummary::Ready { version } = cx.global::<Owner>().summary()
+        && ReleaseTag::parse_version(&version).is_some_and(|tag| tag.channel() == Channel::Stable)
+    {
+        return save_choice(UpdateEdit::Nightly(true), Some(Command::Install), cx);
+    }
     #[cfg(test)]
     if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
         mock.performed.push(command);
@@ -2650,7 +2648,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                     _ => return,
                 }
             };
-            skip(tag, cx);
+            save_choice(UpdateEdit::Skip(tag), None, cx);
         }
         Command::Download | Command::DownloadForMe | Command::DownloadForAdministrator => {
             // At most one message per whole percentage. The owner rejects
@@ -2718,11 +2716,13 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
 }
 
 fn check(origin: Origin, cx: &mut App) {
+    let nightly = nightly_choice(cx).and(cx.global::<Settings>().native_nightly());
     let skipped = cx.global::<Settings>().skipped_version().map(str::to_owned);
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
     let job = owner.source.live_mut().and_then(|updates| {
+        updates.set_native_nightly(nightly);
         updates.set_skipped(skipped);
         updates.check()
     });
@@ -2753,10 +2753,41 @@ fn check(origin: Origin, cx: &mut App) {
     }
 }
 
-fn skip(tag: ReleaseTag, cx: &mut App) {
+pub(crate) fn nightly_choice(cx: &App) -> Option<bool> {
+    #[cfg(test)]
+    if let Some(Owner {
+        source: Source::Mock(mock),
+        ..
+    }) = cx.try_global::<Owner>()
+    {
+        return mock
+            .native_build
+            .map(|running| cx.global::<Settings>().native_nightly().unwrap_or(running));
+    }
+    if !cfg!(target_os = "macos") || Identity::THIS_BUILD != Identity::Stable {
+        return None;
+    }
+    Some(cx.global::<Settings>().native_nightly().unwrap_or_else(|| {
+        ReleaseTag::this_build().is_some_and(|tag| tag.channel() == Channel::Nightly)
+    }))
+}
+
+pub(crate) fn can_choose(cx: &App) -> bool {
+    Command::Defer.enabled(cx)
+        || Command::Check.enabled(cx)
+        || Command::Cancel.enabled(cx) && is_checking(cx)
+}
+
+pub(crate) fn choose_nightly(on: bool, cx: &mut App) {
+    if can_choose(cx) && nightly_choice(cx) == Some(!on) {
+        save_choice(UpdateEdit::Nightly(on), Some(Command::Check), cx);
+    }
+}
+
+fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
     cx.global_mut::<Owner>().changing = true;
-    let version = tag.version().to_owned();
-    let saved = Settings::save_update(UpdateEdit(tag), cx);
+    cx.refresh_windows();
+    let saved = Settings::save_update(edit, cx);
     cx.spawn(async move |cx| {
         let committed = if let Some(done) = saved {
             done.await == Ok(true)
@@ -2766,30 +2797,49 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
         cx.update(|cx| {
             let owner = cx.global_mut::<Owner>();
             owner.changing = false;
-            if committed {
+            if committed && next == Some(Command::Install) {
+                perform(Command::Install, cx);
+            } else if committed {
                 owner.download_failed = false;
                 owner.last_error = None;
                 owner.clear_toast();
                 if let Some(updates) = owner.source.live_mut() {
+                    updates.cancel_check();
                     updates.dismiss_offer();
                 }
                 session::close_updates_dialog(cx);
+                if let Some(command) = next {
+                    perform(command, cx);
+                }
             } else {
-                let reason = format!("could not save skipped update version {version} to settings");
-                crate::app_log::error(&format!("update skip failed: {reason}"));
+                let reason = "could not save update preference".to_owned();
+                crate::app_log::error(&reason);
                 owner.set_toast(UpdateToastKind::Error {
                     key: "errors.settings.save",
-                    version: Some(version),
+                    version: None,
                     reason,
                     step: UpdateStep::Check,
                     occurred_at: local_time_now(),
-                    retry: None,
+                    retry: next.filter(|command| *command == Command::Install),
                 });
             }
             cx.refresh_windows();
         });
     })
     .detach();
+}
+
+pub(super) fn begin_shutdown(cx: &mut App) -> Option<updates::Settlement> {
+    if !cx.has_global::<Owner>() {
+        return None;
+    }
+    let updates = cx.global_mut::<Owner>().source.live_mut()?;
+    let restarting = !updates.accepts_mutations();
+    let wait = updates.begin_shutdown();
+    if restarting && updates.accepts_mutations() {
+        session::clear_update_restart(cx);
+    }
+    wait
 }
 
 pub(crate) fn interrupt_install(cx: &mut App) {
@@ -2839,7 +2889,7 @@ fn begin_install(cx: &mut App) {
             return;
         }
         if !workspace_settled(cx) {
-            finish_preservation(ticket, false, cx);
+            finish_preservation(ticket, Err(session::restart_hold_key(cx)), cx);
             return;
         }
         session::begin_update_restart(
@@ -2849,28 +2899,31 @@ fn begin_install(cx: &mut App) {
     });
 }
 
-fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
-    let settled = written && workspace_settled(cx) && !session::is_changing(cx);
-    let refusal = cx.global::<Settings>().refusal_unsaved();
-    let result = settled.then_some(()).ok_or_else(|| {
-        let reason = if refusal {
-            REFUSAL_UNSAVED
-        } else {
-            "workspace is still in use"
-        };
-        reason.to_owned()
-    });
-    let (step, held_version) = {
+fn finish_preservation(
+    ticket: updates::PreservationTicket,
+    written: Result<(), &'static str>,
+    cx: &mut App,
+) {
+    let result = match written {
+        Ok(()) if workspace_settled(cx) && !session::is_changing(cx) => Ok(()),
+        _ if cx.global::<Settings>().refusal_unsaved() => Err("errors.settings.refusalNotKept"),
+        Err(key) => Err(key),
+        Ok(()) => Err(session::restart_hold_key(cx)),
+    };
+    let (step, held) = {
         let owner = cx.global_mut::<Owner>();
         let Some(updates) = owner.source.live_mut() else {
             return;
         };
         let step = updates.preservation_finished(ticket, result);
-        let held_version = match updates.state() {
-            State::Held { tag, .. } => Some(tag.version().to_owned()),
+        let held = match updates.state() {
+            State::Held { tag, reason } => Some(UpdateToastKind::RestartHeld {
+                version: tag.version().to_owned(),
+                key: reason,
+            }),
             _ => None,
         };
-        (step, held_version)
+        (step, held)
     };
     match step {
         InstallStep::Stale => return,
@@ -2878,11 +2931,9 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         InstallStep::Held => {
             session::clear_update_restart(cx);
             session::close_updates_dialog(cx);
-            cx.global_mut::<Owner>()
-                .set_toast(UpdateToastKind::RestartHeld {
-                    version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
-                    refusal,
-                });
+            if let Some(toast) = held {
+                cx.global_mut::<Owner>().set_toast(toast);
+            }
             session::present_restart_held(cx);
         }
         InstallStep::Recheck(job) => {
@@ -2969,11 +3020,28 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
 
 /// Whether the result is shown depends on who wants it when it arrives.
 fn run(job: Job, cx: &mut App) {
-    let work = cx.background_executor().spawn(async move { job.run() });
+    let (request, ready) = futures::channel::oneshot::channel();
+    let work = cx.background_executor().spawn(async move {
+        job.run_with(move |decision| {
+            let _ = request.send(decision);
+        })
+    });
     cx.spawn(async move |cx| {
+        if let Ok(decision) = ready.await {
+            cx.update(|cx| {
+                if let Some(updates) = cx
+                    .try_global::<Owner>()
+                    .and_then(|owner| owner.source.live())
+                {
+                    updates.authorize(decision);
+                }
+            });
+        }
         let completion = work.await;
         cx.update(|cx| {
-            let origin = cx.global::<Owner>().check_origin;
+            let Some(origin) = cx.try_global::<Owner>().map(|owner| owner.check_origin) else {
+                return;
+            };
             let (event, download, installing, cohort, state_summary, offer_tag, offered_version) = {
                 let owner = cx.global_mut::<Owner>();
                 let Some(updates) = owner.source.live_mut() else {
@@ -3049,7 +3117,10 @@ fn run(job: Job, cx: &mut App) {
             }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
-                super::shutdown::relaunch(cx);
+                let app = cx.global::<Owner>().source.live();
+                if !app.is_some_and(Updates::leaving) {
+                    super::shutdown::relaunch(cx);
+                }
                 return;
             }
             if installing {
@@ -3095,6 +3166,7 @@ pub(crate) mod test_support {
     pub(crate) fn install_mock(state: StateSummary, cx: &mut App) {
         cx.set_global(Owner {
             source: Source::Mock(MockUpdates {
+                native_build: None,
                 state,
                 obstacle: None,
                 way: Way::Itself,
@@ -3118,6 +3190,13 @@ pub(crate) mod test_support {
             painted: false,
             copy_told: false,
         });
+    }
+
+    pub(crate) fn native_build(nightly: bool, cx: &mut App) {
+        let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source else {
+            unreachable!()
+        };
+        mock.native_build = Some(nightly);
     }
 
     pub(crate) fn confirm_by_quit(cx: &mut App) {
@@ -3221,6 +3300,50 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use crate::shell::catalog::{LANGUAGES, Strings};
+
+    #[gpui::test]
+    fn native_nightly_must_survive_a_stable_restart_even_after_a_failed_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let ready = StateSummary::Ready {
+            version: "0.2.1".into(),
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            test_support::install_mock(ready.clone(), cx);
+            test_support::native_build(true, cx);
+            assert_eq!(nightly_choice(cx), Some(true));
+            std::fs::write(&file, b"concurrent edit").unwrap();
+            perform(Command::Install, cx);
+            assert!(!Command::Install.enabled(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(std::fs::read(&file).unwrap(), b"concurrent edit");
+            assert_eq!(cx.global::<Settings>().native_nightly(), None);
+            assert_eq!(test_support::summary(cx), ready);
+            assert!(test_support::performed(cx).is_empty());
+            assert!(matches!(
+                toast(cx).unwrap().kind,
+                UpdateToastKind::Error {
+                    retry: Some(Command::Install),
+                    ..
+                }
+            ));
+            std::fs::remove_file(&file).unwrap();
+            perform(Command::Install, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(test_support::performed(cx), [Command::Install]);
+            cx.set_global(Settings::load(Some(dir.path())));
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::native_build(false, cx);
+            assert_eq!(nightly_choice(cx), Some(true));
+        });
+    }
 
     #[gpui::test]
     fn usable_requires_both_a_page_and_the_activation_owner(cx: &mut gpui::TestAppContext) {
@@ -3856,7 +3979,7 @@ mod tests {
         assert_eq!(
             allowed(State::Held {
                 tag: version.clone(),
-                reason: "note".into()
+                reason: "note"
             }),
             [Command::Cancel]
         );
@@ -3913,6 +4036,10 @@ mod tests {
                 "errors.settings.save",
                 "updates.preparingStatus",
                 "updates.restartHeldDescription",
+                "updates.draftPending",
+                "updates.draftNotKept",
+                "updates.draftOff",
+                "updates.combinePending",
                 "errors.settings.refusalNotKept",
                 "updates.offerDescription",
                 "updates.readyDescription",
@@ -4351,7 +4478,7 @@ mod tests {
             },
             StateSummary::Held {
                 version: "0.1.638".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
         ] {
             let ready = project_status(&state, Origin::Manual, false, false, &strings).unwrap();
@@ -4885,14 +5012,14 @@ mod tests {
             test_support::install_mock(
                 StateSummary::Held {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.restartHeldDescription",
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.restartHeldDescription",
                 },
                 cx,
             );
@@ -5558,7 +5685,7 @@ mod tests {
         let held = project_dialog(
             &StateSummary::Held {
                 version: "0.1.638".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             false,
             false,

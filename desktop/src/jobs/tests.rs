@@ -51,6 +51,18 @@ if options.get("output"):
     with open(os.path.join(scratch, "job", "output"), "w") as f:
         f.write("pages %d" % steps)
     output = "job/output"
+    if options.get("parts"):
+        with open(os.path.join(scratch,"job","leaf-1-0.pdf"),"wb") as part:
+            part.write(os.urandom(16*1024*1024))
+            part.flush()
+            os.fsync(part.fileno())
+            with open(options["parts"],"w") as receipt:
+                receipt.write(str(os.fstat(part.fileno()).st_blocks*512))
+    if options.get("seal"):
+        open(os.path.join(scratch,"job","record-1"),"w").close()
+        os.chmod(os.path.join(scratch, "job"), 0o500)
+        with open(options["seal"], "w") as receipt:
+            receipt.write(os.path.join(scratch, output))
 emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done, "cores": request.get("cores"), "memoryMb": request.get("memoryMb")}}})
 "#;
 
@@ -124,7 +136,11 @@ fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
         owner,
         job: json!({ "kind": "fake", "options": options }),
         inputs: Vec::new(),
-        resumable,
+        storage: if resumable {
+            Storage::Resume
+        } else {
+            Storage::Scratch
+        },
     }
 }
 
@@ -233,6 +249,47 @@ fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
 }
 
 #[test]
+fn finished_output_survives_an_unwritable_handoff_and_another_job() {
+    use std::os::unix::fs::PermissionsExt;
+    for resumable in [false, true] {
+        let fixture = Fixture::new(&format!("handoff-{resumable}"));
+        let supervisor = fixture.supervisor(1);
+        let receipt = fixture.pid_file("written");
+        let options = json!({"output":true, "seal":receipt});
+        let run = || {
+            let (sender, updates) = mpsc::channel();
+            supervisor
+                .submit(spec(1, options.clone(), resumable), sender)
+                .unwrap();
+            let result = ending(&updates).report;
+            let path = PathBuf::from(fs::read_to_string(&receipt).unwrap());
+            if path.exists() {
+                fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+            let Report::Completed {
+                output: Some(output),
+                ..
+            } = result
+            else {
+                panic!("the finished file must not need another rename");
+            };
+            assert_eq!(output.path, path);
+            output
+        };
+        let first = run();
+        supervisor.sweep();
+        let second = run();
+        assert_ne!(first.path, second.path);
+        drop(second);
+        assert_eq!(fs::read_to_string(&first.path).unwrap(), "pages 1");
+        drop(first);
+        cleanup_done();
+        assert!(fixture.leftovers().is_empty());
+    }
+}
+
+#[test]
 fn a_job_reports_progress_and_hands_over_its_output() {
     let fixture = Fixture::new("complete");
     let supervisor = fixture.supervisor(2);
@@ -260,6 +317,7 @@ fn a_job_reports_progress_and_hands_over_its_output() {
     // Only the output's own scratch is left, and it goes with the output.
     assert_eq!(fixture.leftovers().len(), 1);
     drop(output);
+    cleanup_done();
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
     assert_eq!(supervisor.running(), 0);
 }
@@ -668,6 +726,7 @@ fn a_crashed_engine_keeps_its_checkpoint_and_a_retry_resumes() {
     };
     assert_eq!(report["resumedFrom"], 2);
     drop(output);
+    cleanup_done();
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
     assert!(supervisor.forget(id));
 }
@@ -1207,4 +1266,317 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     assert!(supervisor.forget(id1));
     assert!(supervisor.forget(id2));
     assert!(supervisor.forget(id3));
+}
+
+#[test]
+fn drop_does_not_walk_two_thousand_records_on_the_caller() {
+    let fixture = Fixture::new("drop-records");
+    let output = Output::for_test(&fixture.root);
+    let dir = output.path.parent().unwrap().to_owned();
+    for i in 0..2000 {
+        fs::write(dir.join(format!("record-{i}")), b"x").unwrap();
+    }
+    let (tx, rx) = mpsc::sync_channel(0);
+    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+    drop(output);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2001);
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    cleanup_done();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn adoption_has_room_from_pruned_checkpoint_before_releasing_output() {
+    let fixture = Fixture::new("parts");
+    let supervisor = fixture.supervisor(1);
+    let receipt = fixture.pid_file("blocks");
+    let (tx, rx) = mpsc::channel();
+    supervisor
+        .submit(spec(1, json!({"output":true,"parts":receipt}), true), tx)
+        .unwrap();
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx).report
+    else {
+        panic!("missing output")
+    };
+    assert!(fs::read_to_string(receipt).unwrap().parse::<u64>().unwrap() >= 16 * 1024 * 1024);
+    let dir = output.path.parent().unwrap();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    assert!(!dir.parent().unwrap().join("done-0").exists());
+    supervisor.sweep();
+    let adopted = fixture.root.join("adopted.pdf");
+    fs::copy(&output.path, &adopted).unwrap();
+    assert_eq!(fs::read(adopted).unwrap(), b"pages 1");
+    drop(output);
+    cleanup_done();
+}
+
+fn finished_run(fixture: &Fixture, profile: &Path) -> Output {
+    let supervisor = fixture.supervisor(1);
+    let (tx, rx) = mpsc::channel();
+    let mut job = spec(1, json!({"output":true}), true);
+    job.storage = Storage::Result(
+        profile.to_owned(),
+        json!({"id":format!("finished-{}",crate::store::fsio::random_uuid()),"basis":"revision-1"}),
+    );
+    supervisor.submit(job, tx).unwrap();
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx).report
+    else {
+        panic!("expected a finished result")
+    };
+    let dir = output.path.parent().unwrap().parent().unwrap();
+    assert!(dir.join(checkpoint::waiting::WAITING).is_file());
+    assert!(!dir.join("done-0").exists());
+    output
+}
+
+#[test]
+fn crash_recovery_distinguishes_finalizing_and_waiting() {
+    const CHILD: &str = "EVB_TEST_FINISHED_PROFILE";
+    if let Some(root) = env::var_os(CHILD) {
+        let fixture = Fixture::new("finished-child");
+        let profile = PathBuf::from(root);
+        let output = finished_run(&fixture, &profile);
+        fs::write(
+            profile.join("path"),
+            output.path.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        if env::var_os("EVB_TEST_VALIDATED").is_some() {
+            output
+                .validated(json!({"basis":"revision-1","pages":[1,2]}))
+                .unwrap();
+        }
+        drop(fixture);
+        std::process::exit(75);
+    }
+    for validated in [false, true] {
+        let fixture = Fixture::new(&format!("finished-{validated}"));
+        let profile = fixture.root.clone();
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "jobs::tests::crash_recovery_distinguishes_finalizing_and_waiting",
+            ])
+            .env(CHILD, &profile);
+        if validated {
+            command.env("EVB_TEST_VALIDATED", "yes");
+        }
+        let child = command.output().unwrap();
+        assert_eq!(child.status.code(), Some(75), "{child:?}");
+        let path = PathBuf::from(fs::read_to_string(profile.join("path")).unwrap());
+        assert!(path.exists());
+        // An older supervisor only knows its original two scratch namespaces.
+        fixture.supervisor(1).sweep();
+        let store = crate::store::Store::open(&profile.join("store")).unwrap();
+        let mut entries = Output::recover(&profile, &store);
+        assert_eq!(entries.len(), 1);
+        let (dir, entry) = entries.pop().unwrap();
+        let receipt = entry.unwrap();
+        assert_eq!(receipt["basis"], "revision-1");
+        assert_eq!(receipt["content"].is_string(), validated);
+        assert_eq!(dir.join(receipt["file"].as_str().unwrap()), path);
+        assert_eq!(fs::read(&path).unwrap(), b"pages 1");
+        assert!(!dir.join("done-0").exists());
+        assert_eq!(Output::recover(&profile, &store).len(), 1);
+    }
+}
+
+#[test]
+fn identical_results_survive_sweep_and_retire_independently() {
+    let fixture = Fixture::new("waiting");
+    let profile = &fixture.root;
+    let first = finished_run(&fixture, profile);
+    first.validated(json!({"basis":"a"})).unwrap();
+    let original = first.path.clone();
+    drop(first);
+    cleanup_done();
+    let store = DirCheckpoints::new(&profile.join("finished-v1"));
+    assert_eq!(store.sweep(Duration::ZERO), 0);
+    let second = finished_run(&fixture, profile);
+    assert_ne!(second.path, original);
+    second.validated(json!({"basis":"b"})).unwrap();
+    drop(second);
+    cleanup_done();
+    let documents = crate::store::Store::open(&profile.join("store")).unwrap();
+    let mut entries = Output::recover(profile, &documents);
+    assert_eq!(entries.len(), 2);
+    let (first, receipt) = entries.pop().unwrap();
+    let (second, other) = entries.pop().unwrap();
+    let receipt = receipt.unwrap();
+    assert_ne!(receipt["id"], other.unwrap()["id"]);
+    let path = first.join("job/output");
+    fs::write(&path, b"pages 2").unwrap();
+    assert!(!crate::store::witness::holds(&path, receipt["content"].as_str().unwrap()).unwrap());
+    assert_eq!(Output::recover(profile, &documents).len(), 2);
+    fs::write(first.join(checkpoint::waiting::WAITING), b"{").unwrap();
+    fs::remove_file(second.join("job/output")).unwrap();
+    let damaged = Output::recover(profile, &documents);
+    assert_eq!(damaged.len(), 2);
+    assert!(damaged.iter().all(|(_, result)| result.is_err()));
+    assert_eq!(store.sweep(Duration::ZERO), 0);
+}
+
+#[test]
+fn waiting_result_never_replaces_an_incomplete_document() {
+    let fixture = Fixture::new("incomplete-adoption");
+    let profile = &fixture.root;
+    let output = finished_run(&fixture, profile);
+    let path = output.path.clone();
+    drop(output);
+    cleanup_done();
+    let store = crate::store::Store::open(&profile.join("store")).unwrap();
+    let (_, entry) = Output::recover(profile, &store).pop().unwrap();
+    let id = entry.unwrap()["id"].as_str().unwrap().to_owned();
+    let dir = store
+        .root()
+        .join(crate::store::manifest::DOCUMENTS_DIR)
+        .join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    assert!(
+        crate::pilot_edit::PilotEdit::generated_as(
+            &store,
+            profile.join("result.pdf"),
+            &path,
+            Some(id)
+        )
+        .is_err()
+    );
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    assert!(Output::recover(profile, &store).pop().unwrap().1.is_err());
+    assert!(path.is_file());
+}
+
+#[test]
+fn damaged_adoption_does_not_consume_the_sound_result() {
+    let f = Fixture::new("changed-adoption");
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    let out = finished_run(&f, &f.root);
+    out.validated(json!({})).unwrap();
+    let (_, receipt) = Output::recover(&f.root, &store).pop().unwrap();
+    let id = receipt.unwrap()["id"].as_str().unwrap().to_owned();
+    let made = crate::pilot_edit::PilotEdit::generated_as(
+        &store,
+        f.root.join("made.pdf"),
+        &out.path,
+        Some(id),
+    )
+    .unwrap();
+    let revision = made.working().unwrap().path.clone();
+    let path = out.path.clone();
+    drop((made, out));
+    cleanup_done();
+    fs::write(revision, b"pages 2").unwrap();
+    for _ in 0..2 {
+        let (dir, receipt) = Output::recover(&f.root, &store).pop().unwrap();
+        assert!(
+            checkpoint::waiting::act::<()>(&store, &dir, receipt.unwrap(), false, |_| panic!())
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"pages 1");
+    }
+}
+
+#[test]
+fn discard_after_retirement_needs_no_marker_write() {
+    use crate::store::{Store, drill::testing};
+    let f = Fixture::new("settled-discard");
+    let store = Store::open(&f.root.join("store")).unwrap();
+    let source = crate::pilot_edit::PilotEdit::new(f.root.join("source.pdf"), Some(store.clone()));
+    let out = finished_run(&f, &f.root);
+    let (_, receipt) = Output::recover(&f.root, &store).pop().unwrap();
+    let id = receipt.unwrap()["id"].as_str().unwrap().to_owned();
+    let made = source
+        .adopt_scan(f.root.join("made.pdf"), &out, id.clone())
+        .unwrap();
+    let revision = made.working().unwrap().path.clone();
+    testing::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let discarded = made.retire(true);
+    testing::clear();
+    discarded.unwrap();
+    assert!(!revision.exists());
+    assert!(!store.root().join(format!(".{id}")).exists());
+    assert!(Output::recover(&f.root, &store).is_empty());
+}
+
+#[test]
+fn unavailable_results_are_distinct_from_an_empty_list() {
+    let f = Fixture::new("unavailable-results");
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    assert!(Output::recover(&f.root, &store).is_empty());
+    fs::create_dir_all(&f.root).unwrap();
+    fs::write(f.root.join("finished-v1"), b"blocked").unwrap();
+    assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
+}
+
+#[test]
+fn only_the_listed_result_can_be_opened_or_discarded() {
+    use checkpoint::waiting::act;
+    let f = Fixture::new("selected-result");
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    let out = finished_run(&f, &f.root);
+    out.validated(json!({})).unwrap();
+    let (dir, r) = Output::recover(&f.root, &store).pop().unwrap();
+    let r = r.unwrap();
+    let discard = |r| act::<()>(&store, &dir, r, true, |_| panic!("discard opened a PDF"));
+    assert!(discard(r.clone()).is_err(), "still owned by conversion");
+    let path = out.path.clone();
+    drop(out);
+    cleanup_done();
+    fs::write(&path, b"pages 2").unwrap();
+    assert!(act::<()>(&store, &dir, r.clone(), false, |_| panic!("bad content")).is_err());
+    fs::write(&path, b"pages 1").unwrap();
+    assert!(
+        act::<()>(&store, &dir, r.clone(), false, |_| Err(
+            io::ErrorKind::StorageFull.into()
+        ))
+        .is_err()
+    );
+    assert_eq!(
+        act(&store, &dir, r.clone(), false, |p| match p {
+            checkpoint::waiting::Selected::Pdf(path) => fs::read(path),
+            _ => panic!(),
+        })
+        .unwrap()
+        .unwrap(),
+        b"pages 1"
+    );
+    assert!(Output::recover(&f.root, &store).is_empty());
+    drop(finished_run(&f, &f.root));
+    cleanup_done();
+    let (second, value) = Output::recover(&f.root, &store).pop().unwrap();
+    assert_eq!(dir, second);
+    assert!(discard(r).is_err());
+    discard(value.unwrap()).unwrap();
+    assert!(Output::recover(&f.root, &store).is_empty());
+}
+
+#[test]
+fn quit_after_engine_exit_keeps_the_unopened_report() {
+    let f = Fixture::new("quit-finished");
+    let supervisor = f.supervisor(1);
+    let (tx, rx) = mpsc::channel();
+    let mut job = spec(1, json!({"output":true}), true);
+    job.storage = Storage::Result(f.root.clone(), json!({"id":"finished-quit"}));
+    supervisor.submit(job, tx).unwrap();
+    let finished = ending(&rx);
+    assert!(supervisor.stop_all(true, Instant::now()));
+    drop(finished);
+    cleanup_done();
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    let mut results = Output::recover(&f.root, &store);
+    assert_eq!(results.len(), 1);
+    let (dir, r) = results.pop().unwrap();
+    assert_eq!(
+        fs::read(dir.join(r.unwrap()["file"].as_str().unwrap())).unwrap(),
+        b"pages 1"
+    );
 }

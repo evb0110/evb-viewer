@@ -18,7 +18,7 @@ use crate::{
         job::Summary,
         settings::{
             Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
-            PictureZoneLayer, Rect,
+            PictureZoneLayer, ReadingOrder, Rect,
         },
     },
     shell::{settings::Settings, theme::Theme},
@@ -910,6 +910,16 @@ impl Viewer {
         })
     }
 
+    fn scan_display_order(&self, choice: ReadingOrder, cx: &App) -> ReadingOrder {
+        match choice {
+            ReadingOrder::Auto => self
+                .scan_preview_records(cx)
+                .and_then(|r| r.book_order)
+                .unwrap_or(ReadingOrder::Ltr),
+            explicit => explicit,
+        }
+    }
+
     fn scan_options(&self, cx: &App) -> Options {
         self.shared()
             .map(|shared| shared.read(cx).scan.options.clone())
@@ -1228,12 +1238,12 @@ impl Viewer {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         let m = keystroke.modifiers;
-        let command = m.control != m.platform;
+        let command = !m.alt && m.control != m.platform && m.secondary(cx);
         if command && key == "z" {
             self.scan_step(m.shift, cx);
             return true;
         }
-        if command && key == "y" && !cfg!(target_os = "macos") {
+        if command && !m.shift && key == "y" && !cfg!(target_os = "macos") {
             self.scan_step(true, cx);
             return true;
         }
@@ -1838,6 +1848,28 @@ mod tests {
         let content = content.unwrap();
         assert!((content.x - 0.55).abs() < 1e-9 && (content.y - 0.05).abs() < 1e-9);
         assert!((content.w - 0.4).abs() < 1e-9 && (content.h - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn russian_scan_omission_names_the_affected_pages() {
+        use crate::shell::catalog::{Strings, language};
+        let strings = Strings::new(language("ru"));
+        for count in [1, 11, 21] {
+            let summary = Summary {
+                input_pages: 24,
+                output_pages: 24,
+                source_text_omission: Some(crate::scan::job::Omission {
+                    count,
+                    pages: vec![2],
+                }),
+                ..Default::default()
+            };
+            let line = summary_text(&summary, false, &strings);
+            assert!(
+                line.contains(&format!("Затронутые исходные страницы ({count}): 2")),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -3803,7 +3835,24 @@ mod tests {
                     viewer.scan_history_available(cx).0,
                     "Undo must keep working after leaving and reopening Scan Cleanup"
                 );
-                viewer.scan_step(false, cx);
+                let key = |chord| gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(chord).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                let undo = if cfg!(target_os = "macos") {
+                    "cmd-z"
+                } else {
+                    "ctrl-z"
+                };
+                for other in ["ctrl-alt-z", "cmd-alt-z", "ctrl-cmd-z"] {
+                    viewer.scan_key(&key(other), window, cx);
+                    assert!(
+                        viewer.scan_options(cx).page(1).manual_split.is_some(),
+                        "{other}"
+                    );
+                }
+                assert!(viewer.scan_key(&key(undo), window, cx));
                 assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
             });
         });
@@ -4152,7 +4201,7 @@ mod tests {
         near(bounds.3, 0.4);
 
         // Undo works from a handle; Delete removes the zone and leaves the keyboard here.
-        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes("secondary-z");
         near(
             page(cx).manual_zones.picture[0].polygon.bounds().unwrap().2,
             0.4,

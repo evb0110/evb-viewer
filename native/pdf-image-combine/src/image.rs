@@ -31,10 +31,7 @@ use crate::{
     jpx::{parse_jpx_metadata, validate_jpx_codestream},
     netpbm::{is_rgb_data_grayscale, parse_netpbm, read_netpbm_file, NetpbmData, OwnedNetpbm},
     pdf::{ImagePage, ImagePayload},
-    tiff_io::{
-        visit_tiff_pdf_pages_from_bytes_budgeted, visit_tiff_pdf_pages_from_file_budgeted,
-        TiffBudget,
-    },
+    tiff_io::{visit_tiff_pdf_pages_from_reader, TiffBudget},
     too_large_error, ImageProcessing, PdfBuildOptions, PdfPageSize, Result, DEFAULT_DPI,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -639,7 +636,7 @@ pub(crate) fn visit_image_pages_from_file(
 ) -> Result<usize> {
     let extension = image_extension(path);
     if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_file_budgeted(
+        return visit_tiff_pdf_pages_from_reader(
             file,
             &path.display().to_string(),
             max_pixels,
@@ -678,8 +675,9 @@ pub(crate) fn visit_image_pages_from_loaded_file_bytes(
 ) -> Result<usize> {
     let extension = image_extension(path);
     if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_bytes_budgeted(
-            &bytes,
+        return visit_tiff_pdf_pages_from_reader(
+            Cursor::new(bytes),
+            &path.to_string_lossy(),
             max_pixels,
             default_dpi,
             max_tiff_frames,
@@ -839,8 +837,9 @@ pub(crate) fn visit_image_pages_from_bytes(
         .unwrap_or("")
         .to_ascii_lowercase();
     if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_bytes_budgeted(
-            bytes,
+        return visit_tiff_pdf_pages_from_reader(
+            Cursor::new(bytes),
+            file_name,
             max_pixels,
             default_dpi,
             max_tiff_frames,
@@ -1070,8 +1069,8 @@ fn png_flate_page(png: CompressedPng, default_dpi: Option<u32>) -> ImagePage {
     ImagePage {
         width: png.width,
         height: png.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: f64::from(dpi_x),
+        dpi_y: f64::from(dpi_y),
         color_space,
         icc_profile: png.icc_profile,
         payload: ImagePayload::RawFlate {
@@ -1110,8 +1109,8 @@ fn png_composited_flate_page(
     Ok(ImagePage {
         width: png.width,
         height: png.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: f64::from(dpi_x),
+        dpi_y: f64::from(dpi_y),
         color_space: if gray { "DeviceGray" } else { "DeviceRGB" },
         icc_profile: png.icc_profile,
         payload: ImagePayload::RawFlate {
@@ -1148,8 +1147,8 @@ fn png_normalized_flate_page(
     Ok(ImagePage {
         width: png.width,
         height: png.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: f64::from(dpi_x),
+        dpi_y: f64::from(dpi_y),
         color_space,
         icc_profile: png.icc_profile,
         payload: ImagePayload::RawFlate {
@@ -1206,8 +1205,8 @@ pub(crate) fn read_oriented_jpeg_page(
         ImagePage {
             width: metadata.width,
             height: metadata.height,
-            dpi_x,
-            dpi_y,
+            dpi_x: f64::from(dpi_x),
+            dpi_y: f64::from(dpi_y),
             color_space,
             icc_profile: metadata.icc_profile,
             payload: ImagePayload::Jpeg { data: bytes },
@@ -1224,8 +1223,8 @@ fn read_jpx_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> R
     Ok(ImagePage {
         width: metadata.width,
         height: metadata.height,
-        dpi_x: dpi,
-        dpi_y: dpi,
+        dpi_x: f64::from(dpi),
+        dpi_y: f64::from(dpi),
         color_space: if metadata.components == 1 {
             "DeviceGray"
         } else {
@@ -1332,8 +1331,8 @@ pub(crate) fn read_oriented_decoded_raster_page(
         ImagePage {
             width: decoded.width,
             height: decoded.height,
-            dpi_x,
-            dpi_y,
+            dpi_x: f64::from(dpi_x),
+            dpi_y: f64::from(dpi_y),
             color_space,
             icc_profile,
             payload: ImagePayload::RawFlate {
@@ -1402,8 +1401,8 @@ fn read_decoded_raster_jpeg_page(
             return Ok(ImagePage {
                 width: prepared.width,
                 height: prepared.height,
-                dpi_x,
-                dpi_y,
+                dpi_x: f64::from(dpi_x),
+                dpi_y: f64::from(dpi_y),
                 color_space: flate.color_space,
                 icc_profile,
                 payload: ImagePayload::RawFlate {
@@ -1419,8 +1418,8 @@ fn read_decoded_raster_jpeg_page(
     Ok(ImagePage {
         width: prepared.width,
         height: prepared.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: f64::from(dpi_x),
+        dpi_y: f64::from(dpi_y),
         color_space: jpeg_color_space,
         icc_profile,
         payload: ImagePayload::Jpeg { data: jpeg_data },
@@ -1542,8 +1541,8 @@ fn read_png_jpeg_page(
             return Ok(ImagePage {
                 width: prepared.width,
                 height: prepared.height,
-                dpi_x,
-                dpi_y,
+                dpi_x: f64::from(dpi_x),
+                dpi_y: f64::from(dpi_y),
                 color_space: flate.color_space,
                 icc_profile,
                 payload: ImagePayload::RawFlate {
@@ -1557,8 +1556,8 @@ fn read_png_jpeg_page(
     Ok(ImagePage {
         width: prepared.width,
         height: prepared.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: f64::from(dpi_x),
+        dpi_y: f64::from(dpi_y),
         color_space,
         icc_profile: if color_space == "DeviceGray"
             && matches!(
@@ -1615,8 +1614,8 @@ fn read_netpbm_page_data(netpbm: &NetpbmData<'_>, dpi: u32) -> Result<ImagePage>
     Ok(ImagePage {
         width: netpbm.width,
         height: netpbm.height,
-        dpi_x: dpi,
-        dpi_y: dpi,
+        dpi_x: f64::from(dpi),
+        dpi_y: f64::from(dpi),
         color_space,
         icc_profile: None,
         payload: ImagePayload::RawFlate {
@@ -1743,8 +1742,8 @@ fn read_netpbm_jpeg_page_data(
             return Ok(ImagePage {
                 width: prepared.width,
                 height: prepared.height,
-                dpi_x: dpi,
-                dpi_y: dpi,
+                dpi_x: f64::from(dpi),
+                dpi_y: f64::from(dpi),
                 color_space: flate.color_space,
                 icc_profile: None,
                 payload: ImagePayload::RawFlate {
@@ -1757,8 +1756,8 @@ fn read_netpbm_jpeg_page_data(
     Ok(ImagePage {
         width: prepared.width,
         height: prepared.height,
-        dpi_x: dpi,
-        dpi_y: dpi,
+        dpi_x: f64::from(dpi),
+        dpi_y: f64::from(dpi),
         color_space: jpeg_color_space,
         icc_profile: None,
         payload: ImagePayload::Jpeg { data: jpeg_data },
@@ -2216,8 +2215,8 @@ mod tests {
 
         assert_eq!(page.width, 2);
         assert_eq!(page.height, 1);
-        assert_eq!(page.dpi_x, 300);
-        assert_eq!(page.dpi_y, 300);
+        assert_eq!(page.dpi_x, 300.0);
+        assert_eq!(page.dpi_y, 300.0);
         assert_eq!(page.color_space, "DeviceGray");
         match page.payload {
             ImagePayload::RawFlate {
@@ -2262,7 +2261,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!((page.dpi_x, page.dpi_y), (300, 600));
+        assert_eq!((page.dpi_x, page.dpi_y), (300.0, 600.0));
     }
 
     #[test]

@@ -522,9 +522,12 @@ fn detect_content_at_analysis_scale(
     if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
         let (w, h) = (working.width(), working.height());
-        let qualifies = |component: &Component| {
+        let qualifies = |map: &ComponentMap, component: &Component| {
             let rect = component_bounds(component);
             let long = rect.width().max(rect.height());
+            if long >= minimum && crate::edge_artifacts::corner_connected_rule(map, component, h) {
+                return true;
+            }
             if long < minimum || touches_raster_edge(component, w, h) {
                 return false;
             }
@@ -571,8 +574,8 @@ fn detect_content_at_analysis_scale(
             residual = residual.or(&partial);
             // Keep the original census outside certified ink. Inferred rim and
             // grain evidence may reject only newly recovered marks.
-            let counted =
-                rail_map.retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(c));
+            let counted = rail_map
+                .retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(&rail_map, c));
             rail_map = ComponentMap::from_binary(&residual);
             original = rail_map.mask_counts_by_component(&counted);
         }
@@ -583,7 +586,7 @@ fn detect_content_at_analysis_scale(
                 .is_some_and(|&n| n > 0)
             {
                 conserved_marks.push(mark);
-            } else if qualifies(component) {
+            } else if qualifies(&rail_map, component) {
                 detached.push(mark);
             }
         }
@@ -606,10 +609,21 @@ fn detect_content_at_analysis_scale(
                     }
                 }
             });
+            // Dense grain elsewhere on the same rows cannot identify a
+            // detached stroke. Look for another grain on either side of it.
+            let (dx, dy) = calibration.content_neighborhood();
+            let isolated = |counts: &[usize], start: usize, end: usize, reach: usize| {
+                counts[start.saturating_sub(reach)..start]
+                    .iter()
+                    .chain(&counts[end + 1..(end + 1 + reach).min(counts.len())])
+                    .all(|&n| n == 0)
+            };
             detached.retain(|&(r, label, _)| {
                 !grain(label)
-                    || (rows[r.top..=r.bottom].iter().any(|n| n * 5 < w)
-                        && cols[r.left..=r.right].iter().any(|n| n * 5 < h))
+                    || ((rows[r.top..=r.bottom].iter().any(|n| n * 5 < w)
+                        || isolated(&cols, r.left, r.right, dx))
+                        && (cols[r.left..=r.right].iter().any(|n| n * 5 < h)
+                            || isolated(&rows, r.top, r.bottom, dy)))
             });
         }
     }
@@ -957,8 +971,21 @@ fn detect_content_at_analysis_scale(
         .zip(effective_acquisition.as_ref())
         .map(|(mask, acq)| mask.subtract(acq));
     let effective_preserved_strokes = filtered_preserved_strokes.as_ref().or(preserved_strokes);
-    if let Some(stroke_bounds) = effective_preserved_strokes.and_then(binary_bounds) {
-        bounds = union_crop_bounds(bounds, stroke_bounds, trim_authority);
+    if let Some(ink) = effective_preserved_strokes {
+        if let Some(strokes) = binary_bounds(ink) {
+            bounds = union_crop_bounds(bounds, strokes, trim_authority);
+            // Only a fully protected row may reclaim a trimmed edge.
+            for y in [0, ink.height() - 1] {
+                if ink.count_black_in_row_range(y, 0, ink.width() - 1) == ink.width() {
+                    let edge = PixelBounds {
+                        top: y,
+                        bottom: y,
+                        ..strokes
+                    };
+                    bounds = Some(bounds.map_or(edge, |body| body.union(edge)));
+                }
+            }
+        }
     }
     if bounds.is_some_and(|bounds| is_edge_sliver(bounds, working.width(), working.height())) {
         bounds = None;
@@ -6306,7 +6333,7 @@ mod tests {
         let check = |image: &GrayImage| {
             let page = crate::engine::render::analyze_page(image, &options).unwrap();
             let leaf = &page.outputs[0];
-            assert!(leaf.intact_straight_frame);
+            assert!(leaf.paper_turn.is_some());
             assert!(leaf.trim_margin_specks);
             leaf.crop_rect
         };
@@ -6366,7 +6393,7 @@ mod tests {
             }
             let page = crate::engine::render::analyze_page(&image, &options).unwrap();
             let leaf = &page.outputs[0];
-            assert!(leaf.intact_straight_frame, "{case}");
+            assert!(leaf.paper_turn.is_some(), "{case}");
             if leaf.trim_margin_specks {
                 trimmed.push(case);
             }

@@ -1280,8 +1280,26 @@ fn a_mark_covers_the_words_under_it_in_text_order() {
 }
 
 struct A11yProbeView {
+    remarks: Vec<layer::Remark>,
     layer: layer::Layer,
     actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
+    runs: std::rc::Rc<std::cell::RefCell<Vec<layer::PublishedRun>>>,
+    selection: std::rc::Rc<std::cell::RefCell<Option<accesskit::TextSelection>>>,
+}
+
+impl A11yProbeView {
+    fn new(
+        layer: layer::Layer,
+        actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
+    ) -> Self {
+        Self {
+            layer,
+            actions,
+            remarks: Vec::new(),
+            runs: Default::default(),
+            selection: Default::default(),
+        }
+    }
 }
 
 impl gpui::Render for A11yProbeView {
@@ -1293,6 +1311,9 @@ impl gpui::Render for A11yProbeView {
         use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
         let layer = self.layer.clone();
         let actions = self.actions.clone();
+        let remarks = self.remarks.clone();
+        let runs = self.runs.clone();
+        let selection = self.selection.clone();
         let strings = crate::shell::catalog::Strings::default();
         div()
             .id("probe-pages")
@@ -1303,12 +1324,17 @@ impl gpui::Render for A11yProbeView {
                 let emitted = layer.accessible(
                     1,
                     1.0,
-                    Default::default(),
+                    crate::pilot_edit::NoteEdits {
+                        remarks: remarks.clone(),
+                        ..Default::default()
+                    },
                     &strings,
                     &Default::default(),
                     builder,
                 );
-                *actions.borrow_mut() = emitted;
+                *actions.borrow_mut() = emitted.0;
+                *runs.borrow_mut() = emitted.1;
+                *selection.borrow_mut() = builder.parent_node().text_selection().copied();
             })
     }
 }
@@ -1344,10 +1370,7 @@ fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppConte
         let (_, cx) = cx.add_window_view({
             let layer = text.clone();
             let actions = actions.clone();
-            move |_, _| A11yProbeView {
-                layer: layer.clone(),
-                actions: actions.clone(),
-            }
+            move |_, _| A11yProbeView::new(layer.clone(), actions.clone())
         });
         cx.simulate_accessibility_activation();
         let tree = cx.update(|window, cx| {
@@ -1431,10 +1454,7 @@ fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
     let _ = session.close();
     assert!(tagged, "OCR keeps the tags of the page");
 
-    let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView {
-        layer: text,
-        actions: Default::default(),
-    });
+    let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView::new(text, Default::default()));
     cx.simulate_accessibility_activation();
     let tree = cx.update(|window, cx| {
         window.refresh();
@@ -1562,10 +1582,7 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     let (_, cx) = cx.add_window_view({
         let layer = text.clone();
         let actions = actions.clone();
-        move |_, _| A11yProbeView {
-            layer: layer.clone(),
-            actions: actions.clone(),
-        }
+        move |_, _| A11yProbeView::new(layer.clone(), actions.clone())
     });
     cx.simulate_accessibility_activation();
     let json_text = cx.update(|window, cx| {
@@ -1803,10 +1820,7 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
     let (view, cx) = cx.add_window_view({
         let layer = untagged.clone();
         let actions = actions.clone();
-        move |_, _| A11yProbeView {
-            layer: layer.clone(),
-            actions: actions.clone(),
-        }
+        move |_, _| A11yProbeView::new(layer.clone(), actions.clone())
     });
     cx.simulate_accessibility_activation();
     let untagged_start = Instant::now();
@@ -2775,41 +2789,6 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
 fn partial_page_a11y_keeps_text_readable_and_hides_unpainted_links_and_notes(
     cx: &mut gpui::TestAppContext,
 ) {
-    struct ProbeWithEdits {
-        layer: layer::Layer,
-        remarks: Vec<layer::Remark>,
-        actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
-    }
-
-    impl gpui::Render for ProbeWithEdits {
-        fn render(
-            &mut self,
-            _window: &mut gpui::Window,
-            _cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
-            let layer = self.layer.clone();
-            let remarks = self.remarks.clone();
-            let actions = self.actions.clone();
-            let strings = crate::shell::catalog::Strings::default();
-            div()
-                .id("probe-partial-a11y")
-                .role(Role::Document)
-                .aria_label("Pages")
-                .size_full()
-                .a11y_synthetic_children(move |builder| {
-                    let edits = crate::pilot_edit::NoteEdits {
-                        added: Vec::new(),
-                        removed: Vec::new(),
-                        remarks: remarks.clone(),
-                    };
-                    let emitted =
-                        layer.accessible(1, 1.0, edits, &strings, &Default::default(), builder);
-                    *actions.borrow_mut() = emitted;
-                })
-        }
-    }
-
     // Window y = 792 - pdf_y; painted band covers window y in [0, 350) -> pdf_y in (442, 792].
     let painted_top = vec![gpui::Bounds::new(
         pointer(0., 0.),
@@ -2894,15 +2873,10 @@ fn partial_page_a11y_keeps_text_readable_and_hides_unpainted_links_and_notes(
             },
         ];
         let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let (_, wcx) = cx.add_window_view({
-            let layer = text.clone();
-            let actions = actions.clone();
-            move |_, _| ProbeWithEdits {
-                layer: layer.clone(),
-                remarks: remarks.clone(),
-                actions: actions.clone(),
-            }
-        });
+        let mut probe = A11yProbeView::new(text.clone(), actions.clone());
+        probe.remarks = remarks;
+        let runs = probe.runs.clone();
+        let (_, wcx) = cx.add_window_view(move |_, _| probe);
         wcx.simulate_accessibility_activation();
         let tree_str = wcx.update(|window, cx| {
             window.refresh();
@@ -2922,6 +2896,19 @@ fn partial_page_a11y_keeps_text_readable_and_hides_unpainted_links_and_notes(
             tree_str.contains("Bottom link label"),
             "tagged={tagged}: {tree_str}"
         );
+        // The bottom row is readable even while its raster is clipped.
+        let runs = runs.borrow();
+        let position = |character_index| accesskit::TextPosition {
+            node: runs[2].id,
+            character_index,
+        };
+        let request = accesskit::TextSelection {
+            anchor: position(0),
+            focus: position(if tagged { 6 } else { 1 }),
+        };
+        let (anchor, focus) = layer::resolve_text_selection(&text, &runs, &request).unwrap();
+        assert!(text.select_accessible(anchor, focus));
+        assert_eq!(text.copy_text(), "Bottom");
         // Painted link, saved note, and remark are exposed.
         assert!(
             tree_str.contains("top.example.invalid"),
@@ -3036,6 +3023,354 @@ fn late_text_for_the_same_page_does_not_take_its_new_read() {
         Some(1)
     );
     assert_eq!(text.status(1), layer::TextStatus::Partial);
+}
+
+#[gpui::test]
+fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_pdf(
+    cx: &mut gpui::TestAppContext,
+) {
+    let page1 = marked_inventory(&[
+        ("p1a", "First sentence here.", 72.0, 720.0),
+        ("p1b", "Second line on page one.", 72.0, 690.0),
+    ]);
+    let page2 = marked_inventory(&[("p2a", "Opening words on page two.", 72.0, 720.0)]);
+    let mut layer = layer::Layer::default();
+    for (number, inv) in [(1, page1), (2, page2)] {
+        layer.place((1..=number).map(placed));
+        assert!(layer.request(1, 1).is_some());
+        layer.receive(1, Some(layer::PageData::Text(inv)));
+        assert_eq!(layer.request(1, 1).unwrap()["kind"], "structure");
+        layer.receive(1, Some(layer::PageData::Structure(None)));
+        assert_eq!(layer.request(1, 1).unwrap()["kind"], "annotations");
+        layer.receive(
+            1,
+            layer::PageData::decode(json!({"kind": "annotations", "annotations": []})),
+        );
+    }
+
+    let probe = A11yProbeView::new(layer.clone(), Default::default());
+    let runs = probe.runs.clone();
+    let selection = probe.selection.clone();
+    let (view, cx) = cx.add_window_view(move |_, _| probe);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    let published = runs.borrow().clone();
+    assert!(
+        published.len() >= 3,
+        "expected runs across both pages: {published:?}"
+    );
+
+    // This font has no per-letter widths. Each word is one selectable cluster,
+    // so "sentence" follows the "First" and space clusters.
+    let p1_first = published.iter().find(|r| r.page == 1).unwrap();
+    let sel = accesskit::TextSelection {
+        anchor: accesskit::TextPosition {
+            node: p1_first.id,
+            character_index: 2,
+        },
+        focus: accesskit::TextPosition {
+            node: p1_first.id,
+            character_index: 3,
+        },
+    };
+    let (anchor, focus) = layer::resolve_text_selection(&layer, &published, &sel).unwrap();
+    assert!(layer.select_accessible(anchor, focus));
+    assert_eq!(layer.copy_text(), "sentence");
+
+    // Re-render and verify the published AccessKit Document node echoes the selection back.
+    cx.update(|_, cx| {
+        view.update(cx, |probe, cx| {
+            probe.layer = layer.clone();
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    let echoed = selection.borrow().expect("published text_selection");
+    assert_eq!(echoed.anchor.character_index, 2);
+    assert_eq!(echoed.focus.character_index, 3);
+
+    // Select backwards across a page boundary (page 2 -> page 1).
+    let p1_last = published.iter().rfind(|r| r.page == 1).unwrap();
+    let p2_first = published.iter().find(|r| r.page == 2).unwrap();
+    let cross = accesskit::TextSelection {
+        anchor: accesskit::TextPosition {
+            node: p2_first.id,
+            character_index: 1, // "Opening"
+        },
+        focus: accesskit::TextPosition {
+            node: p1_last.id,
+            character_index: 0,
+        },
+    };
+    let (anchor, focus) = layer::resolve_text_selection(&layer, &published, &cross).unwrap();
+    assert!(layer.select_accessible(anchor, focus));
+    // The final item has its own line break in addition to the page separator.
+    assert_eq!(layer.copy_text(), "Second line on page one.\n\nOpening");
+
+    // Unknown or stale node IDs must be ignored cleanly.
+    let stale = accesskit::TextSelection {
+        anchor: accesskit::TextPosition {
+            node: accesskit::NodeId(u64::MAX),
+            character_index: 0,
+        },
+        focus: accesskit::TextPosition {
+            node: p1_first.id,
+            character_index: 2,
+        },
+    };
+    assert!(layer::resolve_text_selection(&layer, &published, &stale).is_none());
+}
+
+#[gpui::test]
+fn screen_reader_set_text_selection_selects_passage_on_tagged_pdf_and_djvu(
+    cx: &mut gpui::TestAppContext,
+) {
+    // 1. Tagged PDF with multiple marked-content spans joined into one TextRun.
+    let inv = marked_inventory(&[("mc0", "Alpha", 72.0, 720.0), ("mc1", "Beta", 140.0, 720.0)]);
+    let mut tagged = layer::Layer::default();
+    tagged.place([placed(1)].into_iter());
+    assert!(tagged.request(1, 1).is_some());
+    tagged.receive(1, Some(layer::PageData::Text(inv)));
+    assert_eq!(tagged.request(1, 1).unwrap()["kind"], "structure");
+    tagged.receive(
+        1,
+        layer::PageData::decode(json!({
+            "kind": "structure",
+            "tree": {
+                "role": "Root",
+                "children": [{
+                    "role": "P",
+                    "children": [
+                        {"type": "content", "id": "mc0"},
+                        {"type": "content", "id": "mc1"}
+                    ]
+                }]
+            }
+        })),
+    );
+    assert_eq!(tagged.request(1, 1).unwrap()["kind"], "annotations");
+    tagged.receive(
+        1,
+        layer::PageData::decode(json!({"kind": "annotations", "annotations": []})),
+    );
+
+    let probe = A11yProbeView::new(tagged.clone(), Default::default());
+    let runs = probe.runs.clone();
+    let (view, cx) = cx.add_window_view(move |_, _| probe);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    let published = runs.borrow().clone();
+    assert_eq!(published.len(), 1);
+    // "Alpha Beta": select "Beta" (character indices 6..10).
+    let sel = accesskit::TextSelection {
+        anchor: accesskit::TextPosition {
+            node: published[0].id,
+            character_index: 6,
+        },
+        focus: accesskit::TextPosition {
+            node: published[0].id,
+            character_index: 10,
+        },
+    };
+    let (anchor, focus) = layer::resolve_text_selection(&tagged, &published, &sel).unwrap();
+    assert!(tagged.select_accessible(anchor, focus));
+    assert_eq!(tagged.copy_text(), "Beta");
+
+    // 2. DjVu page with word zones.
+    let mut djvu = djvu_layer(djvu_page(
+        [612, 792],
+        "Hello world again",
+        &[
+            ("word", 0, "Hello", [72., 700., 130., 720.]),
+            ("word", 0, "world", [140., 700., 200., 720.]),
+            ("word", 0, "again", [210., 700., 270., 720.]),
+        ],
+    ));
+    cx.update(|_, cx| {
+        view.update(cx, |probe, cx| {
+            probe.layer = djvu.clone();
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    let djvu_runs = runs.borrow().clone();
+    assert!(
+        djvu_runs.len() >= 2,
+        "expected DjVu word runs: {djvu_runs:?}"
+    );
+    let word_run = &djvu_runs[1];
+    let djvu_sel = accesskit::TextSelection {
+        anchor: accesskit::TextPosition {
+            node: word_run.id,
+            character_index: 0,
+        },
+        focus: accesskit::TextPosition {
+            node: word_run.id,
+            character_index: 5,
+        },
+    };
+    let (anchor, focus) = layer::resolve_text_selection(&djvu, &djvu_runs, &djvu_sel).unwrap();
+    assert!(djvu.select_accessible(anchor, focus));
+    assert_eq!(djvu.copy_text().trim(), "world");
+}
+
+#[gpui::test]
+fn tagged_ranges_never_copy_unspoken_or_reordered_text(cx: &mut gpui::TestAppContext) {
+    for (first, last) in [("c", "a"), ("a", "c")] {
+        let inv = marked_inventory(&[
+            ("a", "Alpha", 72., 720.),
+            ("b", "Secret", 72., 690.),
+            ("c", "Gamma", 72., 660.),
+        ]);
+        let mut layer = layer::Layer::default();
+        layer.place([placed(1)].into_iter());
+        layer.request(1, 1);
+        layer.receive(1, Some(layer::PageData::Text(inv)));
+        layer.request(2, 1);
+        layer.receive(2,layer::PageData::decode(json!({"kind":"structure","tree":{"role":"Root","children":[{"role":"P","children":[{"type":"content","id":first},{"type":"content","id":last}]}]}})));
+        let probe = A11yProbeView::new(layer.clone(), Default::default());
+        let runs = probe.runs.clone();
+        let (_, visual) = cx.add_window_view(move |_, _| probe);
+        visual.simulate_accessibility_activation();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let runs = runs.borrow();
+        let position = |character_index| accesskit::TextPosition {
+            node: runs[0].id,
+            character_index,
+        };
+        for (start, end) in [(0, 11), (11, 0)] {
+            let range = accesskit::TextSelection {
+                anchor: position(start),
+                focus: position(end),
+            };
+            assert!(layer::resolve_text_selection(&layer, &runs, &range).is_none());
+            assert_eq!(layer.copy_text(), "");
+        }
+        let range = accesskit::TextSelection {
+            anchor: position(0),
+            focus: position(5),
+        };
+        let (anchor, focus) = layer::resolve_text_selection(&layer, &runs, &range).unwrap();
+        assert!(layer.select_accessible(anchor, focus));
+        assert_eq!(
+            layer.copy_text(),
+            if first == "a" { "Alpha" } else { "Gamma" }
+        );
+    }
+}
+
+pub(crate) fn first_character_action(
+    id: accesskit::NodeId,
+) -> (layer::PublishedRun, accesskit::ActionData) {
+    let page = inventory("emoji");
+    let nodes = page.text_nodes(TURNS[0], 1., accesskit::Rect::ZERO, 100);
+    let run = layer::PublishedRun::from_untagged(1, id, 0, nodes[0].1.character_lengths());
+    let position = |character_index| accesskit::TextPosition {
+        node: id,
+        character_index,
+    };
+    (
+        run,
+        accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: position(0),
+            focus: position(1),
+        }),
+    )
+}
+
+fn skipped_word_page() -> layer::Layer {
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1)].into_iter());
+    layer.request(1, 1);
+    layer.receive(
+        1,
+        Some(layer::PageData::Text(marked_inventory(&[
+            ("a", "Alpha", 72., 720.),
+            ("b", "Secret", 72., 690.),
+            ("c", "Gamma", 72., 660.),
+        ]))),
+    );
+    layer
+}
+
+#[gpui::test]
+fn nested_link_selection_follows_spoken_children(cx: &mut gpui::TestAppContext) {
+    for (first, link) in [("b", "a"), ("a", "b")] {
+        let mut layer = skipped_word_page();
+        layer.request(2, 1);
+        layer.receive(2,layer::PageData::decode(json!({"kind":"structure","tree":{"role":"Root","children":[{"role":"P","children":[{"type":"content","id":first},{"role":"Link","children":[{"type":"content","id":link}]},{"type":"content","id":"c"}]}]}})));
+        let probe = A11yProbeView::new(layer.clone(), Default::default());
+        let runs = probe.runs.clone();
+        let echo = probe.selection.clone();
+        let (view, visual) = cx.add_window_view(move |_, _| probe);
+        visual.simulate_accessibility_activation();
+        let nodes = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            crate::ui::a11y_nodes(window)
+        });
+        let position = |word: &str, character_index| {
+            let node = nodes
+                .values()
+                .find(|n| n["aria"]["role"] == "TextRun" && n["aria"]["value"] == word)
+                .unwrap();
+            accesskit::TextPosition {
+                node: accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap()),
+                character_index,
+            }
+        };
+        let a = position("Alpha", 0);
+        let c = position("Gamma", 5);
+        for (anchor, focus) in [(a, c), (c, a)] {
+            let request = accesskit::TextSelection { anchor, focus };
+            let resolved = layer::resolve_text_selection(&layer, &runs.borrow(), &request);
+            if first == "b" {
+                assert!(
+                    resolved.is_none(),
+                    "Secret precedes Alpha in the spoken paragraph"
+                );
+                continue;
+            }
+            let (start, end) = resolved.unwrap();
+            assert!(layer.select_accessible(start, end));
+            assert_eq!(layer.copy_text(), "Alpha\nSecret\nGamma");
+            let mut drag = layer.clone();
+            drag.begin(pointer(73., 70.), 1);
+            drag.release(pointer(101., 130.));
+            assert_eq!(drag.copy_text(), layer.copy_text());
+            assert_eq!(layer.selected()[0].1.quads, drag.selected()[0].1.quads);
+            visual.update(|window, cx| {
+                view.update(cx, |probe, cx| {
+                    probe.layer = layer.clone();
+                    cx.notify();
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(*echo.borrow(), Some(request));
+        }
+    }
+}
+
+#[test]
+fn partial_painted_cluster_is_not_a_whole_selection() {
+    let mut ligature = page_of(inventory("ligature"), json!([]));
+    assert!(ligature.select_accessible((1, 1), (1, 4)));
+    assert_eq!(ligature.copy_text(), "ﬃ");
+    let mut layer = skipped_word_page();
+    assert!(!layer.select_accessible((1, 0), (1, 2)));
+    assert_eq!(layer.copy_text(), "");
 }
 
 #[test]

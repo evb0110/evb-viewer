@@ -124,3 +124,123 @@ impl Reading {
         })
     }
 }
+
+/// Mirror AccessKit's compact cluster lengths. Only tagged runs have synthetic
+/// joins. Keep their original spans rather than expanding every byte to usize.
+#[derive(Clone, Debug)]
+pub struct PublishedRun {
+    pub(in crate::selection) id: NodeId,
+    pub(in crate::selection) page: usize,
+    start: usize,
+    lengths: Vec<u8>,
+    spans: Vec<SelectionSpan>,
+}
+
+impl PublishedRun {
+    pub(in crate::selection) fn from_untagged(
+        page: usize,
+        id: NodeId,
+        start: usize,
+        lengths: &[u8],
+    ) -> Self {
+        Self {
+            id,
+            page,
+            start,
+            lengths: lengths.to_vec(),
+            spans: Vec::new(),
+        }
+    }
+
+    pub(super) fn from_marked(
+        page: usize,
+        id: NodeId,
+        lengths: &[u8],
+        spans: &[SelectionSpan],
+    ) -> Self {
+        Self {
+            id,
+            page,
+            start: 0,
+            lengths: lengths.to_vec(),
+            spans: spans.to_vec(),
+        }
+    }
+
+    pub fn contains(&self, pos: TextPosition) -> bool {
+        self.id == pos.node && pos.character_index <= self.lengths.len()
+    }
+
+    fn byte(&self, index: usize) -> usize {
+        let (prefix, start) = self
+            .spans
+            .iter()
+            .rev()
+            .find(|span| span.run_char_prefix <= index)
+            .map_or((0, self.start), |span| {
+                (span.run_char_prefix, span.page_byte_start)
+            });
+        start
+            + self.lengths[prefix..index]
+                .iter()
+                .map(|&n| usize::from(n))
+                .sum::<usize>()
+    }
+}
+
+/// Resolves an AccessKit `TextSelection` against this frame's published text runs.
+pub fn resolve_text_selection(
+    layer: &Layer,
+    runs: &[PublishedRun],
+    selection: &TextSelection,
+) -> Option<((usize, usize), (usize, usize))> {
+    let locate = |pos: TextPosition| {
+        let index = runs.iter().position(|run| run.contains(pos))?;
+        Some((index, pos.character_index))
+    };
+    let anchor = locate(selection.anchor)?;
+    let focus = locate(selection.focus)?;
+    let first = anchor.min(focus);
+    let last = anchor.max(focus);
+    // The editor represents one interval in page order. Only whitespace may
+    // separate spoken fragments, including at run and page boundaries.
+    let mut previous = None;
+    for (i, run) in runs.iter().enumerate().take(last.0 + 1).skip(first.0) {
+        let start = if i == first.0 { first.1 } else { 0 };
+        let end = if i == last.0 {
+            last.1
+        } else {
+            run.lengths.len()
+        };
+        let text = layer.resident(run.page)?.text();
+        let begin = run.byte(start);
+        if let Some((page, byte)) = previous {
+            let gap = if page == run.page {
+                text.get(byte..begin)?
+            } else {
+                if page + 1 != run.page
+                    || !layer.resident(page)?.text().get(byte..)?.trim().is_empty()
+                {
+                    return None;
+                }
+                text.get(..begin)?
+            };
+            if !gap.trim().is_empty() {
+                return None;
+            }
+        }
+        for [left, right] in run.spans.array_windows() {
+            if (start..end).contains(&(right.run_char_prefix - 1))
+                && !text
+                    .get(left.page_byte_start + left.page_byte_len..right.page_byte_start)?
+                    .trim()
+                    .is_empty()
+            {
+                return None;
+            }
+        }
+        previous = Some((run.page, run.byte(end)));
+    }
+    let point = |(i, ch): (usize, usize)| (runs[i].page, runs[i].byte(ch));
+    Some((point(anchor), point(focus)))
+}

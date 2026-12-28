@@ -529,6 +529,34 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
     cx.update(shutdown);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn failed_registration_after_a_failed_grant_is_not_a_user_refusal(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing;
+    let (owner, port) = reserve_port();
+    let rig = Rig::new_on_port("", port, cx);
+    rig.ask(cx);
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    testing::clear();
+    rig.assert_off(cx);
+    cx.read(|cx| {
+        assert!(cx.global::<Assistant>().guide.error.is_some());
+        let settings = cx.global::<Settings>();
+        assert!(settings.error.is_some() && !settings.active.agent_mcp);
+        assert!(!settings.refusal_unsaved());
+    });
+    profile_with(rig.profile.path(), false, true);
+    cx.update(Settings::reload);
+    cx.run_until_parked();
+    assert!(rig.stored());
+    drop(owner);
+    cx.update(shutdown);
+}
+
 /// The port belongs to another program: the yes is put back, and the guide says why.
 #[cfg(unix)]
 #[gpui::test]

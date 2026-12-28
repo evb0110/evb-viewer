@@ -189,7 +189,7 @@ impl Geometry {
         }
     }
 
-    fn read(path: &Path, page: usize) -> Result<Self, engine::Error> {
+    pub(super) fn read(path: &Path, page: usize) -> Result<Self, engine::Error> {
         let query = json!({"kind": "pdf-operation",
             "options": {"operation": "getPageGeometry", "pages": [page]}});
         let result = engine::run(&[path], &Scratch::create()?, query)?;
