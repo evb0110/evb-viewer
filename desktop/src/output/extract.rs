@@ -72,7 +72,7 @@ impl Source {
         for page in &mut pages {
             *page += 1;
         }
-        let (output, signature_warning) = self
+        let ((output, report), signature_warning) = self
             .snapshot(stop)
             .and_then(|snapshot| {
                 let warning = snapshot.signature_warning(stop)?;
@@ -87,7 +87,8 @@ impl Source {
                 }
             })?;
         // From here on the answer counts despite a stop: it may say where a replaced file was kept.
-        copy.write_unless(stop, &output.path, strings)
+        let mut written = copy
+            .write_unless(stop, &output.path, strings)
             .map(|written| Written {
                 signature_warning,
                 ..written
@@ -98,7 +99,17 @@ impl Source {
                 } else {
                     failed(error)
                 }
-            })
+            })?;
+        use crate::pilot_edit::combine::{FileLoss, file_name, pdf_losses};
+        if let Some(file) = file_name(&written.path) {
+            written.losses = pdf_losses(&report["data"])
+                .map(|(_, lost)| FileLoss {
+                    file: file.clone(),
+                    lost,
+                })
+                .collect();
+        }
+        Ok(written)
     }
 
     /// A PDF of one-based `pages`, in order and without repeats, in the engine's scratch folder.
@@ -108,7 +119,7 @@ impl Source {
         pages: &[u32],
         options: ExtractOptions,
         stop: &Stop,
-    ) -> Result<Output, Error> {
+    ) -> Result<(Output, serde_json::Value), Error> {
         let stopped = || stop.stopped();
         let input = &snapshot.inputs[0];
         if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
@@ -126,7 +137,7 @@ impl Source {
             });
         }
         let job = json!({"kind": "pdf-operation", "options": job_options});
-        let (output, _) =
+        let (output, report) =
             super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
         if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
             return Err(Error::new(
@@ -134,6 +145,6 @@ impl Source {
                 "The new PDF did not reopen as expected",
             ));
         }
-        Ok(output)
+        Ok((output, report))
     }
 }

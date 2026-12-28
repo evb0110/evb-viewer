@@ -48,6 +48,23 @@ pub struct Margins {
 }
 
 impl Margins {
+    /// Order edges clockwise, turn from PDF to display coordinates, then back for the target.
+    pub(crate) fn facing(self, reference: u16, target: u16, opposite: bool) -> Self {
+        let mut edges = [self.top, self.right, self.bottom, self.left];
+        edges.rotate_right(usize::from(reference / 90) % 4);
+        if opposite {
+            edges.swap(1, 3);
+        }
+        edges.rotate_left(usize::from(target / 90) % 4);
+        let [top, right, bottom, left] = edges;
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
     /// `normalizeCropMargins`: finite, not negative.
     pub fn valid(&self) -> bool {
         [self.top, self.bottom, self.left, self.right]
@@ -95,9 +112,15 @@ pub enum PageOp {
         after: u32,
         sources: Vec<PathBuf>,
     },
+    Blank {
+        after: u32,
+        whiteboard: bool,
+    },
     Crop {
         pages: Vec<u32>,
         margins: Margins,
+        /// Zero-based page on which the reader drew the margins.
+        mirror_from: Option<u32>,
     },
     RemoveCrop {
         pages: Vec<u32>,
@@ -116,7 +139,7 @@ impl PageOp {
             Self::Rotate { .. } => "rotate",
             Self::Delete { .. } => "delete",
             Self::Move { .. } => "reorder",
-            Self::Insert { .. } => "insert",
+            Self::Insert { .. } | Self::Blank { .. } => "insert",
             Self::Crop { .. } => "crop",
             Self::RemoveCrop { .. } => "removeCrop",
             Self::EqualizeSizes { .. } => "equalizeSizes",
@@ -132,7 +155,7 @@ impl PageOp {
             | Self::Crop { pages, .. }
             | Self::RemoveCrop { pages }
             | Self::EqualizeSizes { pages, .. } => pages,
-            Self::Insert { .. } => &[],
+            Self::Insert { .. } | Self::Blank { .. } => &[],
         }
     }
 }
@@ -516,9 +539,10 @@ fn page_count(path: &Path, stop: &Stop) -> Result<u32, Error> {
 /// `insert`: the PDFs to insert and their total page count.
 fn jobs(
     op: &PageOp,
-    count: u32,
+    sheets: &[PageBox],
     insert: Option<(Vec<PathBuf>, u32)>,
 ) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
+    let count = sheets.len() as u32;
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
         let mut payload = payload;
@@ -546,8 +570,12 @@ fn jobs(
                 .collect();
             (batched, Vec::new(), map)
         }
-        PageOp::Crop { pages, margins } => {
-            if !margins.valid() {
+        PageOp::Crop {
+            pages,
+            margins,
+            mirror_from,
+        } => {
+            if !margins.valid() || mirror_from.is_some_and(|reference| reference >= count) {
                 return Err(failed(op, "Invalid crop margins"));
             }
             let map = PageMap::touch(count, pages).map_err(map_error)?;
@@ -557,6 +585,13 @@ fn jobs(
                     let crops: Vec<Value> = chunk
                         .iter()
                         .map(|page| {
+                            let margins = mirror_from.map_or(*margins, |reference| {
+                                margins.facing(
+                                    sheets[reference as usize].rotation,
+                                    sheets[*page as usize].rotation,
+                                    reference % 2 != page % 2,
+                                )
+                            });
                             json!({"pageIndex": page, "top": margins.top, "bottom": margins.bottom,
                                 "left": margins.left, "right": margins.right, "physical": true})
                         })
@@ -594,7 +629,7 @@ fn jobs(
                 .collect();
             (vec![structure("reorderPages", order)], Vec::new(), map)
         }
-        PageOp::Insert { after, .. } => {
+        PageOp::Insert { after, .. } | PageOp::Blank { after, .. } => {
             let (source, inserted) = insert.expect("an insertion has its source PDF");
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
@@ -711,7 +746,7 @@ impl PageTicket {
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
-        let input = document.base(directory)?;
+        let input = document.base(directory, None)?;
         let (_edited, base) = with_edits(
             (&document, &history),
             &input.path,
@@ -734,7 +769,22 @@ impl PageTicket {
         let mut losses = Vec::new();
         let mut insertion_scratch = Vec::new();
         let mut originals = vec![&source];
-        let inserted = if let PageOp::Insert { sources, .. } = &op {
+        let inserted = if let PageOp::Blank { after, whiteboard } = &op {
+            let bytes = if *whiteboard {
+                crate::whiteboard::build_blank_pdf(1)
+            } else {
+                let page = after
+                    .checked_sub(1)
+                    .and_then(|i| pages.get(i as usize))
+                    .ok_or_else(|| failed(&op, "Missing page before insertion"))?;
+                crate::whiteboard::blank_sheets(1, page.turned_size(0))
+            };
+            let scratch = Scratch::create().map_err(super::scratch_error)?;
+            let path = scratch.path().join("blank.pdf");
+            std::fs::write(&path, bytes).map_err(super::scratch_error)?;
+            insertion_scratch.push(scratch);
+            Some((vec![path], 1))
+        } else if let PageOp::Insert { sources, .. } = &op {
             let mut told = |at| on_progress(PageProgress::Files(at));
             told(Progress::new(sources.len()));
             let mut paths = Vec::new();
@@ -772,7 +822,7 @@ impl PageTicket {
         } else {
             None
         };
-        let (batched_jobs, extra, map) = jobs(&op, count, inserted)?;
+        let (batched_jobs, extra, map) = jobs(&op, &pages, inserted)?;
         let batch_count = batched_jobs.len() as u64;
         let mut current = base.clone();
         let mut step_scratch = None;
@@ -999,14 +1049,81 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_crop_swaps_visual_left_and_right_across_0_90_180_270_and_mixed_rotations() {
+        let margins = Margins {
+            top: 10.,
+            bottom: 60.,
+            left: 15.,
+            right: 25.,
+        };
+        // Expected engine edges in physical top, bottom, left, right order.
+        let unchanged = [10., 60., 15., 25.];
+        let swap_x = [10., 60., 25., 15.];
+        let swap_y = [60., 10., 15., 25.];
+        for (rotations, reference_page, expected) in [
+            ([0; 4], 0, [unchanged, swap_x, unchanged, swap_x]),
+            ([90; 4], 0, [unchanged, swap_y, unchanged, swap_y]),
+            ([270; 4], 1, [swap_y, unchanged, swap_y, unchanged]),
+            ([0, 180, 0, 180], 0, [unchanged, swap_y, unchanged, swap_y]),
+            (
+                [0, 90, 180, 270],
+                0,
+                [
+                    unchanged,
+                    [15., 25., 10., 60.],
+                    [60., 10., 25., 15.],
+                    [25., 15., 60., 10.],
+                ],
+            ),
+        ] {
+            let boxes = rotations.map(|rotation| PageBox {
+                view_box: [0., 0., 300., 200.],
+                rotation,
+                user_unit: 1.,
+            });
+            let (steps, _, _) = jobs(
+                &PageOp::Crop {
+                    pages: vec![0, 1, 2, 3],
+                    margins,
+                    mirror_from: Some(reference_page),
+                },
+                &boxes,
+                None,
+            )
+            .unwrap();
+            assert_eq!(steps.len(), 1);
+            let crops = steps[0]["options"]["payload"]["pageCrops"]
+                .as_array()
+                .unwrap();
+            assert_eq!(crops.len(), 4);
+            for (page, [top, bottom, left, right]) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    crops[page],
+                    json!({"pageIndex": page, "top": top, "bottom": bottom, "left": left,
+                        "right": right, "physical": true}),
+                    "rotations {rotations:?}, reference {reference_page}, page {page}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rotate_crop_and_remove_crop_split_into_10k_page_batches() {
         let pages: Vec<u32> = (0..10_001).collect();
+        let sheets = vec![
+            PageBox {
+                view_box: [0., 0., 100., 100.],
+                rotation: 0,
+                user_unit: 1.
+            };
+            pages.len()
+        ];
         let (rotate_jobs, _, _) = jobs(
             &PageOp::Rotate {
                 pages: pages.clone(),
                 angle: 90,
             },
-            10_001,
+            &sheets,
             None,
         )
         .unwrap();
@@ -1036,8 +1153,9 @@ mod tests {
             &PageOp::Crop {
                 pages: pages.clone(),
                 margins,
+                mirror_from: None,
             },
-            10_001,
+            &sheets,
             None,
         )
         .unwrap();
@@ -1057,7 +1175,7 @@ mod tests {
             1
         );
 
-        let (remove_jobs, _, _) = jobs(&PageOp::RemoveCrop { pages }, 10_001, None).unwrap();
+        let (remove_jobs, _, _) = jobs(&PageOp::RemoveCrop { pages }, &sheets, None).unwrap();
         assert_eq!(remove_jobs.len(), 2);
         assert_eq!(
             remove_jobs[0]["options"]["payload"]["pageCropRemovals"]
@@ -1077,7 +1195,16 @@ mod tests {
 
     #[test]
     fn delete_uses_the_editor_bookmark_policy_and_one_based_pages() {
-        let (steps, _, _) = jobs(&PageOp::Delete { pages: vec![1] }, 3, None).unwrap();
+        let (steps, _, _) = jobs(
+            &PageOp::Delete { pages: vec![1] },
+            &[PageBox {
+                view_box: [0., 0., 100., 100.],
+                rotation: 0,
+                user_unit: 1.,
+            }; 3],
+            None,
+        )
+        .unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(
             steps[0]["options"]["operation"],

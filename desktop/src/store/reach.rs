@@ -67,6 +67,7 @@ struct Work {
     is_wanted: AtomicBool,
     /// The change of a name that the drive makes now, and since when.
     step: Mutex<Option<(PathBuf, Instant)>>,
+    progress: Mutex<Instant>,
 }
 
 impl Work {
@@ -74,6 +75,7 @@ impl Work {
         Arc::new(Self {
             is_wanted: AtomicBool::new(true),
             step: Mutex::new(None),
+            progress: Mutex::new(Instant::now()),
         })
     }
 
@@ -303,6 +305,32 @@ pub(crate) fn within<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
+    bounded(file, limit, false, work)
+}
+
+/// A batch can have thousands of files. Only its own progress, never a successful
+/// probe of a different file, can extend the wait.
+pub(crate) fn while_progressing<T: Send + 'static>(
+    file: &Path,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    bounded(file, limit_for(file), true, work)
+}
+
+pub(crate) fn advanced() {
+    WANTED.with_borrow(|wanted| {
+        if let Some(work) = wanted {
+            *work.progress.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        }
+    });
+}
+
+fn bounded<T: Send + 'static>(
+    file: &Path,
+    limit: Duration,
+    extend: bool,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     #[cfg(test)]
     if drills::limit().is_none() {
         return Some(work());
@@ -327,7 +355,21 @@ pub(crate) fn within<T: Send + 'static>(
         },
     )
     .ok()?;
-    let done = rx.recv_timeout(limit);
+    let mut remaining = limit;
+    let done = loop {
+        let done = rx.recv_timeout(remaining);
+        if !extend || !matches!(done, Err(mpsc::RecvTimeoutError::Timeout)) {
+            break done;
+        }
+        let last = wanted
+            .progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        remaining = limit.saturating_sub(last.elapsed());
+        if remaining.is_zero() {
+            break done;
+        }
+    };
     wanted.is_wanted.store(false, Ordering::SeqCst);
     match done {
         Ok(done) => Some(done.unwrap_or_else(|panic| panic::resume_unwind(panic))),
@@ -865,6 +907,7 @@ pub(crate) mod drills {
         Look,
         Read,
         Copy,
+        Rename,
     }
 
     static DEAD: Mutex<BTreeSet<(Step, PathBuf)>> = Mutex::new(BTreeSet::new());
@@ -895,12 +938,20 @@ pub(crate) mod drills {
         wait_for(Step::Look, file);
     }
 
-    pub(super) fn read(file: &Path) {
+    pub(crate) fn read(file: &Path) {
         wait_for(Step::Read, file);
     }
 
     pub(crate) fn copy(source: &Path) {
         wait_for(Step::Copy, source);
+    }
+
+    pub(crate) fn stalls_rename(target: &Path) -> bool {
+        dead().contains(&(Step::Rename, target.to_owned()))
+    }
+
+    pub(crate) fn rename(target: &Path) {
+        wait_for(Step::Rename, target);
     }
 
     /// Everything that asks for `file` waits until it is dropped. The limit of this thread is short.
@@ -919,6 +970,10 @@ pub(crate) mod drills {
         /// The file can be read until a copy of it begins.
         pub(crate) fn in_copies(file: &Path) -> Self {
             Self::at(Step::Copy, file)
+        }
+
+        pub(crate) fn in_rename(target: &Path) -> Self {
+            Self::at(Step::Rename, target)
         }
 
         fn at(step: Step, file: &Path) -> Self {

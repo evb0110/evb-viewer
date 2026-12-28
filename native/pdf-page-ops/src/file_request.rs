@@ -879,6 +879,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 };
                 FileReport::json(serde_json::to_vec(&catalog)?)
             }
+            Conformance if after_page == 8 => FileReport::json(serde_json::to_vec(
+                &serde_json::json!({"isSigned": signature_only(&self.source(0), len)?}),
+            )?),
             Conformance => {
                 const CONFORMANCE_FLAG_STRICT: u32 = 1 << 0;
                 const CONFORMANCE_FLAG_WITH_MARKERS: u32 = 1 << 1;

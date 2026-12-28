@@ -4,7 +4,7 @@
 //! `evb-pdf-page-ops.wasm`).
 use super::{dpi, stamp, Reference, ViewerSourceSession};
 use crate::catalog::read_page_label_ranges;
-use crate::pdf_source::{collect_object_references, ByteSource, ObjectHeaders, TargetedLoader};
+use crate::pdf_source::{collect_object_references, ByteSource, ReadPolicy, TargetedLoader};
 use crate::types::{PdfObjectSource, Result};
 use crate::viewer_text::TextOptions;
 use evb_pdf_reader::pdf_source::viewer::data::{serialize_viewer_data_response, ReaderQuery};
@@ -164,7 +164,7 @@ fn identify_glyphless_fonts<S: ByteSource>(
     };
     let mut found = false;
     let (source, len, indexes) = session.active_backing();
-    let Ok((reader, index, streams)) = indexes.reader(&source, len, ObjectHeaders::Viewer) else {
+    let Ok((reader, index, streams)) = indexes.reader(&source, len, ReadPolicy::Display) else {
         return Ok(raw);
     };
     let mut target = TargetedLoader::sharing_object_streams(&reader, index, streams);
@@ -265,9 +265,9 @@ fn glyphless_program<S: ByteSource + ?Sized>(
 /// tree returns `ranges: []`. Traversal-limit or I/O errors fail the query so
 /// callers keep labels unresolved instead of conflating failure with absence.
 fn viewer_label_ranges<S: ByteSource>(session: &mut ViewerSourceSession<S>) -> Result<Value> {
-    session.prepare_backing(ObjectHeaders::Viewer, None)?;
+    session.prepare_backing(ReadPolicy::Display, None)?;
     let (source, len, indexes) = session.active_backing();
-    let (reader, index, object_streams) = indexes.reader(&source, len, ObjectHeaders::Viewer)?;
+    let (reader, index, object_streams) = indexes.reader(&source, len, ReadPolicy::Display)?;
     let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
     let (_root, count) = target.viewer_root()?;
     let Ok(labels) = target.document.catalog()?.get(b"PageLabels").cloned() else {

@@ -7,7 +7,9 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{DuringSave, Error, PilotEdit, during_save, ensure_draft_directory, store_error};
+use super::{
+    CopyAttempt, DuringSave, Error, PilotEdit, during_save, ensure_draft_directory, store_error,
+};
 use crate::{
     engine, jobs,
     store::{
@@ -62,10 +64,26 @@ impl OcrBasis {
         };
         let path = &scratch.path;
         let copied = store::fsio::clone_new_working(&self.input, path).is_ok()
-            || match super::copy_version(&self.input, &fact, path, store::leaves_room, &wanted) {
-                Ok(false) if store::leaves_room(&jobs::root(), length) => return Err(changed()),
-                Err(e) if super::is_full_disk(&e.message) => false,
-                result => result?,
+            || match super::copy_version(
+                &self.input,
+                &fact,
+                None,
+                path,
+                store::leaves_room,
+                &wanted,
+            ) {
+                Ok(CopyAttempt::Copied) => true,
+                Ok(CopyAttempt::NoRoom) => false,
+                Ok(CopyAttempt::Interrupted | CopyAttempt::Stopped) => return Err(changed()),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                    ) =>
+                {
+                    false
+                }
+                Err(e) => return Err(e.into()),
             };
         if !wanted() || Some(engine::file_revision(&self.input)?) != self.file_revision {
             return Err(changed());
@@ -210,12 +228,29 @@ impl PilotEdit {
                 _ => error,
             },
         )?;
-        let before = slot.as_ref().unwrap().state();
+        let check_destination = |document: &mut store::directory::DocumentDirectory| {
+            if let Some(read) = &basis.file_revision {
+                let destination = document
+                    .state()
+                    .destination
+                    .map_or_else(|| self.source.clone(), PathBuf::from);
+                if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
+                    || witness::path_fact(&destination).ok().flatten().as_ref() != proof.as_ref()
+                    || self.document.destination(document)?.is_none()
+                {
+                    return Err(file_changed());
+                }
+                self.document.describe_opened(document, None)?;
+            }
+            Ok(())
+        };
+        let document = slot.as_mut().ok_or_else(changed)?;
         // The run can have read the destination before its private copy became revision 1.
-        let expected = before.current.as_ref().map(|current| current.id);
-        if expected.unwrap_or(1) != basis.revision() {
+        if super::history_revision(document) != basis.revision() {
             return Err(changed());
         }
+        check_destination(document)?;
+        let before = document.state();
         if stopped() {
             return Err(Error::new("cancelled", "OCR stopped before adoption"));
         }
@@ -252,17 +287,8 @@ impl PilotEdit {
             }
             #[cfg(test)]
             store::drill::point("ocr-before-source-check")?;
-            if let Some(fact) = proof {
-                let destination = state
-                    .destination
-                    .map_or_else(|| self.source.clone(), PathBuf::from);
-                if witness::path_fact(&destination).ok().flatten() != Some(fact)
-                    || self.document.destination(document)?.is_none()
-                {
-                    return Err(file_changed());
-                }
-                self.document.describe_opened(document)?;
-            }
+            // The destination can change independently of the working revision.
+            check_destination(document)?;
             store::drill::delay_at("ocr-adoption");
             let (drafts, _, snapshot) = during.settle(during_save::Change::Ocr(review), next)?;
             if during.write() != Some(true) {
