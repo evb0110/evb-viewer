@@ -183,7 +183,8 @@ pub struct SharedDocument {
     pub pages_missing: bool,
     /// The reader was told that this form cannot be filled in here.
     pub form_told: bool,
-    views: usize,
+    // Attachment order across windows. A transfer briefly has two views with the same tab id.
+    views: Vec<String>,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
     owners: std::collections::HashMap<String, CardOwner>,
@@ -394,7 +395,7 @@ impl SharedDocument {
             chooser_at_save: 0,
             was_overtaken: false,
             chooser_turns: 0,
-            views: 0,
+            views: Vec::new(),
             scan_views: Vec::new(),
             owners: Default::default(),
             notes: NoteDrafts::new(),
@@ -542,6 +543,11 @@ impl SharedDocument {
     #[cfg(test)]
     pub fn set_total_pages(&mut self, pages: usize) {
         self.total_pages = pages;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_count_for_test(&self) -> usize {
+        self.pages.len()
     }
 
     /// Supplies the opened document's page boxes for PDF-rounding reconciliation at file borders.
@@ -818,6 +824,14 @@ impl SharedDocument {
             .map_or(!grant.is_djvu(), |old| !old.may_reuse(grant))
     }
 
+    pub(crate) fn matches_opening(
+        &self,
+        grant: &Grant,
+        digests: Option<&session::Digests>,
+    ) -> bool {
+        self.shows(grant) && (!self.changed_on_disk(grant) || self.matches_content(grant, digests))
+    }
+
     pub(crate) fn matches_content(
         &self,
         grant: &Grant,
@@ -892,6 +906,11 @@ impl SharedDocument {
     /// The on-disk source, including a protected original that needs Save As.
     pub fn published_path(&self) -> Option<&Path> {
         self.published_destination.then_some(&self.destination)
+    }
+
+    /// The original reader revision only describes the pages before the first change.
+    pub(crate) fn opening_revision(&self) -> Option<&str> {
+        (self.generation == 0).then_some(&self.revision)
     }
 
     pub fn version(&self) -> Option<&str> {
@@ -981,18 +1000,39 @@ impl SharedDocument {
     }
 
     pub fn views(&self) -> usize {
-        self.views
+        self.views.len()
     }
 
+    pub fn first_tab(&self) -> Option<&str> {
+        self.views.first().map(String::as_str)
+    }
+
+    pub fn attach_tab(&mut self, tab: &str) {
+        self.views.push(tab.to_owned());
+    }
+
+    #[cfg(test)]
     pub fn attach(&mut self) {
-        self.views += 1;
+        self.attach_tab("");
+    }
+
+    #[cfg(test)]
+    pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        let tab = self.views.last().cloned().unwrap_or_default();
+        self.detach_tab(&tab, discarded, cx);
     }
 
     /// A view closed. The last one retires the directory when nothing is unsaved, or when the reader
     /// discarded the changes, so no later start offers them again.
-    pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
-        self.views = self.views.saturating_sub(1);
-        if self.views == 0 {
+    pub fn detach_tab(&mut self, tab: &str, discarded: bool, cx: &mut Context<Self>) {
+        if let Some(index) = self.views.iter().position(|id| id == tab) {
+            self.views.remove(index);
+            if index == 0 && !self.views.is_empty() {
+                // The surviving windows now checkpoint against a new root.
+                cx.notify();
+            }
+        }
+        if self.views.is_empty() {
             self.cancel_import(cx);
             self.ocr.cancel();
             self.cancel_correction(cx);
@@ -1004,7 +1044,12 @@ impl SharedDocument {
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
-        if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
+        if !self.views.is_empty()
+            || self.saving
+            || self.paging
+            || self.ocr.applying()
+            || self.correcting
+        {
             return;
         }
         let discarded = discarded && !self.leaves_waiting();
@@ -2118,9 +2163,7 @@ pub(crate) fn find_checked(
 ) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
-        (!from_disk || !document.dirty())
-            && document.shows(grant)
-            && (!document.changed_on_disk(grant) || document.matches_content(grant, digests))
+        (!from_disk || !document.dirty()) && document.matches_opening(grant, digests)
     })
 }
 

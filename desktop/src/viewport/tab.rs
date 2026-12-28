@@ -36,7 +36,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
-use std::{path::PathBuf, rc::Rc, time::Instant};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Instant};
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
@@ -71,6 +71,14 @@ pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> 
     }
 }
 
+/// One explicitly linked checkpoint document. Only the
+/// first successful reader supplies its owner. No reader or document is kept alive here.
+#[derive(Default)]
+pub(crate) struct RestoreGroup {
+    owner: RefCell<Option<gpui::WeakEntity<SharedDocument>>>,
+    pending: RefCell<Vec<gpui::WeakEntity<Viewer>>>,
+}
+
 /// How a tab starts.
 #[derive(Default)]
 pub struct TabSeed {
@@ -82,6 +90,7 @@ pub struct TabSeed {
     pub path: Option<PathBuf>,
     /// Open the on-disk bytes independently of any pending edits.
     pub from_disk: bool,
+    pub(crate) restore_group: Option<Rc<RestoreGroup>>,
     /// The document this view joins: a linked view, a moved tab, a recovered document.
     pub shared: Option<Entity<SharedDocument>>,
     /// The generation of the shared document whose pages the rest of this seed names, when it was
@@ -560,6 +569,7 @@ pub(super) struct Tab {
     pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
     from_disk: bool,
+    restore_group: Option<Rc<RestoreGroup>>,
     attached: bool,
     _observe: Option<Subscription>,
     _scan_progress: Option<Subscription>,
@@ -751,6 +761,7 @@ impl Viewer {
             initial,
             path,
             from_disk,
+            restore_group,
             shared,
             generation,
             mut view,
@@ -766,6 +777,11 @@ impl Viewer {
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.tab.viewer_id = Some(cx.entity_id());
+        let restored_owner = restore_group.as_ref().and_then(|group| {
+            group.pending.borrow_mut().push(cx.weak_entity());
+            group.owner.borrow().as_ref()?.upgrade()
+        });
+        viewer.tab.restore_group = restore_group;
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
@@ -793,6 +809,9 @@ impl Viewer {
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
                 search_source: None,
             });
+            if let Some(owner) = restored_owner {
+                viewer.join_pending_view(&owner, cx);
+            }
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
             viewer.tab.settled = true;
@@ -824,6 +843,9 @@ impl Viewer {
         if silent.is_some() {
             viewer.options.file = path;
             viewer.tab.silent = silent;
+            if let Some(owner) = viewer.tab.shared.take().or(restored_owner) {
+                viewer.join_pending_view(&owner, cx);
+            }
             viewer.tab.settled = true;
             viewer.await_arrival(cx);
             return viewer;
@@ -981,6 +1003,25 @@ impl Viewer {
         }
         self.record(json!({"event": "tab-released-cold", "page": page, "zoom": zoom_scale}));
         true
+    }
+
+    /// Treat a deferred restore like an already open view released to cold. From here the
+    /// ordinary document observer follows page changes, transfers and working revisions.
+    fn join_pending_view(&mut self, owner: &Entity<SharedDocument>, cx: &mut Context<Self>) {
+        if self.owner().is_some() {
+            return;
+        }
+        if let Some(cold) = &mut self.tab.cold {
+            cold.path = owner.read(cx).view_path();
+            cold.revision = owner.read(cx).opening_revision().map(Into::into);
+        } else if self.tab.silent.is_some() {
+            self.options.file = Some(owner.read(cx).view_path());
+        } else {
+            // An in-flight reader checks its grant against the group on attachment.
+            return;
+        }
+        self.tab.restore_group = None;
+        self.bind_owner(owner.clone(), cx);
     }
 
     /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
@@ -1142,9 +1183,15 @@ impl Viewer {
         shared: Option<Entity<SharedDocument>>,
         cx: &mut Context<Self>,
     ) {
-        if self.tab.silent.take().is_none() {
+        let Some(mut silent) = self.tab.silent.take() else {
             return;
+        };
+        if self.shared().is_some() {
+            // Keep the waiting view and its page observer until the new reader is proved.
+            silent.asking = true;
+            self.tab.silent = Some(silent);
         }
+        let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
             Some(shared) => {
                 let shared = shared.read(cx);
@@ -1160,6 +1207,51 @@ impl Viewer {
         if let Some(path) = path {
             self.start_open(path, cx);
         }
+    }
+
+    /// Check a linked retry before installing a reader, its geometry or its editor.
+    pub(super) fn accept_drive_retry(
+        &mut self,
+        result: &Result<Opened, Error>,
+        digests: Option<&session::Digests>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(mut silent) = self.tab.silent else {
+            return true;
+        };
+        let Some(owner) = self.shared() else {
+            return true;
+        };
+        let doc = owner.read(cx);
+        let valid = result.as_ref().is_ok_and(|opened| {
+            self.tab.joins_at == Some(doc.generation)
+                && match doc.lease() {
+                    Some(lease) => opened
+                        .lease
+                        .as_ref()
+                        .is_some_and(|held| std::sync::Arc::ptr_eq(held, &lease)),
+                    None => doc.matches_opening(opened.grant(), digests),
+                }
+        });
+        if valid {
+            self.tab.silent = None;
+            return true;
+        }
+        silent.asking = false;
+        silent.arrives = false;
+        self.tab.silent = Some(silent);
+        self.tab.joins_at = None;
+        self.status = Status::Empty;
+        self.sync_loading_delays(cx);
+        if let Err(error) = result
+            && error.code != "revision"
+        {
+            let key = crate::application::open_error_key(&error.code, self.options.file.as_deref());
+            self.open_error(key, self.options.file.clone(), cx);
+        } else {
+            self.disk_conflict(cx);
+        }
+        false
     }
 
     /// The document the next open joins: the working copy an open prepared (M18).
@@ -1481,6 +1573,8 @@ impl Viewer {
             picture_open: self.tab.picture_open.clone(),
             tab_id: Some(self.tab.id.clone()),
             path,
+            from_disk: self.tab.from_disk,
+            restore_group: self.tab.restore_group.clone(),
             shared,
             generation: Some(self.tab.generation),
             view,
@@ -1610,6 +1704,7 @@ impl Viewer {
             state.scan_review = owner.read(cx).scan_checkpoint();
         } else if let Some(tab) = &self.tab.restoring {
             state.scan_review.clone_from(&tab.scan_review);
+            state.linked_to_tab_id.clone_from(&tab.linked_to_tab_id);
         }
         if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
             state.picture = true;
@@ -1662,9 +1757,10 @@ impl Viewer {
             }
             // A file chosen in a Start tab, or read again, is named by its open alone.
             let opening = self.options.file.as_ref().filter(|path| {
-                matches!(self.status, Status::Opening)
-                    && path.to_str().is_some()
-                    && (self.tab.settled || self.tab.restoring.is_none())
+                self.tab.silent.is_some() && self.shared().is_some()
+                    || matches!(self.status, Status::Opening)
+                        && path.to_str().is_some()
+                        && (self.tab.settled || self.tab.restoring.is_none())
             });
             let state = match opening {
                 Some(path) => {
@@ -1712,7 +1808,7 @@ impl Viewer {
     /// Joins the shared document with the pages this view has read. When the document moved on since,
     /// the view follows as every other view does.
     fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
-        shared.update(cx, |shared, _| shared.attach());
+        shared.update(cx, |shared, _| shared.attach_tab(&self.tab.id));
         let current = shared.read(cx).generation;
         self.tab.generation = self.tab.joins_at.take().unwrap_or(current);
         if self.tab.generation != current {
@@ -1738,7 +1834,7 @@ impl Viewer {
     }
 
     pub(super) fn implicit_open(&self) -> bool {
-        self.tab.slept_at.is_some() || self.owner().is_none()
+        self.tab.silent.is_some() || self.tab.slept_at.is_some() || self.owner().is_none()
     }
 
     pub(super) fn joins_admitted_owner(
@@ -1797,10 +1893,18 @@ impl Viewer {
         if !self.tab.attached || !self.tab.opened_ok {
             let grant = document.grant.clone();
             let from_disk = std::mem::take(&mut self.tab.from_disk);
+            let group = self.tab.restore_group.take();
             let shared = self
                 .tab
                 .shared
                 .clone()
+                .or_else(|| {
+                    let owner = group.as_ref()?.owner.borrow().as_ref()?.upgrade()?;
+                    owner
+                        .read(cx)
+                        .matches_opening(&grant, digests)
+                        .then_some(owner)
+                })
                 .or_else(|| match digests {
                     Some(_) => document::find_checked(&grant, from_disk, digests, cx),
                     None => document::find(&grant, from_disk, cx),
@@ -1829,6 +1933,14 @@ impl Viewer {
                     shared.import(cx);
                 }
             });
+            if let Some(group) = group {
+                *group.owner.borrow_mut() = Some(shared.downgrade());
+                for peer in group.pending.take() {
+                    if peer.entity_id() != cx.entity_id() {
+                        let _ = peer.update(cx, |view, cx| view.join_pending_view(&shared, cx));
+                    }
+                }
+            }
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
             if !self.tab.attached {
                 // Another pane can take or commit a recovered draft while this tab opens.
@@ -2075,6 +2187,12 @@ impl Viewer {
                     cold.view.go_to(anchor);
                 }
                 self.invalidate_all_search_entry(cx);
+            } else if self.tab.silent.is_some() {
+                self.tab.generation = generation;
+                self.options.file = Some(path);
+                if let (Some(view), Ok(Some(map))) = (&mut self.tab.pending_view, &moved) {
+                    Self::follow(view, map);
+                }
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
@@ -2365,7 +2483,7 @@ impl Viewer {
             shared.update(cx, |shared, cx| {
                 shared.release_cards(view.entity_id());
                 shared.leave_scan(&view, cx);
-                shared.detach(discarded, cx);
+                shared.detach_tab(&self.tab.id, discarded, cx);
             });
         }
         self.tab.history = History::default();
@@ -3510,7 +3628,7 @@ pub(super) mod tests {
             (shared.edits.clone(), shared.lease_for(&grant.path))
         };
         shared.update(cx, |shared, _| {
-            shared.attach();
+            shared.attach_tab(&viewer.tab.id);
             shared.set_pages(pages.clone().into());
         });
         viewer.tab.shared = Some(shared);

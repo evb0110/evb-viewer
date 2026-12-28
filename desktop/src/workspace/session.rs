@@ -4406,12 +4406,14 @@ fn restore_windows(
     }
     let mut ids = Vec::with_capacity(claim.windows.len());
     let mut pictures = BTreeMap::<_, Rc<PictureGroup>>::new();
+    let links = window::RestoreLinks::new(&claim.windows);
     for mut stored in claim.windows {
         // The restored window takes its tabs over from the claimed file, which may stay behind.
         for tab in &mut stored.workspace.tabs {
             tab.holders += 1;
         }
         let mut seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
+        links.prepare(&mut seeds);
         for (seed, tab) in seeds.iter_mut().zip(&stored.workspace.tabs) {
             if tab.picture && seed.tab.shared.is_none() {
                 let lost = seed.tab.lost_work.as_ref();

@@ -14,6 +14,8 @@ mod first_frame;
 #[cfg(test)]
 mod focus_redraw;
 #[cfg(test)]
+mod linked_wake;
+#[cfg(test)]
 mod same_place;
 pub(crate) mod teardown;
 
@@ -744,6 +746,70 @@ pub fn open(
         }
     })
     .detach();
+}
+
+/// Only explicit links between plain source tabs can supply a sleeping view's owner.
+/// Recovered copies already have one, and a missing directory must stay a separate recovery.
+#[derive(Default)]
+pub struct RestoreLinks(BTreeMap<String, Rc<crate::viewport::RestoreGroup>>);
+
+impl RestoreLinks {
+    pub fn new(windows: &[Stored]) -> Self {
+        let sources: BTreeMap<_, _> = windows
+            .iter()
+            .flat_map(|w| {
+                w.workspace
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.picture
+                            && t.lost_directory.is_none()
+                            && !w.directories.contains_key(&t.tab_id)
+                            && t.source_ref.is_some()
+                    })
+                    .map(|t| (t.tab_id.as_str(), t))
+            })
+            .collect();
+        let present: HashSet<_> = windows
+            .iter()
+            .flat_map(|w| w.workspace.tabs.iter().map(|t| t.tab_id.as_str()))
+            .collect();
+        let mut links = Self::default();
+        let mut missing = BTreeMap::new();
+        for tab in sources.values() {
+            let Some(root) = tab.linked_to_tab_id.as_deref().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let group = if let Some(first) = sources.get(root) {
+                if first.linked_to_tab_id.is_some() || first.source_ref != tab.source_ref {
+                    continue;
+                }
+                links.0.entry(first.tab_id.clone()).or_default()
+            } else if !present.contains(root) {
+                // Another window may have been left out of the claim. A present but
+                // excluded root (a recovery or picture) cannot authorize this link.
+                missing
+                    .entry((root, tab.source_ref.as_deref()))
+                    .or_default()
+            } else {
+                continue;
+            };
+            let group = group.clone();
+            links.0.insert(tab.tab_id.clone(), group);
+        }
+        links
+    }
+
+    pub fn prepare(&self, seeds: &mut [Seed]) {
+        for seed in seeds {
+            seed.tab.restore_group = seed
+                .tab
+                .tab_id
+                .as_ref()
+                .and_then(|id| self.0.get(id))
+                .cloned();
+        }
+    }
 }
 
 /// Opens a claimed window under `id`, whose checkpoint the claim already wrote marked restoring.
@@ -5359,7 +5425,6 @@ impl WorkspaceWindow {
             opening.insert(tab, state);
         }
         let mut directories = BTreeMap::new();
-        let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
         for pane in &model.panes {
             for tab in &pane.tabs {
@@ -5382,12 +5447,10 @@ impl WorkspaceWindow {
                     if let Some(directory) = shared.directory() {
                         directories.insert(tab.clone(), directory);
                     }
-                    match first_view.get(&shared.key) {
-                        Some(first) => state.linked_to_tab_id = Some(first.clone()),
-                        None => {
-                            first_view.insert(shared.key, tab.clone());
-                        }
-                    }
+                    state.linked_to_tab_id = shared
+                        .first_tab()
+                        .filter(|first| *first != tab)
+                        .map(str::to_owned);
                 }
                 if let Some(incoming) = self.incoming.get(tab) {
                     state.transfer_from = Some(incoming.from.clone());

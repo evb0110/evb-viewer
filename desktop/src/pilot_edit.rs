@@ -2689,6 +2689,20 @@ impl PilotEdit {
         self.kept += 1;
     }
 
+    /// On the file worker, verify a returning view against the current store revision.
+    pub(crate) fn holds_current_lease(&self, lease: &store::lease::ReadLease) -> bool {
+        let proof = || {
+            let dir = self.document.hold();
+            dir.as_ref().and_then(|dir| dir.lease_proof(lease))
+        };
+        // The read can take long on a slow drive. A Save or a page change meanwhile makes another revision.
+        proof().is_some_and(|known| {
+            std::fs::metadata(&lease.path).is_ok_and(|m| m.len() == lease.length)
+                && known.holds().unwrap_or(false)
+                && proof() == Some(known)
+        })
+    }
+
     /// The working revision, leased for a view, while its destination does not hold those bytes: after a
     /// refused publication, or when another program replaced the file. The view then shows what the next
     /// Save would publish.
