@@ -1313,8 +1313,14 @@ impl Settings {
     /// Consumes and formats the startup notice from loading `settings.json`, if any (W24).
     pub fn take_startup_notice(cx: &mut App) -> Option<String> {
         let store = cx.global_mut::<Self>();
-        let notice = store.startup_notice.take()?;
-        let strings = &store.active.strings;
+        let message = store.startup_message();
+        store.startup_notice = None;
+        message
+    }
+
+    pub(crate) fn startup_message(&self) -> Option<String> {
+        let notice = self.startup_notice.as_ref()?;
+        let strings = &self.active.strings;
         Some(match notice {
             StartupNotice::Recovered(Some(path)) => strings
                 .text("errors.settings.recoveredWithPath")

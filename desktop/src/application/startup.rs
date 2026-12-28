@@ -307,14 +307,6 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
     })
 }
 
-/// Not a dialog, which would keep this process and the profile.
-#[cfg(target_os = "linux")]
-pub(super) fn still_installing(strings: &Strings) {
-    let text = strings.text("updates.stillInstalling");
-    stderr_line!("{text}");
-    evb_updater::linux::tell(text);
-}
-
 #[cfg(target_os = "linux")]
 fn dialog(title: &str, description: &str) {
     let zenity = [
@@ -436,58 +428,68 @@ fn dialog(title: &str, description: &str) {
     });
 }
 
-#[cfg(any(windows, test))]
 fn installing_notice_with<T>(
     ownership: T,
-    strings: &Strings,
+    heading: &str,
+    extra: &str,
     send: impl FnOnce(&str, &str, u32, bool),
 ) {
     drop(ownership);
-    send(
-        crate::version::product_name(),
-        strings.text("updates.systemInstalling"),
-        15,
-        false,
-    );
+    let message = format!("{heading}\n\n{extra}");
+    let title = crate::version::product_name();
+    send(title, message.trim_end(), 15, false);
 }
 
-/// Use a session-owned notice. A modal reader process would keep the old
-/// image alive and could prevent the installer from replacing it.
+pub(super) fn installing_notice<T>(store: T, strings: &Strings, extra: &str) {
+    let key = if cfg!(windows) {
+        "updates.systemInstalling"
+    } else {
+        "updates.stillInstalling"
+    };
+    installing_notice_with(store, strings.text(key), extra, send_installer);
+}
+
+#[cfg(not(windows))]
+fn send_installer(_: &str, text: &str, _: u32, _: bool) {
+    stderr_line!("{text}");
+    #[cfg(target_os = "linux")]
+    evb_updater::linux::tell(text);
+}
+
+/// A modal reader process would prevent replacement of the old image.
 #[cfg(windows)]
-pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &Strings) {
+fn send_installer(title: &str, message: &str, timeout: u32, wait: bool) {
     use windows_sys::Win32::System::RemoteDesktop::{
         WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSendMessageW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK};
-    installing_notice_with(store, strings, |title, message, timeout, wait| {
-        stderr_line!("{message}");
-        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
-        let (title, message) = (wide(title), wide(message));
-        let mut response = 0;
-        // SAFETY: Both UTF-16 buffers are NUL terminated and live through the
-        // call; lengths are text bytes excluding NUL. Only the current local
-        // session is addressed, and the OS owns the notice after it returns.
-        let ok = unsafe {
-            WTSSendMessageW(
-                WTS_CURRENT_SERVER_HANDLE,
-                WTS_CURRENT_SESSION,
-                title.as_ptr(),
-                ((title.len() - 1) * 2) as u32,
-                message.as_ptr(),
-                ((message.len() - 1) * 2) as u32,
-                MB_OK | MB_ICONINFORMATION,
-                timeout,
-                &mut response,
-                i32::from(wait),
-            )
-        };
-        if ok == 0 {
-            stderr_line!(
-                "Could not show update notice: {}",
-                io::Error::last_os_error()
-            );
-        }
-    });
+    stderr_line!("{message}");
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (title, message) = (wide(title), wide(message));
+    let mut response = 0;
+    // SAFETY: Both UTF-16 buffers are NUL terminated and live through the
+    // call; lengths are text bytes excluding NUL. Only the current local
+    // session is addressed, and the OS owns the notice after it returns.
+    let ok = unsafe {
+        WTSSendMessageW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            title.as_ptr(),
+            ((title.len() - 1) * 2) as u32,
+            message.as_ptr(),
+            ((message.len() - 1) * 2) as u32,
+            MB_OK | MB_ICONINFORMATION,
+            timeout,
+            &mut response,
+            i32::from(wait),
+        )
+    };
+    if ok == 0 {
+        stderr_line!(
+            "Could not show update notice: {}",
+            io::Error::last_os_error()
+        );
+    }
 }
 
 use super::Activation;
@@ -506,18 +508,56 @@ pub(crate) fn prepare<T>(
     (ready, exports)
 }
 
+pub(super) fn migration(
+    s: &Strings,
+    next: Option<&crate::store::installed::next::Notice>,
+    stable: Option<&crate::stable_import::SyncOutcome>,
+) -> Vec<String> {
+    use crate::stable_import::{ImportSummary, format_summary};
+    use crate::store::installed::next::Notice;
+    let mut notices = Vec::new();
+    if let Some(outcome) = stable {
+        let summary = ImportSummary {
+            copied: outcome.copied.clone(),
+        };
+        if let Some((_, body)) = format_summary(&summary, s) {
+            notices.push(body);
+        }
+    }
+    let Some(next) = next else {
+        return notices;
+    };
+    let path = |key, p: &Path| left_out::notice(s, key, p);
+    match next {
+        Notice::Moved(paths) => {
+            notices.push(s.text("nextImport.movedDescription").into());
+            notices.extend(paths.iter().map(|p| path("nextImport.leftDescription", p)));
+        }
+        Notice::Full => notices.push(s.text("nextImport.fullDescription").into()),
+        Notice::Later => notices.push(s.text("nextImport.laterDescription").into()),
+        Notice::Linked(p) => notices.push(path("nextImport.linkedDescription", p)),
+        Notice::Shared(p) => notices.push(path("nextImport.sharedDescription", p)),
+        Notice::Unfinished(p) => notices.push(path("nextImport.unfinishedDescription", p)),
+        Notice::Complete { .. } => notices.push(s.text("nextImport.completeTitle").into()),
+    }
+    notices
+}
+
 pub(crate) fn exit_message(
     s: &Strings,
     exports: &crate::output::Recovered,
     error: Option<&io::Error>,
-    missed: bool,
+    missed: Option<&[std::path::PathBuf]>,
 ) -> String {
     let mut messages = exports.notices(s);
     if let Some(error) = error {
         messages.insert(0, describe(s, error));
     }
-    if missed {
+    if let Some(paths) = missed {
         messages.push(s.text("errors.file.open").to_owned());
+        for path in paths {
+            messages.push(format!("\u{2068}{}\u{2069}", path.display()));
+        }
     }
     messages.join("\n\n")
 }
@@ -850,11 +890,20 @@ mod tests {
         let strings = Strings::new(crate::shell::catalog::language("en"));
         installing_notice_with(
             Owned(&dropped),
-            &strings,
+            strings.text("updates.systemInstalling"),
+            &exit_message(
+                &strings,
+                &Default::default(),
+                None,
+                Some(&["pending.pdf".into()]),
+            ),
             |title, message, timeout, wait| {
                 assert!(dropped.get());
                 assert_eq!(title, crate::version::product_name());
-                assert_eq!(message, "Installing update…");
+                assert_eq!(
+                    message,
+                    "Installing update…\n\nCould not open the file\n\n\u{2068}pending.pdf\u{2069}"
+                );
                 assert_eq!(timeout, 15);
                 assert!(!wait);
                 sent.set(true);

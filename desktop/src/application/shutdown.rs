@@ -28,7 +28,10 @@ use crate::{
     },
     workspace::session,
 };
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::App;
 use std::{
     cell::Cell,
@@ -643,7 +646,7 @@ pub(crate) fn leave(
 ) {
     let preserved = match finish_quit {
         Some(clean) => gpui::Task::ready(clean),
-        None if !cx.has_global::<session::Session>() => gpui::Task::ready(true),
+        None if !cx.has_global::<session::Session>() => gpui::Task::ready(false),
         None => session::preserve(cx),
     };
     cx.spawn(async move |cx| {
@@ -668,8 +671,8 @@ pub(crate) fn leave(
 }
 
 /// Becomes the shutdown owner of this process and installs the system's end-session handlers.
-pub fn install(cx: &mut App) {
-    let (requests, mut receiver) = mpsc::unbounded();
+pub fn install(cx: &mut App) -> oneshot::Sender<bool> {
+    let (requests, receiver) = mpsc::unbounded();
     let owner = Owner::new(
         Clocks::BASE,
         requests,
@@ -685,12 +688,38 @@ pub fn install(cx: &mut App) {
         |exit, finish_quit, until| process_exit(exit, finish_quit, until),
     );
     if OWNER.set(owner).is_err() {
-        return;
+        return oneshot::channel().0;
     }
+    let checked = listen(receiver, cx);
+    #[cfg(unix)]
+    if let Err(error) = signals::install() {
+        stderr_line!("evb-viewer-next: cannot handle termination signals: {error}");
+    }
+    #[cfg(windows)]
+    end_session::install();
+    #[cfg(target_os = "macos")]
+    gpui_platform_macos::on_termination_request(|| {
+        LOG_OFF.set(quit_event::is_log_off());
+        send(Request::Quit);
+    });
+    checked
+}
+
+pub(super) fn prepared(done: oneshot::Sender<bool>, ok: bool, exiting: bool) -> bool {
+    let _ = done.send(ok && !exiting);
+    !exiting
+}
+
+fn listen(mut receiver: mpsc::UnboundedReceiver<Request>, cx: &mut App) -> oneshot::Sender<bool> {
+    let (done, ready) = oneshot::channel::<bool>();
+    let ready = ready.shared();
     cx.spawn(async move |cx| {
         while let Some(request) = receiver.next().await {
             cx.update(|cx| match request {
-                Request::Preserve(done) if !cx.has_global::<session::Session>() => { let _ = done.send(true); }
+                Request::Preserve(done) if !cx.has_global::<session::Session>() => {
+                    let ready = ready.clone();
+                    cx.spawn(async move |_| { let _ = done.send(ready.await.unwrap_or(false)); }).detach();
+                }
                 Request::Preserve(done) => {
                     let preserved = session::preserve(cx);
                     cx.spawn(async move |cx| {
@@ -725,13 +754,14 @@ pub fn install(cx: &mut App) {
                     .detach();
                 }
                 Request::Unsaved(done) => {
-                    let reason = (cx.has_global::<session::Session>() && session::unsaved(cx)).then(|| {
+                    let preparing = !cx.has_global::<session::Session>();
+                    let reason = (preparing || session::unsaved(cx)).then(|| {
                         let strings = &cx
                             .global::<crate::shell::settings::Settings>()
                             .active
                             .strings;
                         strings
-                            .text("activity.operationRecoverySnapshot")
+                            .text(if preparing { "errors.runtime.checkingSavedWork" } else { "activity.operationRecoverySnapshot" })
                             .to_owned()
                     });
                     let _ = done.send(reason);
@@ -746,17 +776,7 @@ pub fn install(cx: &mut App) {
         }
     })
     .detach();
-    #[cfg(unix)]
-    if let Err(error) = signals::install() {
-        stderr_line!("evb-viewer-next: cannot handle termination signals: {error}");
-    }
-    #[cfg(windows)]
-    end_session::install();
-    #[cfg(target_os = "macos")]
-    gpui_platform_macos::on_termination_request(|| {
-        LOG_OFF.set(quit_event::is_log_off());
-        send(Request::Quit);
-    });
+    done
 }
 
 /// The reader's quit while workspace windows are still open. Returns `false` when no shutdown
@@ -1079,6 +1099,78 @@ mod tests {
             exits,
             jobs_stopped,
             sweeps,
+        }
+    }
+
+    #[gpui::test]
+    fn a_system_end_waits_for_preparation_and_prevents_admission(cx: &mut gpui::TestAppContext) {
+        use crate::application::startup;
+        use futures::executor::block_on;
+        for commit in [false, true] {
+            let app = cx.new_app();
+            let mut h = harness_on(UNHURRIED, true);
+            let (entered, started) = std_mpsc::channel();
+            let (release, paused) = std_mpsc::channel();
+            let worker = thread::spawn(move || {
+                startup::prepare(None, |_| {
+                    entered.send(()).unwrap();
+                    paused.recv().unwrap();
+                    Ok(())
+                })
+            });
+            started.recv().unwrap();
+            let (tx, rx) = mpsc::unbounded();
+            let checked = app.update(|cx| {
+                cx.set_global(crate::shell::settings::Settings::load(None));
+                listen(rx, cx)
+            });
+            let (reason, why) = std_mpsc::channel();
+            let (query, answer) = std_mpsc::channel();
+            tx.unbounded_send(Request::Unsaved(reason)).unwrap();
+            tx.unbounded_send(Request::Preserve(query)).unwrap();
+            app.run_until_parked();
+            let reason = why.try_recv().unwrap();
+            let mut end = EndSession::default();
+            assert!(!end.query(
+                false,
+                || reason.clone(),
+                |text| assert_eq!(text, "Checking saved work…"),
+                || unreachable!(),
+                || match answer.recv_timeout(Duration::ZERO) {
+                    Err(std_mpsc::RecvTimeoutError::Timeout) => Preservation::Pending,
+                    other => panic!("preparation still in flight: {other:?}"),
+                },
+                || unreachable!(),
+            ));
+            end.end(commit, || {}, || h.owner.system_shutdown());
+            if commit {
+                tx.unbounded_send(block_on(h.requests.next()).unwrap())
+                    .unwrap();
+            } else {
+                tx.unbounded_send(Request::EndCalledOff).unwrap();
+            }
+            app.run_until_parked();
+            assert_eq!(answer.try_recv(), Err(std_mpsc::TryRecvError::Empty));
+            release.send(()).unwrap();
+            let ok = worker.join().unwrap().0.is_ok();
+            assert!(ok);
+            let exiting = h.owner.shared.system_started.load(Ordering::SeqCst);
+            let admitted = prepared(checked, ok, exiting);
+            if admitted {
+                app.update(session::tests::test_session);
+            }
+            app.run_until_parked();
+            assert_eq!(app.read(|cx| cx.has_global::<session::Session>()), !commit);
+            assert_eq!(answer.try_recv(), Ok(!commit));
+            if commit {
+                assert_ne!(
+                    h.owner
+                        .shared
+                        .wait_preservation_settled(UNHURRIED.preservation),
+                    Preservation::Written
+                );
+                h.exits.recv_timeout(UNHURRIED.system).unwrap();
+            }
         }
     }
 

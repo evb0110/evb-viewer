@@ -1189,11 +1189,13 @@ pub fn run(
         .map_or_else(Default::default, startup::language_of);
     let (done, result) = oneshot::channel();
     let source = profile.clone();
+    let words = language.clone();
     // The worker owns the instance until the verified store takes over. No Quit
     // signal can interrupt migration or escape into a later read of the copy list.
     let work = move || {
         let profile = source.as_deref();
-        startup::prepare(profile, |exports| {
+        let mut warnings = Vec::new();
+        let (ready, exports) = startup::prepare(profile, |exports| {
             let installed = owner.as_ref().and_then(Instance::installed_profile);
             let mut chosen = installed
                 .map(crate::store::installed::Chosen::find)
@@ -1210,15 +1212,28 @@ pub fn run(
             }
             let startup = owner.as_ref().and_then(|owner| owner.startup(next.ready));
             let stable = profile.map(crate::stable_import::run_sync_default);
+            warnings = startup::migration(&words, next.notice.as_ref(), stable.as_ref());
             let installed = installed.is_some();
             let store = crate::store::Store::for_session(owner, chosen)?;
-            let recent = crate::workspace::recent::Recent::load(profile, installed)?;
+            if let Some(store) = &store {
+                let evidence = store.unrecorded();
+                if !evidence.is_empty() {
+                    crate::store::installed::left_out::protect(store.root(), &evidence);
+                    warnings.extend(evidence.notices(store.root(), &words));
+                }
+            }
+            let recent = crate::workspace::recent::Recent::load(profile, installed);
             Ok((store, recent, startup, next, stable))
-        })
+        });
+        let ready = ready.and_then(|((store, recent, startup, next, stable), settings)| {
+            warnings.extend(settings.startup_message());
+            Ok(((store, recent?, startup, next, stable), settings))
+        });
+        (ready, exports, warnings)
     };
     if diagnostic {
-        let (prepared, exports) = work();
-        let _ = done.send((Ok(prepared?), exports));
+        let (prepared, exports, warnings) = work();
+        let _ = done.send((Ok(prepared?), exports, warnings));
     } else {
         std::thread::Builder::new()
             .name("evb-startup-store".into())
@@ -1263,7 +1278,7 @@ pub fn run(
         field::install(cx);
         startup::display(language.clone(), cx);
         cx.set_global(startup::Checking::new(!paths.is_empty(), admission));
-        shutdown::install(cx);
+        let checked = shutdown::install(cx);
         cx.spawn(async move |cx| {
             let mut result = result.fuse();
             let mut delay = cx
@@ -1277,25 +1292,35 @@ pub fn run(
                     result.await
                 }
             };
-            let (prepared, next_exports) = outcome.unwrap_or_else(|_| {
-                (
-                    Err(std::io::Error::other("startup ended")),
-                    Default::default(),
-                )
+            let (prepared, next_exports, mut warnings) = outcome.unwrap_or_else(|_| {
+                let error = std::io::Error::other("startup ended");
+                (Err(error), Default::default(), Vec::new())
             });
+            if !shutdown::prepared(checked, prepared.is_ok(), shutdown::system_exiting()) {
+                return;
+            }
             startup::decided(cx).await;
-            let finish = |error: Option<&std::io::Error>, cx: &mut App| {
+            let mut finish = |error: Option<&std::io::Error>, cx: &mut App| {
                 let missed = cx.global::<startup::Checking>().close();
-                let message = startup::exit_message(&language, &next_exports, error, missed);
+                while let Ok(event) = rx.try_recv() {
+                    if let Activation::Open(batch) | Activation::Combine { combine: batch } = event
+                    {
+                        paths.extend(batch);
+                    }
+                }
+                let files = missed.then_some(paths.as_slice());
+                let text = startup::exit_message(&language, &next_exports, error, files);
+                warnings.push(text);
+                #[cfg(windows)]
+                graphics::settled();
+                warnings.join("\n\n").trim_end().to_owned()
+            };
+            if prepared.is_err() || cx.update(|cx| cx.global::<startup::Checking>().quit) {
+                let message = cx.update(|cx| finish(prepared.as_ref().err(), cx));
                 if !message.is_empty() {
                     startup::tell(&message);
                 }
-                #[cfg(windows)]
-                graphics::settled();
-                cx.quit();
-            };
-            if prepared.is_err() || cx.update(|cx| cx.global::<startup::Checking>().quit) {
-                cx.update(|cx| finish(prepared.as_ref().err(), cx));
+                cx.update(|cx| cx.quit());
                 return;
             }
             let ((store, recent, startup, next, stable_import), settings) = prepared.unwrap();
@@ -1307,23 +1332,17 @@ pub fn run(
             crate::ledger::resources::set_start_mode(settings.active.performance_mode);
             let updates = match update::start(profile.clone(), &settings) {
                 Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
-                Some(launch) => {
-                    cx.update(|cx| finish(None, cx));
-                    match launch {
-                        #[cfg(windows)]
-                        evb_desktop::updates::Launch::YieldToInstaller => {
-                            startup::installing_notice(store, &language)
-                        }
-                        #[cfg(target_os = "linux")]
-                        evb_desktop::updates::Launch::StillInstalling => {
-                            startup::still_installing(&language)
-                        }
-                        _ => drop(store),
-                    }
+                Some(_) => {
+                    let message = cx.update(|cx| finish(None, cx));
+                    startup::installing_notice(store, &language, &message);
+                    cx.update(|cx| cx.quit());
                     return;
                 }
                 None => None,
             };
+            if shutdown::system_exiting() {
+                return;
+            }
             let (first, wait, initial, no_file_argument, to_combine) = cx.update(|cx| {
                 cx.set_global(settings);
 

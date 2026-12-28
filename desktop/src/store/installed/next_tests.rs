@@ -3090,7 +3090,7 @@ fn exit_before_session_names_the_settled_original_even_on_error() {
         assert_eq!(result.is_err(), fail);
         let copy = &exports.kept[0].copy;
         let message =
-            startup::exit_message(&Default::default(), &exports, result.err().as_ref(), false);
+            startup::exit_message(&Default::default(), &exports, result.err().as_ref(), None);
         assert!(message.contains(&copy.display().to_string()), "{message}");
         assert_eq!(fs::read(copy).unwrap(), b"old");
         assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
