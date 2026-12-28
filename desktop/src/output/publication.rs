@@ -1096,9 +1096,9 @@ fn recover_root(
 }
 
 fn report(problems: &mut Vec<Problem>, folder: PathBuf, mut problem: Problem) {
+    // A record without its owner file is retired. Until then every failure is told.
     if problem.hidden.is_empty()
-        && matches!(folder.join(PLAN).try_exists(), Ok(false))
-        && matches!(kept_notices::path(&folder).try_exists(), Ok(false))
+        && matches!(folder.join(scratch::OWNER_FILE).try_exists(), Ok(false))
     {
         return;
     }
