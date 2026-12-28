@@ -27,7 +27,15 @@ const MIN_PAPER: u8 = 160;
 /// takes the paper above and below it in each column instead.
 pub(crate) fn paint_owned_as_paper(
     gray: &mut GrayImage,
-    mut color: Option<&mut RgbImage>,
+    color: Option<&mut RgbImage>,
+    owned: &BinaryImage,
+) {
+    paint_owned_as_paper_colors(gray, [color], owned);
+}
+
+pub(crate) fn paint_owned_as_paper_colors<const N: usize>(
+    gray: &mut GrayImage,
+    colors: [Option<&mut RgbImage>; N],
     owned: &BinaryImage,
 ) {
     const SAMPLES: usize = 3;
@@ -35,9 +43,9 @@ pub(crate) fn paint_owned_as_paper(
         gray.width().min(owned.width()),
         gray.height().min(owned.height()),
     );
-    let color_matches = color
-        .as_deref()
-        .is_some_and(|color| color.width() == gray.width() && color.height() == gray.height());
+    let mut colors = colors.map(|color| {
+        color.filter(|color| color.width() == gray.width() && color.height() == gray.height())
+    });
     let mut row_wide = Vec::new();
     for y in 0..height {
         let mut x = 0;
@@ -74,27 +82,25 @@ pub(crate) fn paint_owned_as_paper(
                 let value = left_value + (right_value - left_value) * fraction;
                 gray.set(column, y, value.round().clamp(0.0, 255.0) as u8);
             }
-            if color_matches {
-                if let Some(color) = color.as_deref_mut() {
-                    let left_rgb = color.get(left, y);
-                    let right_rgb = color.get(right, y);
-                    for column in start..end {
-                        let fraction = (column - start + 1) as f64 / span;
-                        let blend = |a: u8, b: u8| {
-                            (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction)
-                                .round()
-                                .clamp(0.0, 255.0) as u8
-                        };
-                        color.set(
-                            column,
-                            y,
-                            [
-                                blend(left_rgb[0], right_rgb[0]),
-                                blend(left_rgb[1], right_rgb[1]),
-                                blend(left_rgb[2], right_rgb[2]),
-                            ],
-                        );
-                    }
+            for color in colors.iter_mut().flatten() {
+                let left_rgb = color.get(left, y);
+                let right_rgb = color.get(right, y);
+                for column in start..end {
+                    let fraction = (column - start + 1) as f64 / span;
+                    let blend = |a: u8, b: u8| {
+                        (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction)
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    color.set(
+                        column,
+                        y,
+                        [
+                            blend(left_rgb[0], right_rgb[0]),
+                            blend(left_rgb[1], right_rgb[1]),
+                            blend(left_rgb[2], right_rgb[2]),
+                        ],
+                    );
                 }
             }
         }
@@ -137,20 +143,18 @@ pub(crate) fn paint_owned_as_paper(
                 let value = f64::from(gray.get(x, above))
                     + (f64::from(gray.get(x, below)) - f64::from(gray.get(x, above))) * fraction;
                 gray.set(x, row, value.round().clamp(0.0, 255.0) as u8);
-                if color_matches {
-                    if let Some(color) = color.as_deref_mut() {
-                        let (a, b) = (color.get(x, above), color.get(x, below));
-                        let blend = |a: u8, b: u8| {
-                            (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction)
-                                .round()
-                                .clamp(0.0, 255.0) as u8
-                        };
-                        color.set(
-                            x,
-                            row,
-                            [blend(a[0], b[0]), blend(a[1], b[1]), blend(a[2], b[2])],
-                        );
-                    }
+                for color in colors.iter_mut().flatten() {
+                    let (a, b) = (color.get(x, above), color.get(x, below));
+                    let blend = |a: u8, b: u8| {
+                        (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction)
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    color.set(
+                        x,
+                        row,
+                        [blend(a[0], b[0]), blend(a[1], b[1]), blend(a[2], b[2])],
+                    );
                 }
             }
         }

@@ -565,16 +565,9 @@ pub(crate) fn render_page(
             let geometry = vertical_geometry?;
             let mask =
                 rasterize_ribbons(&geometry.ribbons(), normalized.width(), normalized.height());
-            if let Some(raw_color) = raw_rotated_color.as_mut() {
-                super::paper_cleanup::paint_owned_as_paper(
-                    &mut normalized.as_ref().clone(),
-                    Some(raw_color),
-                    &mask,
-                );
-            }
-            super::paper_cleanup::paint_owned_as_paper(
+            super::paper_cleanup::paint_owned_as_paper_colors(
                 Arc::make_mut(&mut normalized),
-                rotated_color.as_mut(),
+                [raw_rotated_color.as_mut(), rotated_color.as_mut()],
                 &mask,
             );
             if any_mixed_leaf {

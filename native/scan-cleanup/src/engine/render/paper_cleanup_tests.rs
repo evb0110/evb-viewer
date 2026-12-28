@@ -532,3 +532,62 @@ fn keeps_bleed_to_edge_picture_dark_border() {
         "unmarked paper outside picture stays white"
     );
 }
+
+#[test]
+fn owned_paper_paints_both_color_planes_like_separate_passes() {
+    let (width, height) = (33, 17);
+    let mut gray = GrayImage::new(width, height, 0);
+    let mut owned = BinaryImage::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            gray.set(x, y, ((19 * x + 23 * y) % 256) as u8);
+            owned.set(x, y, (6..10).contains(&x) || (8..11).contains(&y));
+        }
+    }
+    // Exercise both row and column interpolation, as well as a missing or
+    // differently sized color plane, which must never be painted.
+    for (raw_width, color_width, raw_present, color_present) in [
+        (width, width, true, true),
+        (width - 1, width, true, true),
+        (width, width + 1, true, true),
+        (width, width, false, true),
+        (width, width, true, false),
+    ] {
+        let mut raw = RgbImage::new(raw_width, height, [0; 3]);
+        let mut color = RgbImage::new(color_width, height, [0; 3]);
+        for y in 0..height {
+            for x in 0..raw_width {
+                raw.set(x, y, [(x * 7) as u8, (y * 11) as u8, (x + y) as u8]);
+            }
+            for x in 0..color_width {
+                color.set(x, y, [(x * 3) as u8, (y * 5) as u8, (x + y * 9) as u8]);
+            }
+        }
+        let mut expected_raw = raw.clone();
+        let mut expected_color = color.clone();
+        let mut expected_gray = gray.clone();
+        if raw_present {
+            paint_owned_as_paper(&mut gray.clone(), Some(&mut expected_raw), &owned);
+        }
+        paint_owned_as_paper(
+            &mut expected_gray,
+            color_present.then_some(&mut expected_color),
+            &owned,
+        );
+        let mut actual_gray = gray.clone();
+        paint_owned_as_paper_colors(
+            &mut actual_gray,
+            [raw_present.then_some(&mut raw), color_present.then_some(&mut color)],
+            &owned,
+        );
+        assert_eq!(expected_gray.data(), actual_gray.data());
+        for y in 0..height {
+            for x in 0..raw_width {
+                assert_eq!(expected_raw.get(x, y), raw.get(x, y));
+            }
+            for x in 0..color_width {
+                assert_eq!(expected_color.get(x, y), color.get(x, y));
+            }
+        }
+    }
+}
