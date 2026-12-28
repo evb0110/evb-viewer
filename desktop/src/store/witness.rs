@@ -552,6 +552,10 @@ impl Seen {
         }
     }
 
+    pub(crate) fn approval(&self) -> &str {
+        &self.approval
+    }
+
     pub fn proves(&self, now: &str) -> bool {
         self.is_lasting && self.approval == now
     }
