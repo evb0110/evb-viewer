@@ -1629,16 +1629,23 @@ fn has_field_value<'a>(document: &'a Document, mut field: &'a Dictionary) -> boo
 }
 
 /// Content excluded from the analysis raster still protects its leaf.
-fn marked_annotation_rects(document: &Document, annotations: &[Object]) -> Vec<[f64; 4]> {
+fn marked_annotation_rects(
+    document: &Document,
+    annotations: &[Object],
+    hidden: bool,
+) -> Vec<[f64; 4]> {
     annotations
         .iter()
         .take(MAX_ANNOTATIONS_PER_PAGE)
         .filter_map(|annotation| resolved_dictionary(document, annotation))
         .filter(|annotation| {
-            if annotation_hidden(document, annotation) {
+            if annotation_hidden(document, annotation) != hidden {
                 return false;
             }
             let kind = crate::annotation_parse::annotation_subtype_name(document, annotation);
+            if hidden {
+                return kind == "Widget" && has_field_value(document, annotation);
+            }
             !matches!(kind.as_str(), "" | "Link" | "Widget" | "Popup")
                 || (kind == "Widget" && has_field_value(document, annotation))
                 || annotation
@@ -1674,6 +1681,8 @@ struct InspectedPage {
     /// `[x1, y1, x2, y2]` of each annotation that `marked_annotation_rects` reports.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     annotation_rects: Vec<[f64; 4]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hidden_answers: Vec<[f64; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     has_visible_text_outside_images: bool,
 }
@@ -1733,7 +1742,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            annotation_rects: marked_annotation_rects(&document, annotations),
+            annotation_rects: marked_annotation_rects(&document, annotations, false),
+            hidden_answers: marked_annotation_rects(&document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1809,7 +1819,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            annotation_rects: marked_annotation_rects(document, annotations),
+            annotation_rects: marked_annotation_rects(document, annotations, false),
+            hidden_answers: marked_annotation_rects(document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }
@@ -5212,11 +5223,11 @@ mod tests {
         ] {
             annotation.set("Rect", vec![1.into(), 2.into(), 11.into(), 12.into()]);
             assert_eq!(
-                marked_annotation_rects(&doc, &[annotation.clone().into()]),
+                marked_annotation_rects(&doc, &[annotation.clone().into()], false),
                 [[1., 2., 11., 12.]]
             );
             annotation.set("F", 32);
-            assert!(marked_annotation_rects(&doc, &[annotation.into()]).is_empty());
+            assert!(marked_annotation_rects(&doc, &[annotation.into()], false).is_empty());
         }
     }
 

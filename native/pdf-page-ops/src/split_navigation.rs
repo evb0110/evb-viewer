@@ -382,10 +382,7 @@ fn restore_source_catalog<S: ByteSource>(
     )? {
         catalog.set("AcroForm", form);
     }
-    let lost = crate::page_structure_edit::restore_attachments(&source, &source_pdf, &mut catalog)?;
-    if catalog.is_empty() {
-        return Ok((!annotations.is_empty(), lost));
-    }
+    navigation.trailer = source.trailer;
     // The mapped nodes replace their source identities before graph import.
     for (id, object) in std::mem::take(&mut source.objects) {
         navigation.objects.entry(id).or_insert(object);
@@ -405,8 +402,38 @@ fn restore_source_catalog<S: ByteSource>(
         .zip(&output_pages)
         .map(|(mapped, output)| (mapped.1, output.1, &identity, output.3))
         .collect::<Vec<_>>();
-    // Copy only reachable encoded streams, including the associated files.
-    let catalog = Object::Dictionary(catalog);
+    let mut root = Object::Dictionary(catalog);
+    source_pdf.read_streams_into(
+        &mut navigation,
+        &root,
+        |id| identities.contains_key(&id),
+        MAX_ENCODED_PDF_BYTES,
+    )?;
+    let mut seen = HashSet::new();
+    let owners = pages
+        .iter()
+        .filter(|p| seen.insert(p.0))
+        .map(|p| (p.0, identities[&p.1]))
+        .collect::<Vec<_>>();
+    let mut page_files = BTreeMap::new();
+    let lost = crate::page_structure_edit::restore_attachments(
+        &navigation,
+        &source_pdf,
+        root.as_dict_mut()?,
+        &owners,
+        &mut page_files,
+    )?;
+    if root.as_dict()?.is_empty() && page_files.is_empty() {
+        return Ok((!annotations.is_empty(), lost));
+    }
+    // Import the catalog and the first leaf's associations with shared identities.
+    let mut roots = vec![root];
+    roots.extend(
+        page_files
+            .values_mut()
+            .map(|files| Object::Array(std::mem::take(files))),
+    );
+    let catalog = Object::Array(roots);
     source_pdf.read_streams_into(
         &mut navigation,
         &catalog,
@@ -422,6 +449,15 @@ fn restore_source_catalog<S: ByteSource>(
         (&identity_pages, &remap),
         &|_, _| Ok(()),
     )?;
+    let (catalog, associated) = catalog.as_array()?.split_first().ok_or("Missing catalog")?;
+    for (id, files) in page_files.keys().zip(associated) {
+        let page = output
+            .new_document
+            .objects
+            .entry(*id)
+            .or_insert(previous.get_object(*id)?.clone());
+        page.as_dict_mut()?.set("AF", files.clone());
+    }
     for (_, mapped) in mapped_annotations.values().flatten() {
         let mut annotation = navigation.get_dictionary(*mapped)?.clone();
         let subtype = annotation

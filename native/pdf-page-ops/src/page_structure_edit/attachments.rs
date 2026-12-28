@@ -20,7 +20,7 @@ pub(super) fn merge_attachments(
     let mut shown = HashMap::new();
     for &source_index in contributing {
         let source = clone_context.sources[source_index];
-        let (entries, files, whole) = attached_files(source, |_| {}, |_| true)?;
+        let (entries, files, whole) = attached_files(source, &[], |_| {}, |_| true)?;
         added_names |= source_index != 0 && !entries.is_empty();
         let mut listed = HashMap::new();
         for (key, original) in entries {
@@ -56,7 +56,7 @@ pub(super) fn merge_attachments(
         }
         // A catalog can associate a file with the whole document (e.g. invoice XML).
         // Use the same specification as the name tree, even after a rename.
-        for file in files {
+        for (_, file) in files {
             let copy = file.as_reference().ok().and_then(|id| listed.get(&id));
             associated.push(match copy {
                 Some(copy) => copy.clone(),
@@ -90,34 +90,45 @@ fn set_files(catalog: &mut Dictionary, entries: Vec<(Object, Object)>) {
 }
 
 /// Collect valid named and associated specifications without reading their streams.
-fn attached_files(
-    source: &Document,
+fn attached_files<'a>(
+    source: &'a Document,
+    pages: &[(ObjectId, ObjectId)],
     mut lost: impl FnMut(String),
     mut admit: impl FnMut(HashSet<ObjectId>) -> bool,
-) -> Result<(Vec<Entry<'_>>, Vec<&Object>, bool)> {
+) -> Result<(Vec<Entry<'a>>, Vec<(Option<ObjectId>, &'a Object)>, bool)> {
     let mut entries = Vec::new();
     let mut associated = Vec::new();
     let mut whole = true;
-    let mut keep = |file| file_objects(source, file).is_some_and(&mut admit);
-    let files = source.catalog()?.get(b"AF").ok();
-    match files.map(|f| deref_local(source, f)) {
-        Some(Some(Object::Array(files))) => {
-            for file in files {
-                if keep(file) {
-                    associated.push(file);
-                    continue;
-                }
-                whole = false;
-                let spec = deref_local(source, file).and_then(|v| v.as_dict().ok());
-                if let Some(name) = spec.and_then(|d| shown_name(source, d)) {
-                    lost(name);
+    let mut work = MAX_COLLECTION_ITEMS;
+    let mut keep = |file| file_objects(source, file, &mut work).is_some_and(&mut admit);
+    let catalog = source.catalog()?;
+    let owners = pages
+        .iter()
+        .map(|&(id, output)| Ok((Some(output), source.get_dictionary(id)?)));
+    for owner in std::iter::once(Ok::<_, lopdf::Error>((None, catalog))).chain(owners) {
+        let (page, dict) = owner?;
+        let files = dict.get(b"AF").ok();
+        match files.map(|f| deref_local(source, f)) {
+            Some(Some(Object::Array(files))) => {
+                for file in files {
+                    if keep(file) {
+                        associated.push((page, file));
+                        continue;
+                    }
+                    whole = false;
+                    let spec = deref_local(source, file).and_then(|v| v.as_dict().ok());
+                    if let Some(name) = spec.and_then(|d| shown_name(source, d)) {
+                        lost(name);
+                    }
                 }
             }
+            None | Some(Some(Object::Null)) => (),
+            _ => whole = false,
         }
-        None | Some(Some(Object::Null)) => (),
-        _ => whole = false,
     }
-    let Some(tree) = action_dictionary(source, source.catalog()?, b"Names")
+    let names = action_dictionary(source, catalog, b"Names");
+    whole &= !catalog.has(b"Names") || names.is_some();
+    let Some(tree) = names
         .and_then(|names| names.get(b"EmbeddedFiles").ok())
         .filter(|tree| !matches!(tree, Object::Null))
     else {
@@ -145,10 +156,21 @@ pub(crate) fn restore_attachments<S: ByteSource>(
     source: &Document,
     pdf: &SourcePdf<S>,
     catalog: &mut Dictionary,
+    pages: &[(ObjectId, ObjectId)],
+    page_files: &mut BTreeMap<ObjectId, Vec<Object>>,
 ) -> Result<Option<Vec<String>>> {
     let mut lost = Vec::new();
     let mut copied = HashSet::new();
     let mut left = MAX_ENCODED_PDF_BYTES as u64;
+    // Required form and navigation streams have already been read.
+    for id in pdf.stream_keys() {
+        if let Some(Object::Stream(s)) = source.objects.get(&id) {
+            if !s.content.is_empty() {
+                copied.insert(id);
+                left = left.saturating_sub(s.content.len() as u64);
+            }
+        }
+    }
     let fits = |ids: HashSet<ObjectId>| {
         let sizes = ids
             .difference(&copied)
@@ -160,13 +182,20 @@ pub(crate) fn restore_attachments<S: ByteSource>(
         copied.extend(ids);
         true
     };
-    let (entries, files, whole) = attached_files(source, |name| lost.push(name), fits)?;
+    let (entries, files, whole) = attached_files(source, pages, |name| lost.push(name), fits)?;
     if !entries.is_empty() {
         let owned = entries.into_iter().map(|(k, f)| (k.clone(), f.clone()));
         set_files(catalog, owned.collect());
     }
-    if !files.is_empty() {
-        catalog.set("AF", files.into_iter().cloned().collect::<Vec<_>>());
+    let mut associated = Vec::new();
+    for (page, file) in files {
+        match page {
+            Some(id) => page_files.entry(id).or_default().push(file.clone()),
+            None => associated.push(file.clone()),
+        }
+    }
+    if !associated.is_empty() {
+        catalog.set("AF", associated);
     }
     lost.sort();
     lost.dedup();
@@ -174,11 +203,13 @@ pub(crate) fn restore_attachments<S: ByteSource>(
 }
 
 /// All references from a complete file specification.
-fn file_objects(source: &Document, file: &Object) -> Option<HashSet<ObjectId>> {
+fn file_objects(source: &Document, file: &Object, work: &mut usize) -> Option<HashSet<ObjectId>> {
+    *work = work.checked_sub(1)?;
     let specification = deref_local(source, file)?.as_dict().ok()?;
     if let Ok(embedded) = specification.get(b"EF") {
         let streams = deref_local(source, embedded).and_then(|embedded| embedded.as_dict().ok());
         let streams = streams.filter(|streams| !streams.is_empty())?;
+        *work = work.checked_sub(streams.len())?;
         if !streams.iter().all(|(_, stream)| {
             deref_local(source, stream).is_some_and(|stream| stream.as_stream().is_ok())
         }) {
@@ -188,6 +219,13 @@ fn file_objects(source: &Document, file: &Object) -> Option<HashSet<ObjectId>> {
     let mut seen = HashSet::new();
     let mut open = vec![file];
     while let Some(object) = open.pop() {
+        *work = work.checked_sub(match object {
+            Object::Array(items) => items.len(),
+            Object::Dictionary(d) if !is_page_tree_node(d) => d.len(),
+            Object::Stream(s) => s.dict.len(),
+            Object::Reference(_) => 1,
+            _ => 0,
+        })?;
         match object {
             Object::Reference(id) => {
                 if seen.insert(*id) {

@@ -740,7 +740,9 @@ fn annotations_outside_crop(
     staged_output: &str,
 ) -> Result<Option<V>> {
     let annotated: Vec<_> = kept
-        .filter(|&index| !sheets[index].annotations.is_empty())
+        .filter(|&index| {
+            !sheets[index].annotations.is_empty() || !sheets[index].hidden_answers.is_empty()
+        })
         .collect();
     if annotated.is_empty() {
         return Ok(None);
@@ -785,7 +787,12 @@ fn annotations_outside_crop(
             }
             !uncovered.is_empty()
         });
-        if outside {
+        let lost_answer = sheets[index].hidden_answers.iter().any(|rect| {
+            !outputs
+                .iter()
+                .any(|(leaf, page)| shown_rect(leaf, *rect, *page).is_some())
+        });
+        if outside || lost_answer {
             pages.push(index + 1);
         }
     }

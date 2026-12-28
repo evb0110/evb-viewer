@@ -1297,10 +1297,18 @@ fn finalize_cleanup_copy(target: &mut Document, source: &Document, instructions:
 #[test]
 fn final_overlay_never_reads_a_source_attachment_assembly_drops() {
     use std::io::{Seek, SeekFrom, Write};
-    const ATTACHMENT_BYTES: u64 = MAX_ENCODED_PDF_BYTES as u64 + 1;
+    check_attachment_budget(MAX_ENCODED_PDF_BYTES as u64 + 1);
+    check_attachment_budget(MAX_ENCODED_PDF_BYTES as u64 - 1);
+}
+
+fn check_attachment_budget(attachment_bytes: u64) {
     let source_path = temp_pdf_path("cleanup-final-attachment-source");
     let output_path = temp_pdf_path("cleanup-final-attachment-output");
     let mut source = create_overlay_source_document();
+    let font = source.add_object(Stream::new(Dictionary::new(), b"required".to_vec()));
+    source.catalog_mut().unwrap().set("AcroForm", dictionary! {
+        "Fields"=>Vec::<Object>::new(), "DR"=>dictionary!{"Font"=>dictionary!{"F1"=>font}},
+    });
     let attachment = source.add_object(Stream::new(Dictionary::new(), b"x".to_vec()));
     let filespec = source.add_object(dictionary! {
         "Type" => "Filespec", "F" => Object::string_literal("scan.bin"),
@@ -1315,7 +1323,7 @@ fn final_overlay_never_reads_a_source_attachment_assembly_drops() {
         },
     );
     source.save(&source_path).unwrap();
-    // A revision makes the attachment 512 MiB and a byte, over a sparse hole.
+    // Even a file just below the limit must leave room for the required form.
     let len = fs::metadata(&source_path).unwrap().len();
     let (prev, _) = crate::read_terminal_xref(&source_path, len).unwrap();
     let root = source.trailer.get(b"Root").unwrap().as_reference().unwrap();
@@ -1323,11 +1331,11 @@ fn final_overlay_never_reads_a_source_attachment_assembly_drops() {
     file.seek(SeekFrom::End(0)).unwrap();
     write!(
         file,
-        "{} 0 obj\n<< /Type /EmbeddedFile /Length {ATTACHMENT_BYTES} >>\nstream\n",
+        "{} 0 obj\n<< /Type /EmbeddedFile /Length {attachment_bytes} >>\nstream\n",
         attachment.0
     )
     .unwrap();
-    file.seek(SeekFrom::Current(ATTACHMENT_BYTES as i64)).unwrap();
+    file.seek(SeekFrom::Current(attachment_bytes as i64)).unwrap();
     file.write_all(b"\nendstream\nendobj\n").unwrap();
     let xref = file.stream_position().unwrap();
     write!(
@@ -1339,7 +1347,7 @@ fn final_overlay_never_reads_a_source_attachment_assembly_drops() {
     )
     .unwrap();
     drop(file);
-    assert!(fs::metadata(&source_path).unwrap().len() > ATTACHMENT_BYTES);
+    assert!(fs::metadata(&source_path).unwrap().len() > attachment_bytes);
     let mut target = create_overlay_source_document();
     target.save(&output_path).unwrap();
     let instructions = TextLayerFile {

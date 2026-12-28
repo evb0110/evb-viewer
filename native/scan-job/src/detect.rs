@@ -409,6 +409,7 @@ mod tests {
             media: None,
             inspected: true,
             annotated: true,
+            hidden_answers: Vec::new(),
             annotations: vec![[400., 300., 430., 320.]],
             complete: true,
             turn_pixels: Some(0),
