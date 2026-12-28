@@ -11,6 +11,7 @@ use crate::{
     output::{
         self,
         docx::{Outcome, Request},
+        text_lost_message,
     },
     pilot_edit::combine::{FileLoss, Lost},
     shell::{
@@ -712,30 +713,6 @@ impl Viewer {
     }
 }
 
-/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
-fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
-    const NAMED: usize = 20;
-    let mut listed = pages
-        .iter()
-        .take(NAMED)
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    if pages.len() > NAMED {
-        listed = fill(
-            strings.text("scanCleanup.sourceTextOmittedMorePages"),
-            &[
-                ("pages", listed),
-                ("remaining", (pages.len() - NAMED).to_string()),
-            ],
-        );
-    }
-    fill(
-        &strings.count("djvu.textLostPages", pages.len()),
-        &[("pages", listed)],
-    )
-}
-
 /// The same for documents made of several files: one line for each file that lost something.
 pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     let message = |loss: &FileLoss| match &loss.lost {
@@ -1332,21 +1309,12 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
                         }
-                        if !text_lost.is_empty() {
-                            summary.push_str(" · ");
-                            summary.push_str(&text_lost_message(&text_lost, strings));
-                        }
-                        if let Some((requested, used, page_count)) = dpi_clamped {
-                            summary.push_str(" · ");
-                            summary.push_str(&fill(
-                                strings.text("export.loweredDpi"),
-                                &[
-                                    ("count", page_count.to_string()),
-                                    ("requested", requested.to_string()),
-                                    ("used", used.to_string()),
-                                ],
-                            ));
-                        }
+                        output::append_conversion_notes(
+                            &mut summary,
+                            &text_lost,
+                            dpi_clamped,
+                            strings,
+                        );
                         let split = format == output::Format::MultipageTiff && paths.len() > 1;
                         if split {
                             summary.push_str(" · ");

@@ -136,6 +136,7 @@ mod snapshot;
 use crate::{
     engine::{self, Error},
     jobs::{self, Output, Spec, Stop},
+    ocr::session::fill,
     shell::catalog::Strings,
 };
 use serde_json::{Value, json};
@@ -229,6 +230,53 @@ struct ConversionReport {
     dpi_clamped: Option<(u32, u32, u32)>,
 }
 
+/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+pub(crate) fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    const NAMED: usize = 20;
+    let mut listed = pages
+        .iter()
+        .take(NAMED)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() > NAMED {
+        listed = fill(
+            strings.text("scanCleanup.sourceTextOmittedMorePages"),
+            &[
+                ("pages", listed),
+                ("remaining", (pages.len() - NAMED).to_string()),
+            ],
+        );
+    }
+    fill(
+        &strings.count("djvu.textLostPages", pages.len()),
+        &[("pages", listed)],
+    )
+}
+
+pub(crate) fn append_conversion_notes(
+    summary: &mut String,
+    text_lost: &[u32],
+    dpi_clamped: Option<(u32, u32, u32)>,
+    strings: &Strings,
+) {
+    if !text_lost.is_empty() {
+        summary.push_str(" · ");
+        summary.push_str(&text_lost_message(text_lost, strings));
+    }
+    if let Some((requested, used, page_count)) = dpi_clamped {
+        summary.push_str(" · ");
+        summary.push_str(&fill(
+            strings.text("export.loweredDpi"),
+            &[
+                ("count", page_count.to_string()),
+                ("requested", requested.to_string()),
+                ("used", used.to_string()),
+            ],
+        ));
+    }
+}
+
 impl ConversionReport {
     fn published(
         self,
@@ -243,6 +291,16 @@ impl ConversionReport {
                 dpi_clamped: self.dpi_clamped,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
+            Err(failure @ publication::Failure::Kept(..)) => {
+                let mut notice = failure.report(strings);
+                append_conversion_notes(
+                    &mut notice.line,
+                    &self.text_lost,
+                    self.dpi_clamped,
+                    strings,
+                );
+                Outcome::Warning(notice)
+            }
             Err(failure) => Outcome::Warning(failure.report(strings)),
         }
     }

@@ -183,17 +183,17 @@ impl Export {
         if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
+        let snapshot = source.snapshot(stop)?;
         if source.components.is_some() {
-            let snapshot = source.snapshot(stop)?;
             let job = self.job(Format::Pdf, true, &snapshot.components);
             let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
             let notices = self.conversion_report(&report)?;
             return Ok((Pdf::Generated(output), notices));
         }
         let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
-            Pdf::Generated(source.selected(&self.pages, extras, stop)?)
+            Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?)
         } else {
-            Pdf::Original(source.snapshot(stop)?)
+            Pdf::Original(snapshot)
         };
         Ok((pdf, Default::default()))
     }
