@@ -830,19 +830,23 @@ impl Drafts {
     }
 
     pub(crate) fn conflict(&self, page: &Page) -> Option<&Arc<Draft>> {
-        let stored = self.pages.get(&page.number)?;
-        (stored.pending && !stored.matches(page)).then_some(&stored.draft)
+        self.retained(page.number, Some(page))
     }
 
-    pub(crate) fn discard_previous(&mut self, page: &Page, expected: &Arc<Draft>) -> bool {
-        if page.incomplete
-            || !self
-                .conflict(page)
-                .is_some_and(|draft| Arc::ptr_eq(draft, expected))
+    pub(crate) fn retained(&self, number: u32, current: Option<&Page>) -> Option<&Arc<Draft>> {
+        let stored = self.pages.get(&number)?;
+        (stored.pending && !current.is_some_and(|page| stored.matches(page)))
+            .then_some(&stored.draft)
+    }
+
+    pub(crate) fn discard_previous(&mut self, number: u32, expected: &Arc<Draft>) -> bool {
+        if !self
+            .retained(number, None)
+            .is_some_and(|draft| Arc::ptr_eq(draft, expected))
         {
             return false;
         }
-        self.pages.remove(&page.number);
+        self.pages.remove(&number);
         self.generation += 1;
         true
     }
@@ -1567,7 +1571,7 @@ Per"
     }
 
     #[test]
-    fn discard_requires_the_same_correction_and_a_known_replacement_on_that_page() {
+    fn discard_requires_the_same_correction_on_that_page() {
         let mut drafts = Drafts::default();
         let original = page("First", None);
         let mut other = original.clone();
@@ -1579,19 +1583,19 @@ Per"
         }
         let mut new = page("Second", None);
         let old = drafts.conflict(&new).unwrap().clone();
-        assert!(!drafts.discard_previous(&original, &old));
+        assert!(!drafts.discard_previous(other.number, &old));
         new.incomplete = true;
-        assert!(!drafts.discard_previous(&new, &old));
+        assert!(drafts.snapshot().discard_previous(new.number, &old));
         new.incomplete = false;
         assert!(drafts.applied(&new, || unreachable!()).is_err());
         let mut edit = drafts.get(&original);
         edit.edit(0, "Updated".into(), Choice::Auto);
         drafts.put(&original, edit);
-        assert!(!drafts.discard_previous(&new, &old));
+        assert!(!drafts.discard_previous(new.number, &old));
         let current = drafts.conflict(&new).unwrap().clone();
         assert_eq!(current.paragraphs[0].text, "Updated");
-        assert!(drafts.discard_previous(&new, &current));
-        assert!(!drafts.discard_previous(&new, &current));
+        assert!(drafts.discard_previous(new.number, &current));
+        assert!(!drafts.discard_previous(new.number, &current));
         assert_eq!(drafts.get(&other).paragraphs[0].text, "Fixed");
         let mut edit = drafts.get(&new);
         edit.edit(0, "New edit".into(), Choice::Auto);

@@ -483,7 +483,7 @@ export default {
         reset: 'Reset',
         paragraph: 'Paragraph {number}',
         previousCorrection:
-            'This page was recognized again. Your earlier correction is kept here. Copy it or discard it to edit the new text.',
+            'The text or layout of this page has changed. Your earlier correction is kept here and can be copied. Discard it to edit the new text.',
         copyParagraph: 'Copy current paragraph',
         lines: 'Copy text with line breaks',
         paragraphs: 'Copy as paragraphs',

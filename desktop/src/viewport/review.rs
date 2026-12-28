@@ -137,6 +137,7 @@ pub(super) struct Review {
     laid_out: (f32, f32),
     /// Background-loaded page text, keyed by `(page, document generation, view path)`.
     content: ui::Kept<ReviewKey, Content>,
+    previous: Option<(std::sync::Weak<Draft>, SharedString)>,
     focus: Option<FocusHandle>,
     tool: usize,
     active: Option<usize>,
@@ -162,6 +163,7 @@ impl Default for Review {
             width: None,
             laid_out: (0.0, 0.0),
             content: ui::Kept::new(),
+            previous: None,
             focus: None,
             tool: 0,
             active: None,
@@ -1650,29 +1652,50 @@ impl Viewer {
         true
     }
 
-    fn previous_correction(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Content::Ready { page, .. } = self.review.content.current()? else {
+    fn retained_correction(&self, cx: &App) -> Option<(usize, u64, bool, Arc<Draft>)> {
+        let ((number, generation, _), content) = self.review.content.current_entry()?;
+        if self.review_view_stale(cx)
+            || (*number, *generation) != (self.page, self.shown_generation())
+        {
             return None;
+        }
+        let current = match content {
+            Content::Ready { page, .. } => Some(page.as_ref()),
+            Content::Empty | Content::Unavailable => None,
         };
-        if self.review_view_stale(cx) {
-            return None;
+        let draft = self
+            .shared()?
+            .read(cx)
+            .review
+            .retained(*number as u32, current)?;
+        Some((
+            *number,
+            *generation,
+            matches!(content, Content::Unavailable),
+            draft.clone(),
+        ))
+    }
+
+    fn previous_correction(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (number, generation, unavailable, expected) = self.retained_correction(cx)?;
+        let cache = &mut self.review.previous;
+        let key = Arc::downgrade(&expected);
+        if cache.as_ref().is_some_and(|(old, _)| !old.ptr_eq(&key)) {
+            *cache = None;
         }
-        let expected = self.review_conflict(page, cx)?;
-        if page.incomplete {
-            return Some(
-                div()
-                    .child(text(cx, "textReview.unavailable"))
-                    .into_any_element(),
-            );
-        }
-        let page = page.clone();
-        let earlier = expected
-            .paragraphs
-            .iter()
-            .map(|p| p.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let earlier_text = gpui::SharedString::from(earlier);
+        let (_, earlier_text) = cache.get_or_insert_with(|| {
+            (
+                key,
+                expected
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+                    .into(),
+            )
+        });
+        let earlier_text = earlier_text.clone();
         let copied = earlier_text.clone();
         let copy = ui::IconButton::new("previous-copy", "ph:copy", text(cx, "menu.copy")).on_click(
             cx.listener(move |viewer, _: &ClickEvent, _, cx| {
@@ -1686,17 +1709,17 @@ impl Viewer {
             "ph:trash",
             text(cx, "tabs.discardChanges"),
         )
-        .disabled(self.review_locked(cx))
+        .disabled(unavailable || self.review_locked(cx))
         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-            let Some(Content::Ready { page: current, .. }) = viewer.review.content.current() else {
+            let Some((page, version, false, _)) = viewer.retained_correction(cx) else {
                 return;
             };
-            if viewer.review_locked(cx) || !Arc::ptr_eq(current, &page) {
+            if viewer.review_locked(cx) || (page, version) != (number, generation) {
                 return;
             }
             if let Some(shared) = viewer.shared() {
                 shared.update(cx, |doc, cx| {
-                    doc.discard_previous_review(&page, &expected, cx)
+                    doc.discard_previous_review(number as u32, &expected, cx)
                 });
             }
             cx.notify();
@@ -1707,7 +1730,7 @@ impl Viewer {
                 .flex_col()
                 .flex_shrink_0()
                 .gap(px(tokens::SPACE_SM))
-                .child(text(cx, "textReview.previousCorrection"))
+                .children((!unavailable).then(|| text(cx, "textReview.previousCorrection")))
                 .child(div().flex().child(copy).child(discard))
                 .child(earlier_text)
                 .into_any_element(),
@@ -2482,7 +2505,11 @@ impl Viewer {
                     .p(px(tokens::SPACE_9XL))
                     .text_size(px(tokens::FONT_SIZE_SM))
                     .text_color(theme.muted)
+                    .flex()
+                    .flex_col()
                     .children(key.map(|k| text(cx, k)))
+                    .children(previous)
+                    .overflow_y_scrollbar()
                     .into_any_element()
             }
         };
@@ -3693,8 +3720,14 @@ pub(super) mod tests {
                 let mut incomplete = new.clone();
                 incomplete.incomplete = true;
                 for read in [Read::Unavailable, Read::Empty, Read::Page(incomplete)] {
+                    let unavailable = matches!(read, Read::Unavailable);
                     viewer.review_read(Ok(read), cx);
+                    assert_eq!(viewer.retained_correction(cx).unwrap().2, unavailable);
                     assert!(viewer.previous_correction(cx).is_some());
+                    assert_eq!(
+                        viewer.review.previous.as_ref().unwrap().1.to_string(),
+                        "Kept text"
+                    );
                 }
                 viewer.review_read(Ok(Read::Page(original.clone())), cx);
                 assert!(viewer.previous_correction(cx).is_none());
@@ -3704,7 +3737,7 @@ pub(super) mod tests {
         shared.update(cx, |doc, cx| {
             let expected = doc.review.conflict(&new).unwrap().clone();
             assert_eq!(expected.paragraphs[0].text, "Kept text");
-            assert!(doc.discard_previous_review(&new, &expected, cx));
+            assert!(doc.discard_previous_review(new.number, &expected, cx));
         });
         cx.run_until_parked();
         for view in [&left, &right] {

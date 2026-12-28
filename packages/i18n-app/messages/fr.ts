@@ -1129,7 +1129,7 @@ export default {
         reset: 'Réinitialiser',
         paragraph: 'Paragraphe {number}',
         previousCorrection:
-            'Cette page a été reconnue à nouveau. Votre correction précédente est conservée ici. Vous pouvez la copier ou la supprimer pour modifier le nouveau texte.',
+            'Le texte ou la mise en page a changé. Votre correction précédente est conservée ici et vous pouvez la copier. Supprimez-la pour modifier le nouveau texte.',
         copyParagraph: 'Copier le paragraphe actif',
         lines: 'Copier avec les sauts de ligne',
         paragraphs: 'Copier en paragraphes',

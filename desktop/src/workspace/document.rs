@@ -1304,11 +1304,12 @@ impl SharedDocument {
 
     pub fn discard_previous_review(
         &mut self,
-        page: &crate::ocr::review::Page,
+        number: u32,
         expected: &std::sync::Arc<crate::ocr::review::Draft>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if crate::application::update::sealed(cx) || !self.review.discard_previous(page, expected) {
+        if crate::application::update::sealed(cx) || !self.review.discard_previous(number, expected)
+        {
             return false;
         }
         self.persist_drafts(cx);
