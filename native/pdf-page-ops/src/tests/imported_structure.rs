@@ -1069,3 +1069,79 @@ fn an_actionable_link_cannot_write_another_copy_or_import_form_data() {
     });
     assert_eq!(lost, [0, 1].map(|input| DisabledAction {input, action: FormAction::Import}));
 }
+
+#[test]
+fn import_keeps_indirect_widgets_in_the_second_form() {
+    let first = form_document("first");
+    let mut pdf = Document::load_mem(&form_document("second")).unwrap();
+    let id = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap()
+        .get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+    for (key, name) in [("Subtype", "Widget"), ("FT", "Tx")] {
+        let value = pdf.add_object(Object::Name(name.as_bytes().to_vec()));
+        pdf.get_dictionary_mut(id).unwrap().set(key, value);
+    }
+    button_actions(&first, &saved(pdf), |out, _, other| {
+        let form = out.catalog().unwrap().get_deref(b"AcroForm", out).unwrap().as_dict().unwrap();
+        let fields = form.get_deref(b"Fields", out).unwrap().as_array().unwrap();
+        assert!(fields.contains(&other[0]));
+        assert_eq!(field_values(out), owned(&[("Answer", "first"), ("Answer+1", "second")]));
+    });
+}
+
+#[test]
+fn import_keeps_bookmarks_at_the_insertion_point() {
+    let book = |titles: [&str; 2]| {
+        let (mut pdf, _, one, two) = ws09_two_page_doc();
+        let root = pdf.new_object_id();
+        let first = pdf.new_object_id();
+        let last = pdf.new_object_id();
+        let dest = |page| vec![Object::Reference(page), Object::Name(b"Fit".to_vec())];
+        pdf.set_object(first, dictionary! {"Title"=>Object::string_literal(titles[0]),
+            "Parent"=>root, "Next"=>last, "Dest"=>dest(one)});
+        pdf.set_object(last, dictionary! {"Title"=>Object::string_literal(titles[1]),
+            "Parent"=>root, "Prev"=>first, "A"=>dictionary!{"S"=>"GoTo", "D"=>dest(two)}});
+        pdf.set_object(root, dictionary! {"Type"=>"Outlines", "First"=>first, "Last"=>last, "Count"=>2});
+        pdf.catalog_mut().unwrap().set("Outlines", root);
+        saved(pdf)
+    };
+    let primary = book(["A", "B"]);
+    let chapter = book(["C", "D"]);
+    let selected = extract_browser_pdf_pages(&chapter, &[2]).unwrap().data;
+    for (input, titles) in [(&chapter, vec!["C", "D"]), (&selected, vec!["D"])] {
+        for after in 0..=2 {
+            let bytes = insert_browser_pdf_pages(&primary, input, after).unwrap().data;
+            let out = Document::load_mem(&bytes).unwrap();
+            let root = out.catalog().unwrap().get_deref(b"Outlines", &out).unwrap().as_dict().unwrap();
+            let mut next = root.get(b"First").ok();
+            let mut expected = vec!["A", "B"];
+            expected.splice(after as usize..after as usize, titles.iter().copied());
+            for (title, page) in expected.into_iter().zip(out.get_pages().into_values()) {
+                let node = out.get_dictionary(next.unwrap().as_reference().unwrap()).unwrap();
+                assert_eq!(node.get(b"Title").unwrap().as_str().unwrap(), title.as_bytes());
+                let dest = node.get(b"Dest").unwrap_or_else(|_| node.get_deref(b"A", &out)
+                    .unwrap().as_dict().unwrap().get(b"D").unwrap());
+                assert_eq!(dest.as_array().unwrap()[0], Object::Reference(page));
+                next = node.get(b"Next").ok();
+            }
+            assert!(next.is_none());
+        }
+    }
+}
+
+#[test]
+fn import_keeps_a_loss_notice_for_a_widget_missing_from_its_parents_kids() {
+    let mut pdf = Document::load_mem(&form_document("orphan")).unwrap();
+    let id = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap()
+        .get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+    let parent = pdf.add_object(dictionary! {"FT"=>"Tx", "T"=>Object::string_literal("Group"),
+        "Kids"=>Vec::<Object>::new()});
+    pdf.get_dictionary_mut(id).unwrap().set("Parent", parent);
+    let first = saved(create_test_document().0);
+    let second = saved(pdf);
+    let sources = [&first, &second].map(|bytes| SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap());
+    for edit in [PageStructureEdit::Merge, PageStructureEdit::Insert { after_page: 0 }] {
+        let subset = edit_page_structure(edit, &sources).unwrap();
+        assert!(subset.disabled_actions.iter().any(|loss|
+            loss.input == 1 && serde_json::to_value(loss.action).unwrap() == "field"));
+    }
+}
