@@ -347,6 +347,18 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_observation_supersedes_an_earlier_negative() {
+        let (_dir, root) = root();
+        let script = format!(
+            "if [ -e tried ]; then touch stalled; exec sleep 20; fi\ntouch tried\n{}",
+            image_list("", false, 0)
+        );
+        let failure = observe(&root, &script, &root, "4").unwrap();
+        assert!(root.join("stalled").exists());
+        assert!(failure.contains("Could not confirm"), "{failure}");
+    }
+
+    #[test]
     fn a_delayed_image_list_can_still_confirm_the_mount() {
         let (_dir, root) = root();
         let script = format!(
