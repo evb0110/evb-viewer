@@ -577,6 +577,11 @@ impl Inventory {
         self.incomplete
     }
 
+    // The reader cannot locate an unmapped glyph within a page.
+    fn incomplete_for_copy(&self, selected: &str, multiple_pages: bool) -> bool {
+        self.incomplete && (multiple_pages || selected.len() == self.text.len())
+    }
+
     /// Source item indices (including intervening marked content) and
     /// their logical UTF-8 ranges in page text, in engine order.
     #[cfg(test)]

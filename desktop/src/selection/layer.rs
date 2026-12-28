@@ -1437,7 +1437,10 @@ impl Layer {
         let slice = |number| {
             let inv = self.resident(number)?;
             let selected = self.slice_page(inv, number, first, last)?;
-            Some((selected.text, inv.incomplete()))
+            Some((
+                selected.text,
+                inv.incomplete_for_copy(selected.text, first.page != last.page),
+            ))
         };
 
         let needs_stream = self.streamed_all

@@ -2043,6 +2043,25 @@ fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselec
 }
 
 #[test]
+fn page_level_evidence_warns_only_when_copying_the_whole_single_page() {
+    let mut text = page_with_unreadable_text();
+    text.begin(pointer(110., 92.), 1);
+    text.extend(pointer(130., 92.));
+    text.end();
+    let layer::CopyPlan::Immediate(part) = text.copy_plan() else {
+        panic!("expected resident selection")
+    };
+    assert_eq!(part.text, "😀");
+    assert_eq!(part.problems.count, 0);
+    assert!(text.select_all_document(1));
+    let layer::CopyPlan::Immediate(all) = text.copy_plan() else {
+        panic!("expected resident page")
+    };
+    assert_eq!(all.text, "A😀");
+    assert_eq!(all.problems.count, 1);
+}
+
+#[test]
 fn copy_evidence_survives_inventory_and_search_projection() {
     use crate::search::text::{PageText, ViewBox, page_text};
     for (key, value) in [

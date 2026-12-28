@@ -444,6 +444,7 @@ fn page_text(
     data: Value,
     start_offset: usize,
     end_offset: Option<usize>,
+    multiple_pages: bool,
 ) -> Result<CopyPage, String> {
     if start_offset == 0 && end_offset.is_none() && data["op"] != "page-text" {
         return extract_plain_text(data);
@@ -451,9 +452,11 @@ fn page_text(
     let inv = Inventory::from_data(data)?;
     let start = start_offset.min(inv.end_offset());
     let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
+    let selected = inv.select(start, end)?.text;
     Ok(CopyPage {
-        text: inv.select(start, end)?.text.to_owned(),
-        incomplete: inv.incomplete() && (start_offset == 0 || start < end),
+        text: selected.to_owned(),
+        incomplete: (start_offset == 0 || start < end)
+            && inv.incomplete_for_copy(selected, multiple_pages),
     })
 }
 
@@ -562,7 +565,14 @@ pub(crate) fn copy_file(
             let data = reader.read(page)?;
             emit(
                 page,
-                data.and_then(|data| page_text(data, start_offset, end_offset)),
+                data.and_then(|data| {
+                    page_text(
+                        data,
+                        start_offset,
+                        end_offset,
+                        request.first_page != request.last_page,
+                    )
+                }),
             );
         }
         Ok(())

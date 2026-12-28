@@ -4118,6 +4118,7 @@ fn copy_evidence_survives_a_resident_selection(cx: &mut gpui::TestAppContext) {
             .iter()
             .find(|t| t.id.as_ref() == "viewer-copy-tab")
             .expect("missing incomplete page warning");
+        assert_eq!(notice.tone, ui::ToastTone::Warning);
         assert_eq!(
             notice.description.as_deref(),
             Some("Some text may be missing. Affected pages (1 of 3): 2.")

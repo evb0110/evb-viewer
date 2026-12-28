@@ -1283,9 +1283,10 @@ impl Viewer {
             return;
         };
         cx.write_to_clipboard(item);
+        let warn = page.incomplete && (mode != CopyMode::Paragraph || draft.paragraphs.len() == 1);
         self.controls
-            .review_copy_notice(page.incomplete.then_some(page.number));
-        if page.incomplete {
+            .review_copy_notice(warn.then_some(page.number));
+        if warn {
             self.review.toast = None;
         } else {
             self.push_review_toast("errors.runtime.copied", false);
@@ -3176,13 +3177,20 @@ pub(super) mod tests {
     fn review_copy_warns_about_incomplete_text(cx: &mut TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("review-copy-partial", cx);
         view.update_in(cx, |viewer, window, cx| {
-            let mut page = sample_page("Readable", None);
+            let mut page = seeded_paragraphs_page(&["Readable", "More"]);
             page.incomplete = true;
             ready_review_page(viewer, page, window, cx);
-            viewer.review_copy(CopyMode::Lines, cx);
+            viewer.review.active = Some(0);
+            viewer.review_copy(CopyMode::Paragraph, cx);
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().as_deref(),
                 Some("Readable")
+            );
+            assert_eq!(viewer.controls.copy_notice_key(), None);
+            viewer.review_copy(CopyMode::Lines, cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("Readable\nMore")
             );
             assert_eq!(
                 viewer.controls.copy_notice_key(),
