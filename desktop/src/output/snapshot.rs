@@ -14,6 +14,7 @@ use std::{
 };
 
 pub struct Source {
+    pub(crate) preview: Option<Arc<Snapshot>>,
     /// A protected original may have moved since unlock. A missing version is inconclusive.
     pub originals: Vec<crate::workspace::document::Original>,
     pub grant: Grant,
@@ -42,21 +43,23 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
     }
 }
 
-/// The dialog owns one frozen revision. Only background readers take this lock.
+/// A worker publishes only a completed snapshot. The dialog never waits for a copy.
 #[derive(Clone, Default)]
-pub struct PreviewSource(Arc<std::sync::Mutex<Option<Arc<Snapshot>>>>);
+pub struct PreviewSource(Arc<std::sync::OnceLock<Arc<Snapshot>>>);
 
 impl PreviewSource {
+    pub fn hand_over(&mut self, source: &mut Source) {
+        source.preview = std::mem::take(&mut self.0).get().cloned();
+    }
+
     pub fn read(&self, source: &Source, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
-        let mut held = self.0.lock().unwrap();
+        source.grant.recheck()?;
         check(stop)?;
-        if let Some(snapshot) = &*held {
-            source.grant.recheck()?;
+        if let Some(snapshot) = self.0.get() {
             return Ok(snapshot.clone());
         }
         let snapshot = Arc::new(source.snapshot(stop)?);
-        *held = Some(snapshot.clone());
-        Ok(snapshot)
+        Ok(self.0.get_or_init(|| snapshot).clone())
     }
 }
 
@@ -100,6 +103,15 @@ impl Source {
         std::fs::read(&snapshot.inputs[0]).map_err(Into::into)
     }
 
+    pub(super) fn layout_input(&self, stop: &Stop) -> Result<Arc<Snapshot>, Error> {
+        if let Some(held) = &self.preview {
+            check(stop)?;
+            self.grant.recheck()?;
+            return Ok(held.clone());
+        }
+        self.snapshot(stop).map(Arc::new)
+    }
+
     pub(super) fn snapshot(&self, stop: &Stop) -> Result<Snapshot, Error> {
         check(stop)?;
         self.grant.recheck()?;
@@ -114,7 +126,7 @@ impl Source {
         } else {
             PDF_INPUT
         });
-        fsio::copy_new_working(&self.grant.path, &main)?;
+        fsio::copy_working_while(&self.grant.path, &main, &|| check(stop))?;
         self.grant.recheck()?;
         check(stop)?;
         let (edited, input) = match &self.edits {
@@ -136,7 +148,7 @@ impl Source {
                     return Err(Error::new("revision", "A DjVu component changed"));
                 }
                 let copy = snapshot._copy.path().join(format!("component-{i}"));
-                fsio::copy_new_working(path, &copy)?;
+                fsio::copy_working_while(path, &copy, &|| check(stop))?;
                 if witness::path_fact(path)?.as_ref() != Some(expected) {
                     return Err(Error::new("revision", "A DjVu component changed"));
                 }

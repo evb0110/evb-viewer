@@ -98,6 +98,7 @@ enum Row {
     Metadata,
     Previous,
     Next,
+    Retry,
     PrintLayout,
     Conversion,
     AdvancedRaster,
@@ -258,6 +259,7 @@ pub(super) struct OutputDialog {
     sheet: u32,
     picture: Kept<PdfRequest, Preview>,
     frozen: (Revision, crate::output::PreviewSource),
+    executor: gpui::BackgroundExecutor,
     target: Target,
     scope: Row,
     total: u32,
@@ -345,7 +347,24 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
         .replace("{orientation}", orientation)
 }
 
+impl Drop for OutputDialog {
+    fn drop(&mut self) {
+        self.release_preview();
+    }
+}
 impl OutputDialog {
+    fn release_preview(&mut self) {
+        if self.frozen.0.is_some() {
+            let old = std::mem::take(&mut self.frozen);
+            self.executor.spawn(async move { drop(old) }).detach();
+        }
+    }
+    fn sheets(&self) -> u32 {
+        self.picture
+            .wanted_key()
+            .or_else(|| self.picture.shown_key())
+            .map_or(1, |k| k.layout.groups(k.export.pages.len()).len as u32)
+    }
     fn request(&self, revision: Revision, pages: Vec<u32>) -> PdfRequest {
         PdfRequest {
             revision,
@@ -411,10 +430,10 @@ impl OutputDialog {
                         }
                     }
                 }
-                if !self.retry_preview() {
-                    rows.push(Row::Previous);
+                if self.retry_preview() {
+                    rows.push(Row::Retry);
                 }
-                rows.extend([Row::Next, Row::PrintLayout]);
+                rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
             }
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
@@ -484,7 +503,7 @@ impl OutputDialog {
             Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
             Row::Marks => s.text("print.marks").to_owned(),
             Row::Previous => s.text("pageDropdown.previousPage").to_owned(),
-            Row::Next if self.retry_preview() => s.text("print.tryPreview").to_owned(),
+            Row::Retry => s.text("print.tryPreview").to_owned(),
             Row::Next => s.text("pageDropdown.nextPage").to_owned(),
             Row::PrintLayout => s.text("print.printLayout").to_owned(),
             Row::Conversion => s.text(self.conversion.label()).to_owned(),
@@ -857,6 +876,7 @@ impl Viewer {
             sheet: 1,
             picture: Kept::new(),
             frozen: Default::default(),
+            executor: cx.background_executor().clone(),
             target,
             scope,
             selection,
@@ -948,16 +968,24 @@ impl Viewer {
     }
     pub(in crate::viewport) fn suspend_pdf(
         &mut self,
+        source: &mut crate::output::Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
         let owner = self.shared()?.read(cx).key;
-        if self.output_dialog_mut()?.target != Target::File(Format::Pdf) {
+        let revision = self.pdf_revision(cx);
+        let d = self.output_dialog_mut()?;
+        if d.target != Target::File(Format::Pdf) {
             return None;
+        }
+        if revision.is_some() && d.frozen.0 == revision {
+            d.frozen.1.hand_over(source);
         }
         self.pause_pdf();
         let dialog = self.controls.dialog.take()?;
-        window.focus(&dialog.previous, cx);
+        if self.pane_visible {
+            window.focus(&dialog.previous, cx);
+        }
         let id = super::super::export::next_export_outcome_seq();
         self.controls.parked.pdf = Some((id, owner, dialog));
         Some(id)
@@ -983,7 +1011,9 @@ impl Viewer {
                 .is_some_and(|doc| doc.read(cx).current(d.generation).is_ok())
             && self.accepts_input()
         {
-            window.focus(&dialog.focus, cx);
+            if self.pane_visible {
+                window.focus(&dialog.focus, cx);
+            }
             self.controls.dialog = Some(dialog);
             self.refresh_pdf(false, cx);
             cx.notify();
@@ -992,7 +1022,7 @@ impl Viewer {
     pub(in crate::viewport) fn pause_pdf(&mut self) {
         if let Some(d) = self.output_dialog_mut() {
             d.picture.forget();
-            d.frozen = Default::default();
+            d.release_preview();
         }
     }
     pub(in crate::viewport) fn refresh_pdf(&mut self, navigate: bool, cx: &mut Context<Self>) {
@@ -1007,7 +1037,8 @@ impl Viewer {
             return;
         }
         if d.frozen.0 != revision {
-            d.frozen = (revision, Default::default());
+            d.release_preview();
+            d.frozen.0 = revision;
         }
         if d.layout.paper == Paper::Original {
             d.layout.print.orientation = Orientation::Auto;
@@ -1016,6 +1047,7 @@ impl Viewer {
             select.sync(d.layout, cx);
         }
         let Some(pages) = d.pages(cx) else {
+            d.sheet = 1;
             d.picture.forget();
             return;
         };
@@ -1406,17 +1438,9 @@ impl Viewer {
                 Row::Metadata => {
                     d.layout.extras.include_metadata = !d.layout.extras.include_metadata
                 }
-                Row::Previous | Row::Next => {
-                    if let Some(Ok((total, _, _, Some(_)))) = d.picture.current() {
-                        d.sheet = if row == Row::Next {
-                            (d.sheet + 1).min(*total)
-                        } else {
-                            d.sheet.saturating_sub(1).max(1)
-                        };
-                    } else if !d.picture.is_waiting() {
-                        d.picture.forget();
-                    }
-                }
+                Row::Retry => d.picture.forget(),
+                Row::Previous => d.sheet = d.sheet.saturating_sub(1).max(1),
+                Row::Next => d.sheet = (d.sheet + 1).min(d.sheets()),
                 Row::Apply | Row::PrintLayout => {
                     let is_djvu = d.djvu;
                     if is_djvu && !d.djvu_info.current().is_some_and(Result::is_ok) {
@@ -1460,17 +1484,13 @@ impl Viewer {
                                 },
                             );
                         } else {
-                            // A protection question temporarily owns the dialog, even if the tab hides.
-                            if self
-                                .shared()
-                                .is_some_and(|doc| doc.read(cx).asks_before_save(true, cx))
-                            {
-                                self.pause_pdf();
-                            }
+                            d.picture.cancel_pending();
                             let dialog = self.controls.dialog.take();
                             self.confirm_pdf_copy(window, cx, move |v, accepted, w, cx| {
                                 v.controls.dialog = dialog;
-                                if let Some(d) = &v.controls.dialog {
+                                if v.pane_visible
+                                    && let Some(d) = &v.controls.dialog
+                                {
                                     w.focus(&d.focus, cx);
                                 }
                                 v.refresh_pdf(false, cx);
@@ -1511,7 +1531,7 @@ impl Viewer {
             self.set_advanced_open(open, cx);
             return;
         }
-        self.refresh_pdf(matches!(row, Row::Previous | Row::Next), cx);
+        self.refresh_pdf(matches!(row, Row::Previous | Row::Next | Row::Retry), cx);
         if start_estimates {
             self.start_djvu_estimates_load(cx);
         }
@@ -1556,15 +1576,14 @@ impl Viewer {
             "pageup" | "pagedown" | "home" | "end"
                 if !in_field && matches!(row, Row::Previous | Row::Next) =>
             {
-                if let Some(Ok((total, _, _, Some(_)))) = d.picture.current() {
-                    d.sheet = match key {
-                        "home" => 1,
-                        "end" => *total,
-                        "pageup" => d.sheet.saturating_sub(1).max(1),
-                        _ => (d.sheet + 1).min(*total),
-                    };
-                    self.refresh_pdf(true, cx);
-                }
+                let total = d.sheets();
+                d.sheet = match key {
+                    "home" => 1,
+                    "end" => total,
+                    "pageup" => d.sheet.saturating_sub(1).max(1),
+                    _ => (d.sheet + 1).min(total),
+                };
+                self.refresh_pdf(true, cx);
             }
             "escape" => self.dismiss(window, cx),
             "tab" | "down" | "up" if !in_field || key == "tab" => {
@@ -2295,7 +2314,7 @@ impl Viewer {
                     Some(Err(error)) => s.text(error).to_owned(),
                     _ => s.text("print.previewFailed").to_owned(),
                 };
-                let retry = d.caption(Row::Next, &s);
+                let retry = d.caption(Row::Retry, &s);
                 canvas = canvas
                     .flex_col()
                     .gap(pad(tokens::SPACE_3XL))
@@ -2316,9 +2335,9 @@ impl Viewer {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.chrome)
-                            .control_states(theme.raised, active_row == Some(Row::Next))
+                            .control_states(theme.raised, active_row == Some(Row::Retry))
                             .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
-                                v.choose_row(Row::Next, 1, w, cx)
+                                v.choose_row(Row::Retry, 1, w, cx)
                             }))
                             .child(retry),
                     );
@@ -2351,16 +2370,26 @@ impl Viewer {
                     );
             }
             preview = preview.child(canvas);
+            let total = d.sheets();
+            let page = s
+                .text(if d.layout.print.layout == ViewMode::Single {
+                    "scanCleanup.preview.page"
+                } else {
+                    "print.sheet"
+                })
+                .replace("{page}", &d.sheet.to_string())
+                .replace("{total}", &total.to_string());
+            preview = preview.items_center().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pad(tokens::SPACE_MD))
+                    .child(nav(Row::Previous, d.sheet == 1))
+                    .child(page)
+                    .child(nav(Row::Next, d.sheet == total)),
+            );
             match d.picture.current() {
-                Some(Ok((total, pages, size, Some(_)))) => {
-                    let page = s
-                        .text(if d.layout.print.layout == ViewMode::Single {
-                            "scanCleanup.preview.page"
-                        } else {
-                            "print.sheet"
-                        })
-                        .replace("{page}", &d.sheet.to_string())
-                        .replace("{total}", &total.to_string());
+                Some(Ok((_, pages, size, Some(_)))) => {
                     let source = if let [left, right] = pages.as_slice() {
                         s.text("print.sourcePages")
                             .replace("{left}", &left.to_string())
@@ -2370,22 +2399,11 @@ impl Viewer {
                             .replace("{page}", &pages[0].to_string())
                     };
                     let mm = |pt: f64| s.format_decimal(pt * 25.4 / 72., 1);
-                    preview = preview
-                        .items_center()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(pad(tokens::SPACE_MD))
-                                .child(nav(Row::Previous, d.sheet == 1))
-                                .child(page)
-                                .child(nav(Row::Next, d.sheet == *total)),
-                        )
-                        .child(div().text_color(theme.muted).child(format!(
-                            "{source} · {} × {} mm",
-                            mm(size[0]),
-                            mm(size[1])
-                        )));
+                    preview = preview.child(div().text_color(theme.muted).child(format!(
+                        "{source} · {} × {} mm",
+                        mm(size[0]),
+                        mm(size[1])
+                    )));
                 }
                 _ if blocked => preview = preview.child(s.text("print.planFailed").to_owned()),
                 None if d.picture.is_waiting() => {
@@ -2580,7 +2598,11 @@ mod tests {
                 v.unprotected_rows(),
                 ["dont-show:false", "cancel", "continue", "close"]
             );
+            let active = cx.focus_handle();
+            v.reconcile_visibility(false, cx);
+            w.focus(&active, cx);
             v.activate_row(1, 1, w, cx);
+            assert!(active.is_focused(w));
             assert!(v.output_dialog_mut().is_some());
         });
         assert!(!cx.did_prompt_for_new_path());
@@ -2640,9 +2662,11 @@ mod tests {
         view.update_in(cx, |v, w, cx| {
             assert!(v.output_dialog_mut().unwrap().retry_preview());
             v.shared().unwrap().update(cx, |doc, _| doc.saving = false);
-            v.choose_row(Row::Next, 1, w, cx);
+            v.choose_row(Row::Retry, 1, w, cx);
             assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
-            let attempt = v.suspend_pdf(w, cx);
+            let mut source =
+                crate::output::tests::fixture_source(&_dir, "release/packaged-core-smoke.pdf");
+            let attempt = v.suspend_pdf(&mut source, w, cx);
             v.close_document(false, cx);
             v.finish_pdf(attempt, true, w, cx);
             assert!(v.output_dialog_mut().is_none());
@@ -2736,6 +2760,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failed_first_sheet_has_independent_retry_and_next(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-failed-sheet", cx);
+        view.update_in(cx, |v, w, cx| {
+            v.open_output(Action::ExportPdf, w, cx);
+            let revision = v.pdf_revision(cx);
+            let d = v.output_dialog_mut().unwrap();
+            d.total = 2;
+            d.scope = Row::All;
+            let first = d.request(revision, vec![1, 2]);
+            d.picture
+                .set_ready(first.clone(), Err("print.previewFailed"));
+            v.choose_row(Row::Retry, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert_eq!(d.picture.wanted_key().unwrap().sheet, 1);
+            d.picture.set_ready(first, Err("print.previewFailed"));
+            v.choose_row(Row::Next, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            let second = d.picture.wanted_key().unwrap().clone();
+            assert_eq!(second.sheet, 2);
+            d.picture
+                .set_ready(second.clone(), Err("print.previewFailed"));
+            v.choose_row(Row::Retry, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert_eq!(d.picture.wanted_key().unwrap().sheet, 2);
+            let image = super::super::optimize::image_of(image::RgbaImage::new(2, 2));
+            d.picture
+                .set_ready(second, Ok((2, vec![2], [100., 200.], Some(image))));
+            assert!(!d.rows().contains(&Row::Retry));
+            v.choose_row(Row::Previous, 1, w, cx);
+            assert_eq!(v.output_dialog_mut().unwrap().sheet, 1);
+        });
+    }
+
+    #[gpui::test]
     fn save_opens_immediately_and_hiding_cancels_the_pending_preview(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2805,10 +2863,19 @@ mod tests {
         cx.simulate_keystrokes("tab right");
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                let attempt = v.suspend_pdf(w, cx);
+                let mut source =
+                    crate::output::tests::fixture_source(&_dir, "release/packaged-core-smoke.pdf");
+                let attempt = v.suspend_pdf(&mut source, w, cx);
                 v.finish_pdf(None, true, w, cx);
                 assert!(v.output_dialog_mut().is_none());
+                let active = cx.focus_handle();
+                v.reconcile_visibility(false, cx);
+                w.focus(&active, cx);
                 v.finish_pdf(attempt, true, w, cx);
+                assert!(active.is_focused(w));
+                v.reconcile_visibility(true, cx);
+                w.focus(&v.focus_handle(cx), cx);
+                assert!(v.controls.dialog.as_ref().unwrap().focus.is_focused(w));
                 let d = v.output_dialog_mut().expect("restored PDF draft");
                 assert_eq!(d.pages(cx), Some(vec![1]));
                 assert!(d.layout.print.layout == ViewMode::Facing);

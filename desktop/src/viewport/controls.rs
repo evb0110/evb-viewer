@@ -1979,7 +1979,9 @@ impl Viewer {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
-            window.focus(&dialog.previous, cx);
+            if self.pane_visible {
+                window.focus(&dialog.previous, cx);
+            }
             match dialog.panel {
                 Panel::ConfirmClose { scope, .. } => {
                     crate::workspace::attention::cancel_for(

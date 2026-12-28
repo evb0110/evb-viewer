@@ -64,7 +64,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
+pub(crate) fn fixture_source(root: &Path, name: &str) -> Source {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tests/fixtures")
         .join(name);
@@ -76,6 +76,7 @@ pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
 pub(super) fn local_source(root: &Path, destination: PathBuf) -> Source {
     let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
     Source {
+        preview: None,
         originals: Vec::new(),
         grant: Grant::acquire(destination.clone()).unwrap(),
         destination,
@@ -420,6 +421,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Matching grant and lease from the same revision produce an exact snapshot.
     let matching = Source {
+        preview: None,
         originals: Vec::new(),
         grant: working_grant.clone(),
         destination: original_path.clone(),
@@ -434,6 +436,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Joining an older grant with a different working lease is refused.
     let mismatched = Source {
+        preview: None,
         originals: Vec::new(),
         grant: original_grant.clone(),
         destination: original_path,
@@ -690,4 +693,62 @@ fn successive_previews_share_one_private_file_and_release_it_on_close() {
     assert!(frozen.read(&source, &stop).is_err());
     drop(frozen);
     assert!(!first.exists());
+}
+
+#[test]
+fn handing_over_an_unchanged_preview_uses_only_one_copy() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, pdf_with_attachments_and_metadata()).unwrap();
+    let mut source = local_source(&root, path);
+    let stop = Stop::default();
+    let mut preview = PreviewSource::default();
+    let copies = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = copies.clone();
+    testing::on("copy-new-checked", move || {
+        count.set(count.get() + 1);
+        Ok(())
+    });
+    let path = preview.read(&source, &stop).unwrap().inputs[0].clone();
+    preview.hand_over(&mut source);
+    let input = source.layout_input(&stop).unwrap();
+    testing::clear();
+    assert_eq!(copies.get(), 1);
+    assert_eq!(input.inputs[0], path);
+    drop(input);
+    drop(source);
+    assert!(
+        !path.exists(),
+        "the preview still held the transferred file"
+    );
+}
+
+#[test]
+fn cancelling_a_snapshot_stops_at_the_next_copy_block() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("large.pdf");
+    fs::File::create_new(&path)
+        .unwrap()
+        .set_len(2 << 20)
+        .unwrap();
+    let source = local_source(&root, path);
+    let stop = Stop::default();
+    let trigger = stop.clone();
+    let pieces = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = pieces.clone();
+    crate::store::fsio::NO_CLONE.set(true);
+    testing::on("piece-copied", move || {
+        count.set(count.get() + 1);
+        trigger.stop();
+        Ok(())
+    });
+    let result = source.snapshot(&stop);
+    testing::clear();
+    crate::store::fsio::NO_CLONE.set(false);
+    assert!(result.is_err());
+    assert_eq!(pieces.get(), 1);
 }

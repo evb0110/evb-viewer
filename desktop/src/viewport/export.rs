@@ -1115,6 +1115,7 @@ impl Viewer {
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
+            preview: None,
             originals: shared.originals(),
             grant,
             destination: shared.destination(),
@@ -1266,7 +1267,7 @@ impl Viewer {
 
     fn run_output(
         &mut self,
-        source: output::Source,
+        mut source: output::Source,
         request: output::Export,
         chosen: Result<output::Chosen, output::OutputNotice>,
         window: &mut Window,
@@ -1276,7 +1277,7 @@ impl Viewer {
         let stop = Stop::default();
         let count = request.pages.len() as u32;
         let attempt = matches!(&chosen, Ok(output::Chosen::Layout(..)))
-            .then(|| self.suspend_pdf(window, cx))
+            .then(|| self.suspend_pdf(&mut source, window, cx))
             .flatten();
         let pages = request.pages.clone();
         let format = request.format;
@@ -1467,12 +1468,12 @@ impl Viewer {
         if !self.targets_current(generation, cx) {
             return;
         }
-        let Some(source) = self.output_source(cx) else {
+        let Some(mut source) = self.output_source(cx) else {
             self.open_error("print.failed", None, cx);
             return;
         };
         let owner = source.owner;
-        let attempt = self.suspend_pdf(window, cx);
+        let attempt = self.suspend_pdf(&mut source, window, cx);
         let count = pages.len() as u32;
         let stop = Stop::default();
         self.export.outcome = None;

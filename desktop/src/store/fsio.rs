@@ -279,6 +279,14 @@ fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::
 
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).
 pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
+    copy_checked(source, target, &|| Ok(()))
+}
+
+fn copy_checked(
+    source: &Path,
+    target: &Path,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     super::reach::still_wanted()?;
     match fs::symlink_metadata(target) {
         Ok(_) => {
@@ -295,7 +303,7 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(test)]
     super::drill::point("copy-new-checked")?;
     let mut created = false;
-    if let Err(error) = copy_bytes(source, target, &mut created) {
+    if let Err(error) = copy_bytes(source, target, &mut created, check) {
         if created {
             let _ = fs::remove_file(target);
         }
@@ -318,7 +326,12 @@ fn next_flush_size(at_once: usize, elapsed: Duration) -> usize {
     }
 }
 
-fn copy_bytes(source: &Path, target: &Path, created: &mut bool) -> io::Result<()> {
+fn copy_bytes(
+    source: &Path,
+    target: &Path,
+    created: &mut bool,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let mut from = File::open(source)?;
     let permissions = from.metadata()?.permissions();
     if clone(source, target).is_ok() {
@@ -342,6 +355,7 @@ fn copy_bytes(source: &Path, target: &Path, created: &mut bool) -> io::Result<()
     let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
     loop {
         super::reach::still_wanted()?;
+        check()?;
         let read = read_piece(&mut from, &mut piece)?;
         if read == 0 {
             break;
@@ -378,8 +392,15 @@ pub(super) fn read_piece(file: &mut File, into: &mut [u8]) -> io::Result<usize> 
 
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
 pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
+    copy_working_while(source, target, &|| Ok(()))
+}
+pub fn copy_working_while(
+    source: &Path,
+    target: &Path,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     place_copy(target, |target| {
-        copy_new(source, target)?;
+        copy_checked(source, target, check)?;
         own(target)
     })
 }

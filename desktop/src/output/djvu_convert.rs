@@ -1236,6 +1236,7 @@ mod tests {
 
         let make_source = |fact_p1: &str| {
             let mut source = Source {
+                preview: None,
                 originals: Vec::new(),
                 grant: base.grant.clone(),
                 destination: base.destination.clone(),

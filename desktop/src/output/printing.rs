@@ -363,7 +363,7 @@ impl Export {
     ) -> Result<Prepared, Error> {
         let (pdf, _) = self.selected_pdf(
             source,
-            source.snapshot(stop)?,
+            source.layout_input(stop)?,
             layout.extras,
             stop,
             progress,
@@ -408,7 +408,7 @@ impl Export {
         progress: &mut dyn FnMut(u32, u32),
     ) -> super::Outcome {
         let result = (|| {
-            let snapshot = source.snapshot(stop)?;
+            let snapshot = source.layout_input(stop)?;
             let warn = source.components.is_none()
                 && (layout.rewrites(self.pages.len(), source.total)
                     || snapshot.edited.is_some()
@@ -508,6 +508,62 @@ impl Pdf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn save_and_print_use_preview_bytes_when_the_file_fact_is_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("book.pdf");
+        let bytes = super::super::tests::pdf_with_attachments_and_metadata();
+        fs::write(&path, &bytes).unwrap();
+        let mut source = super::super::tests::local_source(&root, path.clone());
+        let stop = Stop::default();
+        let mut preview = super::super::PreviewSource::default();
+        let request = Export {
+            format: Format::Pdf,
+            pages: vec![1, 2],
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let layout = PdfLayout::default();
+        let frozen = preview.read(&source, &stop).unwrap();
+        let (_, _, size, _) = request
+            .clone()
+            .preview_pdf(&source, frozen, layout, 1, &stop)
+            .unwrap();
+        assert_eq!(size, [200., 200.]);
+        let time = path.metadata().unwrap().modified().unwrap();
+        let changed = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace("200 200", "300 300");
+        assert_eq!(bytes.len(), changed.len());
+        fs::write(&path, &changed).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        source.grant.recheck().unwrap();
+        let dest = root.join("saved.pdf");
+        let strings = crate::shell::catalog::Strings::default();
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), dest.clone(), &strings)
+            .unwrap();
+        preview.hand_over(&mut source);
+        let print = request
+            .prepare_layout(layout, &source, &stop, &mut |_, _| {})
+            .unwrap();
+        let sizes = engine::read_page_sizes(print.pdf.path()).unwrap();
+        assert_eq!(sizes.pages[0].width_points, 200.);
+        assert!(matches!(
+            request.save_layout(layout, &source, copy, &stop, &strings, &mut |_, _| {}),
+            super::super::Outcome::Saved { .. }
+        ));
+        assert_eq!(fs::read(dest).unwrap(), bytes);
+        assert_eq!(fs::read(path).unwrap(), changed.as_bytes());
+    }
 
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]

@@ -455,6 +455,7 @@ mod tests {
         assert!(catalog.has_metadata);
 
         let source = crate::output::Source {
+            preview: None,
             originals: Vec::new(),
             grant: crate::application::grant::Grant::acquire(source_path.clone()).unwrap(),
             destination: source_path.clone(),
