@@ -42,6 +42,9 @@ pub(crate) enum PdfaMetadataReason {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PdfConformanceFacts {
+    /// Only an indexed source can rule out earlier revisions and hybrid sections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    single_revision: Option<bool>,
     pub(crate) is_signed: bool,
     pub(crate) is_encrypted: bool,
     pub(crate) is_tagged: bool,
@@ -1749,6 +1752,7 @@ fn pdf_conformance_facts_with_reader<'d>(
     let (pdfa_level, pdfa_metadata_reason) =
         read_catalog_pdfa_level(document, catalog, read_stream)?;
     Ok(PdfConformanceFacts {
+        single_revision: None,
         is_signed: document_is_signed(document),
         is_encrypted: document
             .trailer
@@ -1767,9 +1771,12 @@ fn pdf_conformance_facts_with_reader<'d>(
 pub(crate) fn pdf_conformance_facts<S: ByteSource>(
     source: &SourcePdf<S>,
 ) -> Result<PdfConformanceFacts> {
-    pdf_conformance_facts_with_reader(&source.document, |id, stream, max_bytes| {
-        source.with_bytes(id, stream, max_bytes)
-    })
+    let mut facts =
+        pdf_conformance_facts_with_reader(&source.document, |id, stream, max_bytes| {
+            source.with_bytes(id, stream, max_bytes)
+        })?;
+    facts.single_revision = Some(source.xref_budget().sections == 1);
+    Ok(facts)
 }
 
 pub(crate) fn pdf_conformance_facts_from_document(

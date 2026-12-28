@@ -584,13 +584,18 @@ fn conformance_distinguishes_a_single_revision_from_a_saved_edit() {
     )
     .unwrap();
     for (pdf, single) in [(edit.data.as_slice(), false), (input.as_slice(), true)] {
-        let facts =
-            crate::conformance::pdf_conformance_facts_from_source(&pdf, pdf.len() as u64, true)
-                .unwrap();
-        assert_eq!(
-            serde_json::to_value(facts).unwrap()["singleRevision"],
-            single
-        );
+        for strict in [false, true] {
+            let facts = crate::conformance::pdf_conformance_facts_from_source(
+                &pdf,
+                pdf.len() as u64,
+                strict,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(facts).unwrap()["singleRevision"],
+                single
+            );
+        }
     }
 }
 

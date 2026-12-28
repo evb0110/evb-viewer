@@ -3893,39 +3893,14 @@ fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
     Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
-/// Default minimum PDF byte size for automatic Save As lossless optimization
-/// when `optimizePdfOnSaveAs` is off (64 MiB, matching Stable `PDF_LOSSLESS_OPTIMIZE_MIN_BYTES`).
-const LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES: u64 = 64 * 1024 * 1024;
-
-fn large_pdf_save_optimize_min_bytes() -> u64 {
-    std::env::var("EVB_LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|&bytes| bytes >= 1)
-        .unwrap_or(LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES)
+fn should_optimize_save_as(save_as: Option<&Path>, repair: bool, enabled: bool) -> bool {
+    enabled && save_as.is_some() && !repair
 }
 
-/// Decides whether Save As runs the lossless-rewrite policy (W25, §7, matching
-/// Stable `optimizePdfForSaveAs`):
-/// - When `optimize_lossless` is `true`, always run (`force: true`).
-/// - When `optimize_lossless` is `false`, still run on non-Low hosts when the
-///   candidate is at least `min_bytes` (64 MiB by default).
-pub(crate) fn should_optimize_save_as(
-    optimize_lossless: bool,
-    tier: crate::jobs::HostTier,
-    source_bytes: u64,
-    min_bytes: u64,
-) -> bool {
-    if optimize_lossless {
-        return true;
-    }
-    tier != crate::jobs::HostTier::Low && source_bytes >= min_bytes
-}
-
-/// Whether conformance facts allow lossless Save As optimization
-/// (matching Stable `getPdfLosslessOptimizationSkipReason`).
+/// A full rewrite discards earlier revisions. Older engines cannot rule them out.
 pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
-    facts["isSigned"] != true
+    facts["singleRevision"] == true
+        && facts["isSigned"] != true
         && facts["isEncrypted"] != true
         && facts["hasXfa"] != true
         && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
@@ -3934,20 +3909,8 @@ pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
 /// Best-effort lossless rewrite for Save As (W25): skips signed, encrypted, XFA,
 /// and PDF/A files, keeps the candidate only if strictly smaller and valid, and
 /// never fails Save As if optimization cannot shrink or validate the file.
-fn try_optimize_save_as(
-    input: &Path,
-    expected_pages: usize,
-    optimize_lossless: bool,
-) -> Option<(Scratch, PathBuf)> {
+fn try_optimize_save_as(input: &Path, expected_pages: usize) -> Option<(Scratch, PathBuf)> {
     let original_bytes = std::fs::metadata(input).ok()?.len();
-    if !should_optimize_save_as(
-        optimize_lossless,
-        crate::jobs::host_tier(),
-        original_bytes,
-        large_pdf_save_optimize_min_bytes(),
-    ) {
-        return None;
-    }
     let preflight_scratch = Scratch::create().ok()?;
     let facts = engine::run(
         &[input],
@@ -4143,11 +4106,9 @@ fn publish(
     } else {
         (None, output)
     };
-    // W25 / §7: Save As runs the lossless-rewrite policy (forced when
-    // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
-    let (optimized, output) = if save_as.is_some() && !repair {
+    let (optimized, output) = if should_optimize_save_as(save_as, repair, optimize_lossless) {
         let candidate_source = output.as_deref().unwrap_or(&input);
-        match try_optimize_save_as(candidate_source, pages.len(), optimize_lossless) {
+        match try_optimize_save_as(candidate_source, pages.len()) {
             Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
             None => (None, output),
         }
@@ -5155,30 +5116,14 @@ fn unique_name() -> String {
 #[cfg(test)]
 mod save_as_optimize_tests {
     use super::*;
-    use crate::jobs::HostTier;
 
     #[test]
-    fn save_as_optimization_policy_matches_stable_on_and_off() {
-        let min = LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES;
-        // Setting ON forces lossless optimization regardless of size or host tier.
-        assert!(should_optimize_save_as(true, HostTier::Low, 1024, min));
-        assert!(should_optimize_save_as(true, HostTier::High, 1024, min));
-
-        // Setting OFF still runs for large PDFs on non-Low hosts, and skips on Low or small files.
-        assert!(!should_optimize_save_as(false, HostTier::Low, min * 2, min));
-        assert!(!should_optimize_save_as(
-            false,
-            HostTier::Medium,
-            min - 1,
-            min
-        ));
-        assert!(!should_optimize_save_as(false, HostTier::Medium, min, min));
-        assert!(!should_optimize_save_as(
-            false,
-            HostTier::High,
-            min * 2,
-            min
-        ));
+    fn only_an_enabled_save_as_can_optimize() {
+        let copy = Some(Path::new("copy.pdf"));
+        assert!(!should_optimize_save_as(copy, false, false));
+        assert!(!should_optimize_save_as(None, false, true));
+        assert!(!should_optimize_save_as(copy, true, true));
+        assert!(should_optimize_save_as(copy, false, true));
     }
 
     #[test]
