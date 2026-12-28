@@ -254,7 +254,7 @@ impl Pdf {
         progress(count, count);
         Ok((
             Prepared {
-                layout: payload.is_object(),
+                layout: !allow_original,
                 pdf,
                 title: source.destination.clone(),
                 sheets,
@@ -354,6 +354,7 @@ mod tests {
                 .unwrap()
             };
             let natural = prepare(ViewMode::Single, Orientation::Auto, vec![1, 2]);
+            assert!(!natural.layout);
             let pair = engine::read_page_sizes(natural.pdf.path()).unwrap();
             assert_eq!(pair.page_count, 2);
             for n in [1, 2] {
@@ -369,6 +370,7 @@ mod tests {
                 (ViewMode::Facing, Orientation::Portrait, 1),
             ] {
                 let output = prepare(layout, orientation, vec![1, 2]);
+                assert!(output.layout);
                 let sizes = engine::read_page_sizes(output.pdf.path()).unwrap();
                 assert_eq!(sizes.page_count, expected);
                 assert!(

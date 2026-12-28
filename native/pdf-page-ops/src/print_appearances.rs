@@ -941,7 +941,10 @@ fn synthesize_widget_appearance(
                     x2: inner.x2 - pad,
                     y2: inner.y2 - pad,
                 };
-                if text_rect.width() > 0.0 && text_rect.height() > 0.0 {
+                if text_rect.width() <= 0.0 || text_rect.height() <= 0.0 {
+                    return Err(PrintAnnotationOmissionReason::InvalidGeometry);
+                }
+                {
                     let rotation = if choice {
                         use crate::free_text_frame::entry;
                         entry(document, annotation, b"MK")
@@ -1104,6 +1107,15 @@ pub(crate) fn materialize_print_appearances_for_layout(
             None => return Ok(Vec::new()),
         }
     };
+    let refresh = widgets == WidgetMode::Source
+        && matches!(
+            document
+                .catalog()
+                .and_then(|catalog| catalog.get_deref(b"AcroForm", document))
+                .and_then(Object::as_dict)
+                .and_then(|form| form.get_deref(b"NeedAppearances", document)),
+            Ok(Object::Boolean(true))
+        );
     let mut changed = Vec::new();
     let mut direct_changed = false;
     for (idx, item) in items.iter_mut().enumerate() {
@@ -1124,7 +1136,22 @@ pub(crate) fn materialize_print_appearances_for_layout(
         let subtype = resolved_subtype(document, &annotation).map(<[u8]>::to_vec);
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
-        let has_usable_ap = annotation_normal_appearance(document, &annotation).is_some();
+        let stored = annotation_normal_appearance(document, &annotation);
+        // Only full source documents have loaded stream bodies. The viewer
+        // already projected its fields and may hold unread stream skeletons.
+        let check_value = refresh
+            || (widgets == WidgetMode::Source && stored.is_some_and(|ap| ap.content.is_empty()));
+        let field = (subtype.as_deref() == Some(b"Widget") && (check_value || stored.is_none()))
+            .then(|| collect_inherited_widget_field(document, &annotation, widget_id, page_id));
+        let regenerate = check_value
+            && field.as_ref().is_some_and(|field| {
+                matches!(field.ft.as_deref(), Some(b"Tx" | b"Ch"))
+                    && field
+                        .v
+                        .as_ref()
+                        .is_some_and(|v| !matches!(v, Object::String(s, _) if s.is_empty()))
+            });
+        let has_usable_ap = stored.is_some() && !regenerate;
         if !needs_flag && has_usable_ap {
             continue;
         }
@@ -1134,9 +1161,10 @@ pub(crate) fn materialize_print_appearances_for_layout(
         let mut modified = needs_flag;
         if !has_usable_ap {
             let subtype_slice = subtype.as_deref();
-            if subtype_slice == Some(b"Widget") {
-                let field =
-                    collect_inherited_widget_field(document, &annotation, widget_id, page_id);
+            if let Some(field) = field {
+                if regenerate {
+                    annotation.remove(b"AP");
+                }
                 match resolve_widget_state_from_ap_dict(document, &annotation, &field) {
                     Ok(Some(state_name)) => {
                         annotation.set("AS", Object::Name(state_name));

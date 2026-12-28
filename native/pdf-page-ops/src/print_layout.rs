@@ -1212,6 +1212,9 @@ fn build_print_layout_with_spellings(
         ("Type", Object::Name(b"Catalog".to_vec())),
         ("Pages", Object::Reference(pages_id)),
     ]);
+    if let Ok(intents) = document.catalog()?.get(b"OutputIntents") {
+        catalog.set("OutputIntents", intents.clone());
+    }
     if let Some(oc_properties) = oc_context.into_oc_properties() {
         catalog.set("OCProperties", Object::Dictionary(oc_properties));
     }
@@ -1708,6 +1711,110 @@ mod tests {
             print_spreads(3, PrintViewMode::Facing),
             vec![[Some(0), Some(1)], [Some(2), None],]
         );
+    }
+
+    #[test]
+    fn composed_sheets_keep_the_output_profile() {
+        let mut doc = page_document(&[(letter(), 0)]);
+        let profile = doc.add_object(Stream::new(dictionary! { "N" => 3 }, vec![1, 2, 3]));
+        let intent = doc.add_object(dictionary! { "DestOutputProfile" => profile });
+        doc.catalog_mut()
+            .unwrap()
+            .set("OutputIntents", vec![Object::Reference(intent)]);
+        build_print_layout(
+            &mut doc,
+            None,
+            PrintViewMode::Facing,
+            PrintOrientation::Auto,
+        )
+        .unwrap();
+        let intents = doc
+            .catalog()
+            .unwrap()
+            .get(b"OutputIntents")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let dict = doc.dereference(&intents[0]).unwrap().1.as_dict().unwrap();
+        let stream = dict
+            .get_deref(b"DestOutputProfile", &doc)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(stream.content, [1, 2, 3]);
+    }
+
+    #[test]
+    fn composed_sheets_use_current_inherited_answers() {
+        for (value, old, refresh, omitted) in [
+            (Some("current"), "old", true, 0),
+            (Some("current"), "", true, 0),
+            (Some("current"), "", false, 0),
+            (None, "", true, 0),
+            (Some("current"), "old", false, 0),
+            (Some("invalid"), "old", true, 1),
+        ] {
+            let mut doc = page_document(&[(letter(), 0)]);
+            let page = doc.get_pages()[&1];
+            let mut field =
+                dictionary! { "FT" => "Tx", "DA" => Object::string_literal("/Helv 12 Tf 0 g") };
+            if let Some(v) = value {
+                field.set(
+                    "V",
+                    if v == "invalid" {
+                        Object::Integer(42)
+                    } else {
+                        Object::string_literal(v)
+                    },
+                );
+            }
+            let parent = doc.add_object(field);
+            let ap = doc.add_object(Stream::new(
+                dictionary! { "BBox" => vec![0.into(), 0.into(), 200.into(), 40.into()] },
+                old.as_bytes().to_vec(),
+            ));
+            let widget = doc.add_object(dictionary! {
+                "Subtype" => "Widget", "Parent" => parent, "F" => 4,
+                "Rect" => vec![10.into(), 10.into(), 210.into(), 50.into()],
+                "AP" => dictionary! { "N" => ap },
+            });
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", vec![Object::Reference(widget)]);
+            doc.catalog_mut().unwrap().set(
+                "AcroForm",
+                dictionary! {
+                    "NeedAppearances" => refresh, "Fields" => vec![Object::Reference(parent)],
+                    "DR" => dictionary! { "Font" => dictionary! {
+                        "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+                    } },
+                },
+            );
+            let report = build_print_layout(
+                &mut doc,
+                None,
+                PrintViewMode::Facing,
+                PrintOrientation::Auto,
+            )
+            .unwrap();
+            assert_eq!(report.omitted_annotation_count, omitted);
+            assert_eq!(
+                doc.objects
+                    .values()
+                    .filter_map(|v| v.as_stream().ok())
+                    .any(|s| s.content == b"old"),
+                !refresh && !old.is_empty()
+            );
+            let text = doc
+                .objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .any(|s| String::from_utf8_lossy(&s.content).contains("<63757272656E74> Tj"));
+            assert_eq!(
+                text,
+                value == Some("current") && (refresh || old.is_empty())
+            );
+        }
     }
 
     #[test]
