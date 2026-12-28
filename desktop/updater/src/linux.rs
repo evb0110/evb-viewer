@@ -202,6 +202,9 @@ fn prepare(
             ));
         }
         io::copy(&mut bytes, &mut io::sink()).map_err(|error| Blocked::from(error.to_string()))?;
+        if bytes.limit() != 0 {
+            return Err(Blocked::new(Problem::Unverified, "the package ended early"));
+        }
         return Ok((tag, None));
     }
     let updater = (site.updater)(request.proxy.as_deref())?;
@@ -296,6 +299,7 @@ fn apt_problem(output: &str) -> Problem {
         Problem::NoSpace
     } else if says(&[
         "dpkg was interrupted",
+        "Cannot read dpkg journal",
         "unmet dependencies",
         "held broken packages",
         "Unable to correct problems",

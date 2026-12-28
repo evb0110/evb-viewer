@@ -373,10 +373,7 @@ impl Packages for System {
         if work(self.package) != Work::Ended {
             return Err(UNSETTLED.into());
         }
-        if interrupted(&self.journal) {
-            return Err("dpkg was interrupted. Finish the system update before retrying.".into());
-        }
-        Ok(())
+        check_journal(&self.journal)
     }
 
     fn fields(&self, deb: &Path) -> Result<Fields, String> {
@@ -572,13 +569,20 @@ fn state(text: &str) -> Option<Installed> {
     })
 }
 
-fn interrupted(journal: &Path) -> bool {
-    fs::read_dir(journal).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            let name = entry.file_name();
-            !name.is_empty() && name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
-        })
-    })
+fn check_journal(journal: &Path) -> Result<(), String> {
+    let unreadable = |e: io::Error| format!("Cannot read dpkg journal: {e}");
+    match journal.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(unreadable(e)),
+        Ok(_) => {}
+    }
+    for entry in fs::read_dir(journal).map_err(unreadable)? {
+        let name = entry.map_err(unreadable)?.file_name();
+        if !name.is_empty() && name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            return Err("dpkg was interrupted. Finish the system update before retrying.".into());
+        }
+    }
+    Ok(())
 }
 
 /// `apt-get install`, never removing a package or replacing a changed setting.
@@ -839,6 +843,9 @@ mod tests {
         assert!(!system.log.exists());
         system.journal = journal.path().join("missing");
         system.check().unwrap();
+        std::os::unix::fs::symlink("absent", &system.journal).unwrap();
+        let reason = system.check().unwrap_err();
+        assert_eq!(super::super::apt_problem(&reason), Problem::Dependencies);
         // A regular file gives ENOTDIR even when tests run as root.
         system.journal = pending;
         let reason = system.check().unwrap_err();
