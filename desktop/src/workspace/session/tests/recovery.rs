@@ -756,6 +756,138 @@ fn a_tab_on_a_silent_drive_waits_until_the_reader_asks_again(cx: &mut TestAppCon
     std::fs::remove_dir_all(root).unwrap();
 }
 
+
+/// Both the startup claim and the automatic wake must use the same draft owner, not a
+/// fresh reader of the file after the interrupted export relinquishes its reservation.
+fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bool) {
+    use crate::history::metadata::Metadata;
+    let root = crate::store::testing::scratch("draft-after-export");
+    let disk = Disk::open(&root, cx);
+    let path = root.join("Book.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&path, &bytes).unwrap();
+    let bookmarks = vec![json!({"title": "Unsaved title", "pageIndex": 0, "items": []})];
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        let tab = seed.tab.tab_id.clone().unwrap();
+        shared.update(cx, |doc, cx| {
+            let mut edits = doc.edits.clone().unwrap();
+            edits.import_metadata(Metadata {
+                bookmarks: Some(vec![]),
+                ..Default::default()
+            });
+            let mut next = edits.metadata().clone();
+            next.bookmarks = Some(bookmarks.clone());
+            assert!(edits.set_metadata(next).unwrap());
+            doc.set_edits(&tab, edits, cx);
+        });
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        if linked {
+            let mut seed = disk.seed("Book.pdf", None, cx);
+            seed.tab.shared = Some(shared);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    end(cx);
+    let ids = disk.store.document_ids().unwrap();
+    assert_eq!(ids.len(), 1);
+    let id = &ids[0];
+    let directory = DocumentDirectory::open(&disk.store, id).unwrap();
+    let manifest = directory.path("manifest.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    // A filesystem which cannot share blocks leaves the edits on the original.
+    record.as_object_mut().unwrap().remove("current");
+    std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+    drop(directory);
+    assert!(checkpoint::holds_unsaved_work(disk.store.root(), id));
+
+    let (backup, staged) = crate::output::displaced_original(disk.store.root(), &path);
+    assert!(!path.exists());
+    let (_, groups) = crate::output::pending([disk.store.root()]);
+    assert!(!groups.is_empty());
+    disk.restore(cx);
+    let viewers = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .flat_map(|handle| handle.read(cx).unwrap().agent_tabs().1)
+            .map(|(_, _, _, viewer)| viewer.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(viewers.len(), if linked { 2 } else { 1 });
+    cx.read(|cx| {
+        for viewer in &viewers {
+            assert_eq!(viewer.read(cx).silent_work(), Some(id.as_str()));
+            assert!(viewer.read(cx).owner().is_none());
+        }
+    });
+
+    if failed {
+        // Neither file can now identify the export volume; recovery reports failure.
+        std::fs::rename(backup, root.join("old kept.pdf")).unwrap();
+        std::fs::rename(staged, root.join("staged kept.pdf")).unwrap();
+    }
+    for records in groups.into_values() {
+        let recovered = crate::output::settle(records, ());
+        assert_eq!(!recovered.problems.is_empty(), failed);
+    }
+    assert!(!crate::store::lease::restoring(&path));
+    let _reader = (!failed).then(|| {
+        cx.update(|cx| cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE))
+    });
+
+    // No explicit Retry and no second start: the existing arrival timer must wake all owners.
+    disk.settle(cx);
+    cx.read(|cx| {
+        if failed {
+            assert!(viewers.iter().all(|v| v.read(cx).silent().is_none()));
+            let folder = manifest.parent().unwrap().display().to_string();
+            assert!(workspaces(cx).iter().any(|window| {
+                window.read(cx).unwrap().notice_texts().iter().any(|text| text.contains(&folder))
+            }), "the existing kept-work notice must name the draft");
+        } else {
+            let shared = viewers[0].read(cx).owner().unwrap();
+            for viewer in &viewers {
+                assert!(viewer.read(cx).silent().is_none());
+                assert_eq!(viewer.read(cx).owner(), Some(shared));
+            }
+            let mut edits = shared.read(cx).edits.clone().unwrap();
+            // The inert reader can leave the recovered bookmark part awaiting a catalog read.
+            if edits.metadata_waits() {
+                edits.import_metadata(Metadata {
+                    bookmarks: Some(vec![]),
+                    ..Default::default()
+                });
+            }
+            assert_eq!(edits.metadata().bookmarks.as_ref(), Some(&bookmarks));
+            assert!(edits.bookmarks_dirty());
+        }
+    });
+    if !failed {
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    } else {
+        assert!(checkpoint::holds_unsaved_work(disk.store.root(), id));
+    }
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn export_restore_wakes_the_original_draft(cx: &mut TestAppContext) {
+    draft_after_export_restores(cx, false, false);
+}
+
+#[gpui::test]
+fn failed_export_restore_reports_the_original_draft(cx: &mut TestAppContext) {
+    draft_after_export_restores(cx, false, true);
+}
+
+#[gpui::test]
+fn export_restore_wakes_both_windows_of_the_original_draft(cx: &mut TestAppContext) {
+    draft_after_export_restores(cx, true, false);
+}
+
 /// Quit asks nothing and waits for nothing when its tabs wait for their drives. It retires the window as
 /// always, and the unsaved work of such a tab stays for the next start, whether the drive answers then or not.
 #[gpui::test]

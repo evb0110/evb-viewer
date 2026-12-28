@@ -3508,6 +3508,10 @@ fn recover_document(
             )),
             None => return Err("the generated document has no working copy".into()),
         };
+        // A draft on the original cannot be compared while an export still holds its name.
+        if state.current.is_none() && crate::store::lease::restoring_on_disk(&source) {
+            return Err(Unrecovered::Silent);
+        }
         let (mut edits, mut notes, page) =
             PilotEdit::recover_reading(source.clone(), store, document, &wanted.tab, &pages)?;
         let owners: Vec<_> = wanted.owners.iter().collect();
