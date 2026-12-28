@@ -744,19 +744,19 @@ pub fn open_restored(
         workspace.active_pane_id.as_deref(),
     )
     .unwrap_or_else(Model::new);
-    if !session::needs_activation_inspection(cx) {
-        for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
-            if seed.notice.is_none()
-                && seed.tab.silent.is_none()
-                && seed.tab.shared.is_none()
-                && tab.has_document()
-                && tab.requires_save_as_on_first_save != Some(true)
-                && model
-                    .pane_of(&tab.tab_id)
-                    .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
-            {
-                seed.tab.cold_checkpoint = Some(tab.clone());
-            }
+    let inspect = session::needs_activation_inspection(cx);
+    for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
+        if (!inspect || tab.picture)
+            && seed.notice.is_none()
+            && seed.tab.silent.is_none()
+            && seed.tab.shared.is_none()
+            && tab.has_document()
+            && tab.requires_save_as_on_first_save != Some(true)
+            && model
+                .pane_of(&tab.tab_id)
+                .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
+        {
+            seed.tab.cold_checkpoint = Some(tab.clone());
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
@@ -1167,8 +1167,7 @@ impl WorkspaceWindow {
             .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
-                v.reconcile_search_visibility(shown, cx);
-                v.set_pane_visible(shown);
+                v.reconcile_visibility(shown, cx);
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
@@ -6778,6 +6777,7 @@ impl Render for WorkspaceWindow {
             commands::Print => Action::Reader(Command::Print),
             commands::PrintCurrentPage => Action::Reader(Command::PrintCurrentPage),
             commands::ExportDocx => Action::Reader(Command::ExportDocx),
+            commands::ExportPdf => Action::ExportPdf,
             commands::ExportImages => Action::ExportImages,
             commands::ExportTiff => Action::ExportTiff,
             commands::ConvertDjvu => Action::ConvertDjvu,
@@ -6796,6 +6796,7 @@ impl Render for WorkspaceWindow {
             commands::ActualSize => Action::Reader(Command::ActualSize),
             commands::FitWidth => Action::Reader(Command::FitWidth),
             commands::FitHeight => Action::Reader(Command::FitHeight),
+            commands::RightToLeftPages => Action::RightToLeftPages,
             commands::EqualizePageWidths => Action::EqualizePageWidths,
             commands::ZoomToArea => Action::ZoomToArea,
             commands::ContinuousScroll => Action::Reader(Command::ContinuousScroll),

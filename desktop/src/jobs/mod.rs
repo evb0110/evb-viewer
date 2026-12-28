@@ -97,8 +97,17 @@ pub struct Output {
     holder: Option<Workspace>,
 }
 
+impl Output {
+    pub(crate) fn snapshot(folder: OwnedScratch, edits: Option<crate::engine::Scratch>) -> Self {
+        Self {
+            path: folder.path().to_owned(),
+            holder: Some(Workspace::Scratch(folder, edits)),
+        }
+    }
+}
+
 enum Workspace {
-    Scratch(OwnedScratch),
+    Scratch(OwnedScratch, Option<crate::engine::Scratch>),
     Checkpoint(Arc<dyn CheckpointStore>, Slot),
     #[cfg(test)]
     Barrier(mpsc::SyncSender<()>),
@@ -142,7 +151,7 @@ impl Output {
         let path = holder.path().join("output");
         Self {
             path,
-            holder: Some(Workspace::Scratch(holder)),
+            holder: Some(Workspace::Scratch(holder, None)),
         }
     }
 }
@@ -600,7 +609,7 @@ impl Supervisor {
         fs::write(&path, bytes)?;
         Ok(Output {
             path,
-            holder: Some(Workspace::Scratch(holder)),
+            holder: Some(Workspace::Scratch(holder, None)),
         })
     }
 
@@ -1263,7 +1272,7 @@ impl Shared {
             if resumable && let Ok(Some(slot)) = self.checkpoints.claim(&identity(), attempt) {
                 return Ok(Workspace::Checkpoint(self.checkpoints.clone(), slot));
             }
-            OwnedScratch::create(root).map(Workspace::Scratch)
+            OwnedScratch::create(root).map(|folder| Workspace::Scratch(folder, None))
         };
         let holder = match claim() {
             Ok(holder) => holder,
@@ -1271,7 +1280,7 @@ impl Shared {
         };
         let (dir, resumed) = match &holder {
             Workspace::Checkpoint(_, slot) => (slot.dir.as_path(), slot.resumed),
-            Workspace::Scratch(scratch) => (scratch.path(), false),
+            Workspace::Scratch(folder, _) => (folder.path(), false),
             #[cfg(test)]
             Workspace::Barrier(_) => unreachable!(),
         };
@@ -1375,12 +1384,17 @@ impl Workspace {
         match self {
             Self::Checkpoint(store, slot) if proven => store.settle(slot, keep),
             Self::Checkpoint(_, slot) => slot.hold_until_exit(),
-            Self::Scratch(scratch) if !proven => scratch.retain(),
+            Self::Scratch(folder, edits) if !proven => {
+                folder.retain();
+                if let Some(edits) = edits {
+                    edits.keep();
+                }
+            }
+            Self::Scratch(folder, edits) => drop((edits, folder)),
             #[cfg(test)]
             Self::Barrier(done) => {
                 let _ = done.send(());
             }
-            _ => {}
         }
     }
 }

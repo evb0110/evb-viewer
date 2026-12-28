@@ -693,6 +693,11 @@ impl Updater {
         self.seal(dir, &fresh, verifier)
     }
 
+    /// A replacement can remove the stage before the new offer can be read.
+    pub fn no_stage(dir: &Path) -> bool {
+        matches!(dir.join(RECEIPT).try_exists(), Ok(false))
+    }
+
     /// Removes the staged update, for example when health suppresses it.
     pub fn discard(dir: &Path) -> Result<(), Refusal> {
         let _lock = StageLock::acquire(dir)?;
@@ -734,7 +739,19 @@ impl Updater {
     ) -> Result<Option<Selected>, Refusal> {
         let native_url;
         let (url, prefix) = match (self.channel, channel) {
-            (_, Channel::Stable) => (&self.endpoints.landing_latest, ""),
+            (_, Channel::Stable) => {
+                let os = match self.target.os {
+                    crate::Os::MacOs => "macos",
+                    crate::Os::Windows => "windows",
+                    crate::Os::Linux => "linux",
+                };
+                native_url = format!(
+                    "{}?os={os}&arch={}",
+                    self.endpoints.landing_latest,
+                    self.target.arch.token()
+                );
+                (&native_url, "")
+            }
             (Channel::Nightly, Channel::Nightly) => (&self.endpoints.landing_next, "next-"),
             (Channel::Stable, Channel::Nightly) => {
                 let platform = if self.target.os == crate::Os::MacOs {
