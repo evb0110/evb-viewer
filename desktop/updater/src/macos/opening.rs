@@ -266,6 +266,59 @@ mod tests {
         root.join(format!("EVB-Viewer-{}.dmg", name.trim_start_matches('.')))
     }
 
+    fn probe(root: &Path, script: &str) -> Option<String> {
+        let image = root.join("update.dmg");
+        fs::write(&image, "").unwrap();
+        executable(&root.join("hdiutil"), script);
+        let mut observer = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("{IMAGE_OPENED}{OPEN}"),
+                "sh",
+                "999999",
+                "/usr/bin/true",
+            ])
+            .arg(image)
+            .arg(root.join(NOT_OPENED))
+            .args(["2", ""])
+            .current_dir(root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .spawn()
+            .unwrap();
+        within(6, || observer.try_wait().unwrap()).expect("probe exceeded its deadline");
+        let failure = take_failure(root);
+        assert!(take_failure(root).is_none());
+        failure
+    }
+
+    #[test]
+    fn only_the_staged_image_counts_as_mounted() {
+        let (_dir, root) = root();
+        fs::create_dir(root.join("other")).unwrap();
+        fs::write(root.join("other/update.dmg"), "").unwrap();
+        for prefix in ["other/", ""] {
+            let script = format!(
+                r#"echo "<plist version='1.0'><dict><key>images</key><array><dict><key>image-path</key><string>$PWD/{prefix}update.dmg</string></dict></array></dict></plist>""#
+            );
+            assert_eq!(probe(&root, &script).is_none(), prefix.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stalled_image_probe_is_reaped_and_reported_once() {
+        let (_dir, root) = root();
+        let failure = probe(&root, "echo $$ > pid; trap '' TERM; exec /bin/sleep 20").unwrap();
+        assert!(failure.contains("did not mount"));
+        let pid = fs::read_to_string(root.join("pid")).unwrap();
+        assert!(
+            !Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
     #[test]
     fn an_image_that_does_not_open_is_told_at_the_next_start() {
         let (_root, root) = root();
