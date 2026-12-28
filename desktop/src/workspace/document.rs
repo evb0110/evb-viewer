@@ -102,6 +102,14 @@ pub struct ScanProgressChanged;
 
 impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
 
+/// A receipt updates protection, never the annotations shown in a pane.
+/// Close and stalled-save prompts also depend on ordinary writes completing.
+pub struct DraftReceiptChanged {
+    pub refresh: bool,
+}
+
+impl gpui::EventEmitter<DraftReceiptChanged> for SharedDocument {}
+
 impl FailedSave {
     /// The file the reader chose, or the one whose name and folder a new copy gets.
     pub fn chosen(&self) -> Option<&Path> {
@@ -1576,7 +1584,7 @@ impl SharedDocument {
         let prove = std::mem::take(&mut self.drafts.prove);
         if stored && !prove {
             if self.drafts.failure.take().is_some() {
-                cx.notify();
+                cx.emit(DraftReceiptChanged { refresh: true });
             }
             return;
         }
@@ -1645,6 +1653,7 @@ impl SharedDocument {
         let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
             return;
         };
+        let refresh = self.drafts.failure.as_ref() != result.as_ref().err();
         match result {
             Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
@@ -1654,7 +1663,7 @@ impl SharedDocument {
                 self.drafts.retry = None;
             }
         }
-        cx.notify();
+        cx.emit(DraftReceiptChanged { refresh });
     }
 
     /// The disk does not have the newest unsaved work. The reader is told, and it is tried again.
@@ -1692,6 +1701,15 @@ impl SharedDocument {
         if !std::sync::Weak::ptr_eq(&permit, &std::sync::Arc::downgrade(&self.drafts.permit)) {
             return;
         }
+        let previous_directory = self.directory.clone();
+        let previous_failure = self.drafts.failure.clone();
+        let metadata_changed = projection.as_ref().is_some_and(|next| {
+            self.destination != next.destination
+                || self.published_destination != next.published_destination
+                || self.requires_save_as != next.requires_save_as
+                || self.pages_missing != next.pages_missing
+                || self.version != next.version
+        });
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
         let switched_working = projection
@@ -1738,8 +1756,30 @@ impl SharedDocument {
             self.write_drafts(cx);
         }
         self.settle_flushes();
-        // The directory may be new: the window checkpoints name it.
-        cx.notify();
+        if switched_working || metadata_changed {
+            cx.notify();
+        } else {
+            // The first directory needs a window checkpoint, even without an edit.
+            cx.emit(DraftReceiptChanged {
+                refresh: self.directory != previous_directory
+                    || self.drafts.failure != previous_failure
+                    || proven,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deliver_draft_receipt_for_test(
+        &mut self,
+        proven: bool,
+        result: Result<Option<String>, Error>,
+        projection: Option<DocumentProjection>,
+        cx: &mut Context<Self>,
+    ) {
+        let permit = std::sync::Arc::downgrade(&self.drafts.permit);
+        let wanted = self.drafting(self.edits.as_ref().unwrap());
+        self.drafts.writing = true;
+        self.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
     }
 
     /// S1 of a Save from any view, or of Repair PDF and Save (`repair`, M18). `None` when one is
