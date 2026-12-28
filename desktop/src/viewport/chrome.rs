@@ -209,6 +209,7 @@ impl Viewer {
                 opening_now
             },
             continuous: self.continuous,
+            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(page)),
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,

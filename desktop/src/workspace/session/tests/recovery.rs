@@ -752,6 +752,72 @@ fn quit_ends_the_app_while_recovered_work_still_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn first_draft_receipt_checkpoints_both_windows_before_a_crash(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("Book.pdf");
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let (shared, tab) = cx.update(|cx| {
+        // Hold the first draft write until the edit's own checkpoint has drained.
+        let writer = cx.global_mut::<Session>().writer.take();
+        let first = disk.seed("Book.pdf", None, cx);
+        cx.global_mut::<Session>().writer = writer;
+        let shared = first.tab.shared.clone().unwrap();
+        let tab = first.tab.tab_id.clone().unwrap();
+        let mut second = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        second.tab.shared = Some(shared.clone());
+        for seed in [first, second] {
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+        (shared, tab)
+    });
+    disk.settle(cx);
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.set_note(&tab, Some(written("First edit")), cx)
+        });
+    });
+    disk.settle(cx);
+    let records = || {
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        assert_eq!(files.len(), 2);
+        files
+            .into_iter()
+            .map(|(_, record)| record.unwrap().unwrap())
+    };
+    assert!(records().all(|record| record.directories.is_empty()));
+    assert!(disk.store.document_ids().unwrap().is_empty());
+
+    let receipt = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.enable_draft_persistence_for_test();
+            doc.flush_drafts(cx)
+        })
+    });
+    disk.settle(cx);
+    assert!(receipt.now_or_never().unwrap().unwrap());
+    let ids = disk.store.document_ids().unwrap();
+    assert_eq!(ids.len(), 1);
+    for record in records() {
+        assert_eq!(record.workspace.tabs.len(), 1);
+        let id = &record.workspace.tabs[0].tab_id;
+        assert_eq!(record.directories.get(id), Some(&ids[0]));
+    }
+
+    drop(shared);
+    end(cx);
+    disk.restore(cx);
+    assert_eq!(
+        disk.shown(cx),
+        [
+            vec![("Book.pdf".to_owned(), None)],
+            vec![("Book.pdf".to_owned(), Some("First edit".to_owned()))],
+        ]
+    );
+    end(cx);
+}
+
 /// The drive goes silent after the document opened and before its first edit. The edit is stored without
 /// the drive, so nothing holds a Quit, and it comes back.
 #[gpui::test]

@@ -1032,6 +1032,17 @@ impl Viewer {
                 .is_some_and(|page| page.provider_modal_open(cx))
     }
 
+    pub(super) fn blocked_zoom_step(&self, page: usize) -> Option<Action> {
+        let scale = self.scale_for_target(page, self.viewport);
+        if step_zoom(scale, -1) == scale {
+            Some(Action::ZoomOut)
+        } else if step_zoom(scale, 1) == scale {
+            Some(Action::Reader(Command::Zoom))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         // Until an open over Start commits, menus and shortcuts see Start.
         let kept = self.keeping_start_while_opening(cx);
@@ -1075,6 +1086,7 @@ impl Viewer {
             modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
+            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(self.page)),
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
@@ -2789,6 +2801,17 @@ impl Viewer {
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
+            // Keep short saves from flashing the buttons grey, but answer a refused click.
+            if state.target == target
+                && !focus.modal
+                && (focus.saving || focus.busy)
+                && source != Origin::Agent
+                && action.state(self.visual_focus_state(window, cx)).enabled
+            {
+                cx.emit(super::TabEvent::CommandRefused(
+                    "errors.annotation.historyBusy",
+                ));
+            }
             self.command_event(
                 action,
                 source,

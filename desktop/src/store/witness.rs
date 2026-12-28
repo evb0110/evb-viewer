@@ -552,6 +552,14 @@ impl Seen {
         }
     }
 
+    /// A local change time exists but was too recent at opening to stand for the bytes.
+    pub(crate) fn recent_local(&self, file: &File) -> bool {
+        !self.is_lasting
+            && tells_last_change(&self.approval)
+            && file_id(self.fact()).is_some()
+            && keeps_our_time(file)
+    }
+
     pub fn proves(&self, now: &str) -> bool {
         self.is_lasting && self.approval == now
     }

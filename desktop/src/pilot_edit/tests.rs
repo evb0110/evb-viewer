@@ -2783,6 +2783,21 @@ fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
 }
 
 #[test]
+fn a_recent_large_local_opening_can_checkpoint_scan_choices() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("large.pdf");
+    File::create_new(&source)
+        .unwrap()
+        .set_len(65 << 20)
+        .unwrap();
+    let edits = PilotEdit::new(source.clone(), None);
+    let revision = engine::file_revision(&source).unwrap();
+    edits.remember_opening(64 << 20);
+    let expected = crate::preview_cache::hash_file(&source).unwrap();
+    assert_eq!(edits.opened_sha256(true)(&revision), Some(expected));
+}
+
+#[test]
 fn opening_scan_hash_and_content_check_share_one_large_read() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
