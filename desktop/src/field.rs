@@ -509,6 +509,7 @@ impl Field {
         self.line_height
     }
 
+    #[cfg(test)]
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }

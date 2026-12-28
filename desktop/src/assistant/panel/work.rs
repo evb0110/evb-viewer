@@ -10,6 +10,7 @@ use crate::{
     },
     shell::{
         catalog::Strings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{mono_font, tokens},
@@ -207,6 +208,64 @@ fn present(kind: WorkKind, state: WorkState, label: Option<&'static str>) -> Wor
     }
 }
 
+/// Plain-word active phase for the single busy line of a running turn, derived
+/// from the latest action so tool completions and model waits never flash "done".
+pub(super) fn active_phase_key(items: &[&WorkItem]) -> Option<&'static str> {
+    let item = items
+        .iter()
+        .rev()
+        .find(|i| i.kind != WorkItemKind::Reasoning)
+        .or_else(|| items.last())?;
+    // A finished write would claim to go on, such as "Saving" through a long answer.
+    if item.status != WorkItemStatus::Streaming && write_label_key(item).is_some() {
+        return Some(WorkKind::Reasoning.label_keys().0);
+    }
+    if let Some(id) = item.action.as_deref() {
+        if let Some(sub) = id
+            .strip_prefix("bookmarks.")
+            .or_else(|| id.strip_prefix("toc."))
+        {
+            return Some(match sub {
+                "read" | "preview_tree" => "assistant.work.phaseMatchingContents",
+                "add" | "add_batch" | "apply_plan" | "set_tree" if !item.dry_run => {
+                    "assistant.work.phaseAddingBookmarks"
+                }
+                _ if item.dry_run => "assistant.work.previewActive",
+                _ => "assistant.work.actionActive",
+            });
+        }
+        if let Some(sub) = id
+            .strip_prefix("page_labels.")
+            .or_else(|| id.strip_prefix("page_numbering."))
+        {
+            return Some(match sub {
+                "read" | "preview" => "assistant.work.phaseCheckingPageNumbers",
+                _ if item.dry_run => "assistant.work.previewActive",
+                _ => "assistant.work.actionActive",
+            });
+        }
+        if matches!(id, "file.save" | "file.save_as" | "file.repair_save") && !item.dry_run {
+            return Some("assistant.work.phaseSaving");
+        }
+        if matches!(
+            id.strip_prefix("document."),
+            Some("read_pages" | "read_opening_page" | "capture_page_image")
+        ) {
+            return Some("assistant.work.phaseReadingPages");
+        }
+    }
+    if let Some(target) = item.target.as_deref()
+        && target.contains("page-labels")
+    {
+        return Some("assistant.work.phaseCheckingPageNumbers");
+    }
+    let kind = work_kind(item);
+    Some(match kind {
+        WorkKind::Read | WorkKind::Navigate => "assistant.work.phaseReadingPages",
+        _ => kind.label_keys().0,
+    })
+}
+
 pub(super) fn describe_work_item(item: &WorkItem) -> WorkPresentation {
     let label = write_label_key(item).filter(|&k| k != "assistant.work.actionDone");
     present(work_kind(item), work_state(item.status), label)
@@ -286,6 +345,8 @@ struct WorkGroupTrigger {
     spoken: SharedString,
     summary_label: String,
     summary_status: Option<String>,
+    elapsed_label: Option<String>,
+    mono: &'static str,
     steps_label: Option<String>,
     summary_icon: &'static str,
     summary_icon_color: gpui::Hsla,
@@ -356,6 +417,17 @@ impl RenderOnce for WorkGroupTrigger {
                     .truncate()
                     .child(self.summary_label),
             )
+            .when_some(self.elapsed_label, |row, elapsed| {
+                row.child(
+                    div()
+                        .debug_selector(move || format!("assistant-work-elapsed-{group_id}"))
+                        .flex_none()
+                        .font_family(self.mono)
+                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                        .text_color(theme.dimmed)
+                        .child(elapsed),
+                )
+            })
             .when_some(self.summary_status, |row, status| {
                 row.child(
                     div()
@@ -387,6 +459,22 @@ impl RenderOnce for WorkGroupTrigger {
                         open,
                     )),
             )
+    }
+}
+
+/// Colour for one inner step row's icon and status word. The step's name
+/// always stays in normal muted ink; red is reserved strictly for the final
+/// unrecovered error of a failed turn.
+fn work_entry_colors(
+    summary_state: WorkState,
+    entry_state: WorkState,
+    is_final_error: bool,
+    theme: Theme,
+) -> (gpui::Hsla, gpui::Hsla) {
+    if summary_state == WorkState::Failed && entry_state == WorkState::Failed && is_final_error {
+        (theme.error, theme.error)
+    } else {
+        (theme.muted, theme.dimmed)
     }
 }
 
@@ -444,6 +532,8 @@ pub(super) fn render_work_group(
         spoken: SharedString::from(spoken),
         summary_label,
         summary_status,
+        elapsed_label: None,
+        mono: mono_font(cx),
         steps_label,
         summary_icon,
         summary_icon_color,
@@ -464,132 +554,275 @@ pub(super) fn render_work_group(
         .child(trigger);
 
     if open && !items.is_empty() {
-        #[cfg(test)]
-        BUILT_WORK_ENTRIES.with(|n| n.set(n.get() + items.len()));
-        let mono = mono_font(cx);
-        let entries: Vec<AnyElement> = items
-            .iter()
-            .enumerate()
-            .map(|(entry_index, item)| {
-                let desc = describe_work_item(item);
-                let entry_label = strings.text(desc.label_key).to_owned();
-                let entry_status = desc.status_key.map(|key| strings.text(key).to_owned());
-                let detail_text = item
-                    .detail
-                    .as_deref()
-                    .filter(|detail| !detail.trim().is_empty())
-                    .or_else(|| (!item.text.trim().is_empty()).then_some(item.text.as_str()));
-                let icon_color = if desc.state == WorkState::Failed {
-                    theme.error
-                } else {
-                    theme.muted
-                };
-                let status_color = if desc.state == WorkState::Failed {
-                    theme.error
-                } else {
-                    theme.dimmed
-                };
+        group = group.child(render_work_entries(
+            owner,
+            group_id,
+            items,
+            summary.state,
+            panel_copied,
+            strings,
+            theme,
+            cx,
+        ));
+    }
 
-                let mut entry = div()
-                    .id(("assistant-work-entry", item.id))
-                    .debug_selector(move || {
-                        format!("assistant-work-entry-{group_id}-{entry_index}")
-                    })
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(tokens::SPACE_SM))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .min_w_0()
-                            .min_h(px(tokens::SPACE_16XL))
-                            .gap(px(tokens::SPACE_LG))
-                            .child(crate::ui::motion::icon(
-                                desc.state.icon(),
-                                px(tokens::ICON_SIZE_XS),
-                                icon_color,
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-                                    .text_color(theme.muted)
-                                    .child(entry_label),
-                            )
-                            .when_some(entry_status, |row, status| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-                                        .text_color(status_color)
-                                        .child(status),
-                                )
-                            }),
-                    );
+    group.into_any_element()
+}
 
-                if item.kind == WorkItemKind::Reasoning {
-                    if !item.text.trim().is_empty() {
-                        let markdown_slot = usize::MAX.saturating_sub(item.id as usize);
-                        entry = entry.child(div().w_full().min_w_0().child(render_markdown(
-                            owner,
-                            markdown_slot,
-                            &item.text,
-                            panel_copied,
-                            cx,
-                        )));
-                    }
-                } else {
-                    let tool_label = item.action.as_deref().or(item.tool_name.as_deref());
-                    if let Some(tool_name) = tool_label.filter(|t| !t.is_empty()) {
-                        entry = entry.child(
-                            div()
-                                .debug_selector(move || {
-                                    format!("assistant-work-tool-{group_id}-{entry_index}")
-                                })
-                                .mt(px(tokens::SPACE_SM))
-                                .font_family(mono)
-                                .text_size(px(tokens::TEXT_SIZE_MICRO))
-                                .text_color(theme.dimmed)
-                                .whitespace_normal()
-                                .child(tool_name.to_owned()),
-                        );
-                    }
-                    if let Some(detail) = detail_text {
-                        entry = entry.child(
-                            div()
-                                .debug_selector(move || {
-                                    format!("assistant-work-detail-{group_id}-{entry_index}")
-                                })
-                                .mt(px(tokens::SPACE_SM))
-                                .mb(px(tokens::SPACE_3XL))
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(detail.to_owned()),
-                        );
-                    }
-                }
-
-                entry.into_any_element()
+/// One stable busy line for the active turn, from send to final answer.
+/// Never shows a checkmark or "done" before the turn ends; single actions stay
+/// expandable underneath.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_active_turn_work(
+    owner: &DocumentTab,
+    group_id: u64,
+    label: String,
+    elapsed_label: Option<String>,
+    items: &[&WorkItem],
+    open: bool,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    panel_copied: Option<CopiedTarget>,
+    strings: &Strings,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let steps_label = (items.len() > 1).then(|| strings.count("assistant.work.steps", items.len()));
+    let mut spoken = label.clone();
+    if let Some(steps) = &steps_label {
+        spoken.push(' ');
+        spoken.push_str(steps);
+    }
+    let mono = mono_font(cx);
+    if items.is_empty() {
+        return div()
+            .id("assistant-status")
+            .debug_selector(|| "assistant-status".to_owned())
+            .message(Voice::Status, spoken)
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .min_h(px(tokens::SPACE_16XL))
+            .pb(px(tokens::SPACE_3XL))
+            .gap(px(tokens::SPACE_LG))
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+            .text_color(theme.muted)
+            .child(crate::ui::motion::icon(
+                WorkState::Running.icon(),
+                px(tokens::ICON_SIZE_XS),
+                theme.muted,
+            ))
+            .child(div().min_w_0().truncate().child(label))
+            .when_some(elapsed_label, |row, elapsed| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .font_family(mono)
+                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                        .text_color(theme.dimmed)
+                        .child(elapsed),
+                )
             })
-            .collect();
-        group = group.child(
+            .into_any_element();
+    }
+
+    let child_spinning = open && items.iter().any(|i| i.status == WorkItemStatus::Streaming);
+    let summary_icon = if child_spinning {
+        "ph:dots-three"
+    } else {
+        WorkState::Running.icon()
+    };
+    let live_status = label.clone();
+    let trigger = WorkGroupTrigger {
+        group_id,
+        spoken: SharedString::from(spoken),
+        summary_label: label,
+        summary_status: None,
+        elapsed_label,
+        mono,
+        steps_label,
+        summary_icon,
+        summary_icon_color: theme.muted,
+        summary_status_color: theme.dimmed,
+        open,
+        theme,
+        on_toggle: Rc::new(on_toggle),
+    };
+    let mut group = div()
+        .id("assistant-status")
+        .debug_selector(|| "assistant-status".to_owned())
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .pb(px(tokens::SPACE_3XL))
+        .child(
             div()
+                .id("assistant-status-live")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(1.))
+                .overflow_hidden()
+                .opacity(0.)
+                .message(Voice::Status, live_status),
+        )
+        .child(trigger);
+    if open {
+        group = group.child(render_work_entries(
+            owner,
+            group_id,
+            items,
+            WorkState::Running,
+            panel_copied,
+            strings,
+            theme,
+            cx,
+        ));
+    }
+    group.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_work_entries(
+    owner: &DocumentTab,
+    group_id: u64,
+    items: &[&WorkItem],
+    summary_state: WorkState,
+    panel_copied: Option<CopiedTarget>,
+    strings: &Strings,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    #[cfg(test)]
+    BUILT_WORK_ENTRIES.with(|n| n.set(n.get() + items.len()));
+    let mono = mono_font(cx);
+    let final_error_id = (summary_state == WorkState::Failed)
+        .then(|| {
+            items
+                .iter()
+                .rev()
+                .find(|i| i.status == WorkItemStatus::Failed)
+                .map(|i| i.id)
+        })
+        .flatten();
+    let entries: Vec<AnyElement> = items
+        .iter()
+        .enumerate()
+        .map(|(entry_index, item)| {
+            let desc = describe_work_item(item);
+            let entry_label = strings.text(desc.label_key).to_owned();
+            let entry_status = desc.status_key.map(|key| strings.text(key).to_owned());
+            let detail_text = item
+                .detail
+                .as_deref()
+                .filter(|detail| !detail.trim().is_empty())
+                .or_else(|| (!item.text.trim().is_empty()).then_some(item.text.as_str()));
+            let (icon_color, status_color) = work_entry_colors(
+                summary_state,
+                desc.state,
+                final_error_id == Some(item.id),
+                theme,
+            );
+
+            let mut entry = div()
+                .id(("assistant-work-entry", item.id))
+                .debug_selector(move || format!("assistant-work-entry-{group_id}-{entry_index}"))
                 .flex()
                 .flex_col()
                 .w_full()
                 .min_w_0()
-                .pl(px(tokens::ASSISTANT_WORK_INDENT))
-                .children(entries),
-        );
-    }
+                .gap(px(tokens::SPACE_SM))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .min_w_0()
+                        .min_h(px(tokens::SPACE_16XL))
+                        .gap(px(tokens::SPACE_LG))
+                        .child(crate::ui::motion::icon(
+                            desc.state.icon(),
+                            px(tokens::ICON_SIZE_XS),
+                            icon_color,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                .text_color(theme.muted)
+                                .child(entry_label),
+                        )
+                        .when_some(entry_status, |row, status| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                    .text_color(status_color)
+                                    .child(status),
+                            )
+                        }),
+                );
 
-    group.into_any_element()
+            if item.kind == WorkItemKind::Reasoning {
+                if !item.text.trim().is_empty() {
+                    let markdown_slot = usize::MAX.saturating_sub(item.id as usize);
+                    entry = entry.child(div().w_full().min_w_0().child(render_markdown(
+                        owner,
+                        markdown_slot,
+                        &item.text,
+                        panel_copied,
+                        cx,
+                    )));
+                }
+            } else {
+                let tool_label = item.action.as_deref().or(item.tool_name.as_deref());
+                if let Some(tool_name) = tool_label.filter(|t| !t.is_empty()) {
+                    entry = entry.child(
+                        div()
+                            .debug_selector(move || {
+                                format!("assistant-work-tool-{group_id}-{entry_index}")
+                            })
+                            .mt(px(tokens::SPACE_SM))
+                            .font_family(mono)
+                            .text_size(px(tokens::TEXT_SIZE_MICRO))
+                            .text_color(theme.dimmed)
+                            .whitespace_normal()
+                            .child(tool_name.to_owned()),
+                    );
+                }
+                if let Some(detail) = detail_text {
+                    entry = entry.child(
+                        div()
+                            .debug_selector(move || {
+                                format!("assistant-work-detail-{group_id}-{entry_index}")
+                            })
+                            .mt(px(tokens::SPACE_SM))
+                            .mb(px(tokens::SPACE_3XL))
+                            .text_size(px(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(detail.to_owned()),
+                    );
+                }
+            }
+
+            entry.into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .ml(px(tokens::SPACE_LG))
+        .pl(px(tokens::SPACE_9XL))
+        .border_l_1()
+        .border_color(theme.border)
+        .children(entries)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1322,5 +1555,123 @@ mod tests {
         eprintln!(
             "work_group_200_items: collapsed_built={collapsed_built} ({collapsed_us}us) vs open_built={open_built} ({open_us}us)"
         );
+    }
+
+    #[test]
+    fn failed_inner_step_uses_muted_color_in_finished_turn_and_red_only_for_final_error() {
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            // Finished (succeeded) turn: failed inner step keeps muted icon & dimmed "Failed" word.
+            assert_eq!(
+                work_entry_colors(WorkState::Completed, WorkState::Failed, false, theme),
+                (theme.muted, theme.dimmed)
+            );
+            assert_eq!(
+                work_entry_colors(WorkState::Completed, WorkState::Failed, true, theme),
+                (theme.muted, theme.dimmed)
+            );
+            // Failed turn: earlier inner failed step stays muted; only the final error is red.
+            assert_eq!(
+                work_entry_colors(WorkState::Failed, WorkState::Failed, false, theme),
+                (theme.muted, theme.dimmed)
+            );
+            assert_eq!(
+                work_entry_colors(WorkState::Failed, WorkState::Failed, true, theme),
+                (theme.error, theme.error)
+            );
+        }
+    }
+
+    #[test]
+    fn active_phase_does_not_mislabel_bookmark_edits_or_page_label_writes() {
+        let make = |tool: &str, action: &str, dry_run: bool| WorkItem {
+            id: 1,
+            turn: 1,
+            before_message: 1,
+            kind: WorkItemKind::Tool,
+            status: WorkItemStatus::Streaming,
+            tool_name: Some(tool.into()),
+            action: Some(action.into()),
+            target: None,
+            dry_run,
+            call: None,
+            detail: None,
+            text: String::new(),
+        };
+
+        // Rename, delete, and style of bookmarks must NEVER say "Adding bookmarks".
+        for action in [
+            "bookmarks.update",
+            "bookmarks.delete",
+            "bookmarks.delete_batch",
+            "bookmarks.set_style",
+            "toc.update",
+            "toc.delete",
+            "toc.set_style",
+        ] {
+            let item = make("evb_run_action", action, false);
+            assert_eq!(
+                active_phase_key(&[&item]),
+                Some("assistant.work.actionActive"),
+                "{action} must use a general action phase, not Adding bookmarks"
+            );
+        }
+
+        // Writing or clearing page labels must NEVER say "Checking page numbers".
+        for action in [
+            "page_labels.apply_plan",
+            "page_labels.set_ranges",
+            "page_labels.apply_range",
+            "page_labels.set_labels",
+            "page_labels.clear",
+            "page_numbering.apply_plan",
+            "page_numbering.clear",
+        ] {
+            let item = make("evb_run_action", action, false);
+            assert_eq!(
+                active_phase_key(&[&item]),
+                Some("assistant.work.actionActive"),
+                "{action} must use a general action phase, not Checking page numbers"
+            );
+        }
+
+        // Dry-run destructive/edit actions use preview phase, not add/check.
+        let dry_del = make("evb_run_action", "bookmarks.delete", true);
+        assert_eq!(
+            active_phase_key(&[&dry_del]),
+            Some("assistant.work.previewActive")
+        );
+        let dry_clear = make("evb_run_action", "page_labels.clear", true);
+        assert_eq!(
+            active_phase_key(&[&dry_clear]),
+            Some("assistant.work.previewActive")
+        );
+
+        // Reads, previews, and actual bookmark additions keep their specific phases.
+        for (action, expected) in [
+            ("bookmarks.read", "assistant.work.phaseMatchingContents"),
+            (
+                "bookmarks.preview_tree",
+                "assistant.work.phaseMatchingContents",
+            ),
+            ("toc.read", "assistant.work.phaseMatchingContents"),
+            ("bookmarks.add", "assistant.work.phaseAddingBookmarks"),
+            ("bookmarks.add_batch", "assistant.work.phaseAddingBookmarks"),
+            (
+                "bookmarks.apply_plan",
+                "assistant.work.phaseAddingBookmarks",
+            ),
+            (
+                "page_labels.read",
+                "assistant.work.phaseCheckingPageNumbers",
+            ),
+            (
+                "page_labels.preview",
+                "assistant.work.phaseCheckingPageNumbers",
+            ),
+        ] {
+            let item = make("evb_run_action", action, false);
+            assert_eq!(active_phase_key(&[&item]), Some(expected), "{action}");
+        }
     }
 }

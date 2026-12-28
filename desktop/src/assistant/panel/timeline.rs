@@ -15,12 +15,12 @@ use crate::{
         status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
-    ui::{IconButton, tokens},
+    ui::{IconButton, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton, Role as A11y,
-    ScrollEvent, ScrollHandle, SharedString, Task, Window, div, point, prelude::*, px, relative,
-    rgba, svg,
+    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    Role as A11y, ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px,
+    relative, rgba, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -71,6 +71,65 @@ pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<E
         Some(ErrorAction::ChangeModel)
     } else {
         Some(ErrorAction::Retry)
+    }
+}
+
+pub(super) fn error_is_active(
+    conversation: &Conversation,
+    waiting_on_check: bool,
+    index: usize,
+) -> bool {
+    !conversation.busy()
+        && !waiting_on_check
+        && index + 1 == conversation.messages.len()
+        && !conversation
+            .work_items
+            .iter()
+            .any(|item| item.before_message > index)
+}
+
+#[derive(IntoElement)]
+struct MessageCopyButton {
+    owner: DocumentTab,
+    index: usize,
+    group_name: SharedString,
+    icon: &'static str,
+    label: String,
+    copied: bool,
+    theme: Theme,
+}
+
+impl RenderOnce for MessageCopyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let index = self.index;
+        let owner = self.owner;
+        let focus_handle: FocusHandle = window
+            .use_keyed_state(("assistant-copy-focus", index), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let visible = self.copied || focus_handle.is_focused(window);
+        div()
+            .debug_selector(move || format!("assistant-copy-message-{index}"))
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .when(!visible, |el| el.opacity(0.0))
+            .group_hover(self.group_name, |s| s.opacity(1.0))
+            .child(
+                IconButton::new(("assistant-copy-message", index), self.icon, self.label)
+                    .size(px(tokens::CONTROL_HEIGHT_XS))
+                    .icon_size(px(tokens::ICON_SIZE_XS))
+                    .radius(px(tokens::RADIUS_SM))
+                    .icon_color(self.theme.muted)
+                    .states(self.theme.raised)
+                    .hover_fg(self.theme.text)
+                    .focus_handle(focus_handle)
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        copy_message_at(&owner, index, cx);
+                    }),
+            )
     }
 }
 
@@ -183,6 +242,8 @@ struct CachedPageBlock {
     linked: SharedString,
 }
 
+const PHASE_HOLD: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 struct TimelineState {
     open_work_groups: HashSet<u64>,
@@ -190,8 +251,39 @@ struct TimelineState {
     announcement: Option<(usize, SharedString)>,
     scroll_follow: ScrollFollowState,
     page_link_cache: HashMap<(usize, usize), CachedPageBlock>,
-    busy: bool,
-    timer_task: Option<Task<()>>,
+    /// Throttled active-turn phase `(turn, label_key, shown_since)` so rapid tool
+    /// transitions never flash faster than ~1 s and model waits keep the last phase.
+    active_phase: Option<(u64, &'static str, std::time::Instant)>,
+}
+
+impl TimelineState {
+    fn sync_active_phase(
+        &mut self,
+        turn: Option<u64>,
+        latest: Option<&'static str>,
+        now: std::time::Instant,
+    ) -> Option<&'static str> {
+        let Some(turn) = turn else {
+            self.active_phase = None;
+            return None;
+        };
+        if self.active_phase.is_some_and(|(t, _, _)| t != turn) {
+            self.active_phase = None;
+        }
+        let Some(next) = latest else {
+            return self.active_phase.map(|(_, key, _)| key);
+        };
+        match self.active_phase {
+            Some((_, current, _)) if current == next => Some(current),
+            Some((_, current, since)) if now.saturating_duration_since(since) < PHASE_HOLD => {
+                Some(current)
+            }
+            _ => {
+                self.active_phase = Some((turn, next, now));
+                Some(next)
+            }
+        }
+    }
 }
 
 fn resolve_page_links(target: Option<&Rc<Target>>, cx: &App) -> Option<crate::ui::PageLinks> {
@@ -317,6 +409,7 @@ pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) ->
     working
 }
 
+#[cfg(test)]
 pub(super) fn working_status_text(status: &Status, elapsed_secs: u64, strings: &Strings) -> String {
     if matches!(status, Status::Stopping) {
         return strings.text("assistant.stopping").to_owned();
@@ -512,71 +605,79 @@ fn render_assistant_message(
     stack.into_any_element()
 }
 
-fn render_working_status(
+fn active_turn_status_parts(
     status: &Status,
     elapsed_secs: u64,
     retry: Option<&Retry>,
+    phase_key: Option<&'static str>,
     strings: &Strings,
-    theme: Theme,
-    mono: &'static str,
-) -> AnyElement {
-    let retry = retry.filter(|_| !matches!(status, Status::Stopping));
-    let spoken = retry.map_or_else(
-        || working_status_text(status, elapsed_secs, strings),
-        |retry| retry_text(retry, strings),
-    );
-    let mut row = div()
-        .id("assistant-status")
-        .debug_selector(|| "assistant-status".to_owned())
-        .role(A11y::Status)
-        .aria_label(SharedString::from(spoken.clone()))
-        .flex()
-        .items_center()
-        .py(px(tokens::SPACE_LG))
-        .text_size(px(tokens::TEXT_SIZE_KICKER))
-        .text_color(theme.muted);
-    if retry.is_some() || matches!(status, Status::Stopping) {
-        row = row.child(spoken);
-    } else {
-        let template = strings.text("assistant.workingFor");
-        if let Some((before, after)) = template.split_once("{seconds}") {
-            row = row
-                .when(!before.is_empty(), |r| r.child(before.to_owned()))
-                .child(div().font_family(mono).child(elapsed_secs.to_string()))
-                .when(!after.is_empty(), |r| r.child(after.to_owned()));
-        } else {
-            row = row.font_family(mono).child(spoken);
-        }
+) -> (String, Option<String>) {
+    if let Some(retry) = retry.filter(|_| !matches!(status, Status::Stopping)) {
+        return (retry_text(retry, strings), None);
     }
-    row.into_any_element()
+    if matches!(status, Status::Stopping) {
+        return (strings.text("assistant.stopping").to_owned(), None);
+    }
+    let label = strings
+        .text(phase_key.unwrap_or("assistant.working"))
+        .to_owned();
+    (label, Some(format!("{elapsed_secs}s")))
 }
 
-fn sync_timeline_timer(timeline_state: &Entity<TimelineState>, busy: bool, cx: &mut App) {
-    let needs_start = timeline_state.update(cx, |state, _| {
-        state.busy = busy;
-        if !busy {
-            state.timer_task = None;
-            false
-        } else {
-            state.timer_task.is_none()
-        }
-    });
+fn sync_timeline_timer(
+    owner: &DocumentTab,
+    conversation_key: Option<&Key>,
+    busy: bool,
+    cx: &mut App,
+) {
+    let needs_start = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .is_some_and(|panel| {
+            let active = busy && panel.open;
+            panel.timer_rendered = active;
+            panel.timer_key = active.then(|| conversation_key.cloned()).flatten();
+            if !active {
+                panel.timer_task = None;
+                false
+            } else {
+                panel.timer_task.is_none()
+            }
+        });
     if needs_start {
-        let weak = timeline_state.downgrade();
+        let timer_owner = owner.clone();
         let task = cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let keep = cx.update(|cx| {
-                    let Some(entity) = weak.upgrade() else {
-                        return false;
-                    };
-                    let keep = entity.read(cx).busy;
+                    let keep = cx.try_global::<Assistant>().is_some_and(|assistant| {
+                        let Some(panel) = assistant.panels.get(&timer_owner) else {
+                            return false;
+                        };
+                        let conv_busy = panel.timer_key.as_ref().is_some_and(|key| {
+                            assistant
+                                .chats
+                                .as_ref()
+                                .and_then(|c| c.get(key))
+                                .is_some_and(Conversation::busy)
+                        });
+                        panel.open && panel.timer_rendered && conv_busy
+                    });
+                    if cx.has_global::<Assistant>()
+                        && let Some(panel) =
+                            cx.global_mut::<Assistant>().panels.get_mut(&timer_owner)
+                    {
+                        if keep {
+                            panel.timer_rendered = false;
+                        } else {
+                            panel.timer_rendered = false;
+                            panel.timer_key = None;
+                            panel.timer_task = None;
+                        }
+                    }
                     if keep {
                         cx.refresh_windows();
-                    } else {
-                        entity.update(cx, |state, _| {
-                            state.timer_task = None;
-                        });
                     }
                     keep
                 });
@@ -585,9 +686,9 @@ fn sync_timeline_timer(timeline_state: &Entity<TimelineState>, busy: bool, cx: &
                 }
             }
         });
-        timeline_state.update(cx, |state, _| {
-            state.timer_task = Some(task);
-        });
+        if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+            panel.timer_task = Some(task);
+        }
     }
 }
 
@@ -635,7 +736,7 @@ pub(super) fn render_timeline(
         }
     };
 
-    sync_timeline_timer(&timeline_state, busy, cx);
+    sync_timeline_timer(owner, conversation_key, busy, cx);
     let page_links = resolve_page_links(target.as_ref(), cx);
     let max_scroll_top = f32::from(scroll.max_offset().y).max(0.0);
     let should_scroll_to_bottom = timeline_state.update(cx, |state, cx| {
@@ -646,6 +747,18 @@ pub(super) fn render_timeline(
             conversation,
             page_links.as_ref().map(|links| &links.target),
         );
+        let active_turn = conversation
+            .filter(|c| c.busy())
+            .and_then(Conversation::active_turn);
+        let latest_phase = active_turn.and_then(|turn| {
+            let items: Vec<&WorkItem> = conversation?
+                .work_items
+                .iter()
+                .filter(|item| item.turn == turn)
+                .collect();
+            work::active_phase_key(&items)
+        });
+        state.sync_active_phase(active_turn, latest_phase, std::time::Instant::now());
         let answer = conversation.and_then(|c| c.completed_answer);
         if state.scroll_follow.last_session_key != session_key || !window.is_a11y_active() {
             state.announcement = None;
@@ -717,11 +830,16 @@ fn render_timeline_contents(
     let dark = cx
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
-    let mono = crate::ui::mono_font(cx);
     let palette = crate::ui::contrast::palette(dark);
-    let user_bg: Hsla = rgba(palette.assistant_user_bg).into();
+    let user_bg: Hsla = rgba(palette.bg_muted).into();
+    let waiting_on_check = cx
+        .global::<Assistant>()
+        .panels
+        .get(owner)
+        .is_some_and(|p| p.pending_send.is_some());
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
+    let active_phase_key = timeline_state.read(cx).active_phase.map(|(_, key, _)| key);
 
     let scrollbar_gutter = tokens::SPACE_15XL;
     let mut content = div()
@@ -794,37 +912,74 @@ fn render_timeline_contents(
                 .when_some(presets, |el, presets| el.child(presets)),
         );
     } else if let Some(conversation) = conversation {
-        if let Some(presets) = presets {
-            content = content.child(div().flex_none().pb(px(tokens::SPACE_9XL)).child(presets));
-        }
-        let rows = build_timeline_rows(conversation);
-        let active_turn_first_row = conversation
+        let active_turn = conversation
             .busy()
-            .then(|| {
-                let active_turn = conversation.active_turn()?;
-                rows.iter().position(|row| match row {
-                    TimelineRow::Work { turn, .. } => *turn == active_turn,
-                    TimelineRow::Message { message, .. } => {
-                        message.role != Role::User && message.turn == Some(active_turn)
-                    }
-                })
-            })
+            .then(|| conversation.active_turn())
             .flatten();
+        let active_items: Vec<&WorkItem> = active_turn
+            .map(|turn| {
+                conversation
+                    .work_items
+                    .iter()
+                    .filter(|item| item.turn == turn)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let phase_key = active_phase_key.or_else(|| work::active_phase_key(&active_items));
+        let rows = build_timeline_rows(conversation);
+        let active_turn_first_row = active_turn.and_then(|turn| {
+            rows.iter().position(|row| match row {
+                TimelineRow::Work { turn: t, .. } => *t == turn,
+                TimelineRow::Message { message, .. } => {
+                    message.role != Role::User && message.turn == Some(turn)
+                }
+            })
+        });
+        let render_active_busy = |cx: &App| {
+            let group_id = active_items.first().map_or(0, |item| item.id);
+            let is_open = !active_items.is_empty() && open_work_groups.contains(&group_id);
+            let toggle_state = timeline_state.clone();
+            let (label, elapsed) = active_turn_status_parts(
+                &conversation.status,
+                conversation.elapsed_turn_seconds(),
+                conversation.retry.as_ref(),
+                phase_key,
+                strings,
+            );
+            work::render_active_turn_work(
+                owner,
+                group_id,
+                label,
+                elapsed,
+                &active_items,
+                is_open,
+                move |next, _, cx| {
+                    toggle_state.update(cx, |state, cx| {
+                        if next {
+                            state.open_work_groups.insert(group_id);
+                        } else {
+                            state.open_work_groups.remove(&group_id);
+                        }
+                        cx.notify();
+                    });
+                },
+                panel_copied,
+                strings,
+                theme,
+                cx,
+            )
+        };
 
         let settlements = work::write_settlements(&conversation.work_items);
         for (row_index, row) in rows.iter().enumerate() {
             if conversation.busy() && active_turn_first_row == Some(row_index) {
-                content = content.child(render_working_status(
-                    &conversation.status,
-                    conversation.elapsed_turn_seconds(),
-                    conversation.retry.as_ref(),
-                    strings,
-                    theme,
-                    mono,
-                ));
+                content = content.child(render_active_busy(cx));
             }
             match row {
                 TimelineRow::Work { id, turn, items } => {
+                    if active_turn == Some(*turn) {
+                        continue;
+                    }
                     let group_id = *id;
                     let is_open = open_work_groups.contains(&group_id);
                     let toggle_state = timeline_state.clone();
@@ -863,6 +1018,23 @@ fn render_timeline_contents(
                             .as_ref()
                             .and_then(|notice| classify_error_notice(notice, &rendered))
                         {
+                            if !error_is_active(conversation, waiting_on_check, index) {
+                                content = content.child(
+                                    div()
+                                        .id(("assistant-notice", index))
+                                        .debug_selector(move || format!("assistant-notice-{index}"))
+                                        .role(A11y::Status)
+                                        .aria_label(SharedString::from(rendered.clone()))
+                                        .pb(px(tokens::SPACE_9XL))
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(theme.muted)
+                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                        .child(rendered.clone())
+                                        .app_tooltip(SharedString::from(rendered), ""),
+                                );
+                                continue;
+                            }
                             let (btn_label, btn_icon) = match action {
                                 ErrorAction::ChangeModel => (
                                     strings.text("assistant.changeModel").to_owned(),
@@ -877,7 +1049,6 @@ fn render_timeline_contents(
                             let act_target = target.clone();
                             let key_owner = owner.clone();
                             let key_target = target.clone();
-                            let warning_size = px(12.0);
                             let show_action = action == ErrorAction::ChangeModel
                                 || (target.is_some()
                                     && retry_message(conversation, index).is_some());
@@ -888,124 +1059,101 @@ fn render_timeline_contents(
                                     .role(A11y::Alert)
                                     .aria_label(SharedString::from(rendered.clone()))
                                     .mb(px(tokens::SPACE_12XL))
-                                    .px(px(tokens::SPACE_9XL))
-                                    .py(px(tokens::SPACE_3XL))
-                                    .rounded(px(tokens::RADIUS_2XL))
-                                    .border_1()
-                                    .border_color(theme.error.opacity(0.28))
-                                    .bg(theme.error.opacity(0.08))
+                                    .pl(px(tokens::SPACE_9XL))
+                                    .py(px(tokens::SPACE_XS))
+                                    .border_l_2()
+                                    .border_color(theme.error)
                                     .flex()
                                     .flex_col()
                                     .gap(px(tokens::SPACE_LG))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_start()
-                                            .gap(px(tokens::SPACE_3XL))
-                                            .child(
-                                                svg()
-                                                    .path("ph:warning-circle")
-                                                    .size(warning_size)
-                                                    .flex_none()
-                                                    .mt(px(tokens::SPACE_XS))
-                                                    .text_color(theme.error),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-                                                    .text_color(theme.text)
-                                                    .whitespace_normal()
-                                                    .child(rendered),
-                                            ),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                            .text_color(theme.text)
+                                            .whitespace_normal()
+                                            .child(rendered),
                                     )
                                     .when(show_action, |card| {
                                         card.child(
-                                            div()
-                                                .pl(warning_size + px(tokens::SPACE_3XL))
-                                                .flex()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .id(("assistant-error-action", index))
-                                                        .role(A11y::Button)
-                                                        .aria_label(SharedString::from(
-                                                            btn_label.clone(),
-                                                        ))
-                                                        .keyboard_control(theme)
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(tokens::SPACE_SM))
-                                                        .px(px(tokens::SPACE_3XL))
-                                                        .h(px(tokens::CONTROL_HEIGHT_XS))
-                                                        .rounded(px(tokens::RADIUS_SM))
-                                                        .bg(theme.elevated)
-                                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                                        .text_color(theme.text)
-                                                        .control_states(theme.raised, false)
-                                                        .on_click(
-                                                            move |_: &ClickEvent, window, cx| {
+                                            div().flex().items_center().child(
+                                                div()
+                                                    .id(("assistant-error-action", index))
+                                                    .role(A11y::Button)
+                                                    .aria_label(SharedString::from(
+                                                        btn_label.clone(),
+                                                    ))
+                                                    .keyboard_control(theme)
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(tokens::SPACE_SM))
+                                                    .px(px(tokens::SPACE_3XL))
+                                                    .h(px(tokens::CONTROL_HEIGHT_XS))
+                                                    .rounded(px(tokens::RADIUS_SM))
+                                                    .border_1()
+                                                    .border_color(theme.border)
+                                                    .bg(theme.overlay)
+                                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                    .text_color(theme.text)
+                                                    .control_states(theme.raised, false)
+                                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                                        match action {
+                                                            ErrorAction::ChangeModel => {
+                                                                picker::open_picker(
+                                                                    &act_owner, window, cx,
+                                                                );
+                                                            }
+                                                            ErrorAction::Retry => {
+                                                                if let Some(t) = act_target.as_ref()
+                                                                {
+                                                                    composer::retry_last(
+                                                                        t, index, window, cx,
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    })
+                                                    .on_key_down(
+                                                        move |event: &KeyDownEvent, window, cx| {
+                                                            if matches!(
+                                                                event.keystroke.key.as_str(),
+                                                                "enter" | "space"
+                                                            ) && !event
+                                                                .keystroke
+                                                                .modifiers
+                                                                .modified()
+                                                            {
                                                                 match action {
                                                                     ErrorAction::ChangeModel => {
                                                                         picker::open_picker(
-                                                                            &act_owner, window, cx,
+                                                                            &key_owner, window, cx,
                                                                         );
                                                                     }
                                                                     ErrorAction::Retry => {
                                                                         if let Some(t) =
-                                                                            act_target.as_ref()
+                                                                            key_target.as_ref()
                                                                         {
                                                                             composer::retry_last(
-                                                                                t, index, window, cx,
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                            },
-                                                        )
-                                                        .on_key_down(
-                                                            move |event: &KeyDownEvent,
-                                                                  window,
-                                                                  cx| {
-                                                                if matches!(
-                                                                    event.keystroke.key.as_str(),
-                                                                    "enter" | "space"
-                                                                ) && !event
-                                                                    .keystroke
-                                                                    .modifiers
-                                                                    .modified()
-                                                                {
-                                                                    match action {
-                                                                        ErrorAction::ChangeModel => {
-                                                                            picker::open_picker(
-                                                                                &key_owner, window,
+                                                                                t, index, window,
                                                                                 cx,
                                                                             );
                                                                         }
-                                                                        ErrorAction::Retry => {
-                                                                            if let Some(t) =
-                                                                                key_target.as_ref()
-                                                                            {
-                                                                                composer::retry_last(
-                                                                                    t, index, window, cx,
-                                                                                );
-                                                                            }
-                                                                        }
                                                                     }
-                                                                    cx.stop_propagation();
                                                                 }
-                                                            },
-                                                        )
-                                                        .child(
-                                                            svg()
-                                                                .path(btn_icon)
-                                                                .size(px(tokens::ICON_SIZE_XS))
-                                                                .flex_none()
-                                                                .text_color(theme.muted),
-                                                        )
-                                                        .child(btn_label),
-                                                ),
+                                                                cx.stop_propagation();
+                                                            }
+                                                        },
+                                                    )
+                                                    .child(
+                                                        svg()
+                                                            .path(btn_icon)
+                                                            .size(px(tokens::ICON_SIZE_XS))
+                                                            .flex_none()
+                                                            .text_color(theme.muted),
+                                                    )
+                                                    .child(btn_label),
+                                            ),
                                         )
                                     }),
                             );
@@ -1061,152 +1209,131 @@ fn render_timeline_contents(
                     };
                     let copy_owner = owner.clone();
 
+                    let msg_group = SharedString::from(format!("assistant-msg-{index}"));
                     let mut article = div()
                         .id(("assistant-message", index))
                         .debug_selector(move || format!("assistant-message-{index}"))
+                        .group(msg_group.clone())
+                        .relative()
                         .role(A11y::ListItem)
                         .aria_label(spoken)
                         .flex()
                         .flex_col()
+                        .w_full()
                         .min_w_0()
-                        .pb(px(tokens::SPACE_12XL))
-                        .when(is_user, |el| el.items_end());
-
-                    if !images.is_empty() {
-                        article = article.child(
-                            div()
-                                .max_w(relative(0.8))
-                                .mb(px(tokens::SPACE_SM))
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(images),
-                        );
-                    }
+                        .pb(px(tokens::CONTROL_HEIGHT_XS));
 
                     if is_user {
-                        if has_text {
-                            let shared: SharedString = match notice_body {
-                                Some(rendered) => SharedString::from(rendered),
-                                None => SharedString::from(message.shared_text()),
-                            };
-                            article = article.child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("assistant-user-bubble-{index}")
-                                    })
-                                    .max_w(relative(0.8))
-                                    .p(px(tokens::SPACE_9XL))
-                                    .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
-                                    .bg(user_bg)
-                                    .text_color(theme.text)
-                                    .text_size(px(tokens::TEXT_SIZE_BODY))
-                                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                                    .whitespace_normal()
-                                    .child(shared),
-                            );
+                        if has_text || !message.images.is_empty() {
+                            let mut bubble = div()
+                                .debug_selector(move || format!("assistant-user-bubble-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .px(px(tokens::SPACE_9XL))
+                                .py(px(tokens::SPACE_3XL))
+                                .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(user_bg)
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_SM));
+                            if !message.images.is_empty() {
+                                bubble = bubble.child(
+                                    div().flex().flex_wrap().gap(px(tokens::SPACE_LG)).children(
+                                        message.images.iter().map(|name| {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(tokens::SPACE_SM))
+                                                .max_w_full()
+                                                .px(px(tokens::SPACE_LG))
+                                                .py(px(2.0))
+                                                .rounded(px(tokens::RADIUS_SM))
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .bg(theme.overlay)
+                                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                .text_color(theme.muted)
+                                                .child(
+                                                    svg()
+                                                        .path("ph:image")
+                                                        .size(px(12.0))
+                                                        .flex_none()
+                                                        .text_color(theme.muted),
+                                                )
+                                                .child(
+                                                    div().min_w_0().truncate().child(name.clone()),
+                                                )
+                                        }),
+                                    ),
+                                );
+                            }
+                            if has_text {
+                                let shared: SharedString = match notice_body {
+                                    Some(rendered) => SharedString::from(rendered),
+                                    None => SharedString::from(message.shared_text()),
+                                };
+                                bubble = bubble.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_color(theme.text)
+                                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                        .whitespace_normal()
+                                        .child(shared),
+                                );
+                            }
+                            article = article.child(bubble);
                         }
                     } else {
-                        article = article.child(render_assistant_message(
-                            owner,
-                            index,
-                            message,
-                            panel_copied,
-                            timeline_state,
-                            page_links.clone(),
-                            cx,
-                        ));
+                        if !images.is_empty() {
+                            article = article.child(
+                                div()
+                                    .mb(px(tokens::SPACE_SM))
+                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_color(theme.muted)
+                                    .whitespace_normal()
+                                    .child(images),
+                            );
+                        }
+                        article = article.child(
+                            div()
+                                .debug_selector(move || format!("assistant-message-body-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .child(render_assistant_message(
+                                    owner,
+                                    index,
+                                    message,
+                                    panel_copied,
+                                    timeline_state,
+                                    page_links.clone(),
+                                    cx,
+                                )),
+                        );
                     }
 
-                    article =
-                        article.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_LG))
-                                .min_h(px(tokens::SPACE_16XL))
-                                .text_color(theme.muted)
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                .when(can_copy, |meta| {
-                                    meta.child(
-                                        div()
-                                            .flex_none()
-                                            .debug_selector(move || {
-                                                format!("assistant-copy-message-{index}")
-                                            })
-                                            .child(
-                                                IconButton::new(
-                                                    ("assistant-copy-message", index),
-                                                    copy_icon,
-                                                    copy_label,
-                                                )
-                                                .size(px(tokens::CONTROL_HEIGHT_XS))
-                                                .icon_size(px(tokens::ICON_SIZE_XS))
-                                                .radius(px(tokens::RADIUS_SM))
-                                                .icon_color(theme.muted)
-                                                .states(theme.raised)
-                                                .hover_fg(theme.text)
-                                                .on_click(move |_: &ClickEvent, _, cx| {
-                                                    copy_message_at(&copy_owner, index, cx);
-                                                }),
-                                            ),
-                                    )
-                                }),
-                        );
+                    if can_copy {
+                        article = article.child(MessageCopyButton {
+                            owner: copy_owner,
+                            index,
+                            group_name: msg_group,
+                            icon: copy_icon,
+                            label: copy_label,
+                            copied: is_copied,
+                            theme,
+                        });
+                    }
 
                     content = content.child(article);
                 }
             }
         }
 
-        // A steer waits, shown, until the interrupted turn settles.
-        for (index, queued) in conversation.queued().into_iter().enumerate() {
-            let role_label = strings.text("assistant.roleUser");
-            let sending = strings.text("assistant.sending");
-            let spoken = format!("{role_label} · {sending}: {queued}");
-            content = content.child(
-                div()
-                    .id(("assistant-queued", index))
-                    .role(A11y::ListItem)
-                    .aria_label(SharedString::from(spoken))
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .min_w_0()
-                    .pb(px(tokens::SPACE_12XL))
-                    .child(
-                        div()
-                            .max_w(relative(0.8))
-                            .p(px(tokens::SPACE_9XL))
-                            .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
-                            .bg(user_bg)
-                            .text_color(theme.muted)
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
-                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                            .whitespace_normal()
-                            .child(queued.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_h(px(tokens::SPACE_16XL))
-                            .text_size(px(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .child(sending.to_owned()),
-                    ),
-            );
-        }
-
         if conversation.busy() && active_turn_first_row.is_none() {
-            content = content.child(render_working_status(
-                &conversation.status,
-                conversation.elapsed_turn_seconds(),
-                conversation.retry.as_ref(),
-                strings,
-                theme,
-                mono,
-            ));
+            content = content.child(render_active_busy(cx));
         }
     }
 
@@ -2572,5 +2699,520 @@ mod tests {
         assert_eq!(del_g1.state, work::WorkState::Failed);
         assert_eq!(del_g1.label_key, "assistant.work.actionDone");
         assert_eq!(del_g1.status_key, Some("assistant.toolPhaseFailed"));
+    }
+
+    #[gpui::test]
+    fn calm_single_column_copy_button_never_covers_text_and_stays_accessible_at_320(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = DocumentTab {
+            tab: "tab-calm-320".into(),
+            document: Some(1),
+        };
+        let mut user = test_message(
+            Role::User,
+            "Check the table on page 14 and add bookmarks for each genus.",
+            None,
+        );
+        user.images = vec!["p14-table-crop.png".into()];
+        let answer = test_message(
+            Role::Assistant,
+            "Added six genus bookmarks from the identification key on page 14 through the appendix without gaps or overlap.",
+            None,
+        );
+        let (key, _chat_dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+            install_test_chat(&owner, vec![user, answer], Vec::new(), cx)
+        });
+        let harness_owner = owner.clone();
+        let handle = cx.open_window(size(px(320.), px(440.)), |_, _| TimelineHarness {
+            owner: harness_owner,
+            key,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let user_box = cx.debug_bounds("assistant-user-bubble-0").unwrap();
+        let body_box = cx.debug_bounds("assistant-message-body-1").unwrap();
+        let copy_box = cx.debug_bounds("assistant-copy-message-1").unwrap();
+
+        assert!(
+            (f32::from(user_box.left()) - f32::from(body_box.left())).abs() <= 1.0
+                && (f32::from(user_box.size.width) - f32::from(body_box.size.width)).abs() <= 1.0,
+            "user bubble must share full single column with answer: user={user_box:?} body={body_box:?}"
+        );
+        assert!(
+            f32::from(copy_box.top()) >= f32::from(body_box.bottom()) - 0.5,
+            "copy button must never overlap answer text at 320px: copy={copy_box:?} body={body_box:?}"
+        );
+        cx.update(|window, cx| {
+            let copy_label = text(cx, "assistant.copyMessage");
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == copy_label),
+                "screen reader must always find the Copy button even when unhovered"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn error_collapses_to_muted_notice_when_retry_starts_or_later_message_follows(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = DocumentTab {
+            tab: "tab-error-retry".into(),
+            document: Some(1),
+        };
+        let err = test_message(
+            Role::Notice,
+            "Provider error",
+            Some(Notice::new(
+                "dialogs.agentAssistant.providerReported",
+                &[("provider", "Codex"), ("detail", "timeout")],
+            )),
+        );
+        let (key, _chat_dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+            install_test_chat(
+                &owner,
+                vec![test_message(Role::User, "Compare page 18.", None), err],
+                Vec::new(),
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let harness_key = key.clone();
+        let handle = cx.open_window(size(px(360.), px(440.)), |_, _| TimelineHarness {
+            owner: harness_owner,
+            key: harness_key,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("assistant-error-1").is_some());
+        assert!(cx.debug_bounds("assistant-notice-1").is_none());
+
+        // Starting a retry ("Working") collapses the old error into one muted notice line.
+        cx.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("assistant-error-1").is_none());
+        assert!(cx.debug_bounds("assistant-notice-1").is_some());
+
+        // Once the retry settles and a later turn exists, the older error stays muted.
+        cx.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Idle;
+            chat.messages
+                .push(test_message(Role::Assistant, "Retried answer.", None));
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("assistant-error-1").is_none());
+        assert!(cx.debug_bounds("assistant-notice-1").is_some());
+    }
+
+    #[gpui::test]
+    fn scripted_long_run_with_fast_tools_and_pauses_never_shows_completion_before_turn_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // 1. All 9 locales have every new phase and waiting/kept-draft string.
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for key in [
+                "assistant.work.phaseReadingPages",
+                "assistant.work.phaseCheckingPageNumbers",
+                "assistant.work.phaseMatchingContents",
+                "assistant.work.phaseAddingBookmarks",
+                "assistant.work.phaseSaving",
+                "assistant.cancelWaiting",
+                "assistant.restoreDraft",
+                "assistant.dismissKeptDraft",
+            ] {
+                assert_ne!(strings.text(key), key, "{code} missing {key}");
+            }
+            for count in [1usize, 2, 5] {
+                assert_ne!(
+                    strings.count("assistant.waitingCount", count),
+                    "assistant.waitingCount",
+                    "{code} missing waitingCount"
+                );
+                assert_ne!(
+                    strings.count("assistant.keptDrafts", count),
+                    "assistant.keptDrafts",
+                    "{code} missing keptDrafts"
+                );
+            }
+        }
+
+        // 2. Phase rate-limiting: rapid 0.2s tool changes never flash; pauses keep the last phase.
+        let mut state = TimelineState::default();
+        let t0 = std::time::Instant::now();
+        let make_item =
+            |id: u64, tool: &str, action: Option<&str>, status: WorkItemStatus| WorkItem {
+                id,
+                turn: 7,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status,
+                tool_name: Some(tool.into()),
+                action: action.map(str::to_owned),
+                target: None,
+                dry_run: false,
+                call: None,
+                detail: None,
+                text: String::new(),
+            };
+        let read_done = make_item(
+            1,
+            "evb_read_document_pages",
+            None,
+            WorkItemStatus::Completed,
+        );
+        let nums_done = make_item(
+            2,
+            "evb_read_action",
+            Some("page_labels.read"),
+            WorkItemStatus::Completed,
+        );
+        let toc_done = make_item(
+            3,
+            "evb_read_action",
+            Some("toc.read"),
+            WorkItemStatus::Completed,
+        );
+        let bm_running = make_item(
+            4,
+            "evb_run_action",
+            Some("bookmarks.apply_plan"),
+            WorkItemStatus::Streaming,
+        );
+        let mut thinking = make_item(5, "", None, WorkItemStatus::Streaming);
+        thinking.kind = WorkItemKind::Reasoning;
+
+        assert_eq!(
+            state.sync_active_phase(Some(7), work::active_phase_key(&[&read_done]), t0),
+            Some("assistant.work.phaseReadingPages")
+        );
+        // 0.2 s later a fast second tool finishes -> phase holds (no 0.2s flicker).
+        assert_eq!(
+            state.sync_active_phase(
+                Some(7),
+                work::active_phase_key(&[&read_done, &nums_done]),
+                t0 + Duration::from_millis(200),
+            ),
+            Some("assistant.work.phaseReadingPages")
+        );
+        // After 1.0 s the phase advances to the latest action and holds during a model pause + reasoning.
+        assert_eq!(
+            state.sync_active_phase(
+                Some(7),
+                work::active_phase_key(&[&read_done, &nums_done, &toc_done, &thinking]),
+                t0 + Duration::from_millis(1050),
+            ),
+            Some("assistant.work.phaseMatchingContents")
+        );
+        // Another second later, bookmarks write updates cleanly.
+        assert_eq!(
+            state.sync_active_phase(
+                Some(7),
+                work::active_phase_key(&[&read_done, &nums_done, &toc_done, &bm_running]),
+                t0 + Duration::from_millis(2100),
+            ),
+            Some("assistant.work.phaseAddingBookmarks")
+        );
+        // A finished save says so no longer while the model goes on.
+        for (status, phase) in [
+            (WorkItemStatus::Streaming, "assistant.work.phaseSaving"),
+            (WorkItemStatus::Completed, "assistant.work.reasoningActive"),
+        ] {
+            let save = make_item(6, "evb_run_action", Some("file.save"), status);
+            assert_eq!(work::active_phase_key(&[&save, &thinking]), Some(phase));
+        }
+        // Turn end clears active phase.
+        assert_eq!(
+            state.sync_active_phase(None, None, t0 + Duration::from_millis(2500)),
+            None
+        );
+
+        // 3. Visual GPUI check: between completed tool calls while the turn is still Streaming,
+        //    only ONE stable busy row (`assistant-status`) renders — NEVER a finished work group.
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::assistant::runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let owner = DocumentTab {
+            tab: "busy-phase".into(),
+            document: Some(7),
+        };
+        let (key, _chat_dir) = cx.update(|cx| {
+            super::super::ensure(&owner, cx);
+            let mut prompt = test_message(Role::User, "Add bookmarks for this book.", None);
+            prompt.turn = Some(7);
+            install_test_chat(
+                &owner,
+                vec![prompt],
+                vec![read_done.clone(), nums_done.clone()],
+                cx,
+            )
+        });
+        cx.update(|cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            chat.set_active_turn_for_test(Some(7));
+            chat.turn_started_at = Some(std::time::Instant::now());
+        });
+        let handle = cx.open_window(size(px(320.), px(420.)), |_, _| TimelineHarness {
+            owner: owner.clone(),
+            key: key.clone(),
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("assistant-status").is_some(),
+            "busy turn must always show the single busy status row"
+        );
+        assert!(
+            visual.debug_bounds("assistant-work-group-1").is_none(),
+            "active turn must never show a completed work group while still running"
+        );
+        // Expanding the busy row reveals the single actions in history while still running.
+        let trigger = visual
+            .debug_bounds("assistant-work-disclosure-1-trigger")
+            .expect("busy row with actions must be expandable");
+        visual.simulate_click(trigger.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("assistant-work-entry-1-0").is_some());
+        assert!(visual.debug_bounds("assistant-work-entry-1-1").is_some());
+
+        // Only once the turn actually ends does the finished work group appear.
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Idle;
+            chat.turn_outcomes.insert(7, WorkItemStatus::Completed);
+            window.draw(cx).clear(cx);
+        });
+        assert!(visual.debug_bounds("assistant-status").is_none());
+        assert!(visual.debug_bounds("assistant-work-group-1").is_some());
+    }
+
+    #[gpui::test]
+    fn active_status_and_disclosure_omit_seconds_from_a11y_and_timer_stops_when_idle_or_hidden(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::assistant::{
+            chat::{WorkItemKind, WorkItemStatus},
+            providers::Driver,
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::assistant::runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let owner = DocumentTab {
+            tab: "busy-a11y-timer".into(),
+            document: Some(11),
+        };
+        let (key, _chat_dir) = cx.update(|cx| {
+            super::super::ensure(&owner, cx);
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .open = true;
+            let mut prompt = test_message(Role::User, "Summarize page 1.", None);
+            prompt.turn = Some(9);
+            install_test_chat(&owner, vec![prompt], Vec::new(), cx)
+        });
+        cx.update(|cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            chat.set_active_turn_for_test(Some(9));
+            chat.turn_started_at = Some(std::time::Instant::now() - Duration::from_secs(42));
+        });
+
+        let handle = cx.open_window(size(px(360.), px(420.)), |_, _| TimelineHarness {
+            owner: owner.clone(),
+            key: key.clone(),
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+
+        // 1. With no tools yet: accessible status must omit the changing "42s" seconds.
+        visual.update(|window, _| {
+            let status_labels: Vec<String> = crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|n| n["aria"]["role"] == "Status")
+                .filter_map(|n| n["aria"]["label"].as_str().map(str::to_owned))
+                .collect();
+            assert!(
+                !status_labels.is_empty(),
+                "expected Status node in a11y tree"
+            );
+            for label in &status_labels {
+                assert!(
+                    !label.contains("42s"),
+                    "accessible status must omit changing seconds, got: {label:?}"
+                );
+            }
+        });
+
+        // 2. With a tool item: disclosure button accessible name must also omit "42s".
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.work_items.push(WorkItem {
+                id: 1,
+                turn: 9,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_read_action".into()),
+                action: Some("document.read_pages".into()),
+                target: None,
+                dry_run: false,
+                call: None,
+                detail: None,
+                text: String::new(),
+            });
+            window.draw(cx).clear(cx);
+        });
+        visual.update(|window, _| {
+            let button_labels: Vec<String> = crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|n| n["aria"]["role"] == "Button")
+                .filter_map(|n| n["aria"]["label"].as_str().map(str::to_owned))
+                .collect();
+            let reading = button_labels
+                .iter()
+                .find(|l| l.contains("Reading pages"))
+                .expect("expected disclosure button labeled Reading pages");
+            assert!(
+                !reading.contains("42s"),
+                "disclosure accessible label must omit changing seconds, got: {reading:?}"
+            );
+        });
+
+        // 3. Timer is active while running and visible, stops when nothing runs,
+        //    and stops when the panel is hidden.
+        let has_timer = |visual: &mut VisualTestContext| {
+            visual.update(|_, cx| cx.global::<Assistant>().panels[&owner].timer_task.is_some())
+        };
+        assert!(has_timer(&mut visual), "timer must run while busy and open");
+
+        // Nothing runs -> timer stops.
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Idle;
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            !has_timer(&mut visual),
+            "timer must stop when nothing is running"
+        );
+
+        // Start busy again -> timer runs.
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            window.draw(cx).clear(cx);
+        });
+        assert!(has_timer(&mut visual), "timer must resume when busy again");
+
+        // Panel is hidden (closed while turn still busy; render_timeline stops running):
+        // advancing the clock must stop the timer instead of ticking forever.
+        visual.update(|_, cx| {
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .open = false;
+        });
+        visual.executor().advance_clock(Duration::from_secs(2));
+        visual.run_until_parked();
+        assert!(
+            !has_timer(&mut visual),
+            "timer must stop once the panel is hidden"
+        );
+
+        // Reopen while still busy -> timer resumes, and set_open(false) stops it immediately.
+        visual.update(|window, cx| {
+            super::super::set_open(&owner, None, true, window, cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            has_timer(&mut visual),
+            "timer resumes when reopened while busy"
+        );
+        visual.update(|window, cx| {
+            super::super::set_open(&owner, None, false, window, cx);
+        });
+        assert!(
+            !has_timer(&mut visual),
+            "set_open(false) must stop the timer immediately"
+        );
     }
 }

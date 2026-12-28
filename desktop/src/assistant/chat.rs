@@ -426,6 +426,7 @@ pub struct Outgoing {
 
 /// A message that goes once the running turn has settled: a steer, or one to repeat.
 pub(super) struct Queued {
+    id: u64,
     outgoing: Outgoing,
     /// Each submission's own transcript line, in order.
     shown: Vec<(String, Vec<String>)>,
@@ -465,6 +466,7 @@ pub struct Conversation {
     /// The settings the running process started with (Claude fixes them).
     started_with: Option<Settings>,
     queued: VecDeque<Queued>,
+    next_queued_id: u64,
     session_key: String,
     generation: u64,
     turn: Option<u64>,
@@ -547,6 +549,11 @@ impl Conversation {
         self.turn
     }
 
+    #[cfg(test)]
+    pub fn set_active_turn_for_test(&mut self, turn: Option<u64>) {
+        self.turn = turn;
+    }
+
     pub fn session_key(&self) -> &str {
         &self.session_key
     }
@@ -561,6 +568,15 @@ impl Conversation {
         self.queued
             .iter()
             .flat_map(|q| q.shown.iter().map(|(text, _)| text.as_str()))
+            .collect()
+    }
+
+    /// Waiting user submissions in order: `(submission_id, shown_text, image_count)`.
+    pub fn queued_entries(&self) -> Vec<(u64, &str, usize)> {
+        self.queued
+            .iter()
+            .filter(|q| !q.shown.is_empty())
+            .map(|q| (q.id, q.outgoing.shown.as_str(), q.outgoing.images.len()))
             .collect()
     }
 
@@ -650,6 +666,7 @@ impl Chats {
                 resumable: None,
                 started_with: None,
                 queued: VecDeque::new(),
+                next_queued_id: 1,
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
@@ -686,7 +703,10 @@ impl Chats {
         let conversation = self.open(key, instance.driver);
         conversation.turn = Some(1);
         conversation.status = Status::Streaming;
+        let id = conversation.next_queued_id;
+        conversation.next_queued_id += 1;
         conversation.queued.push_back(Queued {
+            id,
             outgoing: Outgoing {
                 shown: text.into(),
                 text: text.into(),
@@ -747,31 +767,16 @@ impl Chats {
             outgoing.shown.clone(),
             outgoing.images.iter().map(|i| i.name.clone()).collect(),
         );
-        match conversation.queued.back_mut().filter(|q| q.guard == guard) {
-            Some(queued) => {
-                // Only adjacent steers for the same document revision go together.
-                let merged = &mut queued.outgoing;
-                merged.text = [merged.text.as_str(), outgoing.text.as_str()]
-                    .into_iter()
-                    .filter(|t| !t.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                merged.images.extend(outgoing.images);
-                merged.settings = outgoing.settings;
-                queued.shown.push(line);
-                queued.instance = instance.clone();
-                queued.window = window;
-            }
-            None => {
-                conversation.queued.push_back(Queued {
-                    outgoing,
-                    shown: vec![line],
-                    instance: instance.clone(),
-                    window,
-                    guard,
-                });
-            }
-        }
+        let id = conversation.next_queued_id;
+        conversation.next_queued_id += 1;
+        conversation.queued.push_back(Queued {
+            id,
+            outgoing,
+            shown: vec![line],
+            instance: instance.clone(),
+            window,
+            guard,
+        });
         self.interrupt(key);
         Ok(())
     }
@@ -868,6 +873,7 @@ impl Chats {
             && conversation.driver == Driver::Claude
             && resume.is_some())
         .then(|| Queued {
+            id: 0,
             outgoing: outgoing.clone(),
             shown: Vec::new(),
             instance: instance.clone(),
@@ -946,6 +952,21 @@ impl Chats {
                 let _ = events.unbounded_send(tag(Ok(Event::Failed(error))));
             }
         });
+    }
+
+    /// Stops only if `key` is still running `expected_turn`, so a stale Stop
+    /// click never interrupts a later turn or another conversation.
+    pub fn stop_turn(&mut self, key: &Key, expected_turn: Option<u64>) -> bool {
+        let Some(conversation) = self.conversations.get(key) else {
+            return false;
+        };
+        if !matches!(conversation.status, Status::Starting | Status::Streaming)
+            || conversation.turn != expected_turn
+        {
+            return false;
+        }
+        self.stop(key);
+        true
     }
 
     /// Stop: the running turn ends, and a steer still waiting is shown as
@@ -1116,11 +1137,44 @@ impl Chats {
         true
     }
 
+    /// Removes the exact waiting user submission identified by `submission_id`
+    /// and returns its text and images, or `None` if it is no longer waiting.
+    pub fn cancel_queued(&mut self, key: &Key, submission_id: u64) -> Option<Outgoing> {
+        let conversation = self.conversations.get_mut(key)?;
+        let index = conversation
+            .queued
+            .iter()
+            .position(|q| q.id == submission_id && !q.shown.is_empty())?;
+        conversation.queued.remove(index).map(|q| q.outgoing)
+    }
+
     pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
         let conversation = self.conversations.get_mut(key)?;
-        (!conversation.busy())
+        let mut first = (!conversation.busy())
             .then(|| conversation.queued.pop_front())
-            .flatten()
+            .flatten()?;
+        if first.shown.is_empty() {
+            return Some(first);
+        }
+        // Only adjacent steers for the same document revision go together.
+        while conversation
+            .queued
+            .front()
+            .is_some_and(|next| next.guard == first.guard && !next.shown.is_empty())
+        {
+            let next = conversation.queued.pop_front().unwrap();
+            first.outgoing.text = [first.outgoing.text.as_str(), next.outgoing.text.as_str()]
+                .into_iter()
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            first.outgoing.images.extend(next.outgoing.images);
+            first.outgoing.settings = next.outgoing.settings;
+            first.shown.extend(next.shown);
+            first.instance = next.instance;
+            first.window = next.window;
+        }
+        Some(first)
     }
 
     pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, queued: Queued) {
