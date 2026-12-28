@@ -6,7 +6,7 @@
     "options": {
       "includeMarkedContent": true,
       "disableNormalization": true,
-      "textBox": "view",
+      "textBox": "visible",
       "omitUnmappedText": true,
       "includeCharMetrics": true
     }
