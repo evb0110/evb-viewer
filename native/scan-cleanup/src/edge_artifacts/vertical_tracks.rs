@@ -443,14 +443,14 @@ pub(crate) struct Divider {
     pub(crate) divider_x: Option<f64>,
     pub(crate) core: std::ops::Range<usize>,
     divider_rows: Vec<RowInterval>,
+    native: Option<(usize, Vec<std::ops::Range<usize>>)>,
     tilt: f64,
     retain_shoulders: bool,
     pub(crate) clear: Vec<(usize, usize)>,
 }
 
 impl Divider {
-    // Inspect each native scanline once. A connected mark on paper or a
-    // second dark run beyond a paper gap vetoes that row, not the sheet.
+    // Keep only the contiguous dark run at the fitted axis on each source row.
     pub(crate) fn check_source(
         &mut self,
         ink: &LocalInk,
@@ -459,37 +459,65 @@ impl Divider {
         pixel: impl Fn(usize, usize) -> u8,
     ) {
         let (w, h) = (ink.ink.width(), ink.ink.height());
-        let mut last = vec![0; sw];
-        let mut refused = vec![false; h];
-        for y in 0..sh {
+        let mut widths = vec![0; h];
+        let mut native = vec![0..0; sh];
+        for (y, limit) in native.iter_mut().enumerate() {
             let row = y * h / sh;
-            let core = (self.core.start, self.core.end);
-            let (a, b) = self.divider_rows[row].1.unwrap_or(core);
-            let left = a.min(self.core.start).saturating_sub(4) * sw / w;
-            let right = ((b.max(self.core.end) + 4).min(w) * sw).div_ceil(w);
-            let threshold = ink.paper.at(a, row) - SEED_CONTRAST;
-            let (mut runs, mut length) = (0, 0);
-            for (x, previous) in last.iter_mut().enumerate().take(right).skip(left) {
-                let col = x * w / sw;
-                let dark = f64::from(pixel(x, y)) < threshold;
-                length = if dark { length + 1 } else { 0 };
-                runs += usize::from((a..b).contains(&col) && length == 2);
-                if dark
-                    && (length >= 2 || y > 0 && *previous == y)
-                    && (runs > 1 || (col + 1 < a || col > b) && !ink.ink.get(col, row))
-                {
-                    refused[row] = true;
-                    if row > 0 && *previous == y {
-                        refused[(y - 1) * h / sh] = true;
-                    }
-                }
-                *previous = if dark { y + 1 } else { 0 };
+            let Some((a, b)) = self.divider_rows[row].1 else {
+                continue;
+            };
+            let left = a.saturating_sub(4) * sw / w;
+            let right = ((b + 4).min(w) * sw).div_ceil(w);
+            let line: Vec<_> = (left..right).map(|x| pixel(x, y)).collect();
+            let mid = (a + b) * sw / (2 * w) - left;
+            let mut l = mid;
+            let mut r = mid;
+            while l > 0 && line[l - 1] < 128 {
+                l -= 1;
+            }
+            while r < line.len() && line[r] < 128 {
+                r += 1;
+            }
+            let paper = ink.paper.at(a, row);
+            // Estimate the noise floor from nearby paper, excluding the edge itself.
+            let floor = line
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &p)| {
+                    ((i + 1 < l || i > r) && f64::from(p) > paper - SEED_CONTRAST).then_some(p)
+                })
+                .min()
+                .unwrap_or(paper as u8);
+            let clean = l > 0
+                && r < line.len()
+                && line[mid] < 128
+                && line[l - 1].min(line[r]).saturating_add(12) >= floor
+                && (l < 2 || line[l - 2] >= 128)
+                && (r + 1 == line.len() || line[r + 1] >= 128);
+            // Intersect all native scanlines of the cell. Round both edges inward.
+            let start = a.max(((left + l) * w).div_ceil(sw));
+            let end = b.min((left + r) * w / sw);
+            self.divider_rows[row].1 = (clean && start < end).then_some((start, end));
+            *limit = left + l..left + r;
+            widths[row] = widths[row].max(r - l);
+        }
+        // A single stair step may move by one grid cell. Sustained widening is a contact.
+        let mut sorted: Vec<_> = widths.iter().copied().filter(|&n| n > 0).collect();
+        sorted.sort_unstable();
+        let typical = sorted.get(sorted.len() / 2).copied().unwrap_or(0);
+        for (y, span) in &mut self.divider_rows {
+            let y = *y;
+            if widths[y] > typical
+                && (widths[y] > typical + sw.div_ceil(w)
+                    || y > 0 && widths[y - 1] > typical
+                    || y + 1 < h && widths[y + 1] > typical)
+            {
+                *span = None;
             }
         }
-        self.clear.retain(|&(_, y)| !refused[y]);
-        for (y, span) in &mut self.divider_rows {
-            *span = span.filter(|_| !refused[*y]);
-        }
+        self.native = Some((sw, native));
+        self.clear
+            .retain(|&(x, y)| self.divider_rows[y].1.is_some_and(|(a, b)| a <= x && x < b));
     }
 
     pub(crate) fn beside_cut(
@@ -518,10 +546,21 @@ impl Divider {
         // Preserve an independently owned full track when the cut grazes its outer edge.
         self.retain_shoulders |=
             !self.core.contains(&cut) && (0..ink.height()).any(|y| ink.get(cut, y));
-        (
-            fit_divider(&self, ink.width(), &scale),
-            self.retain_shoulders,
-        )
+        let mut pieces = fit_divider(&self, ink.width(), &scale);
+        // Quantized knots can round outward differently at source resolution.
+        if let Some((width, limits)) = &self.native {
+            let height = limits.len();
+            pieces.retain(|knots| {
+                limits.iter().enumerate().all(|(y, limit)| {
+                    ribbon_columns_at(knots, y, *width, height).is_none_or(|(a, b)| {
+                        self.divider_rows[y * ink.height() / height].1.is_some()
+                            && limit.start <= a
+                            && b <= limit.end
+                    })
+                })
+            });
+        }
+        (pieces, self.retain_shoulders)
     }
 }
 
@@ -990,6 +1029,7 @@ fn divider_core(
     let envelope = trunk_quantile_envelope(track, pixels(20.), 1, 2);
     let mut rows: Vec<RowInterval> = (0..height).map(|y| (y, None)).collect();
 
+    let mut cut = vec![0..0; height];
     let eligible = |x, y| {
         !protection.authored[map.label_at(x, y) as usize]
             && !search.manual_protected.is_some_and(|m| m.get(x, y))
@@ -1011,16 +1051,7 @@ fn divider_core(
         let start = run.left.max(band.start).max(lo);
         let end = (run.right + 1).min(band.end).min(hi);
         if !contact {
-            let dark = |&x: &usize| {
-                search.raw.get(x, y) < 128
-                    && eligible(x, y)
-                    && !search
-                        .color
-                        .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
-            };
-            owner
-                .clear
-                .extend((start..end).filter(dark).map(|x| (x, y)));
+            cut[y] = start..end;
         }
         // Allow a one-cell stair step beside print, but only own the fitted core.
         if protection.near_print[y] && (run.left + 1 < band.start || run.right > band.end) {
@@ -1054,6 +1085,18 @@ fn divider_core(
                     && !colors.is_some_and(|(im, model)| model.is_chromatic(im.get(x, *y)))
             })
         });
+        if let Some((l, r)) = *span {
+            for x in l..r {
+                if cut[*y].contains(&x)
+                    && search.raw.get(x, *y) < 128
+                    && !search
+                        .color
+                        .is_some_and(|im| is_raw_chromatic(im.get(x, *y)))
+                {
+                    owner.clear.push((x, *y));
+                }
+            }
+        }
     }
     // A straight rule embedded in aligned columns cannot prove a seam.
     let aligned = |r: &&RowRun| {
