@@ -2349,6 +2349,12 @@ impl<I> Tiles<I> {
         count > 0
     }
 
+    pub fn first_unmet<'a>(&self, visible: &'a [TileKey]) -> Option<&'a TileKey> {
+        visible
+            .iter()
+            .find(|key| self.image(key).is_none() && !self.refused(key))
+    }
+
     pub fn visible_work_done(&self) -> bool {
         self.plan[..self.viewport_plan_len]
             .iter()
