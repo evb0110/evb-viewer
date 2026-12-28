@@ -4186,7 +4186,7 @@ mod tests {
         tab_to(&editor, cx);
         cx.simulate_keystrokes("enter");
         let (x, y, w, h) = zones(cx).fill[0].bounds().unwrap();
-        assert!(h < 0.25 && h >= MIN_BOX && w <= 0.25);
+        assert!((MIN_BOX..0.25).contains(&h) && w <= 0.25);
         cx.simulate_keystrokes("right escape");
         let moved = zones(cx).fill[0].bounds().unwrap();
         assert!((moved.0 - x - 0.01).abs() < 1e-6 && moved.1 == y);
