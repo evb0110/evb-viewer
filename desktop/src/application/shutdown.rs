@@ -1035,6 +1035,52 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[gpui::test]
+    fn shutdown_preserves_before_confirmation_and_repeats_only_on_acceptance(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures::FutureExt;
+        use std::rc::Rc;
+
+        for (answer, first) in [
+            (None, true),
+            (None, false),
+            (Some(false), true),
+            (Some(true), false),
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let writes = calls.clone();
+            let (send, receive) = futures::channel::oneshot::channel();
+            let mut task = cx.update(|cx| {
+                preserve_on_exit(
+                    None,
+                    Some(evb_desktop::updates::Settlement(receive)),
+                    Duration::from_secs(10),
+                    move |_| {
+                        writes.set(writes.get() + 1);
+                        gpui::Task::ready(first || writes.get() == 2)
+                    },
+                    cx,
+                )
+            });
+            assert_eq!(calls.get(), 1, "the installer cannot delay the first write");
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(4900));
+            cx.run_until_parked();
+            assert!((&mut task).now_or_never().is_none());
+            if let Some(accepted) = answer {
+                send.send(accepted).unwrap();
+            } else {
+                // Keep the sender alive beyond the cutoff.
+                cx.executor().advance_clock(Duration::from_millis(101));
+            }
+            cx.run_until_parked();
+            let repeat = answer == Some(true);
+            assert_eq!(calls.get(), if repeat { 2 } else { 1 });
+            assert_eq!(task.now_or_never(), Some(first || repeat));
+        }
+    }
+
     const SCALED: Clocks = Clocks {
         step: Duration::from_millis(80),
         cleanup: Duration::from_millis(200),
