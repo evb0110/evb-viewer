@@ -370,3 +370,19 @@ fn a_line_the_columns_missed_between_tight_lines_stays() {
         ["Alpha", "12.50", "Gamma", "Beta"]
     );
 }
+
+#[test]
+fn an_introduction_does_not_choose_the_direction_of_the_columns_below() {
+    for length in [10, 100] {
+        let intro = "x".repeat(length);
+        let order = ordered(
+            gutter(0.4, 0.9),
+            &[
+                (&intro, [100., 100., 900., 250.], 1),
+                ("שמאל", [100., 400., 450., 800.], 8),
+                ("ימין", [550., 400., 900., 800.], 8),
+            ],
+        );
+        assert_eq!(order, [intro.as_str(), "ימין", "שמאל"]);
+    }
+}
