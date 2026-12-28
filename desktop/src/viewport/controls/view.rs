@@ -3242,7 +3242,7 @@ impl Viewer {
                 );
                 if let Some(command) = retry
                     && (command != update::Command::Install
-                        || matches!(update::offer_frame(cx), Some(update::StateSummary::Ready { version: ready }) if Some(ready) == version))
+                        || matches!(update::offer_frame(cx), Some(update::StateSummary::Ready { version: ready }) if Some(&ready) == version.as_ref()))
                 {
                     let label = match command {
                         update::Command::DownloadPage => command.label(cx),
