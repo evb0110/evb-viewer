@@ -64,6 +64,7 @@ struct CropEditFields {
     margins: [Entity<NumberField>; 4],
     range: Entity<Field>,
     mirror: FocusHandle,
+    opposite: Kept<usize, Option<Geometry>>,
     _subs: Vec<Subscription>,
 }
 
@@ -472,6 +473,7 @@ impl Viewer {
                 margins,
                 range,
                 mirror,
+                opposite: Kept::new(),
                 _subs: subs,
             }));
         }
@@ -961,12 +963,51 @@ impl Viewer {
         true
     }
 
-    pub(super) fn crop_overlay(
-        &self,
-        dialog: &Dialog,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn crop_overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let shared = self.shared().cloned();
+        let Some((_, crop)) = self.crop_dialog() else {
+            return div().into_any_element();
+        };
+        let pages = if matches!(crop.stage, Stage::Edit) {
+            crop.pages()
+        } else {
+            Vec::new()
+        };
+        let mirror_effective = crop.mirror_effective();
+        let opposite = mirror_effective
+            .then_some(&pages)
+            .into_iter()
+            .flatten()
+            .map(|&i| i as usize + 1)
+            .find(|page| page % 2 != crop.current % 2)
+            .and_then(|page| {
+                let doc = shared.as_ref()?.read(cx);
+                doc.current(crop.targets.generation).ok()?;
+                let kept = &mut crop.fields.as_mut()?.opposite;
+                if kept.wanted_key() == Some(&page) {
+                    return None;
+                }
+                if let Some((&key, result)) = kept.current_entry()
+                    && key == page
+                {
+                    return *result;
+                }
+                let (path, lease) = doc.view_source();
+                kept.load(
+                    page,
+                    cx,
+                    |v| Some(&mut v.crop_dialog()?.1.fields.as_mut()?.opposite),
+                    move || {
+                        let _lease = lease;
+                        Geometry::read(&path, page).ok()
+                    },
+                    |_, _, result, _| result,
+                );
+                *kept.current()?
+            });
+        let Some(dialog) = self.controls.dialog.as_ref() else {
+            return div().into_any_element();
+        };
         let Panel::Crop(crop) = &dialog.panel else {
             return div().into_any_element();
         };
@@ -983,8 +1024,7 @@ impl Viewer {
 
         let margins = crop.margins();
         let has_usable_margins = margins.is_some();
-        let selected_pages = crop.pages();
-        let has_pages = !selected_pages.is_empty();
+        let has_pages = !pages.is_empty();
         let is_valid = has_usable_margins && has_pages;
         let range_invalid = crop.range_invalid();
 
@@ -997,41 +1037,14 @@ impl Viewer {
 
         // Live preview geometry matching Stable `PdfCropDialog.vue`.
         let preview_w = tokens::CROP_DIALOG_INPUT_WIDTH * scale;
-        let aspect = crop
-            .geometry
-            .as_deref()
-            .map(Geometry::display_aspect_ratio)
-            .unwrap_or(210.0 / 297.0);
-        let raw_h = if aspect.is_finite() && aspect > 0.0 {
-            preview_w / aspect as f32
-        } else {
-            preview_w * (297.0 / 210.0)
+        let Some(reference) = crop.geometry.as_deref() else {
+            return div().into_any_element();
         };
-        let preview_h = raw_h.clamp(48.0 * scale, 220.0 * scale);
-
-        let current_rect = crop
-            .geometry
-            .as_deref()
-            .and_then(Geometry::current_crop_preview);
-        let area_rect = crop
-            .geometry
-            .as_deref()
-            .map(|g| g.margins_preview(crop.margins_pt))
-            .unwrap_or(NormalizedRect {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            });
-        let mirror_effective = crop.mirror_effective();
-        let opposite = mirror_effective
-            .then_some(selected_pages)
-            .into_iter()
-            .flatten()
-            .find(|&i| (i as usize + 1) % 2 != crop.current % 2)
-            .and_then(|i| self.pages().get(i as usize))
-            .zip(crop.geometry.as_deref())
-            .zip(margins);
+        let aspect = reference.display_aspect_ratio();
+        let preview_h = (preview_w / aspect as f32).clamp(48.0 * scale, 220.0 * scale);
+        let current_rect = reference.current_crop_preview();
+        let area_rect = reference.margins_preview(crop.margins_pt);
+        let opposite = opposite.zip(margins);
         let dash_color: Hsla = Hsla::from(rgba(palette.text_muted)).opacity(0.6);
         let current_fill: Hsla = Hsla::from(rgba(palette.bg_muted)).opacity(0.65);
 
@@ -1101,11 +1114,10 @@ impl Viewer {
         } else {
             preview_w
         };
-        let preview_container = if let Some(((page, reference), margins)) = opposite {
-            let other = Geometry::from_page_box(page);
+        let preview_container = if let Some((other, margins)) = opposite {
             let m = margins.facing(
                 selection::normalize_crop_rotation(reference.rotation),
-                page.rotation,
+                selection::normalize_crop_rotation(other.rotation),
                 true,
             );
             let pair_h = |ratio: f64| (pair_w / ratio as f32).clamp(48.0 * scale, 196.0 * scale);
@@ -1522,6 +1534,18 @@ mod tests {
         crop.stage = Stage::Edit;
         viewer.show_panel(Panel::Crop(crop), window, cx);
         viewer.init_crop_edit_fields(window, cx);
+        // Inert readers have no engine. Supply the uncropped second sheet for ordinary preview tests.
+        if let Some(other) = viewer.pages().get(1).map(Geometry::from_page_box) {
+            viewer
+                .crop_dialog()
+                .unwrap()
+                .1
+                .fields
+                .as_mut()
+                .unwrap()
+                .opposite
+                .set_ready(2, Some(other));
+        }
     }
 
     #[test]
@@ -2400,6 +2424,48 @@ mod tests {
             &[page(0), page(0), page(0), page(0)],
         );
         assert!(mixed_parity.can_toggle_mirror());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn mirror_waits_for_the_opposite_media_box_before_showing_physical_margins(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-media", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                let mut second = page(0);
+                second.view_box[2] = 100.;
+                v.document.as_mut().unwrap().pages = vec![page(0), second];
+                let targets = v.page_targets_at(1);
+                open_edit(v, targets, 1, None, [0., 0., 60., 0.], window, cx);
+                let kept = &mut v.crop_dialog().unwrap().1.fields.as_mut().unwrap().opposite;
+                kept.forget();
+                assert!(kept.begin(2, cx));
+                v.set_crop_mirror(true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("crop-preview-mirror-page").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut geometry = Geometry::from_page_box(&page(0));
+                geometry.crop_box = Some(Geometry::from_page_box(&v.pages()[1]).media_box);
+                let kept = &mut v.crop_dialog().unwrap().1.fields.as_mut().unwrap().opposite;
+                assert!(kept.land(2, Some(geometry)));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let sheet = cx.debug_bounds("crop-preview-mirror-page").unwrap();
+        let area = cx.debug_bounds("crop-preview-mirror-area").unwrap();
+        let share =
+            f32::from(sheet.right() - area.right() - px(1.)) / (f32::from(sheet.size.width) - 2.);
+        assert!((share - 0.30).abs() < 0.02, "60 points of 200: {share}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

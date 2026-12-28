@@ -4159,7 +4159,7 @@ impl Viewer {
             return Some(self.output_overlay(dialog, output, window, cx));
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
-            return Some(self.crop_overlay(dialog, window, cx));
+            return Some(self.crop_overlay(window, cx));
         }
         if let Panel::Extract(extract) = &dialog.panel {
             return Some(self.extract_overlay(dialog, extract, window, cx));
