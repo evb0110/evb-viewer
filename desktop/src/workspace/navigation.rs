@@ -23,6 +23,7 @@ pub enum Distance {
 /// The selected leaf can differ from the sheet under the reading edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
+    pub(crate) zoom: crate::viewport::Zoom,
     pub page: usize,
     pub sheet: usize,
     pub point: Option<[f64; 2]>,
@@ -84,7 +85,8 @@ impl Rows {
         match distance {
             Distance::Far => self.index(from.sheet).abs_diff(self.index(to.sheet)) >= FAR_ROWS,
             Distance::Any => {
-                self.leaf(from) != self.leaf(to)
+                from.zoom != to.zoom
+                    || self.leaf(from) != self.leaf(to)
                     || from.sheet != to.sheet
                     || match (from.point, to.point) {
                         (Some(a), Some(b)) => {
@@ -312,6 +314,7 @@ mod tests {
 
     fn at(page: usize) -> Position {
         Position {
+            zoom: crate::viewport::Zoom::FitWidth,
             page,
             sheet: page,
             point: Some([80., 250.]),

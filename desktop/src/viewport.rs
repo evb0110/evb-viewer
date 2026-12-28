@@ -864,6 +864,7 @@ struct NavigationTarget {
     page: usize,
     anchor: Anchor,
     keep: [bool; 2],
+    zoom: Option<Zoom>,
 }
 
 impl From<Anchor> for NavigationTarget {
@@ -872,6 +873,7 @@ impl From<Anchor> for NavigationTarget {
             page: anchor.page,
             anchor,
             keep: [false; 2],
+            zoom: None,
         }
     }
 }
@@ -3122,6 +3124,9 @@ impl Viewer {
         self.hold_for_jump(target.page);
         self.land(target.page, |viewer| {
             let before = viewer.scroll;
+            if let Some(zoom) = target.zoom {
+                viewer.zoom = zoom;
+            }
             viewer.restore_anchor(&anchor);
             if target.keep[0] {
                 viewer.scroll.left = before.left;

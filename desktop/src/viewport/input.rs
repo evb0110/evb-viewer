@@ -1473,6 +1473,47 @@ mod link_tests {
     use crate::selection::tests::linked_page;
 
     #[gpui::test]
+    fn destination_zoom_xyz_link_lands_at_the_requested_scale(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let text = linked_page(json!([
+                {"subtype":"Link","id":"zoom","rect":[100,680,150,720],
+                 "dest":[1,{"name":"XYZ"},120,600,2.5]}
+            ]));
+            viewer.document.as_mut().unwrap().text = text;
+            let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
+            viewer.activate_link(hit.link.unwrap(), "pointer", cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(2.5));
+            let [x, y] = viewer.reading_point(2, false).unwrap();
+            assert!(
+                (x - 120.).abs() < 0.01 && (y - 600.).abs() < 0.01,
+                "{x}, {y}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn destination_zoom_null_and_invalid_values_keep_the_last_zoom(cx: &mut gpui::TestAppContext) {
+        use crate::selection::layer::Destination;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(2.);
+            for (kind, coords) in [
+                ("XYZ", json!([40, 710, 3])),
+                ("XYZ", json!([40, 710, null])),
+                ("XYZ", json!([40, 710, 0])),
+                ("XYZ", json!([40, 710, -1])),
+                ("FitR", json!([40, 500, 40, 710])),
+                ("FitH", json!([550])),
+            ] {
+                let dest = Destination::bookmark(&json!({"kind":kind,"coordinates":coords}));
+                viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
+                if coords[2] != 3 {
+                    assert_eq!(viewer.zoom, Zoom::Manual(3.), "{kind} {coords}");
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
     fn xyz_keeps_null_axes_and_back_replays_columns(cx: &mut gpui::TestAppContext) {
         use crate::workspace::navigation::Step;
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {

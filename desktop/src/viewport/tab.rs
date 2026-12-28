@@ -2212,6 +2212,7 @@ impl Viewer {
             [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
         });
         navigation::Position {
+            zoom: self.displayed_held_view().map_or(self.zoom, |v| v.zoom),
             page,
             sheet,
             point,
@@ -2335,6 +2336,7 @@ impl Viewer {
         self.position_anchor(
             super::NavigationTarget {
                 page: target.page,
+                zoom: Some(target.zoom),
                 ..anchor.into()
             },
             None,
