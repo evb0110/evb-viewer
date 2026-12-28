@@ -687,6 +687,7 @@ fn wait_until_kept_beside_save(
 fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
     use crate::workspace::{close::Scope, document::FailedSave};
     for (case, point, closing) in [
+        ("proof", "whole-read", None),
         ("early", "s2a-committed", None),
         ("late", "s3-copied", None),
         ("answered", "s3-copied", Some(Scope::Quit)),
@@ -700,6 +701,11 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let file = root.join("Book.pdf");
         let original = crate::whiteboard::build_blank_pdf(2);
         std::fs::write(&file, &original).unwrap();
+        if case == "proof" {
+            crate::store::fsio::NO_CLONE.set(true);
+            crate::store::ROOM.set(Some(false));
+            drill::on("whole-read", || Err(io::ErrorKind::Other.into()));
+        }
         let shared = cx.update(|cx| {
             let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
             let shared = seed.tab.shared.clone().unwrap();
@@ -708,6 +714,11 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
             shared
         });
         disk.settle(cx);
+        if case == "proof" {
+            drill::clear();
+            crate::store::ROOM.set(None);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
         let intent = FailedSave::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
@@ -723,6 +734,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let (hangs, hung) = mpsc::channel();
         let (answer, answered) = mpsc::channel::<()>();
         let save = std::thread::spawn(move || {
+            drill::let_time_pass();
             drill::on(point, move || {
                 hangs.send(()).unwrap();
                 let _ = answered.recv();
@@ -754,6 +766,23 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         };
         assert!(!says(cx), "{case}");
         wait_until_kept_beside_save(&shared, case, cx);
+        if case == "proof" {
+            let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+            let dir = disk
+                .store
+                .root()
+                .join(crate::store::manifest::DOCUMENTS_DIR)
+                .join(id);
+            assert!(std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("drafts-meanwhile-")
+                    && std::fs::read_to_string(entry.path())
+                        .unwrap()
+                        .contains("During the Save")
+            }));
+        }
         assert!(!says(cx), "{case}");
         cx.update(|cx| shared.update(cx, |shared, _| shared.age_save_for_test()));
         assert!(says(cx), "{case}");

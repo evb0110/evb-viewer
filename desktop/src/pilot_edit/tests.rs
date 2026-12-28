@@ -2163,6 +2163,32 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
 }
 
 #[test]
+fn save_reuses_only_a_lasting_read() {
+    use store::{drill::testing, witness::first_look};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("proof.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    testing::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    let missing = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    testing::slow_clock();
+    let recent = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    testing::let_time_pass();
+    let stable = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    assert!(missing.is_none(), "missing change time");
+    assert!(recent.is_none(), "still within the clock step");
+    assert_eq!(
+        stable,
+        Some(content(&mut File::open(&path).unwrap()).unwrap())
+    );
+}
+
+#[test]
 fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
     use std::sync::mpsc::sync_channel;
     let root = tempfile::tempdir().unwrap();
@@ -2190,6 +2216,7 @@ fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
     let (started, reading) = sync_channel(0);
     let (resume, paused) = sync_channel(0);
     let worker = std::thread::spawn(move || {
+        store::drill::testing::let_time_pass();
         let mut first = true;
         store::drill::testing::on("whole-read", move || {
             if std::mem::take(&mut first) {
