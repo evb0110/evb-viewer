@@ -318,7 +318,22 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 jumpLanding.documentRevision === options.getDocumentRevision() &&
                 jumpLanding.page <= options.numPages.value
             ) {
-                return jumpLanding.page;
+                if (!container || !geometry || !options.continuousScroll.value || anchor.affinity !== 'center') {
+                    return jumpLanding.page;
+                }
+                // Pointer zoom can move the landing entirely off screen without a user scroll.
+                const rect = geometry.pageRects[jumpLanding.page - 1];
+                const top = container.scrollTop + geometry.physicalScrollOrigin;
+                const left = container.scrollLeft;
+                if (
+                    rect &&
+                    rect.top < top + geometry.viewportHeight &&
+                    rect.top + rect.height > top &&
+                    rect.left < left + geometry.viewportWidth &&
+                    rect.left + rect.width > left
+                ) {
+                    return jumpLanding.page;
+                }
             }
             jumpLanding = null;
             // Start anchors carry a known placement/segment transition while
