@@ -2097,41 +2097,24 @@ impl Viewer {
                 _ => y = Some(v),
             }
         }
-        let zoom = dest
-            .magnification(page, self.rotation, self.viewport)
-            .map(|scale| {
-                let (id, generation) = self.layout_identity();
-                let mut cache = self.layout_cache.borrow_mut();
-                // Manual zoom can normalize page widths even when leaving Fit Height.
-                cache.prepare_metrics(
-                    id,
-                    generation,
-                    self.pages(),
-                    self.rotation,
-                    self.equalize_widths,
-                    self.continuous && !self.equalize_widths,
-                    self.view_mode,
-                );
-                super::Zoom::Manual(crate::layout::clamp_manual_zoom(
-                    scale / cache.page_scale(number),
-                ))
-            });
-        let mut anchor = crate::layout::Anchor::page_start(number);
+        let mut anchor = y.map_or_else(
+            || crate::layout::Anchor::page_start(number),
+            |v| self.destination_anchor(number, v, 0.),
+        );
         if let Some(x) = x {
             anchor.page_x_fraction = x;
             anchor.viewport_x_fraction = if dest.centred() { 0.5 } else { 0. };
         }
-        if let Some(y) = y
-            && (zoom.is_some() || keep[1] || !self.fits_height(number))
+        if keep[1]
+            && let Some(y) = y
         {
             anchor.page_y_fraction = y;
             anchor.affinity = crate::layout::Affinity::Center;
         }
         Some(super::NavigationTarget {
-            zoom,
             page: number,
             anchor,
-            keep: keep.map(|axis| same && axis && zoom.is_none()),
+            keep: keep.map(|axis| same && axis),
         })
     }
 
@@ -7379,7 +7362,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn destination_zoom_fits_a_rotated_cropped_bookmark(cx: &mut gpui::TestAppContext) {
+    fn bookmarks_with_fit_r_or_xyz_zoom_keep_reader_zoom_and_land_at_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::viewport::Zoom;
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.viewport = (600., 400.);
@@ -7391,24 +7376,27 @@ mod tests {
             page.user_unit = 2.;
             doc.pages_generation += 1;
             viewer.jump(1);
-            let entry = json!({"title":"Detail","pageIndex":1,"items":[],
+            let fit_r = json!({"title":"Detail","pageIndex":1,"items":[],
                 "originalDestination":{"kind":"FitR","coordinates":[150,240,250,440]}});
-            viewer.go_to_bookmark(&rows(&[entry], &BTreeSet::new())[0], cx);
-            assert_eq!(viewer.zoom, Zoom::Manual(1.5));
-            let geometry = viewer.geometry.as_ref().unwrap();
-            let rect = geometry.page_rects[1];
-            // Turned PDF y spans the viewport width, x fits inside its height.
-            let left = rect.left + 140. * 3. - viewer.scroll.left;
-            let top = rect.top + 100. * 3. - geometry.physical_scroll_origin - viewer.scroll.top;
+            viewer.go_to_bookmark(&rows(&[fit_r], &BTreeSet::new())[0], cx);
+            assert_eq!((viewer.page, viewer.zoom), (2, Zoom::FitHeight));
+
+            viewer.zoom = Zoom::Manual(2.);
+            viewer.jump(1);
+            let xyz = json!({"title":"Zoomed","pageIndex":2,"items":[],
+                "originalDestination":{"kind":"XYZ","coordinates":[75,650,4]}});
+            viewer.go_to_bookmark(&rows(&[xyz], &BTreeSet::new())[0], cx);
+            assert_eq!((viewer.page, viewer.zoom), (3, Zoom::Manual(2.)));
+            let [x, y] = viewer.reading_point(3, false).unwrap();
             assert!(
-                left.abs() < 0.01 && (-0.01..=100.01).contains(&top),
-                "{left}, {top}"
+                (x - 75.).abs() < 0.01 && (y - 650.).abs() < 0.01,
+                "{x}, {y}"
             );
         });
     }
 
     #[gpui::test]
-    fn destination_zoom_back_and_forward_restore_the_view(cx: &mut gpui::TestAppContext) {
+    fn back_and_forward_restore_place_without_changing_zoom(cx: &mut gpui::TestAppContext) {
         use crate::{viewport::Zoom, workspace::navigation::Step};
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.viewport = (600., 400.);
@@ -7419,11 +7407,27 @@ mod tests {
             let entry = json!({"title":"Detail","pageIndex":2,"items":[],
                 "originalDestination":{"kind":"XYZ","coordinates":[75,650,4]}});
             viewer.go_to_bookmark(&rows(&[entry], &BTreeSet::new())[0], cx);
+            assert_eq!((viewer.page, viewer.zoom), (3, Zoom::Manual(2.)));
+
+            viewer.zoom_to(Zoom::Manual(1.5), (300., 200.));
+            let before_back = viewer.reading_point(3, false).unwrap();
             viewer.navigate(Step::Back, cx);
-            assert_eq!((viewer.page, viewer.zoom), (1, Zoom::Manual(2.)));
-            assert_eq!(viewer.reading_point(1, false).unwrap(), before);
+            assert_eq!((viewer.page, viewer.zoom), (1, Zoom::Manual(1.5)));
+            let back = viewer.reading_point(1, false).unwrap();
+            assert!(
+                (back[0] - before[0]).abs() < 0.01 && (back[1] - before[1]).abs() < 0.01,
+                "{back:?} vs {before:?}"
+            );
+
+            viewer.zoom_to(Zoom::Manual(2.5), (300., 200.));
             viewer.navigate(Step::Forward, cx);
-            assert_eq!((viewer.page, viewer.zoom), (3, Zoom::Manual(4.)));
+            assert_eq!((viewer.page, viewer.zoom), (3, Zoom::Manual(2.5)));
+            let forward = viewer.reading_point(3, false).unwrap();
+            assert!(
+                (forward[0] - before_back[0]).abs() < 0.01
+                    && (forward[1] - before_back[1]).abs() < 0.01,
+                "{forward:?} vs {before_back:?}"
+            );
         });
     }
 
