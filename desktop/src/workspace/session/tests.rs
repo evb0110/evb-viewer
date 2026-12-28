@@ -19855,7 +19855,6 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             };
             panel::toggle(Some(tabs[1].clone()), Some(viewer.clone()), window, cx);
             let assistant = cx.global_mut::<Assistant>();
-            assistant.probes.clear();
             assistant.instances = Some(vec![codex.clone()]);
             assistant.selected = Some("test-codex".into());
             assistant
