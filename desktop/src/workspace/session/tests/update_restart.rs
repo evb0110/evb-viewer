@@ -242,7 +242,11 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
     let (root, mut view, owner, field) = assistant_with_attachment(cx);
     view.simulate_input("Keep this");
     let first = cx.read(|cx| workspaces(cx)[0]);
-    cx.update(|cx| Settings::set_preference(AssistantPanelEnabled(false), cx));
+    cx.update(|cx| {
+        // Restart drains the preference writes made when Assistant is toggled.
+        cx.set_global(Settings::load(Some(root.path())));
+        Settings::set_preference(AssistantPanelEnabled(false), cx);
+    });
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
     let combine = cx.read(|cx| first.read(cx).unwrap().active_viewer().unwrap().clone());
