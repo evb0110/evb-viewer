@@ -315,8 +315,16 @@ impl Viewer {
             "The Save did not complete; re-read the document before reporting it saved.",
         );
         receipt.turn = turn.clone();
+        if receipt.stale(self, cx) {
+            return wait;
+        }
         self.commit_inline_editors(window, cx);
+        receipt.prepared(self, cx);
+        if receipt.stale(self, cx) {
+            return wait;
+        }
         self.keep_note_open_then(window, cx, move |viewer, _, cx| {
+            receipt.prepared(viewer, cx);
             if !receipt.stale(viewer, cx) {
                 viewer.save_with_receipt(Some(receipt), cx);
             }
@@ -471,7 +479,10 @@ impl Viewer {
             reply["wouldRun"] = true.into();
             return Ok(Run::Done(reply));
         }
-        if LOCKED.contains(&id) && !self.finish_image(true, cx) {
+        if LOCKED.contains(&id)
+            && !matches!(id, "file.save_as" | "file.repair_save")
+            && !self.finish_image(true, cx)
+        {
             return Err("The picture being placed could not be applied.".into());
         }
         if let Some((clockwise, plan, generation)) = rotation {
@@ -554,11 +565,16 @@ impl Viewer {
                     .ok_or_else(|| format!("{name} is not currently available."))?
                     .content();
                 let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
-                self.agent_dispatch(
-                    Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
+                let action = Action::Reader(if redo { Reader::Redo } else { Reader::Undo });
+                let target = self.agent_enabled(action, window, cx)?;
+                self.dispatch_for(
+                    action,
+                    (Origin::Agent, None, Some(turn.clone())),
+                    target,
+                    None,
                     window,
                     cx,
-                )?;
+                );
                 let answer = move |view: &Self, cx: &App| {
                     let edits = view.shared().and_then(|s| s.read(cx).edits.as_ref());
                     // After exactly one replay the opposite cursor names the command just crossed.

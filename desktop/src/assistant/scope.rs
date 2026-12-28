@@ -70,6 +70,18 @@ impl Turn {
         self.0.as_ref().map(|(_, binding)| &binding.guard)
     }
 
+    /// Only the receipt's private binding follows its own completed preparation.
+    /// This is not an admission of new edits for the rest of the turn.
+    pub(crate) fn prepared(&mut self, tab: &str, instance: Option<u64>, content: Option<String>) {
+        if let Some((scopes, binding)) = &mut self.0
+            && scopes.running(binding)
+            && binding.guard.tab_id == tab
+            && binding.guard.instance == instance
+        {
+            binding.guard.content = content;
+        }
+    }
+
     pub fn leave_unsaved(&self) -> bool {
         self.0.as_ref().is_some_and(|(_, b)| b.leave_unsaved)
     }

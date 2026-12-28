@@ -2729,20 +2729,26 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let origin = (source, None);
+        let origin = (source, None, None);
         self.dispatch_for(action, origin, target, pages, window, cx);
     }
 
     pub(super) fn dispatch_for(
         &mut self,
         action: Action,
-        (source, receipt): (Origin, Option<super::editor::SaveReceipt>),
+        (source, mut receipt, turn): (
+            Origin,
+            Option<super::editor::SaveReceipt>,
+            Option<crate::assistant::scope::Turn>,
+        ),
         target: Option<u64>,
         pages: Option<Targets>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
+        if receipt.as_ref().is_some_and(|r| r.stale(self, cx))
+            || turn.as_ref().is_some_and(|turn| !self.agent_current(turn, cx))
+        {
             return;
         }
         use Action::*;
@@ -2763,6 +2769,12 @@ impl Viewer {
             window,
             cx,
         );
+        if let Some(receipt) = receipt.as_mut() {
+            receipt.prepared(self, cx);
+            if receipt.stale(self, cx) {
+                return;
+            }
+        }
         let mut focus = self.focus_state(window, cx);
         // A page menu can outlive the view's edit projection. Let the
         // document refuse these captured targets before starting a write.
@@ -2827,7 +2839,10 @@ impl Viewer {
             // completion, before recording or running it.
             self.command_event(action, source, "deferred");
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.dispatch_for(action, (source, receipt), target, pages, window, cx);
+                if let Some(receipt) = receipt.as_mut() {
+                    receipt.prepared(viewer, cx);
+                }
+                viewer.dispatch_for(action, (source, receipt, turn), target, pages, window, cx);
             });
             return;
         }
@@ -2996,7 +3011,8 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
+                let turn = (source == Origin::Agent).then(|| turn.unwrap_or_default());
+                self.step_history(action == Reader(Redo), turn, None, cx)
             }
             Reader(Save | SaveAs) | RepairAndSave => {
                 use protected::Saving;
@@ -3011,6 +3027,9 @@ impl Viewer {
                     Saving::Save
                 };
                 self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                    if let Some(receipt) = receipt.as_mut() {
+                        receipt.prepared(viewer, cx);
+                    }
                     viewer.save_guarded_with_receipt(saving, receipt, window, cx);
                 });
             }

@@ -401,7 +401,7 @@ impl Viewer {
         let (mut receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
         receipt.turn = turn.clone();
         let target = self.agent_enabled(action, window, cx)?;
-        let origin = (super::Origin::Agent, Some(receipt));
+        let origin = (super::Origin::Agent, Some(receipt), None);
         self.dispatch_for(action, origin, target, None, window, cx);
         Ok(wait)
     }

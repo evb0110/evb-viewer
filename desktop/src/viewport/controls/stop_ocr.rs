@@ -16,7 +16,7 @@ pub(in crate::viewport) enum AfterOcr {
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
-        by_agent: bool,
+        turn: Option<crate::assistant::scope::Turn>,
         ticket: Box<StepTicket>,
     },
     Equalize,
@@ -41,6 +41,16 @@ impl StopOcrDialog {
                 r.stale(viewer, cx) || viewer.shown_generation() != *generation
             }
             AfterOcr::Save(_, Some(r)) | AfterOcr::Publish(_, Some(r)) => r.stale(viewer, cx),
+            AfterOcr::Step { turn: Some(turn), ticket, .. } => {
+                !viewer.agent_current(turn, cx)
+                    || !viewer.shared().is_some_and(|shared| {
+                        shared
+                            .read(cx)
+                            .edits
+                            .as_ref()
+                            .is_some_and(|edits| ticket.belongs_to(edits))
+                    })
+            }
             _ => false,
         }
     }
@@ -170,8 +180,8 @@ impl Viewer {
             AfterOcr::Pages(op, generation, agent) => {
                 self.run_page_op_for(op, generation, agent, cx)
             }
-            AfterOcr::Step { redo, by_agent, .. } => {
-                self.step_history(redo, by_agent, question.run, cx)
+            AfterOcr::Step { redo, turn, .. } => {
+                self.step_history(redo, turn, question.run, cx)
             }
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),

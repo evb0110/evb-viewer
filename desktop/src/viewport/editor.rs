@@ -282,6 +282,12 @@ impl SaveReceipt {
         true
     }
 
+    /// Called directly after our own inline or note commit, never after a waiting dialog.
+    pub(super) fn prepared(&mut self, viewer: &Viewer, cx: &gpui::App) {
+        let tab = viewer.agent_tab(cx);
+        self.turn.prepared(&viewer.tab.id, tab.instance, tab.content);
+    }
+
     pub(super) fn finish(self, result: Result<serde_json::Value, String>) {
         self.answer.send(result);
     }
@@ -923,7 +929,7 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, false, None, cx);
+        self.step_history(redo, None, None, cx);
     }
 
     /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
@@ -931,16 +937,17 @@ impl Viewer {
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        by_agent: bool,
+        turn: Option<crate::assistant::scope::Turn>,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if self.editor.busy() || turn.as_ref().is_some_and(|turn| !self.agent_current(turn, cx)) {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
             return;
         };
+        let by_agent = turn.is_some();
         use crate::history::ledger::Direction;
         let direction = if redo {
             Direction::Redo
@@ -978,7 +985,7 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        by_agent,
+                        turn,
                         ticket,
                     },
                     cx,
@@ -2107,7 +2114,11 @@ impl Viewer {
                                 && command_target.is_none_or(|(generation, history)| {
                                     edits.generation() == history
                                         && viewer.shared().is_none_or(|doc| {
-                                            doc.read(cx).current(generation).is_ok()
+                                            let shared = doc.read(cx);
+                                            shared.current(generation).is_ok()
+                                                && shared.edits.as_ref().is_some_and(|edits| {
+                                                    edits.generation() == history
+                                                })
                                         })
                                 })
                         })
