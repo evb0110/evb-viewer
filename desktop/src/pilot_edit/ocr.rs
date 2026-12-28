@@ -90,7 +90,7 @@ impl OcrBasis {
         if let Some(copy) = self.pinned.get() {
             let (length, _) = witness::size_and_mtime(&fact)?;
             let (path, pin, stop) = (self.input.clone(), copy.path.clone(), self.stop.clone());
-            reach::while_it_delivers(&self.input, reach::BRIEF, move || {
+            reach::while_it_delivers(&self.input, reach::patience_for(&self.input), move || {
                 reach::still_wanted().ok()?;
                 let mut file = std::fs::File::open(pin).ok()?;
                 if stop.stopped() || file.metadata().ok()?.len() != length {
