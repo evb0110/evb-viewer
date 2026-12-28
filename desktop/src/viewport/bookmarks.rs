@@ -7315,6 +7315,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_after_view_rotation_keeps_the_sheet_beside_the_gutter(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::ViewMode, viewport::Zoom, workspace::navigation::Step};
+        for mode in [ViewMode::Single, ViewMode::Facing] {
+            for turns in [3, 1, 2] {
+                crate::viewport::tab::tests::with_reader(cx, |v, _, cx| {
+                    v.viewport = (652., 500.);
+                    v.continuous = true;
+                    v.view_mode = mode;
+                    v.zoom = Zoom::Manual(1.);
+                    v.jump(1);
+                    v.explicit_jump(4, cx);
+                    v.rotate(turns);
+                    v.fit(v.viewport, 1., cx);
+                    v.navigate(Step::Back, cx);
+                    let g = v.fit(v.viewport, 1., cx);
+                    assert_eq!(v.page, 1, "{mode:?}, {turns} turns");
+                    assert!(g.visible_area(&g.page_rects[0], v.scroll, 0.) > 0.);
+                    v.navigate(Step::Forward, cx);
+                    v.fit(v.viewport, 1., cx);
+                    assert_eq!(v.page, 4);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
     fn back_after_lower_crop(cx: &mut gpui::TestAppContext) {
         check_trailing_crop(cx, [0., 400., 612., 792.], 0);
     }
@@ -7514,6 +7540,62 @@ mod tests {
                 assert!((coords_after[1].as_f64().unwrap() - after[1]).abs() < 0.1);
             });
         }
+    }
+
+    #[gpui::test]
+    fn held_bookmark_jump_preserves_back_across_the_settle_timer(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{Zoom, tab::tests::editable_tab, tests::deliver_tiles};
+        use crate::workspace::navigation::Step;
+        use gpui::{Modifiers, MouseButton};
+
+        let (dir, view, cx) = editable_tab("held-bookmark", cx);
+        let mut generation = 1000;
+        let draw =
+            |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |v, _| {
+            v.zoom = Zoom::Manual(4.);
+            v.continuous = true;
+            v.view_mode = crate::layout::ViewMode::Single;
+            v.jump(1);
+            let bottom = v.geometry.as_ref().unwrap().page_rects[0].bottom();
+            v.scroll_by(0., bottom - 100.);
+        });
+        draw(cx);
+        view.update(cx, |v, _| deliver_tiles(v, &mut generation));
+        draw(cx);
+        let (from, to, press) = view.update(cx, |v, cx| {
+            assert_eq!(v.page, 2);
+            assert_eq!(v.live_anchor().page, 1);
+            let from = v.scroll.top;
+            let item = json!({"title":"Midway", "pageIndex":1, "pageYRatio":0.5, "items":[]});
+            v.go_to_bookmark(&rows(&[item], &BTreeSet::new())[0], cx);
+            (
+                from,
+                v.scroll.top,
+                v.page_hitbox.as_ref().unwrap().bounds.center(),
+            )
+        });
+        draw(cx);
+        cx.simulate_mouse_down(press, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1100));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.history_anchor().sheet, 1);
+            deliver_tiles(v, &mut generation);
+        });
+        cx.simulate_mouse_up(press, MouseButton::Middle, Modifiers::none());
+        draw(cx);
+        view.update(cx, |v, cx| {
+            assert_eq!(v.history_anchor().sheet, 2);
+            assert!(v.can_navigate(Step::Back, cx));
+            v.navigate(Step::Back, cx);
+            assert!((v.scroll.top - from).abs() < 0.01);
+            v.navigate(Step::Forward, cx);
+            assert!((v.scroll.top - to).abs() < 0.01);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

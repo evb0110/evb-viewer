@@ -1585,15 +1585,15 @@ impl Geometry {
         let top = scroll.top + self.physical_scroll_origin;
         let right = left + self.viewport_width;
         let bottom = top + self.viewport_height;
-        if top > 0.0
+        let at_end = top > 0.0
             && self.content_height > self.viewport_height
-            && bottom >= self.content_height - 0.5
-            && !self.page_rects.is_empty()
-        {
-            return self.page_rects.len();
-        }
+            && bottom >= self.content_height - 0.5;
         let viewport_area = self.viewport_width * self.viewport_height;
-        let mut page = previous;
+        // With no leaf inside the pane the end still names the last page.
+        let mut page = match self.page_rects.len() {
+            last if at_end && last > 0 => last,
+            _ => previous,
+        };
         let mut fraction = -1.0;
         for row in &self.rows[self.first_row_reaching(top)..] {
             if row.rect.top > bottom {
@@ -1605,6 +1605,10 @@ impl Geometry {
                 let height = (bottom.min(rect.top + rect.height) - top.max(rect.top)).max(0.0);
                 if width <= 0.0 || height <= 0.0 {
                     continue;
+                }
+                // The last leaf of a spread can be entirely outside a narrow pane.
+                if at_end && candidate == self.page_rects.len() {
+                    return candidate;
                 }
                 let area = (rect.width * rect.height).min(viewport_area);
                 let visible = (width * height / area * 1_000_000.).round();
@@ -1772,6 +1776,19 @@ impl Geometry {
             clamp((x - rect.left) / rect.width.max(1.0), 0.0, 1.0),
             clamp((y - rect.top) / rect.height.max(1.0), 0.0, 1.0),
         )
+    }
+
+    /// Candidate rows for painting, not a statement that a particular leaf is visible.
+    /// The rounded raster origin, snapped extent and rounded-up viewport may
+    /// meet up to two device pixels outside the logical bounds.
+    pub fn raster_candidates(&self, scroll: Scroll, output_scale: f64) -> Option<(usize, usize)> {
+        let padding = 2.0 / positive_or_one(output_scale);
+        let top = scroll.top - padding;
+        let bottom = scroll.top + self.viewport_height + padding;
+        let first = self.rows.get(self.first_row_reaching(top))?;
+        let end = self.rows.partition_point(|row| row.rect.top <= bottom);
+        let last = self.rows.get(end.checked_sub(1)?)?;
+        (first.start_page <= last.end_page).then_some((first.start_page, last.end_page))
     }
 
     /// The pages the viewport shows and the one with the largest visible
@@ -1949,11 +1966,19 @@ mod tests {
         for query in case["indicator"].as_array().unwrap() {
             let previous = query["previous"].as_u64().unwrap() as usize;
             let actual = geometry.page_indicator(scroll(&query["scroll"]), previous);
-            assert_eq!(
-                actual as u64,
-                query["result"].as_u64().unwrap(),
-                "{name} indicator {query}"
-            );
+            let mut expected = query["result"].as_u64().unwrap() as usize;
+            // Wanted difference from Stable: at the end it names the last leaf
+            // even when a narrow pane shows only the other leaf of that spread.
+            let at = scroll(&query["scroll"]);
+            let leaf = geometry.page_rects[expected - 1];
+            let hidden =
+                leaf.left >= at.left + geometry.viewport_width || leaf.left + leaf.width <= at.left;
+            if expected == geometry.page_rects.len() && hidden && actual + 1 == expected {
+                let shown = geometry.page_rects[actual - 1];
+                assert_eq!(shown.top, leaf.top, "{name} indicator {query}");
+                expected = actual;
+            }
+            assert_eq!(actual, expected, "{name} indicator {query}");
             checked += 1;
         }
         for query in case["visibility"].as_array().unwrap() {

@@ -310,7 +310,7 @@ impl ViewState {
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
             view_mode: view_mode_of(tab.view_mode.as_deref()),
-            right_to_left: None,
+            right_to_left: tab.right_to_left,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -364,6 +364,7 @@ pub(crate) fn opening_state(
         zoom_mode: view.map(|v| zoom_mode(v.zoom).to_owned()),
         continuous_scroll: view.map(|v| v.continuous),
         view_mode: view.map(|v| view_mode_str(v.view_mode).to_owned()),
+        right_to_left: view.and_then(|v| v.right_to_left),
         view_rotation: view.map(|v| v.rotation),
         anchor: view.and_then(|v| v.anchor),
         ..TabState::default()
@@ -1652,6 +1653,7 @@ impl Viewer {
                     zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
                     continuous_scroll: Some(cold.view.continuous),
                     view_mode: Some(view_mode_str(cold.view.view_mode).to_owned()),
+                    right_to_left: cold.view.right_to_left,
                     view_rotation: Some(cold.view.rotation),
                     anchor: cold.view.anchor,
                     surface_mode: cold.view.scan.then(|| "scan-cleanup".to_owned()),
@@ -1697,6 +1699,7 @@ impl Viewer {
             zoom_mode: Some(zoom_mode(v.zoom).to_owned()),
             continuous_scroll: Some(v.continuous),
             view_mode: Some(view_mode_str(v.view_mode).to_owned()),
+            right_to_left: v.right_to_left,
             view_rotation: Some(v.rotation),
             anchor: v
                 .anchor
@@ -2491,9 +2494,13 @@ impl Viewer {
                 if let Some(key) = viewer.history_key(cx)
                     && viewer.geometry.is_some()
                 {
-                    let live = viewer.history_anchor();
-                    let rows = viewer.navigation_rows();
-                    viewer.tab.history.settle(key, live, rows, Distance::Far);
+                    // Settling the held departure would consume the explicit jump.
+                    // The frame that reveals the destination arms its own settle.
+                    if viewer.displayed_held_view().is_none() {
+                        let live = viewer.history_anchor();
+                        let rows = viewer.navigation_rows();
+                        viewer.tab.history.settle(key, live, rows, Distance::Far);
+                    }
                     viewer.remember(cx);
                     cx.notify();
                 }
@@ -2550,20 +2557,12 @@ impl Viewer {
                 }
             });
             let [x, y] = crate::pilot_edit::geometry::marker_point(page, clamped);
-            anchor.page_x_fraction = x;
-            anchor.page_y_fraction = y;
-            anchor.viewport_x_fraction = 0.;
-            if clamped != point {
-                // Compare in display space so rotation picks the correct edge.
-                // A clipped trailing edge belongs at the far side of the viewport.
-                let [old_x, old_y] = crate::pilot_edit::geometry::marker_point(page, point);
-                if old_x > x {
-                    anchor.viewport_x_fraction = 1.;
-                }
-                if old_y > y {
-                    anchor.viewport_y_fraction = 1.;
-                }
-            }
+            // A turn can put the saved gutter beyond the trailing edge. As with
+            // a crop, show that edge at the far side of the viewport.
+            anchor.page_x_fraction = x.min(1.);
+            anchor.page_y_fraction = y.min(1.);
+            anchor.viewport_x_fraction = if x >= 1. { 1. } else { 0. };
+            anchor.viewport_y_fraction = if y >= 1. { 1. } else { 0. };
             anchor.affinity = crate::layout::Affinity::Center;
         }
         self.position_anchor(
@@ -6559,6 +6558,56 @@ pub(super) mod tests {
             });
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn checkpoint_keeps_spread_direction_including_explicit_left_to_right(cx: &mut TestAppContext) {
+        for rtl in [true, false] {
+            let catalog = serde_json::from_value(json!({"rightToLeft": rtl})).unwrap();
+            let (dir, path, view, cx) = open_with_catalog("checkpoint-order", Some(catalog), cx);
+            let states = view.update(cx, |v, cx| {
+                v.set_view_mode(ViewMode::Facing);
+                v.set_right_to_left(!rtl);
+                let opening = opening_state(&path, None, Some(&v.capture_view(false)));
+                let hot = v.checkpoint_tab("hot", "pane", cx);
+                assert!(v.release_cold(cx));
+                [hot, v.checkpoint_tab("cold", "pane", cx), opening]
+            });
+            let readers = cx.read(|cx| cx.global::<session::Session>().readers.clone());
+            let _keep = readers.inert(
+                path.clone(),
+                vec![PAGE; 6],
+                Some(serde_json::from_value(json!({"rightToLeft": rtl})).unwrap()),
+                None,
+            );
+            let mut legacy = serde_json::to_value(&states[0]).unwrap();
+            legacy.as_object_mut().unwrap().remove("rightToLeft");
+            for (state, expected) in states
+                .iter()
+                .map(|s| (serde_json::to_value(s).unwrap(), !rtl))
+                .chain([(legacy, rtl)])
+            {
+                let cp = serde_json::from_value(state).unwrap();
+                let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+                let tab = cx.update(|window, cx| {
+                    let seed = TabSeed {
+                        initial: Some(Ok(opened)),
+                        path: Some(path.clone()),
+                        view: Some(ViewState::from_checkpoint(&cp)),
+                        ..Default::default()
+                    };
+                    cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+                });
+                cx.run_until_parked();
+                tab.update(cx, |v, cx| {
+                    v.commit_open_for_test(cx);
+                    let g = v.layout((1400., 900.), 1.);
+                    assert_eq!(g.page_rects[0].left > g.page_rects[1].left, expected);
+                    v.detach(false, cx);
+                });
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]
