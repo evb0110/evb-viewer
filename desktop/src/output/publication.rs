@@ -53,7 +53,7 @@ pub struct Kept {
 }
 
 impl Kept {
-    fn from_notice(notice: KeptOriginal, folder: Option<&Path>, exported: bool) -> Self {
+    pub(super) fn from_notice(notice: KeptOriginal, folder: Option<&Path>, exported: bool) -> Self {
         Self {
             target: notice.original.clone(),
             copy: notice.kept.clone(),
@@ -117,6 +117,18 @@ fn is_source(input: &Path, path: &Path) -> bool {
 }
 
 impl Destination {
+    /// Compare with the chooser's witness, even when a protected file has moved.
+    pub(super) fn check_originals(&self, source: &super::Source) -> io::Result<()> {
+        if source
+            .originals
+            .iter()
+            .any(|own| own.matches(&self.path, self.before.as_deref()))
+        {
+            return Err(fsio::invalid("The output cannot replace its source"));
+        }
+        Ok(())
+    }
+
     pub(super) fn existed(&self) -> bool {
         self.before.is_some()
     }

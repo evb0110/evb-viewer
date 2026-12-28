@@ -126,8 +126,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
             cx.refresh_windows();
         }
     });
-    let search_label = text(cx, "assistant.searchModels");
-    let picker_search = cx.new(|cx| Field::inline_search("", search_label, cx));
+    let picker_search = cx.new(|cx| Field::search("", cx).with_inline_style());
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
@@ -154,6 +153,16 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     cx.global_mut::<Assistant>()
         .panels
         .insert(owner.clone(), panel);
+}
+
+pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> bool {
+    cx.try_global::<Assistant>()
+        .and_then(|a| a.panels.get(&DocumentTab::of(tab.to_owned(), viewer, cx)))
+        .is_some_and(|p| {
+            p.pending_send.is_some()
+                || !p.images.is_empty()
+                || !composer::empty_message(p.field.read(cx))
+        })
 }
 
 pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {

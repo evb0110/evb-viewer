@@ -332,14 +332,31 @@ where
     }
 
     let listing = std::cell::OnceCell::new();
+    let mut reserved = HashMap::new();
     for (note, page_id) in notes.iter().zip(note_pages) {
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let pdf_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
-        let note_name = replayable_free_text_note_name(note);
-        let existing = annotation_indexes
-            .get(&page_id)
-            .and_then(|index| index.first_text_note_named(&note_name));
+        let mut note_name = replayable_free_text_note_name(note);
+        let index = &annotation_indexes[&page_id];
+        let existing = if note.create_only {
+            let used = reserved.entry(page_id).or_insert_with(|| {
+                let name = |obj: &Object| {
+                    read_annotation_name(document.resolved(obj).ok()?.as_dict().ok()?)
+                };
+                index.annots.iter().filter_map(name).collect::<Vec<_>>()
+            });
+            let mut suffix = 0;
+            while used.iter().any(|n| text_note_names_match(n, &note_name)) {
+                suffix += 1;
+                note_name = format!("{}-{suffix}", note.stable_key);
+            }
+            used.push(note_name.clone());
+            note.written_name.replace(Some(note_name.clone()));
+            None
+        } else {
+            index.first_text_note_named(&note_name)
+        };
 
         if let Some(annot_id) = existing {
             listing
@@ -446,6 +463,7 @@ fn page_index<'a>(
 pub(crate) fn upsert_text_boxes_with_counter(
     document: &mut impl PdfObjectStore,
     editors: &[TextBoxMutation],
+    translations: &HashSet<usize>,
     modified_at: &str,
     annotation_visits: &mut usize,
     identity_bindings: &mut Option<&mut Vec<AnnotationIdentityBinding>>,
@@ -458,7 +476,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
     let mut annotation_indexes = HashMap::new();
     let listing = std::cell::OnceCell::new();
     let mut fonts = crate::text_box_font::SharedFonts::default();
-    for editor in editors {
+    for (index, editor) in editors.iter().enumerate() {
         let page_number = mutation_page_number(editor.page_index)?;
         let page_id = page_resolver.page_id(document, page_number)?;
         page_index(
@@ -480,6 +498,17 @@ pub(crate) fn upsert_text_boxes_with_counter(
             listing
                 .get_or_init(|| AnnotationListing::new(document))
                 .ensure_annotation_editable(document, annotation_ref)?;
+            if translations.contains(&index) {
+                place_text_box(
+                    document,
+                    annotation_ref,
+                    page_rotation,
+                    rect,
+                    editor,
+                    modified_at,
+                )?;
+                continue;
+            }
         }
         if let Some(original) = &editor.original_appearance {
             let current = target
@@ -529,7 +558,6 @@ pub(crate) fn upsert_text_boxes_with_counter(
             set_text_box_fields(
                 dict,
                 editor,
-                &name,
                 rect,
                 modified_at,
                 appearance,
@@ -547,7 +575,6 @@ pub(crate) fn upsert_text_boxes_with_counter(
         set_text_box_fields(
             &mut dict,
             editor,
-            &name,
             rect,
             modified_at,
             appearance,
@@ -573,8 +600,6 @@ pub(crate) fn text_box_name(editor: &TextBoxMutation) -> String {
     editor.stable_key.trim().to_string()
 }
 
-/// Classify existing targets before any same-save geometry or text updates.
-/// Those updates can temporarily leave canonical layout metadata stale.
 /// The 1-based page number of a mutation's 0-based page index.
 pub(crate) fn mutation_page_number(page_index: u32) -> Result<u32> {
     Ok(page_index
@@ -582,17 +607,19 @@ pub(crate) fn mutation_page_number(page_index: u32) -> Result<u32> {
         .ok_or("Invalid annotation page index")?)
 }
 
+/// Identify translations before same-save geometry changes can alter the source page.
 pub(crate) fn validate_text_box_targets(
     document: &impl PdfObjectSource,
     mutations: &NativeMutationsFile,
-) -> Result<()> {
+) -> Result<HashSet<usize>> {
+    let mut translations = HashSet::new();
     if mutations.text_boxes.is_empty() {
-        return Ok(());
+        return Ok(translations);
     }
     let pages = PageLookup::new(document, document.located_pages())?;
     let listing = std::cell::OnceCell::new();
     let mut indexes = HashMap::new();
-    for editor in &mutations.text_boxes {
+    for (position, editor) in mutations.text_boxes.iter().enumerate() {
         let page_id = pages.page_id(document, mutation_page_number(editor.page_index)?)?;
         if let Entry::Vacant(entry) = indexes.entry(page_id) {
             entry.insert(build_page_annotation_index(document, page_id)?.0);
@@ -636,18 +663,37 @@ pub(crate) fn validate_text_box_targets(
         listing
             .get_or_init(|| AnnotationListing::new(document))
             .ensure_annotation_editable(document, id)?;
+        let page_view = resolve_page_view(document, source_page)?;
         crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
             id,
             u64::from(editor.page_index),
-            resolve_page_view(document, source_page)?,
+            page_view,
             resolve_page_rotation(document, source_page)?,
             &name,
         )
         .and_then(|entry| {
             if entry.read_only {
                 return Err("its border style is not editable".to_string());
+            }
+            if source_page == page_id
+                && editor.annotation_id.is_some()
+                && editor.original_appearance.is_none()
+            {
+                let old = crate::annotation_parse::read_annotation_rect(document, dict)?;
+                let new = validate_text_box_rect(editor, page_view).map_err(|e| e.to_string())?;
+                let [r, g, b] = editor.color;
+                if entry.text == editor.text
+                    && entry.rotation == i64::from(editor.rotation)
+                    && (entry.font_size - editor.font_size).abs() <= 0.0001
+                    && entry.color == format!("#{r:02x}{g:02x}{b:02x}")
+                    && (old.width() - new.width()).abs() <= 0.001
+                    && (old.height() - new.height()).abs() <= 0.001
+                    && has_valid_normal_appearance(document, dict)
+                {
+                    translations.insert(position);
+                }
             }
             // A horizontal foreign form inherits the source page's turn.
             // Only regenerate it at a different angle if the editor used
@@ -665,7 +711,7 @@ pub(crate) fn validate_text_box_targets(
         })
         .map_err(|reason| format!("FreeText target {}R{} is read-only: {reason}", id.0, id.1))?;
     }
-    Ok(())
+    Ok(translations)
 }
 
 fn resolve_text_box_target(
@@ -731,7 +777,6 @@ pub(crate) fn validate_text_box_rect(
 pub(crate) fn set_text_box_fields(
     dict: &mut Dictionary,
     editor: &TextBoxMutation,
-    name: &str,
     rect: PdfRect,
     modified_at: &str,
     appearance: TextBoxAppearance,
@@ -754,14 +799,6 @@ pub(crate) fn set_text_box_fields(
     );
     drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
-    let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
-    dict.set(
-        "M",
-        Object::string_literal(effective_modified_at.into_bytes()),
-    );
-    if read_annotation_name(dict).is_none() {
-        write_annotation_name(dict, name);
-    }
     if is_new && editor.source.is_none() {
         dict.set("Border", vec![0.into(), 0.into(), 0.into()]);
     }
@@ -774,14 +811,25 @@ pub(crate) fn set_text_box_fields(
     let mut appearance = existing_appearance.unwrap_or_default();
     appearance.set("N", Object::Reference(appearance_ref));
     dict.set("AP", appearance);
+    set_text_box_metadata(dict, editor, modified_at, is_new);
+}
+
+pub(crate) fn set_text_box_metadata(
+    dict: &mut Dictionary,
+    editor: &TextBoxMutation,
+    modified_at: &str,
+    is_new: bool,
+) {
+    let date = |at| Object::string_literal(shape_pdf_date(at, modified_at));
+    dict.set("M", date(editor.modified_at));
+    if read_annotation_name(dict).is_none() {
+        write_annotation_name(dict, editor.stable_key.trim());
+    }
     if is_new || editor.author.is_some() {
         dict.set("T", text_object(editor.author.as_deref().unwrap_or("")));
     }
     if is_new || editor.created_at.is_some() {
-        dict.set(
-            "CreationDate",
-            Object::string_literal(shape_pdf_date(editor.created_at, modified_at).into_bytes()),
-        );
+        dict.set("CreationDate", date(editor.created_at));
     }
 }
 
@@ -1007,7 +1055,7 @@ pub(crate) fn set_text_note_annotation_fields(
             Object::string_literal(created_at.into_bytes()),
         );
     }
-    if read_annotation_name(dict).is_none() {
+    if note.create_only || read_annotation_name(dict).is_none() {
         write_annotation_name(dict, note_name);
     }
     set_rgb_color(dict, "C", note.color.as_deref());

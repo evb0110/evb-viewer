@@ -782,6 +782,14 @@ export default {
         noModelsFound: 'Nessun modello trovato',
         showMore: 'Mostra altro',
         showLess: 'Mostra meno',
+        effortNone: 'Nessuno',
+        effortOff: 'Disattivato',
+        effortMinimal: 'Minimo',
+        effortLow: 'Basso',
+        effortMedium: 'Medio',
+        effortHigh: 'Alto',
+        effortExtraHigh: 'Molto alto',
+        effortMax: 'Massimo',
         effortDefault: 'Predefinito',
         noEffortLevels: 'Nessun livello di ragionamento',
         selectInstance: 'Seleziona istanza',
@@ -2434,6 +2442,7 @@ export default {
         submitDisabled: 'Alcune azioni di invio del modulo sono state disattivate.',
         resetDisabled: 'Alcune azioni di ripristino del modulo sono state disattivate.',
         buttonDisabled: 'Alcune azioni dei pulsanti del modulo sono state disattivate.',
+        rewrittenSignatures: 'Le firme digitali dell’originale non si applicano a questo nuovo PDF.',
         signatureRemoved: 'Le firme digitali sono state rimosse. Verifica gli originali.',
         xfaRemoved: 'XFA è stato rimosso. Verifica i campi rimanenti del modulo.',
         scriptDisabled: 'Alcuni script del documento sono stati disattivati.',
@@ -2472,6 +2481,7 @@ export default {
         exportPages: 'Esporta pagine',
         extractUnknown: 'Impossibile verificare allegati e metadati. Scegli cosa escludere.',
         extractPageItems: 'Gli elementi delle singole pagine vengono conservati.',
+        omittedAnswers: 'Non puoi eliminare o estrarre queste pagine. Il PDF potrebbe conservare le risposte delle pagine escluse.',
         extractShared: 'Una pagina o un altro elemento usa ancora i dati da escludere. Nessun PDF creato.',
         extractIncludesBoth:
             'Gli allegati dell’intero documento e i metadati del documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
@@ -2798,8 +2808,14 @@ export default {
         restartingStatus: 'Riavvio per l’aggiornamento...',
         retryStatus: 'Riprova aggiornamento',
         restartHeldTitle: 'Riavvio rimandato',
-        restartHeldDescription:
-            'EVB Viewer è rimasto aperto perché non è stato possibile salvare parte del tuo lavoro. Salva i documenti, poi riavvia per aggiornare.',
+        restartHeldDescription: 'Erano in corso altre attività. Al termine, chiudi questo avviso e riavvia l’applicazione.',
+        draftPending:
+            'In EVB Assistant era rimasto un messaggio da inviare. Invialo o cancellalo, poi chiudi questo avviso e riavvia l’applicazione.',
+        draftOff:
+            'EVB Assistant è disattivato, ma era rimasto un messaggio da inviare. Attivalo per inviare o cancellare il messaggio, poi chiudi questo avviso e riavvia l’applicazione.',
+        combinePending: 'C’erano ancora file da unire. Uniscili o svuota l’elenco, poi chiudi questo avviso e riavvia l’applicazione.',
+        draftNotKept:
+            'Non è stato possibile salvare alcune modifiche. Salva il documento, poi chiudi questo avviso e riavvia l’applicazione.',
         appliedTitle: 'Aggiornato a {version}',
         appliedDescription: 'L’aggiornamento è stato installato.',
     },
@@ -3089,6 +3105,8 @@ export default {
         annotation: {
             gone: 'Questa annotazione non è più presente.',
             lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
+            unmatchedNote: 'Non è stato possibile identificare questa nota, quindi non è stata eliminata.',
+            keptThread: 'Durante il recupero è stato mantenuto un commento perché una risposta ne impedisce l’eliminazione.',
             lockedReply: 'Questo commento ha una risposta bloccata nel file, quindi non può essere eliminato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
