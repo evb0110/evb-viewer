@@ -2827,7 +2827,7 @@ fn begin_install(cx: &mut App) {
             return;
         }
         if !workspace_settled(cx) {
-            finish_preservation(ticket, false, cx);
+            finish_preservation(ticket, Err(session::restart_hold_key(cx)), cx);
             return;
         }
         session::begin_update_restart(
@@ -2837,15 +2837,17 @@ fn begin_install(cx: &mut App) {
     });
 }
 
-fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
-    let settled = written && workspace_settled(cx) && !session::is_changing(cx);
-    let result = settled.then_some(()).ok_or_else(|| {
-        if cx.global::<Settings>().refusal_unsaved() {
-            "errors.settings.refusalNotKept"
-        } else {
-            session::restart_hold_key(cx)
-        }
-    });
+fn finish_preservation(
+    ticket: updates::PreservationTicket,
+    written: Result<(), &'static str>,
+    cx: &mut App,
+) {
+    let result = match written {
+        Ok(()) if workspace_settled(cx) && !session::is_changing(cx) => Ok(()),
+        _ if cx.global::<Settings>().refusal_unsaved() => Err("errors.settings.refusalNotKept"),
+        Err(key) => Err(key),
+        Ok(()) => Err(session::restart_hold_key(cx)),
+    };
     let (step, held) = {
         let owner = cx.global_mut::<Owner>();
         let Some(updates) = owner.source.live_mut() else {
@@ -3901,6 +3903,7 @@ mod tests {
                 "updates.preparingStatus",
                 "updates.restartHeldDescription",
                 "updates.draftPending",
+                "updates.draftNotKept",
                 "updates.draftOff",
                 "updates.combinePending",
                 "errors.settings.refusalNotKept",

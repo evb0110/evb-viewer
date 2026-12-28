@@ -2798,10 +2798,13 @@ export default {
         restartingStatus: 'Riavvio per l’aggiornamento...',
         retryStatus: 'Riprova aggiornamento',
         restartHeldTitle: 'Riavvio rimandato',
-        restartHeldDescription: 'Completa le attività in sospeso e riprova.',
-        draftPending: 'Controlla la bozza non inviata in EVB Assistant.',
-        draftOff: 'Attiva EVB Assistant per rivedere la bozza non inviata.',
-        combinePending: 'Completa l’unione dei file o svuota l’elenco.',
+        restartHeldDescription: 'Altre attività erano in corso. Chiudi l’avviso. Quando hai finito, premi di nuovo Riavvia.',
+        draftPending: 'C’era una bozza non inviata in EVB Assistant. Chiudi l’avviso. Quando hai finito, premi di nuovo Riavvia.',
+        draftOff:
+            'EVB Assistant era disattivato. La bozza è visibile quando è attivo. Chiudi l’avviso. Quando hai finito, premi di nuovo Riavvia.',
+        combinePending: 'C’erano file ancora da unire. Chiudi l’avviso. Quando hai finito, premi di nuovo Riavvia.',
+        draftNotKept:
+            'Non è stato possibile conservare le modifiche non salvate. Chiudi l’avviso. Quando hai finito, premi di nuovo Riavvia.',
         appliedTitle: 'Aggiornato a {version}',
         appliedDescription: 'L’aggiornamento è stato installato.',
     },

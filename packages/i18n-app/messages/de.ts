@@ -2819,10 +2819,13 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription: 'Schließen Sie laufende Arbeiten ab und versuchen Sie es erneut.',
-        draftPending: 'Prüfen Sie Ihren Entwurf in EVB Assistant.',
-        draftOff: 'Aktivieren Sie EVB Assistant, um Ihren Entwurf wieder zu sehen.',
-        combinePending: 'Führen Sie die Dateien zusammen oder leeren Sie die Liste.',
+        restartHeldDescription: 'Andere Arbeiten liefen noch. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+        draftPending: 'In EVB Assistant lag ein Entwurf vor. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+        draftOff:
+            'EVB Assistant war aus. Der Entwurf ist nach dem Einschalten sichtbar. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+        combinePending: 'Die Dateiliste zum Zusammenführen war offen. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+        draftNotKept:
+            'Ungespeicherte Änderungen konnten nicht gesichert werden. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },

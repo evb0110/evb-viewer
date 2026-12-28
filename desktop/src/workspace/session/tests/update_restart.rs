@@ -194,7 +194,7 @@ fn settle(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints, cx: &mut gpui
 fn ask_restart(cx: &mut gpui::TestAppContext) -> Rc<Cell<Option<bool>>> {
     let ready = Rc::new(Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
     ready
 }
 
@@ -258,8 +258,10 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
         session.settled = false;
         session.inspected = None;
     });
-    assert_eq!(ask_restart(cx).get(), Some(false));
-    let key = cx.read(restart_hold_key);
+    let answer = Rc::new(Cell::new(None));
+    let held = answer.clone();
+    cx.update(|cx| begin_update_restart(move |result, _| held.set(Some(result)), cx));
+    let key = answer.get().unwrap().unwrap_err();
     assert_eq!(key, "updates.draftOff");
     cx.update(|cx| {
         test_support::install_mock(
@@ -280,7 +282,9 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
     });
     assert_eq!(cx.read(restart_hold_key), "updates.combinePending");
     cx.update(|cx| {
-        combine.update(cx, |v, _| v.clear_combine_for_test());
+        let moved = workspaces(cx).into_iter().find(|w| *w != first).unwrap();
+        let list = moved.read(cx).unwrap().active_viewer().unwrap().clone();
+        list.update(cx, |v, _| v.clear_combine_for_test());
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 });
         assert_eq!(
             update::dialog_presentation(cx).description,
@@ -380,7 +384,9 @@ fn only_the_document_whose_draft_was_not_written_asks(cx: &mut gpui::TestAppCont
     cx.run_until_parked();
 
     // Without the windows' checkpoints no answer helps: refused, no question.
-    let refused = ask_restart(cx);
+    let refused = Rc::new(Cell::new(None));
+    let answer = refused.clone();
+    cx.update(|cx| begin_update_restart(move |result, _| answer.set(Some(result)), cx));
     for _ in 0..10 {
         cx.run_until_parked();
         for job in writes.try_iter() {
@@ -389,8 +395,8 @@ fn only_the_document_whose_draft_was_not_written_asks(cx: &mut gpui::TestAppCont
             }
         }
     }
-    assert_eq!((refused.get(), dialogs(cx)), (Some(false), 0));
-    assert_eq!(cx.read(restart_hold_key), "tabs.unsavedChanges");
+    assert_eq!(refused.get(), Some(Err("updates.draftNotKept")));
+    assert_eq!(dialogs(cx), 0);
 
     let window = cx.read(|cx| workspaces(cx)[1]);
     let cancelled = ask_restart(cx);
@@ -1382,7 +1388,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     view.update(|window, cx| {
@@ -1658,7 +1664,7 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     assert_eq!(
@@ -1708,7 +1714,7 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
     let ready2 = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -1770,7 +1776,7 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
@@ -1800,7 +1806,7 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
     let ready2 = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -1902,7 +1908,7 @@ fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2037,7 +2043,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     assert_eq!(
@@ -2108,7 +2114,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     let ready2 = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2203,7 +2209,7 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
     let held = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2275,7 +2281,7 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2433,7 +2439,7 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2520,7 +2526,7 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2666,7 +2672,7 @@ fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_co
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {

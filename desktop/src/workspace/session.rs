@@ -259,7 +259,8 @@ pub struct ClosedTab {
     pub view: crate::viewport::ViewState,
 }
 
-type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
+type RestartResult = Result<(), &'static str>;
+type RestartReady = Box<dyn FnOnce(RestartResult, &mut App)>;
 
 /// Maximum time update-restart waits for post-save tab reopens to settle before
 /// staying open and asking the user to retry.
@@ -1259,11 +1260,16 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
 
 pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
     use crate::viewport::RestartState;
-    match restart_state(cx) {
+    // An unrelated global or window hold must not hide a tab's more specific reason.
+    let tabs = workspaces(cx)
+        .into_iter()
+        .filter_map(|w| w.read(cx).ok().map(|w| w.tab_restart_state(cx)))
+        .max()
+        .unwrap_or(RestartState::Busy);
+    match tabs {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
-        _ if unsaved(cx) => "tabs.unsavedChanges",
         _ => "updates.restartHeldDescription",
     }
 }
@@ -2868,9 +2874,12 @@ pub fn cancel_quit(cx: &mut App) {
 /// them so the next launch reopens the same tabs at the same page and zoom.
 /// Unsaved work that is on disk comes back with them. Only a document whose
 /// drafts could not be written asks, through the existing `prepare_close` flow.
-pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
+pub fn begin_update_restart(
+    on_ready: impl FnOnce(RestartResult, &mut App) + 'static,
+    cx: &mut App,
+) {
     if !can_restart(cx) || is_changing(cx) {
-        on_ready(false, cx);
+        on_ready(Err(restart_hold_key(cx)), cx);
         return;
     }
     cx.global_mut::<Session>().restarting = Some(Restarting {
@@ -2890,14 +2899,19 @@ pub fn confirm_update_restart(changes: &Changes, cx: &mut App) {
     }
 }
 
-fn fail_restarting(mut restarting: Restarting, cx: &mut App) {
+fn fail_restarting(mut restarting: Restarting, unwritten: bool, cx: &mut App) {
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             workspace.dismiss_update_restart_prompt(window, cx);
         });
     }
     if let Some(on_ready) = restarting.on_ready.take() {
-        on_ready(false, cx);
+        let key = if unwritten {
+            "updates.draftNotKept"
+        } else {
+            restart_hold_key(cx)
+        };
+        on_ready(Err(key), cx);
     }
 }
 
@@ -2910,7 +2924,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
     }
     if !ok {
         if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
-            fail_restarting(restarting, cx);
+            fail_restarting(restarting, false, cx);
         }
         return;
     }
@@ -2926,7 +2940,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
     };
     if WorkSnapshot::capture(cx) != snapshot || is_changing(cx) {
         if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
-            fail_restarting(restarting, cx);
+            fail_restarting(restarting, false, cx);
         }
         return;
     }
@@ -2935,7 +2949,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
-                fail_restarting(restarting, cx);
+                fail_restarting(restarting, false, cx);
             }
         }
         crate::viewport::RestartState::Reopening => {}
@@ -2959,7 +2973,7 @@ fn timeout_update_restart_reopen(wait_id: u64, cx: &mut App) {
         .and_then(|r| r.reopen_wait.as_ref())
         .is_some_and(|wait| wait.id == wait_id);
     if expired && let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
-        fail_restarting(restarting, cx);
+        fail_restarting(restarting, false, cx);
     }
 }
 
@@ -2968,14 +2982,14 @@ fn continue_update_restart(cx: &mut App) {
         return;
     };
     if is_changing(cx) {
-        fail_restarting(restarting, cx);
+        fail_restarting(restarting, false, cx);
         return;
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
-            fail_restarting(restarting, cx);
+            fail_restarting(restarting, false, cx);
             return;
         }
         crate::viewport::RestartState::Reopening => {
@@ -3037,7 +3051,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
             .global::<crate::shell::settings::Settings>()
             .refusal_unsaved()
     {
-        fail_restarting(restarting, cx);
+        fail_restarting(restarting, !preserved.unwritten.is_empty(), cx);
         return;
     }
     for handle in workspaces(cx) {
@@ -3056,7 +3070,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                fail_restarting(restarting, cx);
+                fail_restarting(restarting, !preserved.unwritten.is_empty(), cx);
                 return;
             }
         }
@@ -3067,7 +3081,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
         document.discard_confirmed(&restarting.answers)
     });
     if !settled {
-        fail_restarting(restarting, cx);
+        fail_restarting(restarting, !preserved.unwritten.is_empty(), cx);
         return;
     }
     let on_ready = restarting.on_ready.take();
@@ -3075,7 +3089,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // commits the irrevocable exit or cancellation drops them untouched.
     cx.global_mut::<Session>().restarting = Some(restarting);
     if let Some(on_ready) = on_ready {
-        on_ready(true, cx);
+        on_ready(Ok(()), cx);
     }
 }
 

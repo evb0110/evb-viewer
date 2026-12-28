@@ -2815,10 +2815,13 @@ export default {
         restartingStatus: 'Redémarrage pour la mise à jour...',
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
-        restartHeldDescription: 'Terminez les tâches en cours, puis réessayez.',
-        draftPending: 'Vérifiez votre brouillon dans EVB Assistant.',
-        draftOff: 'Activez EVB Assistant pour retrouver votre brouillon.',
-        combinePending: 'Terminez la combinaison des fichiers ou videz la liste.',
+        restartHeldDescription: 'D’autres tâches étaient en cours. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+        draftPending: 'Un brouillon était en attente dans EVB Assistant. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+        draftOff:
+            'EVB Assistant était désactivé. Le brouillon est visible à la réactivation. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+        combinePending: 'Des fichiers restaient à combiner. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+        draftNotKept:
+            'Les modifications non enregistrées n’ont pas pu être conservées. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },
