@@ -1054,6 +1054,7 @@ impl Drafts {
                 .and_modify(|slot| *slot = None)
                 .or_insert(Some(paragraph.id));
         }
+        let mut directions = Vec::new();
         for edited in previous
             .paragraphs
             .iter()
@@ -1064,8 +1065,11 @@ impl Drafts {
                 .remove(&(words, edited.text.as_str()))
                 .flatten()
                 .ok_or_else(mismatch)?;
+            directions.push((id, edited.direction));
+        }
+        for (id, direction) in directions {
             let paragraph = next.paragraphs.get_mut(id).ok_or_else(mismatch)?;
-            paragraph.direction = edited.direction;
+            paragraph.direction = direction;
         }
         self.put(&updated, next);
         Ok(())
