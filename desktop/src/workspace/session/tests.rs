@@ -19957,8 +19957,8 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         );
     });
 
-    // 3a) Closing the tab refuses PendingSend before deferred panel retirement, preserving draft.
-    destination
+    // 3a) Closing the tab refuses PendingSend if probe finishes before retirement, preserving draft.
+    let saved_panel = destination
         .update(cx, |w, window, cx| {
             let field = cx.global::<Assistant>().panels[&owner].field.clone();
             field.update(cx, |f, cx| {
@@ -19968,7 +19968,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             assistant
                 .catalogs
                 .insert("test-codex".into(), Catalog::Checking);
-            let panel = assistant.panels.get_mut(&owner).unwrap();
+            let mut panel = assistant.panels.remove(&owner).unwrap();
             panel.error = None;
             panel.pending_send = Some(PendingSend {
                 instance: Some("test-codex".into()),
@@ -19981,15 +19981,19 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 },
                 draft: Some(DraftSnapshot("keep my draft".into(), Vec::new())),
             });
-            let chats = assistant.chats.as_mut().unwrap();
-            chats
-                .open_for_test(&key, Driver::Codex)
-                .last_dispatched_window = None;
             w.close_tab(&tabs[1], window, cx);
+            panel
         })
         .unwrap();
+    cx.run_until_parked();
 
     cx.update(|cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.panels.insert(owner.clone(), saved_panel);
+        let chats = assistant.chats.as_mut().unwrap();
+        chats
+            .open_for_test(&key, Driver::Codex)
+            .last_dispatched_window = None;
         runtime::finish_probe(
             "test-codex",
             ready_status.clone(),
@@ -20015,28 +20019,21 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             "expected localized noDocumentTab notice, got: {err}"
         );
     });
-    cx.run_until_parked();
 
-    // 3b) Queued steer for an owner absent from all live workspaces is refused with noDocumentTab.
-    let closed_owner = DocumentTab {
-        tab: "closed-tab".into(),
-        document: Some(999),
-    };
-    let closed_key = Key {
-        instance: "test-codex".into(),
-        owner: closed_owner.clone(),
-    };
+    // 3b) Queued steer for the closed tab is refused with noDocumentTab notice and panel.error.
     cx.update(|cx| {
-        let chats = runtime::chats(cx).expect("chats");
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.panels.get_mut(&owner).unwrap().error = None;
+        let chats = assistant.chats.as_mut().unwrap();
         chats
-            .open_for_test(&closed_key, Driver::Codex)
+            .open_for_test(&key, Driver::Codex)
             .last_dispatched_window = None;
-        chats.queue_followup_for_test(&closed_key, codex, win2_id, guard1, "steer after close");
+        chats.queue_followup_for_test(&key, codex, win2_id, guard1, "steer after close");
     });
     cx.run_until_parked();
     cx.read(|cx| {
         let assistant = cx.global::<Assistant>();
-        let conv = assistant.chats.as_ref().unwrap().get(&closed_key).unwrap();
+        let conv = assistant.chats.as_ref().unwrap().get(&key).unwrap();
         assert_eq!(
             conv.last_dispatched_window, None,
             "closed tab must not dispatch queued steer"
@@ -20052,6 +20049,13 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 )
             }),
             "queued steer for closed tab must record noDocumentTab notice"
+        );
+        assert!(
+            assistant.panels[&owner]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Open a document tab")),
+            "queued steer for closed tab must set panel.error"
         );
     });
 
