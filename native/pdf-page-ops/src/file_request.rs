@@ -30,6 +30,7 @@ pub enum FileOperation {
     CropFile,
     RemoveCropFile,
     EqualizePageSizes,
+    SplitPagesInTwo,
     RepairPageTreeFile,
     ExtractMrcLayerFile,
     RenderScanCleanupRasterFile,
@@ -443,6 +444,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             CropFile => return self.crop_file(after_page != 0, pages, tail, source_count),
             RemoveCropFile => return self.remove_crop_file(pages, tail, source_count),
             EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
+            SplitPagesInTwo => return self.split_pages_in_two_file(pages, tail, source_count),
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
             ExtractMrcLayerFile => return self.extract_mrc_layer_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
@@ -1320,6 +1322,42 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let mut response = written_response(page_count);
         response.data.extend(report);
         Ok(response)
+    }
+
+    fn split_pages_in_two_file(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
+        if source_count != 1 || !pages.is_empty() || tail.is_empty() {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "split-pages-in-two takes one source and JSON instructions",
+            ));
+        }
+        let len = self.source_len(0)?;
+        self.sink_len.set(0);
+        let mut writer = io::BufWriter::with_capacity(1 << 20, self.sink());
+        let (page_count, report) = split_pages_in_two_to_sink(
+            self.source(0),
+            len,
+            tail,
+            &mut writer,
+            |completed, total| {
+                self.host
+                    .progress(completed, total)
+                    .map_err(io_domain_error)
+            },
+            |revision| self.append_to_source_file(len, revision),
+        )?;
+        writer
+            .into_inner()
+            .map_err(|error| io_domain_error(error.into_error()))?;
+        Ok(FileReport {
+            page_count,
+            data: report,
+        })
     }
 
     fn repair_page_tree_file(
