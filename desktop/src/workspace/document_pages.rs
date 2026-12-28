@@ -1444,6 +1444,94 @@ mod draft_receipts {
     }
 
     #[gpui::test]
+    fn shutdown_flush_waits_for_the_note_across_ocr_handover(cx: &mut TestAppContext) {
+        for outcome in ["cancel", "complete", "refuse"] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let (edits, revision, id) = cx.read(|cx| {
+                let doc = shared.read(cx);
+                (
+                    doc.edits.clone().unwrap(),
+                    doc.revision.clone(),
+                    doc.directory().unwrap(),
+                )
+            });
+            let basis = edits.ocr_basis().unwrap();
+            let stopped = std::cell::Cell::new(false);
+            let mut pending = None;
+            let adopted = edits.apply_ocr(
+                &basis,
+                &revision,
+                &recognized(root.path()),
+                || {
+                    let during = crate::pilot_edit::DuringSave::new(edits.clone());
+                    let mut flush = cx.update(|cx| {
+                        shared.update(cx, |doc, cx| {
+                            doc.persist = true;
+                            doc.handover(during.clone(), cx);
+                            let mut note =
+                                NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                            note.text = "typed after the reply".into();
+                            doc.set_note("right", Some(note), cx);
+                            doc.flush_drafts(cx)
+                        })
+                    });
+                    // The worker has no side file yet. Let every scheduled writer and
+                    // the shutdown request finish whatever they can do without it.
+                    cx.run_until_parked();
+                    assert_eq!(flush.try_recv().unwrap(), None, "{outcome}");
+                    assert_eq!(recovered_note(root.path(), &id), None);
+                    pending = Some(flush);
+                    stopped.set(outcome == "cancel");
+                    if outcome == "refuse" {
+                        crate::store::drill::testing::on("meanwhile", || {
+                            Err(std::io::ErrorKind::StorageFull.into())
+                        });
+                    }
+                    Some(during)
+                },
+                None,
+                &|| stopped.get(),
+            );
+            crate::store::drill::testing::clear();
+            let mut flush = pending.unwrap();
+            cx.run_until_parked();
+            if outcome == "complete" {
+                let adopted = adopted.unwrap();
+                assert_eq!(
+                    recovered_note(root.path(), &id).as_deref(),
+                    Some("typed after the reply")
+                );
+                assert_eq!(flush.try_recv().unwrap(), Some(true));
+                cx.update(|cx| {
+                    shared.update(cx, |doc, cx| {
+                        doc.end_handover(cx, false);
+                        doc.bytes_committed(adopted, cx);
+                    })
+                });
+            } else {
+                assert_eq!(
+                    adopted.unwrap_err().code,
+                    if outcome == "cancel" {
+                        "cancelled"
+                    } else {
+                        "drafts"
+                    }
+                );
+                assert_eq!(flush.try_recv().unwrap(), None);
+                cx.update(|cx| shared.update(cx, |doc, cx| doc.end_handover(cx, true)));
+                assert_eq!(flush.try_recv().unwrap(), None);
+                cx.run_until_parked();
+                assert_eq!(
+                    recovered_note(root.path(), &id).as_deref(),
+                    Some("typed after the reply")
+                );
+                assert_eq!(flush.try_recv().unwrap(), Some(true));
+            }
+        }
+    }
+
+    #[gpui::test]
     fn refused_first_ocr_write_retires_both_delayed_writers(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
