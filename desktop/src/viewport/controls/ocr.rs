@@ -850,11 +850,15 @@ impl Viewer {
                     Act::Remove(code) | Act::Toggle(code) => s.toggle(code),
                     _ => {}
                 });
+                // `changeLanguage`: the query clears and the search takes the keyboard for the next choice.
                 if let Some(dialog) = self.ocr_dialog() {
                     if window.last_input_was_keyboard() {
                         dialog.language_scroll.scroll_to_item(0);
                     }
-                    let search = &dialog.search;
+                    let search = dialog.search.clone();
+                    search.update(cx, |field, cx| {
+                        field.clear_text(cx);
+                    });
                     window.focus(&search.focus_handle(cx), cx);
                 }
             }
@@ -3235,14 +3239,26 @@ mod tests {
         cx.simulate_input("german");
         let initial = bounds(cx);
         let german = cx.debug_bounds("ocr-language-deu-box").unwrap();
-        for selected in [true, false, true] {
-            cx.simulate_click(german.center(), gpui::Modifiers::none());
-            cx.run_until_parked();
-            assert_eq!(bounds(cx), initial);
-            assert_eq!(cx.debug_bounds("ocr-language-deu-box"), Some(german));
-            assert_eq!(cx.debug_bounds("ocr-selected-row-deu").is_some(), selected);
-        }
+        assert!(cx.debug_bounds("ocr-language-fra-box").is_none());
+        cx.simulate_click(german.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(bounds(cx), initial);
+        assert_eq!(
+            cx.read(|cx| view
+                .read(cx)
+                .ocr_dialog()
+                .unwrap()
+                .search
+                .read(cx)
+                .text()
+                .to_owned()),
+            ""
+        );
+        assert!(cx.debug_bounds("ocr-selected-row-deu").is_some());
+        assert!(cx.debug_bounds("ocr-language-fra-box").is_some());
         for act in [
+            Act::Toggle("deu"),
+            Act::Toggle("deu"),
             Act::Toggle("fra"),
             Act::Toggle("rus"),
             Act::Promote("deu"),
@@ -3250,7 +3266,6 @@ mod tests {
         ] {
             activate(act, cx);
             assert_eq!(bounds(cx), initial);
-            assert_eq!(cx.debug_bounds("ocr-language-deu-box"), Some(german));
         }
         cx.simulate_input("zzz");
         assert_eq!(bounds(cx), initial);
