@@ -588,7 +588,7 @@ mod tests {
             } else {
                 highlight(&view, cx);
             }
-            cx.refresh().unwrap();
+            cx.update(|window, _| window.refresh());
             cx.run_until_parked();
             assert!(!asking(&view, cx));
             assert!(untouched(&view, cx));
