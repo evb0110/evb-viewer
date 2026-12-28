@@ -994,6 +994,7 @@ pub struct Settings {
     pending: bool,
     /// Explicit local refusals until a successful flush contains them.
     refused: Privacy,
+    installed_mcp: bool,
     pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
     /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
@@ -1023,15 +1024,14 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), fsio::AtomicWriteError> {
     use fsio::AtomicWriteError::{AfterReplace, BeforeReplace};
     let current = read(path).map_err(BeforeReplace)?;
-    if before == Some(bytes) && current.as_deref() == before {
-        // A reload may have observed another writer's identical bytes.
-        fsio::sync_file(
-            &fs::File::options()
-                .write(true)
-                .open(path)
-                .map_err(BeforeReplace)?,
-        )
-        .map_err(BeforeReplace)?;
+    if before == Some(bytes)
+        && current.as_deref() == before
+        && fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| fsio::sync_file(&file))
+            .is_ok()
+    {
         return fsio::sync_dir(path.parent().expect("profile directory")).map_err(AfterReplace);
     }
     if current.as_deref() != before {
@@ -1194,7 +1194,7 @@ impl Settings {
     /// replacing the global `Settings` and notifying observers and windows.
     pub fn reload(cx: &mut App) {
         let store = cx.global::<Self>();
-        if store.saving {
+        if store.saving || store.path.is_none() {
             return;
         }
         let mut reloaded = Self::load(store.profile.as_deref());
@@ -1283,6 +1283,7 @@ impl Settings {
     ) -> Self {
         let active = Preferences::from_json(&data);
         Self {
+            installed_mcp: active.agent_mcp,
             usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
             active,
             profile,
@@ -1331,7 +1332,7 @@ impl Settings {
         Self::flush(cx);
         let store = cx.global_mut::<Self>();
         if !store.saving && !store.pending && store.proposed.is_none() {
-            let _ = tx.send(store.error.is_none());
+            let _ = tx.send(store.path.is_some() && store.error.is_none());
         } else {
             store.waiters.push(tx);
         }
@@ -1367,6 +1368,15 @@ impl Settings {
         store.data["nativeUpdateCohort"] = cookie.into();
         store.pending = true;
         Self::flush(cx);
+    }
+
+    /// Registration failed. Only an installed grant needs a durable withdrawal.
+    pub fn rollback_agent_mcp(cx: &mut App) {
+        if cx.global::<Self>().active.agent_mcp {
+            Self::set_agent_mcp(false, cx);
+            let store = cx.global_mut::<Self>();
+            store.refused.agent_mcp = store.installed_mcp;
+        }
     }
 
     /// M23: saves whether External MCP is on. Only `assistant::runtime` calls it: with `true` after
@@ -1743,6 +1753,7 @@ impl Settings {
             return;
         }
         let Some(path) = store.path.clone() else {
+            store.pending = false;
             return;
         };
         let proposal = store.proposed.take();
@@ -1764,15 +1775,19 @@ impl Settings {
             cx.update(|cx| {
                 let store = cx.global_mut::<Self>();
                 store.saving = false;
+                if !matches!(result, Err(fsio::AtomicWriteError::BeforeReplace(_))) {
+                    store.installed_mcp = consent::given(&snapshot);
+                    store.refused.agent_mcp |= store.installed_mcp && !store.active.agent_mcp;
+                    store.saved = Some(bytes);
+                }
                 match result {
                     Ok(()) => {
-                        store.saved = Some(bytes);
                         // A later refusal may have arrived during a grant's flush.
                         store.refused.usage_count &=
                             crate::assistant::usage::State::from_settings(&snapshot).enabled;
                         store.refused.error_reports &=
                             Consent::from_settings(&snapshot) != Consent::Denied;
-                        store.refused.agent_mcp &= consent::given(&snapshot);
+                        store.refused.agent_mcp &= store.installed_mcp;
                         store.error = None;
                         store.error_detail = None;
                         // The user may have refused while this was written.
@@ -1792,9 +1807,6 @@ impl Settings {
                         }
                     }
                     Err(error) => {
-                        if matches!(error, fsio::AtomicWriteError::AfterReplace(_)) {
-                            store.saved = Some(bytes);
-                        }
                         let error = error.into_io();
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
