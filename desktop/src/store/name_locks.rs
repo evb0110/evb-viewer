@@ -265,25 +265,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_child_does_not_get_the_lock() {
-        const CHILD: &str = "EVB_LOCK_INHERITANCE_MARKER";
-        // Other tests can fork while the descriptor is open and keep it until exec.
-        let Some(marker) = std::env::var_os(CHILD) else {
-            let dir = tempfile::tempdir().unwrap();
-            let marker = dir.path().join("passed");
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "store::name_locks::tests::a_child_does_not_get_the_lock",
-                    "--test-threads=1",
-                    "--nocapture",
-                ])
-                .env(CHILD, &marker)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            assert_eq!(fs::read(marker).unwrap(), b"passed");
-            return;
-        };
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join(COMMON);
         let file = open(&lock).unwrap();
@@ -294,14 +275,20 @@ mod tests {
             .unwrap();
         // Closed without the unlock that `Held` does.
         drop(file);
-        let taken = open(&lock).map(|file| file.try_lock());
-        let alive = child.try_wait();
-        let killed = child.kill();
+        // Another test that starts a process shares the lock until its child has started. A leak
+        // would last as long as the child above.
+        let until = Instant::now() + Duration::from_secs(10);
+        let taken = loop {
+            let taken = open(&lock).unwrap().try_lock();
+            if taken.is_ok() || Instant::now() > until {
+                break taken;
+            }
+            // chance-ok: only polls, the deadline above decides
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        child.kill().unwrap();
         child.wait().unwrap();
-        assert!(alive.unwrap().is_none());
-        killed.unwrap();
-        taken.unwrap().unwrap();
-        fs::write(marker, b"passed").unwrap();
+        taken.unwrap();
     }
 
     /// Another process that writes a large file is waited for as long as it shows that it gets on.

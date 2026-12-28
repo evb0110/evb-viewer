@@ -345,7 +345,7 @@ fn menu_entries_from_sets(sets: Vec<Vec<Tool>>) -> Vec<ui::MenuEntry<Choice>> {
 struct MoreToolsCatalog {
     workspace: Vec<Tool>,
     save: Vec<Tool>,
-    djvu_convert: Vec<Tool>,
+    pdf_export: Vec<Tool>,
     sidebar: Vec<Tool>,
     scan: Vec<Tool>,
     file: Vec<Tool>,
@@ -524,7 +524,7 @@ impl Viewer {
             return MoreToolsCatalog {
                 workspace,
                 save: Vec::new(),
-                djvu_convert: Vec::new(),
+                pdf_export: Vec::new(),
                 sidebar: Vec::new(),
                 scan: Vec::new(),
                 file: Vec::new(),
@@ -543,14 +543,7 @@ impl Viewer {
             }),
             plain(reader(Command::SaveAs), "toolbar.saveAs"),
         ]);
-        let djvu_convert = if !focus.pdf {
-            set(vec![icon(
-                plain(Action::ConvertDjvu, "menu.convertToPdf"),
-                "ph:arrows-clockwise",
-            )])
-        } else {
-            Vec::new()
-        };
+        let pdf_export = set(vec![plain(Action::ExportPdf, "print.exportPdf")]);
         let sidebar = set(vec![check(
             reader(Command::ToggleSidebar),
             if compact {
@@ -621,6 +614,7 @@ impl Viewer {
                 plain(Action::AddWhiteboardPage, "annotations.addWhiteboardPage"),
                 plain(Action::InsertPagesBefore, "pageOps.insertBefore"),
                 plain(Action::InsertPagesAfter, "pageOps.insertAfter"),
+                plain(Action::InsertBlankPage, "pageOps.insertBlankPage"),
                 page_command(Action::RotatePagesClockwise),
                 page_command(Action::RotatePagesCounterclockwise),
                 check(reader(Command::Crop), "toolbar.crop"),
@@ -662,6 +656,7 @@ impl Viewer {
                 ),
             ]),
             set(vec![
+                check(Action::RightToLeftPages, "zoom.rightToLeftPages"),
                 check(Action::EqualizePageWidths, "zoom.equalizePageWidths"),
                 check(reader(Command::ContinuousScroll), "zoom.continuousScroll"),
                 plain(Action::RotateRight, "menu.rotateViewClockwise"),
@@ -695,7 +690,7 @@ impl Viewer {
         MoreToolsCatalog {
             workspace,
             save,
-            djvu_convert,
+            pdf_export,
             sidebar,
             scan,
             file,
@@ -719,7 +714,7 @@ impl Viewer {
             tools,
         };
         let mut file = catalog.save.clone();
-        file.extend(catalog.djvu_convert.iter().cloned());
+        file.extend(catalog.pdf_export.iter().cloned());
         file.extend(catalog.file.iter().cloned());
         vec![
             SearchGroup {
@@ -782,7 +777,7 @@ impl Viewer {
 
         let mut top_group = Vec::new();
         top_group.extend(workspace_top);
-        top_group.extend(keep(catalog.djvu_convert));
+        top_group.extend(keep(catalog.pdf_export));
         top_group.extend(keep(catalog.save));
         top_group.extend(keep(catalog.sidebar));
 
@@ -877,7 +872,7 @@ impl Viewer {
         }
 
         let mut save = catalog.save;
-        save.extend(catalog.djvu_convert);
+        save.extend(catalog.pdf_export);
         let section = |label: &'static str, icon, rows: Vec<Node>| {
             (!rows.is_empty()).then(|| Node::Section {
                 label: text(cx, label),
@@ -1705,16 +1700,25 @@ mod tests {
     #[gpui::test]
     fn only_a_whiteboard_offers_add_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-board", cx);
-        let first_page_tool = |cx: &mut gpui::VisualTestContext| {
+        let page_tool_labels = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
-                let catalog = view.read(cx).more_tools_catalog(false, window, cx);
-                catalog.page[0].item.label.to_string()
+                view.read(cx)
+                    .more_tools_catalog(false, window, cx)
+                    .page
+                    .into_iter()
+                    .map(|tool| tool.item.label.to_string())
+                    .collect::<Vec<_>>()
             })
         };
+        let insert_blank = cx.read(|cx| text(cx, "pageOps.insertBlankPage"));
+        let add_board = cx.read(|cx| text(cx, "annotations.addWhiteboardPage"));
+        let ordinary_labels = page_tool_labels(cx);
         assert_eq!(
-            first_page_tool(cx),
+            ordinary_labels[0],
             cx.read(|cx| text(cx, "pageOps.insertBefore"))
         );
+        assert!(ordinary_labels.contains(&insert_blank));
+        assert!(!ordinary_labels.contains(&add_board));
         let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
@@ -1722,10 +1726,9 @@ mod tests {
                 shared.update(cx, |shared, _| shared.set_test_destination(board));
             })
         });
-        assert_eq!(
-            first_page_tool(cx),
-            cx.read(|cx| text(cx, "annotations.addWhiteboardPage"))
-        );
+        let board_labels = page_tool_labels(cx);
+        assert_eq!(board_labels[0], add_board);
+        assert!(!board_labels.contains(&insert_blank));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1767,15 +1770,16 @@ mod tests {
                 // Compact mode keeps the full sheet because the toolbar hides everything.
                 "cmd:save",
                 "cmd:save-as",
+                "cmd:export-pdf",
                 "cmd:toggle-sidebar",
                 "annotate",
                 "cmd:scan-cleanup",
                 "cmd:ocr",
                 "cmd:toggle-text-review",
-                "section:11",
                 "section:12",
                 "section:13",
                 "section:14",
+                "section:15",
             ]
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -1902,12 +1906,14 @@ mod tests {
                 vec![
                     "Open File...",
                     "Combine Files to PDF...",
+                    "Export PDF…",
                     "File >",
                     "Pages >",
                     "View >",
                 ],
                 "wide PDF menu must be short, ordered, and free of toolbar duplicates"
             );
+            assert!(matches!(viewer.controls.choice("export-pdf",cx),Some(Choice::Command{pages:Some(targets),..}) if targets.pages.is_empty()),"A current page alone must not limit Export PDF");
             // None of the commands already on the toolbar may appear in the top-level menu or submenus.
             let choices = viewer.controls.choices(cx);
             for dup in [
@@ -2113,7 +2119,7 @@ mod tests {
         cx.simulate_keystrokes("escape escape");
         cx.run_until_parked();
 
-        // 2. DjVu document: includes Convert to PDF…, File >, View >; omits Pages > and Edit >.
+        // 2. DjVu document: includes Export PDF…, File >, View >; omits Pages > and Edit >.
         let (dir_djvu, view_djvu, cx) =
             crate::viewport::tab::tests::uneditable_tab("more-tools-djvu", cx);
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -2139,7 +2145,7 @@ mod tests {
                 vec![
                     "Open File...",
                     "Combine Files to PDF...",
-                    "Convert to PDF...",
+                    "Export PDF…",
                     "File >",
                     "View >",
                 ],
@@ -2373,9 +2379,9 @@ mod tests {
                 );
             });
         });
-        // Compact sheet: Save As (row 1), Pages & Bookmarks (row 3), Annotate (row 4),
-        // Clean up scan (row 7), OCR (row 8), Review text (row 9), File section (row 11).
-        cx.simulate_keystrokes("down down down down down down down");
+        // Save is disabled. From search, pass Save As, Export PDF, Pages & Bookmarks,
+        // Annotate, Clean up scan, OCR and Review text to reach File.
+        cx.simulate_keystrokes("down down down down down down down down");
         cx.run_until_parked();
         cx.simulate_keystrokes("right");
         cx.run_until_parked();

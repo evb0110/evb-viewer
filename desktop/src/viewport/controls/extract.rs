@@ -85,7 +85,7 @@ impl Viewer {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         let (has_attachments, has_metadata) = extras.unwrap_or((true, true));
         if !has_attachments && !has_metadata {
-            self.extract_pages_with_options(targets, ExtractOptions::default(), agent, cx);
+            self.confirm_extraction(targets, ExtractOptions::default(), agent, window, cx);
             return;
         }
         self.show_panel(
@@ -112,7 +112,22 @@ impl Viewer {
             return;
         };
         let options = extract.options();
-        self.extract_pages_with_options(extract.targets, options, extract.agent, cx);
+        self.confirm_extraction(extract.targets, options, extract.agent, window, cx);
+    }
+
+    fn confirm_extraction(
+        &mut self,
+        targets: Targets,
+        options: ExtractOptions,
+        agent: Option<crate::viewport::agent::PageReceipt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_pdf_copy(window, cx, move |viewer, accepted, _, cx| {
+            if accepted {
+                viewer.extract_pages_with_options(targets, options, agent, cx);
+            }
+        });
     }
 
     pub(super) fn extract_overlay(
@@ -236,48 +251,7 @@ mod tests {
     use crate::viewport::tab::tests::editable_tab;
     use gpui::{Modifiers, MouseButton};
 
-    fn pdf_with_attachments_and_metadata() -> Vec<u8> {
-        let mut pdf = String::from("%PDF-1.4\n");
-        let mut offsets = Vec::new();
-        let embedded = "SECRET_ATTACHMENT_DESKTOP_3578";
-        let xmp = "<x:xmpmeta>SECRET_XMP_DESKTOP_3578</x:xmpmeta>";
-        let objects = [
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names 5 0 R /AF [6 0 R] /Metadata 8 0 R >>\nendobj\n"
-                .to_owned(),
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n"
-                .to_owned(),
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_owned(),
-            "4 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_owned(),
-            "5 0 obj\n<< /EmbeddedFiles << /Names [(note.txt) 6 0 R] >> >>\nendobj\n".to_owned(),
-            "6 0 obj\n<< /Type /Filespec /F (note.txt) /EF << /F 7 0 R >> >>\nendobj\n".to_owned(),
-            format!(
-                "7 0 obj\n<< /Type /EmbeddedFile /Length {} >>\nstream\n{embedded}\nendstream\nendobj\n",
-                embedded.len()
-            ),
-            format!(
-                "8 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
-                xmp.len()
-            ),
-            "9 0 obj\n<< /Title (Secret Title) /Author (Secret Author) >>\nendobj\n".to_owned(),
-        ];
-        for obj in &objects {
-            offsets.push(pdf.len());
-            pdf.push_str(obj);
-        }
-        let xref = pdf.len();
-        pdf.push_str(&format!(
-            "xref\n0 {}\n0000000000 65535 f \n",
-            objects.len() + 1
-        ));
-        for offset in offsets {
-            pdf.push_str(&format!("{offset:010} 00000 n \n"));
-        }
-        pdf.push_str(&format!(
-            "trailer\n<< /Size {} /Root 1 0 R /Info 9 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        ));
-        pdf.into_bytes()
-    }
+    use crate::output::tests::pdf_with_attachments_and_metadata;
 
     fn set_catalog_extras(viewer: &mut Viewer, has_attachments: bool, has_metadata: bool) {
         let doc = viewer.document.as_mut().unwrap();
@@ -429,6 +403,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(tab_dir);
     }
 
+    #[gpui::test]
+    fn protected_extract_asks_for_copy_only_before_the_picker(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("protected-extract", cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+        });
+        view.update_in(cx, |viewer, _, cx| {
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |doc, _| doc.protected = true);
+            set_catalog_extras(viewer, false, false);
+        });
+        for (answer, picker) in [(1, false), (2, true)] {
+            view.update_in(cx, |viewer, w, cx| {
+                viewer.request_extract_pages(viewer.page_targets(), None, w, cx);
+                assert_eq!(
+                    viewer.unprotected_rows(),
+                    ["dont-show:false", "cancel", "continue", "close"]
+                );
+                viewer.activate_row(answer, 1, w, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.did_prompt_for_new_path(), picker);
+        }
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx)
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .asks_before_save(false, cx)
+            )
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn extract_source_reports_and_strips_extras_through_real_engine() {
@@ -441,6 +455,8 @@ mod tests {
         assert!(catalog.has_metadata);
 
         let source = crate::output::Source {
+            preview: None,
+            originals: Vec::new(),
             grant: crate::application::grant::Grant::acquire(source_path.clone()).unwrap(),
             destination: source_path.clone(),
             lease: None,
@@ -452,6 +468,28 @@ mod tests {
         };
         let strings = crate::shell::catalog::Strings::default();
         let stop = crate::jobs::Stop::default();
+
+        for (include_attachments, include_metadata) in [(true, false), (false, true)] {
+            let path = dir.join(format!("all-{include_metadata}.pdf"));
+            let copy = source
+                .choose_copy(std::time::SystemTime::now(), path.clone(), &strings)
+                .unwrap();
+            source
+                .extract(
+                    vec![0, 1],
+                    ExtractOptions {
+                        include_attachments,
+                        include_metadata,
+                    },
+                    copy,
+                    &strings,
+                    &stop,
+                )
+                .unwrap();
+            let reopened = crate::engine::read_pdf_catalog(&path).unwrap();
+            assert_eq!(reopened.has_attachments, include_attachments);
+            assert_eq!(reopened.has_metadata, include_metadata);
+        }
 
         let kept_path = dir.join("kept.pdf");
         let kept_copy = source

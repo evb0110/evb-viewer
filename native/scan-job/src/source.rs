@@ -1,11 +1,12 @@
 use crate::{policy::*, Result};
-use evb_native_support::{NativeError, NativeErrorEnvelope};
+use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
     job::Page,
     protocol::manifest_v3::DocumentCanvas,
+    scan_placement_scale as placement_scale,
 };
 use serde_json::{json, Value as V};
 
@@ -19,6 +20,7 @@ pub struct Sheet {
     /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
     pub annotations: Vec<[f64; 4]>,
     pub complete: bool,
+    pub turn_pixels: Option<u64>,
     pub binary: bool,
     pub facing: bool,
     pub background: Option<f64>,
@@ -325,12 +327,89 @@ impl Sheet {
                 rects => serde_json::from_value(rects.clone())?,
             },
             complete: p["rasterInventoryComplete"] == true,
+            turn_pixels: match p["rasterUses"].as_array().map(Vec::as_slice) {
+                Some([]) => Some(0),
+                Some([im]) if num(&im["objectNumber"]) > 0. => {
+                    Some((num(&im["widthPx"]) * num(&im["heightPx"])) as u64)
+                }
+                _ => None,
+            },
             binary,
             facing: false,
             background,
             detected,
             dpi,
         })
+    }
+    // Hold the only decoded picture across all four tiles. Multi-image,
+    // incomplete and over-budget sheets cannot prove a clear perimeter.
+    pub fn plain_perimeter(
+        &self,
+        host: &impl Host,
+        source: &mut ScanSource<'_>,
+        page: &Page,
+        media: bool,
+        angle: f64,
+    ) -> Result<bool> {
+        let budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
+        let max_pixels = (budget / 8).min(evb_pdf_tile::MAX_IMAGE_PIXELS);
+        if !self.complete || self.annotated || self.turn_pixels.is_none_or(|p| p > max_pixels) {
+            return Ok(false);
+        }
+        let v = self.view(media);
+        let dpi = page.options.dpi.max(self.dpi);
+        let (w, h) = dimensions(physical(v), dpi.ceil() as u32);
+        if w > EDGE || h > EDGE || w * h > limit("bw") {
+            return Ok(false);
+        }
+        let (sin, cos) = (-angle.to_radians()).sin_cos();
+        let (cx, cy) = (w as f64 / 2., h as f64 / 2.);
+        let apron = 1. + (cos.abs() + sin.abs()) / 2.;
+        let band = |half: f64| (apron + sin.abs() * half).ceil() as u64;
+        let (a, b) = (band(cy), band(cx));
+        if a * 2 >= w || b * 2 >= h || (a * h).max(b * w) > budget / 32 {
+            return Ok(false);
+        }
+        let cancel = host.cancel_flag().unwrap_or_default();
+        let stop = move || cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let cap = MAX_PDF_BYTES.min((budget / 2) as usize);
+        let slice = source.slice_view(page.index as u32 + 1, media, cap)?;
+        if !slice.complete {
+            return Ok(false);
+        }
+        let limits = ImageBudget::new(0, stop.clone()).with_cache_bytes(0);
+        let mut pdf = SinglePageSlice::open_with_image_budget(slice.bytes, limits)?;
+        pdf.hold_oversized_picture(true);
+        let mut paper = None;
+        let middle = h - 2 * b;
+        let sides = [(0, b, a, middle), (w - a, b, a, middle)];
+        for (x, y, width, height) in [(0, 0, w, b), (0, h - b, w, b)].into_iter().chain(sides) {
+            let mut m = affine(|x, y| point(v, w as f64, h as f64, x, y));
+            m[4] -= x as f64;
+            m[5] -= y as f64;
+            let pixels = pdf
+                .render_tile(width as u32, height as u32, TileBackground::OpaqueWhite, m)?
+                .complete()?;
+            for (j, row) in pixels.chunks_exact(4 * width as usize).enumerate() {
+                if stop() {
+                    return Ok(false);
+                }
+                let dy = (y + j as u64) as f64 + 0.5 - cy;
+                for (i, p) in row.chunks_exact(4).enumerate() {
+                    let dx = (x + i as u64) as f64 + 0.5 - cx;
+                    if (cos * dx - sin * dy).abs() <= cx - apron
+                        && (sin * dx + cos * dy).abs() <= cy - apron
+                    {
+                        continue;
+                    }
+                    let reference = paper.get_or_insert([p[0], p[1], p[2]]);
+                    if p.iter().zip(reference).any(|(c, r)| c.abs_diff(*r) >= 14) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(!stop())
     }
     fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
         let facing = self.facing;
@@ -576,18 +655,6 @@ impl PaperTally {
 fn oversized(long: f64) -> bool {
     long * 25.4 / 72. > 500.
 }
-fn placement_scale(long: f64, dpi: f64) -> f64 {
-    if (dpi - 72.).abs() > 0.5 || !oversized(long) {
-        return 1.;
-    }
-    let target = if long * dpi * 25.4 / 72. / 300. <= 500. {
-        300.
-    } else {
-        600.
-    };
-    target / dpi
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CanvasHalf {
     Full,
@@ -1155,11 +1222,11 @@ fn intact(p: &Page, record: &V) -> bool {
         && p.options.manual_skew_degrees.is_none()
         && p.options.placement_overrides.full.is_none()
         && p.options.manual_content_boxes.full.is_none()
-        && record["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] == true
+        && !record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"].is_null()
         && p.options
             .source_cleanup_geometry
             .as_ref()
-            .is_some_and(|g| g.vertical_ownership.is_empty() && g.leaf_boundaries.is_none())
+            .is_some_and(|g| g.leaf_boundaries.is_none())
 }
 
 fn paper_extent(p: &Page, record: &V, size: Size) -> Size {
@@ -1243,9 +1310,8 @@ impl MatchedCanvas {
         p.options.crop_content = p.options.margins_mm.is_some();
         p.options.cropped_margin_scale = Some(1.);
         p.options.page_alignment = evb_scan_cleanup::PageAlignment::TopLeft;
-        if full["straightConfirmed"] == true {
-            p.options.automatic_skew_degrees.full = Some(0.);
-        }
+        // Only a certified angle may turn a fixed sheet, even if rendering finds fresh skew.
+        p.options.automatic_skew_degrees.full = Some(full["paperTurn"].as_f64().unwrap_or(0.));
     }
 }
 
@@ -1297,7 +1363,7 @@ impl CanvasAccumulator {
             self.compatible_count += 1;
             // Only body text establishes a format. Its paper must accommodate
             // the full extent of every compatible sheet on both axes.
-            let vote = full["straightConfirmed"] == true
+            let vote = full["paperTurn"].is_number()
                 && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
             self.formats.add(page.key, page.size, usize::from(vote));
             // The bounded vote tally can discard a sparse sheet that still needs paper.
@@ -1538,6 +1604,12 @@ pub struct NativeSamples {
     media: bool,
     max_pixels: u64,
 }
+fn partial_slice_error() -> Box<dyn std::error::Error> {
+    Box::new(NativeError::new(
+        evb_native_support::NativeErrorCode::DamagedImage,
+        "A picture on the page lacks a part of its data",
+    ))
+}
 fn named_page_error(number: u32, error: Box<dyn std::error::Error>) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
     let prefix = format!("Page {number}: ");
@@ -1565,6 +1637,9 @@ impl PageRaster {
                 region,
                 native,
             } => {
+                if !region.complete {
+                    return Err(named_page_error(page_number, partial_slice_error()).into());
+                }
                 if let Some(native) = native {
                     if let Some(bytes) = ScanSource::open(&region.slice)
                         .and_then(|mut src| {
@@ -1606,6 +1681,7 @@ fn slice_region_for_full_page(
     let matrix = affine(|x, y| point(v, width as f64, height as f64, x, y));
     Ok(SliceRegion {
         slice,
+        complete: true,
         width: width as u32,
         height: height as u32,
         matrix,
@@ -1655,8 +1731,11 @@ pub fn raster_pair(
     let allows_native = source.allows_native_samples();
     let primary_native = (s.binary || dpi as f64 >= s.dpi) && allows_native;
     match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
-        Ok(bytes) => {
-            let shared = std::sync::Arc::new(bytes);
+        Ok(sliced) => {
+            if !sliced.complete {
+                return Err(named(partial_slice_error()).into());
+            }
+            let shared = std::sync::Arc::new(sliced.bytes);
             let primary_region =
                 slice_region_for_full_page(shared.clone(), v, size, dpi, max_pixels)
                     .map_err(named)?;
@@ -1723,6 +1802,7 @@ pub fn raster_pair(
 /// One page cut out of the source, and the rectangle of it to draw.
 pub struct SliceRegion {
     slice: std::sync::Arc<Vec<u8>>,
+    complete: bool,
     width: u32,
     height: u32,
     matrix: [f64; 6],
@@ -1743,8 +1823,13 @@ pub fn region(
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
+    let sliced = source.slice_view(number, media, MAX_PDF_BYTES)?;
+    if !sliced.complete {
+        return Err(partial_slice_error());
+    }
     Ok(SliceRegion {
-        slice: std::sync::Arc::new(source.slice_view(number, media, MAX_PDF_BYTES)?),
+        slice: std::sync::Arc::new(sliced.bytes),
+        complete: true,
         width: w as u32,
         height: h as u32,
         matrix,
@@ -1755,6 +1840,7 @@ impl SliceRegion {
     pub fn draw(self) -> Result<Vec<u8>> {
         let Self {
             slice,
+            complete: _,
             width,
             height,
             matrix,
@@ -1938,8 +2024,7 @@ mod tests {
         let mut r = synthetic_record(i + 1, area, None);
         r["pagePlanEvidence"]["layoutClassification"] = r["classification"].clone();
         let full = &mut r["pagePlanEvidence"]["outputs"]["full"];
-        full["intactStraightFrame"] = json!(true);
-        full["straightConfirmed"] = json!(rows >= 4);
+        full["paperTurn"] = json!(0.);
         full["printLandmarks"]["bodyRows"] = json!(rows);
         (p, r)
     }
@@ -2226,6 +2311,37 @@ mod tests {
     }
 
     #[test]
+    fn unknown_paper_turn_keeps_fixed_paper_unturned_without_voting() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        let (mut p, mut r) = leaf(0, 500., 20);
+        r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("unknown");
+        for _ in 0..4 {
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        assert!(plan.papers.iter().all(Option::is_none));
+        plan.place(&mut p, &r, &settings);
+        assert!(p.options.original_paper.is_some());
+        assert_eq!(p.options.automatic_skew_degrees.full, Some(0.));
+    }
+
+    #[test]
+    fn blocked_turn_retains_paper_without_establishing_a_format() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..4 {
+            let (p, mut r) = leaf(i, 500., 20);
+            if i == 3 {
+                r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
+            }
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        assert!(plan.papers.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn automatic_paper_keeps_two_formats_and_sparse_marks_without_training_on_them() {
         let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
         for count in [3, 4] {
@@ -2233,10 +2349,9 @@ mod tests {
             for width in [500., 600.] {
                 for i in 0..=count {
                     let (p, mut r) = leaf(i, width, if i == count { 1 } else { 20 });
-                    // Excluded ink on one of four body sheets cannot change the book's paper.
+                    // A safe small turn still establishes the physical format.
                     if i == 0 {
-                        r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] =
-                            json!(false);
+                        r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!(0.5);
                     }
                     acc.add(&p, &r, &settings);
                 }
@@ -2246,8 +2361,9 @@ mod tests {
                 let (mut p, r) = leaf(count, width, 1);
                 plan.place(&mut p, &r, &settings);
                 assert_eq!(
-                    p.options.automatic_skew_degrees.full, None,
-                    "sparse evidence must allow final deskew"
+                    p.options.automatic_skew_degrees.full,
+                    Some(0.),
+                    "abstention must hold the retained frame unturned"
                 );
                 assert_eq!(
                     p.options.original_paper.map(|c| c.width_points),
@@ -2271,7 +2387,7 @@ mod tests {
                 manual.unwrap().width
             );
             p.options.manual_content_boxes.full = None;
-            r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] = json!(false);
+            r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = V::Null;
             r["pagePlanEvidence"]["outputs"]["full"]["contentBox"]["widthNormalized"] = json!(0.98);
             plan.place(&mut p, &r, &settings);
             assert_eq!(p.options.original_paper.is_some(), count == 4);
@@ -2428,5 +2544,84 @@ mod tests {
         let matched = matched.unwrap();
         assert!((matched.canvas.width_points - 410.0).abs() < 0.01);
         assert!((p2.options.manual_content_boxes.full.unwrap().width - 0.82).abs() < 1e-6);
+    }
+
+    #[test]
+    fn partial_slice_refuses_native_sample_shortcut_before_decoding() {
+        use std::io::Write;
+        // Build a valid 64x64 grayscale scan page whose /Contents array has a
+        // valid first member drawing the scan and a cyclic second member.
+        let gray = vec![0x80u8; 64 * 64];
+        let mut img_stream = format!(
+            "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8\
+             /ColorSpace/DeviceGray/Length {}>>stream\n",
+            gray.len()
+        )
+        .into_bytes();
+        img_stream.extend_from_slice(&gray);
+        img_stream.extend_from_slice(b"\nendstream");
+        let draw = b"q 72 0 0 72 0 0 cm /I Do Q";
+        let mut content_stream = format!("<</Length {}>>stream\n", draw.len()).into_bytes();
+        content_stream.extend_from_slice(draw);
+        content_stream.extend_from_slice(b"\nendstream");
+        let objects: Vec<Vec<u8>> = vec![
+            b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Contents[4 0 R 6 0 R]\
+              /Resources<</XObject<</I 5 0 R>>>>>>"
+                .to_vec(),
+            content_stream,
+            img_stream,
+            b"[6 0 R]".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, obj) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj", i + 1).unwrap();
+            pdf.extend_from_slice(obj);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let start = pdf.len();
+        write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            pdf,
+            "trailer<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .unwrap();
+
+        // Display slicing drops the cyclic second member and reports complete = false.
+        let mut src = ScanSource::open(&pdf).unwrap();
+        let sliced = src.slice_view(1, false, MAX_PDF_BYTES).unwrap();
+        assert!(
+            !sliced.complete,
+            "partial slice must report complete = false"
+        );
+
+        // PageRaster::Slice with native shortcut refuses an incomplete slice before decoding samples.
+        let raster = PageRaster::Slice {
+            page_number: 1,
+            region: SliceRegion {
+                slice: std::sync::Arc::new(sliced.bytes),
+                complete: sliced.complete,
+                width: 64,
+                height: 64,
+                matrix: [64.0 / 72.0, 0.0, 0.0, -64.0 / 72.0, 0.0, 64.0],
+            },
+            native: Some(NativeSamples {
+                dpi: 64.0,
+                media: false,
+                max_pixels: 16_000_000,
+            }),
+        };
+        let err = raster.pixels().unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(evb_native_support::NativeErrorCode::DamagedImage)
+        );
     }
 }

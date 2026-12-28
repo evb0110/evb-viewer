@@ -15,7 +15,6 @@ use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{self, Stop, files},
-    output::pdf_copy::PdfCopy,
     pilot_edit::{
         PilotEdit,
         optimize::{
@@ -254,7 +253,7 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
+pub(super) fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let mut rgba = rgba;
     super::super::rgba_to_bgra(&mut rgba);
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
@@ -645,7 +644,7 @@ impl Viewer {
             .dialog
             .as_mut()
             .filter(|dialog| matches!(dialog.panel, Panel::Optimize(_)));
-        match visible.or(self.controls.hidden_optimize.as_mut()) {
+        match visible.or(self.controls.parked.optimize.as_mut()) {
             Some(Dialog {
                 panel: Panel::Optimize(dialog),
                 selected,
@@ -661,7 +660,7 @@ impl Viewer {
         let Some(Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        }) = &self.controls.hidden_optimize
+        }) = &self.controls.parked.optimize
         else {
             return None;
         };
@@ -695,7 +694,7 @@ impl Viewer {
         if let Some(Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        }) = self.controls.hidden_optimize.take()
+        }) = self.controls.parked.optimize.take()
         {
             self.show_panel(Panel::Optimize(dialog), window, cx);
             return;
@@ -1281,7 +1280,7 @@ impl Viewer {
                 futures::select! {
                     () = tick => {
                         let _ = this.update(cx, |viewer, cx| {
-                            if viewer.controls.hidden_optimize.is_none() {
+                            if viewer.controls.parked.optimize.is_none() {
                                 cx.notify();
                             }
                         });
@@ -1479,7 +1478,7 @@ impl Viewer {
             dialog.preview = None;
         }
         if !retain {
-            self.controls.hidden_optimize = None;
+            self.controls.parked.optimize = None;
         }
         self.record(event);
         cx.notify();
@@ -1495,7 +1494,7 @@ impl Viewer {
         let Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        } = self.controls.hidden_optimize.as_ref()?
+        } = self.controls.parked.optimize.as_ref()?
         else {
             return None;
         };
@@ -1725,15 +1724,7 @@ impl Viewer {
             return;
         }
         let strings = cx.global::<Settings>().active.strings.clone();
-        let store = cx
-            .global::<crate::workspace::session::Session>()
-            .store
-            .as_ref()
-            .map(|store| store.root().to_path_buf());
-        let mut protected = vec![source.clone()];
-        if let Some(doc) = &self.document {
-            protected.push(doc.grant.path.clone());
-        }
+        let output = self.copy_source(cx);
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
         if let Some((_, dialog)) = self.optimize_dialog() {
@@ -1741,11 +1732,8 @@ impl Viewer {
             dialog.save_error = None;
         }
         let task = files::run(destination.clone(), cx.background_executor(), move || {
-            let protected: Vec<_> = protected.iter().map(PathBuf::as_path).collect();
-            let copy = match store {
-                Some(store) => {
-                    PdfCopy::select_since(closed, destination, &protected, &store, &strings)
-                }
+            let copy = match output {
+                Some(output) => output.choose_copy(closed, destination, &strings),
                 None => Err(crate::engine::Error::new(
                     "destination",
                     strings.text("errors.export.writeFailed"),

@@ -267,6 +267,69 @@ fn an_ordinary_edit_or_the_users_own_deletion_saves_without_a_question(cx: &mut 
 }
 
 #[gpui::test]
+fn assistant_stopped_during_save_cannot_add_a_deferred_bookmark(cx: &mut TestAppContext) {
+    let mut case = open("assistant-stop-deferred", cx);
+    case.annotate("Unpublished");
+    case.cx.update(|_, cx| {
+        case.shared.update(cx, |doc, cx| {
+            let mut edits = doc.edits.clone().unwrap();
+            edits.import_metadata(crate::history::metadata::Metadata {
+                bookmarks: Some(vec![]),
+                ..Default::default()
+            });
+            doc.set_edits("reader", edits, cx);
+        })
+    });
+    case.cx.run_until_parked();
+    let scopes = Scopes::default();
+    for stop in [false, true] {
+        let binding = Binding {
+            session: "chat".into(),
+            turn: scopes.next_turn(),
+            window: case.handle.window_id().as_u64(),
+            guard: Guard {
+                tab_id: "tab".into(),
+                instance: None,
+                content: None,
+            },
+        };
+        scopes.bind(binding.clone());
+        let before = case.cx.update(|_, cx| {
+            case.shared.update(cx, |doc, _| {
+                doc.saving = true;
+                doc.edits.as_ref().unwrap().content()
+            })
+        });
+        let mut call = case.call(
+            Command::Action {
+                tab_id: None,
+                id: "bookmarks.add".into(),
+                input: serde_json::json!({"title":if stop {"Stopped"} else {"Allowed"},"page":1}),
+                dry_run: false,
+                scoped: true,
+                edits: true,
+            },
+            Turn::of(&scopes, &binding),
+        );
+        case.step(&mut call);
+        if stop {
+            scopes.unbind("chat", binding.turn);
+        }
+        case.cx
+            .update(|_, cx| case.shared.update(cx, |doc, _| doc.saving = false));
+        let result = case.answer(&mut call);
+        case.cx.read(|cx| {
+            let edits = case.shared.read(cx).edits.as_ref().unwrap();
+            let tree = edits.metadata().bookmarks.as_ref().unwrap();
+            assert_eq!(tree.len(), 1, "{result:?}");
+            assert_eq!(tree[0]["title"], "Allowed");
+            assert_eq!(edits.content(), before + u64::from(!stop));
+        });
+        assert_eq!(result.is_err(), stop, "{result:?}");
+    }
+}
+
+#[gpui::test]
 fn a_question_ends_with_its_turn(cx: &mut TestAppContext) {
     let mut case = open("assistant-save-turn", cx);
     case.delete_pages(true);

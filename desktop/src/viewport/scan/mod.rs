@@ -1179,28 +1179,13 @@ impl Viewer {
     }
 
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
-        self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
         if self.scan.rail.needs_review_only
             && self.scan_flagged_pages(cx).binary_search(&page).is_err()
         {
             self.scan_filter_pages(false, cx);
         }
-        self.scan.selected.clear();
-        self.scan.selected.insert(page);
-        self.scan.anchor = Some(page);
-        if self.scan.scope == EditScope::Selected {
-            self.scan.scope = EditScope::Page;
-        }
-        if page != self.scan.page {
-            self.scan.page = page;
-            let _ = self.scan_clear_loading_original();
-            self.scan_drop_gestures();
-            self.scan_rest_pan();
-            self.record(json!({"event": "scan-page", "page": page}));
-            cx.notify();
-        }
+        self.scan_select_page(page, gpui::Modifiers::none(), cx);
     }
 
     pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
@@ -1238,12 +1223,12 @@ impl Viewer {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         let m = keystroke.modifiers;
-        let command = m.control != m.platform;
+        let command = !m.alt && m.control != m.platform && m.secondary(cx);
         if command && key == "z" {
             self.scan_step(m.shift, cx);
             return true;
         }
-        if command && key == "y" && !cfg!(target_os = "macos") {
+        if command && !m.shift && key == "y" && !cfg!(target_os = "macos") {
             self.scan_step(true, cx);
             return true;
         }
@@ -1848,6 +1833,28 @@ mod tests {
         let content = content.unwrap();
         assert!((content.x - 0.55).abs() < 1e-9 && (content.y - 0.05).abs() < 1e-9);
         assert!((content.w - 0.4).abs() < 1e-9 && (content.h - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn russian_scan_omission_names_the_affected_pages() {
+        use crate::shell::catalog::{Strings, language};
+        let strings = Strings::new(language("ru"));
+        for count in [1, 11, 21] {
+            let summary = Summary {
+                input_pages: 24,
+                output_pages: 24,
+                source_text_omission: Some(crate::scan::job::Omission {
+                    count,
+                    pages: vec![2],
+                }),
+                ..Default::default()
+            };
+            let line = summary_text(&summary, false, &strings);
+            assert!(
+                line.contains(&format!("Затронутые исходные страницы ({count}): 2")),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -3813,7 +3820,24 @@ mod tests {
                     viewer.scan_history_available(cx).0,
                     "Undo must keep working after leaving and reopening Scan Cleanup"
                 );
-                viewer.scan_step(false, cx);
+                let key = |chord| gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(chord).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                let undo = if cfg!(target_os = "macos") {
+                    "cmd-z"
+                } else {
+                    "ctrl-z"
+                };
+                for other in ["ctrl-alt-z", "cmd-alt-z", "ctrl-cmd-z"] {
+                    viewer.scan_key(&key(other), window, cx);
+                    assert!(
+                        viewer.scan_options(cx).page(1).manual_split.is_some(),
+                        "{other}"
+                    );
+                }
+                assert!(viewer.scan_key(&key(undo), window, cx));
                 assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
             });
         });
@@ -3922,6 +3946,24 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(viewer.scan_press(&press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(141.), px(350.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_content_boxes
+                        .get(Half::Full)
+                        .is_none()
+                );
+                assert!(viewer.scan_press(&press, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),
@@ -4027,6 +4069,11 @@ mod tests {
     /// Tabs until the control named `label` has the keyboard.
     #[track_caller]
     fn tab_to(label: &str, cx: &mut gpui::VisualTestContext) {
+        tab_to_role(label, None, cx);
+    }
+
+    #[track_caller]
+    fn tab_to_role(label: &str, role: Option<&str>, cx: &mut gpui::VisualTestContext) {
         let mut reached = BTreeSet::new();
         for _ in 0..200 {
             let name = cx.update(|window, cx| {
@@ -4035,7 +4082,11 @@ mod tests {
                 let tree = window.debug_a11y_tree_json().unwrap();
                 let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
                 let focus = tree["gpui_focus"].as_str()?;
-                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+                let aria = &tree["nodes"][focus]["aria"];
+                if role.is_some_and(|r| aria["role"] != r) {
+                    return None;
+                }
+                Some(aria["label"].as_str()?.to_owned())
             });
             cx.run_until_parked();
             if name.as_deref() == Some(label) {
@@ -4044,6 +4095,120 @@ mod tests {
             reached.extend(name);
         }
         panic!("Tab does not reach {label:?}, only {reached:?}");
+    }
+
+    #[gpui::test]
+    fn scan_keyboard_selects_sparse_pages_and_extends_in_display_order(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-key-rail", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 595., 842.],
+                        rotation: 0,
+                        user_unit: 1.
+                    };
+                    10
+                ];
+                viewer.toggle_scan(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let title = cx.read(|cx| text(cx, "scanCleanup.pages.title"));
+        tab_to_role(&title, Some("List"), cx);
+        cx.simulate_keystrokes("down space down down space down down down space");
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.scan_scope_pages(), vec![2, 4, 7]);
+                assert_eq!(v.scan.page, 7);
+                assert!(!v.scan_options(cx).page(7).excluded);
+                v.scan.rail.needs_review_only = true;
+                assert_eq!(v.scan_rail_displayed(cx).0, vec![2, 4, 7]);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up shift-up");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.scan.page, 2);
+            assert_eq!(v.scan_scope_pages(), vec![2, 4]);
+        });
+        cx.simulate_keystrokes("space");
+        cx.read(|cx| assert_eq!(view.read(cx).scan.selected, BTreeSet::from([4])));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_keyboard_adds_and_cancels_zones_on_the_visible_page(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-key-zones", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: image_of(image::RgbaImage::new(200, 300), 0),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: vec![],
+                    detected: true,
+                    layout_known: true,
+                    layout: (LayoutMode::Auto, PageLayout::Auto, None),
+                }));
+                v.scan.preview_view_mode = PreviewViewMode::Original;
+                v.scan.zone_editing = true;
+                v.scan.zone_mode = ZoneToolMode::Picture;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let editor = cx.read(|cx| text(cx, "scanCleanup.zones.editorLabel"));
+        let zones = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).scan_options(cx).page(1).manual_zones)
+        };
+        tab_to(&editor, cx);
+        cx.simulate_keystrokes("enter");
+        let (x, y, w, h) = zones(cx).picture[0].polygon.bounds().unwrap();
+        for (actual, expected) in [(x, 0.375), (y, 0.375), (w, 0.25), (h, 0.25)] {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+        cx.simulate_keystrokes("escape");
+        assert!(zones(cx).picture.is_empty());
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.scan_open());
+                v.scan_set_zoom(3., cx);
+            })
+        });
+        cx.run_until_parked();
+        let picture = cx.read(|cx| text(cx, "scanCleanup.zones.picture"));
+        tab_to(&picture, cx);
+        cx.simulate_keystrokes("right");
+        tab_to(&editor, cx);
+        cx.simulate_keystrokes("enter");
+        let (x, y, w, h) = zones(cx).fill[0].bounds().unwrap();
+        assert!((MIN_BOX..0.25).contains(&h) && w <= 0.25);
+        cx.simulate_keystrokes("right escape");
+        let moved = zones(cx).fill[0].bounds().unwrap();
+        assert!((moved.0 - x - 0.01).abs() < 1e-6 && moved.1 == y);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -4162,7 +4327,7 @@ mod tests {
         near(bounds.3, 0.4);
 
         // Undo works from a handle; Delete removes the zone and leaves the keyboard here.
-        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes("secondary-z");
         near(
             page(cx).manual_zones.picture[0].polygon.bounds().unwrap().2,
             0.4,

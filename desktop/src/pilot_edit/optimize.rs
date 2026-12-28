@@ -697,7 +697,7 @@ fn optimize_file(
         owner,
         job: json!({"kind": "optimize", "options": options}),
         inputs: vec![input.to_owned()],
-        resumable: false,
+        storage: crate::jobs::Storage::Scratch,
     };
     let (output, report) = match supervisor.run(spec, stop, progress) {
         Ok(ran) => ran,

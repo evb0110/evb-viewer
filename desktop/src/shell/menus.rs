@@ -139,6 +139,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         );
         file_items.push(MenuItem::separator());
     }
+    if open {
+        file_items.push(
+            MenuItem::action(label("print.exportPdf"), commands::ExportPdf)
+                .disabled(!enabled(Action::ExportPdf)),
+        );
+    }
     if focus.pdf {
         let export_label = if focus.exporting_docx {
             label("toolbar.cancelDocxExport")
@@ -159,12 +165,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                     .disabled(!enabled(Action::ExportTiff)),
             ]),
         ));
-        if !focus.pdf {
-            file_items.push(
-                MenuItem::action(label("menu.convertToPdf"), commands::ConvertDjvu)
-                    .disabled(!enabled(Action::ConvertDjvu)),
-            );
-        }
     }
     file_items.push(
         MenuItem::action(label("menu.combineFiles"), commands::CombineFiles)
@@ -293,6 +293,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             )
             .disabled(!enabled(Action::AddWhiteboardPage)),
         );
+    } else {
+        items.insert(
+            1,
+            MenuItem::action(label("pageOps.insertBlankPage"), commands::InsertBlankPage)
+                .disabled(!enabled(Action::InsertBlankPage)),
+        );
     }
     menus.push(pdf_menu("menu.pages", items));
 
@@ -337,6 +343,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         )
         .checked(open && focus.view_mode == ViewMode::FacingFirstSingle)
         .disabled(!enabled(Action::ViewModeFacingFirstSingle)),
+        MenuItem::action(label("zoom.rightToLeftPages"), commands::RightToLeftPages)
+            .checked(open && focus.right_to_left)
+            .disabled(!enabled(Action::RightToLeftPages)),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.rotateViewClockwise"),
@@ -1049,6 +1058,7 @@ mod tests {
         };
 
         assert!(!disabled_for(0, 3, Action::InsertPagesAfter));
+        assert!(!disabled_for(0, 3, Action::InsertBlankPage));
         assert!(!disabled_for(0, 3, Action::RotatePagesClockwise));
         assert!(!disabled_for(0, 3, Action::RotatePagesCounterclockwise));
         assert!(!disabled_for(0, 3, Action::ExtractPages));
@@ -1064,6 +1074,29 @@ mod tests {
         assert!(!disabled_for(3, 3, Action::RotatePagesCounterclockwise));
         assert!(!disabled_for(3, 3, Action::ExtractPages));
         assert!(disabled_for(3, 3, Action::DeletePages));
+
+        // Whiteboard keeps AddWhiteboardPage in Pages menu; ordinary PDF offers InsertBlankPage.
+        let actions_for = |whiteboard: bool| -> Vec<Action> {
+            let mut ctx = pdf_context(false);
+            ctx.focus.whiteboard = whiteboard;
+            let menus = build(ctx, &strings);
+            let pages = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("menu.pages"))
+                .unwrap();
+            let mut items = Vec::new();
+            collect_actions(std::slice::from_ref(pages), &mut items);
+            items
+                .into_iter()
+                .filter_map(|(_, action, _)| Action::from_gpui_action(action))
+                .collect()
+        };
+        let ordinary = actions_for(false);
+        assert!(ordinary.contains(&Action::InsertBlankPage));
+        assert!(!ordinary.contains(&Action::AddWhiteboardPage));
+        let board = actions_for(true);
+        assert!(board.contains(&Action::AddWhiteboardPage));
+        assert!(!board.contains(&Action::InsertBlankPage));
     }
 
     /// The Pages menu says what a click does: the ticked pages, or with none ticked the current page.

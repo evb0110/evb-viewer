@@ -771,7 +771,7 @@ fn render_pdf_page_dark_pixels(
     let y_pt = p["yPoints"].as_f64().unwrap_or(0.);
     let w_px = (w_pt * f64::from(dpi) / 72.).round().max(1.) as u32;
     let h_px = (h_pt * f64::from(dpi) / 72.).round().max(1.) as u32;
-    let slice_bytes = src.slice(page_number, evb_pdf_tile::MAX_PDF_BYTES)?;
+    let slice_bytes = src.slice(page_number, evb_pdf_tile::MAX_PDF_BYTES)?.bytes;
     let mut slice = evb_pdf_tile::SinglePageSlice::open(slice_bytes).map_err(|e| e.to_string())?;
     let sx = f64::from(w_px) / w_pt;
     let sy = f64::from(h_px) / h_pt;
@@ -2785,8 +2785,9 @@ fn cleared_manual_crop_and_reincluded_page_match_plain_output(
             let h = p["heightPoints"].as_f64().unwrap();
             let pw = w.round().max(1.0) as u32;
             let ph = h.round().max(1.0) as u32;
-            let mut slice = SinglePageSlice::open(out_src.slice_view(n, false, MAX_PDF_BYTES)?)
-                .map_err(|e| e.to_string())?;
+            let mut slice =
+                SinglePageSlice::open(out_src.slice_view(n, false, MAX_PDF_BYTES)?.bytes)
+                    .map_err(|e| e.to_string())?;
             let sx = pw as f64 / w;
             let sy = ph as f64 / h;
             let rgba = slice
@@ -5281,7 +5282,7 @@ fn automatic_paper_keeps_detached_ink_local_to_its_leaf() -> Result<(), Box<dyn 
         evidence["layoutByPage"][n.to_string()] = json!("single-uncut-page");
         evidence["pagePlanEvidenceByPage"][n.to_string()] = json!({
             "pageNumber":n,"rotationDegrees":0,"layoutClassification":"single-uncut-page",
-            "outputs":{"full":{"straightConfirmed":n<5,"printLandmarks":{"bodyRows":if n<5 {20} else {0}},
+            "outputs":{"full":{"paperTurn":if n<5 {Some(0.)} else {None},"printLandmarks":{"bodyRows":if n<5 {20} else {0}},
                 "contentBox":area(if n==5 {580.} else {500.}),"sizeVotingContentBox":area(500.)}}});
     }
     for (margin, manual) in [(5, false), (10, true), (10, false)] {
@@ -5344,5 +5345,443 @@ fn automatic_paper_keeps_detached_ink_local_to_its_leaf() -> Result<(), Box<dyn 
         assert!(render_pdf_page_dark_pixels(&bytes, 2, 144)?.dark > 300);
     }
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn paper_turn_preserves_rail_folio() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("rail", true)
+}
+
+#[test]
+fn paper_turn_protects_detached_corner_mark() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("corner", true)
+}
+
+#[test]
+fn paper_turn_equalizes_a_damaged_sixth_sheet() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("book", false)?;
+    check_paper_turn("book", true)
+}
+
+#[test]
+fn paper_turn_tinted_half() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("half", true)
+}
+
+#[test]
+fn paper_turn_tinted_one() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("one", true)
+}
+
+#[test]
+fn paper_turn_pale_corner() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("pale", true)
+}
+
+#[test]
+fn paper_turn_punctuation_beside_a_rail() -> Result<(), Box<dyn std::error::Error>> {
+    for dpi in [200, 300] {
+        check_turn_at_dpi("punct", true, dpi)?;
+        check_turn_at_dpi("plain", true, dpi)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn paper_turn_clean_high_resolution() -> Result<(), Box<dyn std::error::Error>> {
+    for dpi in [300, 600] {
+        check_turn_at_dpi("clean", true, dpi)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn paper_turn_grayscale_holds_thin_stroke_geometry_at_600_dpi(
+) -> Result<(), Box<dyn std::error::Error>> {
+    check_turn_at_dpi("thin_gray", true, 600)
+}
+
+#[test]
+fn paper_turn_color_retains_thin_stroke_pixels_at_600_dpi() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_turn_at_dpi("thin", true, 600)
+}
+
+#[test]
+fn paper_turn_dark_rule_600() -> Result<(), Box<dyn std::error::Error>> {
+    check_turn_at_dpi("dark_rule", true, 600)
+}
+
+#[test]
+fn paper_turn_pale_rule_600() -> Result<(), Box<dyn std::error::Error>> {
+    check_turn_at_dpi("pale_rule", true, 600)
+}
+
+#[test]
+fn paper_turn_colour_zone() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("zone", true)
+}
+
+fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error::Error>> {
+    check_turn_at_dpi(case, equalize, 0)
+}
+
+fn check_turn_at_dpi(
+    case: &str,
+    equalize: bool,
+    dpi: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json, Value};
+    let dir = std::env::temp_dir().join(format!(
+        "paper-turn-{dpi}-{case}-{equalize}-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir)?;
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir,
+    };
+    let angle: f64 = match case {
+        "corner" | "pale" | "punct" | "plain" | "thin" | "thin_gray" | "dark_rule"
+        | "pale_rule" | "zone" => 2.,
+        "one" => 1.,
+        _ => 0.5,
+    };
+    let slope = angle.to_radians().tan();
+    let text = "The morning sun was shining over the river and the trees beside the road.";
+    let body: String = (68..516)
+        .step_by(17)
+        .map(|y| format!("BT /F1 10 Tf 48 {y} Td ({text}) Tj ET\n"))
+        .collect();
+    let count = match case {
+        "book" => 6,
+        "half" | "one" => 3,
+        _ => 1,
+    };
+    let pages: Vec<_> = (0..count)
+        .map(|i| {
+            let paper = match case {
+                "zone"=>240./255.,
+                "half"|"one"=>[225.,240.,250.][i as usize]/255.,
+                _=>1.,
+            };
+            let extra = match case {
+                "zone" => "1 0.91 0.94 rg 416 569 16 7 re f",
+                "dark_rule" | "pale_rule" => "0.53 g 427 0 5 576 re f",
+                "pale" => "0.82 g 425 571 5 1 re f",
+                "plain" => "BT /F1 9 Tf 423 569 Td (:) Tj ET",
+                "punct" => "0.53 g 427 0 5 576 re f 0 g BT /F1 9 Tf 423 569 Td (:) Tj ET",
+                "rail" => "0.53 g 0 0 5 576 re f 0 g BT /F1 10 Tf 400 14 Td (27) Tj ET",
+                "corner" => "426 571 3 3 re f",
+                _ if i == 5 => "0 200 12 8 re f",
+                _ => "",
+            };
+            (
+                432.,
+                576.,
+                format!(
+                    "{paper} g 0 0 432 576 re f 0 g q 1 -{slope} {slope} 1 {} {} cm\n{body}Q\n{extra}",
+                    -288. * slope,
+                    216. * slope
+                ),
+            )
+        })
+        .collect();
+    let mut input = build_vector_pages_pdf(&pages);
+    if dpi > 0 {
+        let mut slice = evb_pdf_tile::SinglePageSlice::open(input)?;
+        let scale = f64::from(dpi) / 72.;
+        let mut rgb = Vec::new();
+        for i in 0..4 {
+            let rgba = slice
+                .render_tile(
+                    6 * dpi,
+                    2 * dpi,
+                    evb_pdf_tile::TileBackground::OpaqueWhite,
+                    [scale, 0., 0., -scale, 0., f64::from((8 - i * 2) * dpi)],
+                )
+                .and_then(evb_pdf_tile::Rendered::complete)?;
+            rgb.extend(rgba.chunks_exact(4).flat_map(|p| p[..3].iter().copied()));
+        }
+        if dpi == 600 && case != "clean" {
+            let (x, rows, tone) = match case {
+                "thin" | "thin_gray" => (3510, 12..72, 218),
+                "dark_rule" => (3582, 0..4800, 20),
+                "pale_rule" => (3582, 0..4800, 196),
+                _ => unreachable!(),
+            };
+            for y in rows {
+                let pos = (y * 3600 + x) * 3;
+                rgb[pos..pos + 3].fill(tone);
+            }
+        }
+        input = build_image_and_text_pdf(&rgb, 6 * dpi, 8 * dpi, 432., 576., None, None);
+    }
+    fs::write(&host.src, input)?;
+    let mut settings = json!({"layoutMode":"auto","outputMode":"grayscale","crop":true,"matchPageSize":equalize,"pageAlignment":"ink","preserveOriginalQuality":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+    if case == "thin" {
+        settings["outputMode"] = json!("color");
+    }
+    if case == "zone" {
+        settings["outputMode"] = json!("color");
+        settings["pageOverrides"]["1"] = json!({"layoutOverride":"auto","manualZones":{"picture":[{"polygon":{"rotationDegrees":0,"points":[{"xNormalized":0.96,"yNormalized":0.0},{"xNormalized":1.0,"yNormalized":0.0},{"xNormalized":1.0,"yNormalized":0.014},{"xNormalized":0.96,"yNormalized":0.014}]},"layer":"painter2"}],"fill":[]}});
+    }
+    let report = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let options = ConvertOptions {
+        settings,
+        detection: Some(true),
+        diagnostics: Some(true),
+        ..Default::default()
+    };
+    let mut review = json!({"layoutDetectionComplete":true});
+    if let Some(size) = report.matched_size_review {
+        review["matchedPageSize"] = json!({"widthPoints":size["targetWidthPoints"],"heightPoints":size["targetHeightPoints"],"originalPapers":size["originalPapers"]});
+    }
+    let mut previews = Vec::new();
+    for n in 1..=count {
+        let out = convert(
+            &host,
+            &ConvertOptions {
+                preview: Some(n),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..options.clone()
+            },
+        )?
+        .preview
+        .unwrap();
+        let meta = &out["outputs"][0]["metadata"];
+        let record: Value =
+            serde_json::from_slice(&fs::read(host.dir.join(format!("record-{}", n - 1)))?)?;
+        let full = &record["pagePlanEvidence"]["outputs"]["full"];
+        let png = host.scratch("output")?.unwrap();
+        let im = evb_scan_cleanup::io::raster::decode_image_bytes(&png, 45_000_000, 40_000)?.rgb;
+        let turn = meta["detectedSkewDegrees"].as_f64().unwrap();
+        let held = angle == 2. || case == "rail";
+        if held {
+            assert_eq!(full["paperTurn"], "held", "{case} {turn}");
+        }
+        match case {
+            "half" => assert_eq!(turn, 0.4921875),
+            "one" => assert_eq!(turn, 0.99609375),
+            _ => (),
+        }
+        let px = |key: &str| meta[key].as_u64().unwrap() as usize;
+        let canvas = (px("canvasWidthPx"), px("canvasHeightPx"));
+        let offset = (px("placementOffsetXPx"), px("placementOffsetYPx"));
+        previews.push((
+            im,
+            turn,
+            if full["paperTurn"] == "held" {
+                Some(0.)
+            } else {
+                full["paperTurn"].as_f64()
+            },
+            canvas,
+            offset,
+        ));
+        host.remove("output")?;
+    }
+    let export = convert(&host, &options)?;
+    for (i, row) in export.per_page_stream_sizes.iter().enumerate() {
+        let m = &row["renderGeometry"]["forwardTransform"]["matrix"];
+        let degrees = m[1][0]
+            .as_f64()
+            .unwrap()
+            .atan2(m[0][0].as_f64().unwrap())
+            .to_degrees();
+        if dpi > 0 {
+            assert_eq!(row["sourceDpi"].as_f64(), Some(f64::from(dpi)));
+        }
+        assert!((degrees + previews[i].1).abs() < 0.001);
+    }
+    let bytes = fs::read(host.dir.join("output"))?;
+    let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+    let info: Value = serde_json::from_slice(&pdf.inspect(1, count)?)?;
+    for (i, (im, turn, planned, canvas, offset)) in previews.iter().enumerate() {
+        let page = &info["pages"][i];
+        let w = page["widthPoints"].as_f64().unwrap();
+        let h = page["heightPoints"].as_f64().unwrap();
+        let (pw, ph) = *canvas;
+        let (dx, dy) = *offset;
+        assert_eq!(*canvas, if equalize { (900, 1200) } else { (755, 1010) });
+        let (width, height) = if equalize {
+            (432., 576.)
+        } else {
+            (362.4, 484.32)
+        };
+        assert!(
+            (w - width).abs() < 0.01 && (h - height).abs() < 0.01,
+            "{i} {w}x{h}"
+        );
+        if i == 5 {
+            assert!(planned.is_none());
+        }
+        let mut slice = evb_pdf_tile::SinglePageSlice::open(
+            pdf.slice(i as u32 + 1, evb_pdf_tile::MAX_PDF_BYTES)?.bytes,
+        )?;
+        if case == "thin" {
+            let scale = 600. / 72.;
+            let tile = slice
+                .render_tile(
+                    120,
+                    96,
+                    evb_pdf_tile::TileBackground::OpaqueWhite,
+                    [scale, 0., 0., -scale, -3480., 4800.],
+                )
+                .and_then(evb_pdf_tile::Rendered::complete)?;
+            let retained = (12..72)
+                .filter(|y| (28..33).any(|x| tile[(y * 120 + x) * 4] < 247))
+                .count();
+            assert!(retained >= 45, "only {retained} stroke rows retained");
+        }
+        let pixels = slice
+            .render_tile(
+                pw as u32,
+                ph as u32,
+                evb_pdf_tile::TileBackground::OpaqueWhite,
+                [pw as f64 / w, 0., 0., -(ph as f64) / h, 0., ph as f64],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)?;
+        // Preview stores the unpadded image and its position on the paper.
+        let mut bounds = [(pw, ph, 0, 0); 2];
+        for (index, b) in bounds.iter_mut().enumerate() {
+            for v in 0..ph {
+                for u in 0..pw {
+                    let threshold = if case == "pale" { 235 } else { 160 };
+                    let dark = if index == 1 {
+                        pixels[(v * pw + u) * 4] < threshold
+                    } else {
+                        (dx..dx + im.width()).contains(&u)
+                            && (dy..dy + im.height()).contains(&v)
+                            && im.get(u - dx, v - dy)[0] < threshold
+                    };
+                    if dark {
+                        b.0 = b.0.min(u);
+                        b.1 = b.1.min(v);
+                        b.2 = b.2.max(u);
+                        b.3 = b.3.max(v);
+                    }
+                }
+            }
+            match case {
+                "thin" | "thin_gray" | "dark_rule" | "pale_rule" | "zone" => assert_eq!(*turn, 0.),
+                "rail" => assert!(b.2 > 830 && b.3 > 1150, "folio {b:?}"),
+                // Rail cleanup can independently erase this colon at zero tilt.
+                // Check its geometry here and both dots on the rail-free control.
+                "punct" => assert_eq!(*turn, 0.),
+                "plain" => assert!(
+                    [3..8, 11..16]
+                        .into_iter()
+                        .all(
+                            |rows| rows.into_iter().any(|y| (880..889).any(|x| if index == 1 {
+                                pixels[(y * pw + x) * 4] < 120
+                            } else {
+                                im.get(x, y)[0] < 120
+                            }))
+                        ),
+                    "punctuation {index} {b:?}"
+                ),
+                "corner" | "pale" => assert!(b.2 > 885 && b.1 < 12, "mark {b:?}"),
+                _ if equalize && i < 5 => assert!(
+                    b.0.abs_diff(100) < 5 && b.3.abs_diff(1058) < 5,
+                    "body {b:?}"
+                ),
+                _ => assert!(b.2 > b.0 + 650 && b.3 > b.1 + 900, "body {b:?}"),
+            }
+        }
+        let [(a, b, c, d), (e, f, g, h)] = bounds;
+        assert!(
+            a.abs_diff(e) <= 3 && b.abs_diff(f) <= 3 && c.abs_diff(g) <= 3 && d.abs_diff(h) <= 3,
+            "{case} {i} {bounds:?}"
+        );
+        if equalize && i < 5 {
+            assert_eq!(*planned, Some(*turn));
+            if angle == 2. || case == "rail" {
+                assert_eq!(*turn, 0.)
+            } else {
+                assert!((turn.abs() - angle).abs() < 0.12);
+            }
+        }
+    }
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
+    let (w, h) = (1536usize, 2500usize);
+    let mut rgb = vec![255u8; w * h * 3];
+    for row in (300..2200).step_by(60) {
+        for y in row..row + 12 {
+            rgb[(y * w + 260) * 3..(y * w + w - 260) * 3].fill(20);
+        }
+    }
+    for (name, width, height) in [("large", 1536., 2500.), ("tiny", 5.39815, 8.78606)] {
+        let pdf = build_image_and_text_pdf(&rgb, w as u32, h as u32, width, height, None, None);
+        for split in [false, true] {
+            let dir = std::env::temp_dir().join(format!("odd-scan-{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir)?;
+            let host = Files {
+                src: dir.join("input.pdf"),
+                dir,
+            };
+            fs::write(&host.src, &pdf)?;
+            let mut settings = serde_json::json!({"layoutMode":"force-single","outputMode":"grayscale",
+            "crop":split,"matchPageSize":false,"pageOverrides":{}});
+            if split {
+                let crop = serde_json::json!({"rotationDegrees":0,"xNormalized":0.125,"yNormalized":0.25,
+                "widthNormalized":0.25,"heightNormalized":0.5});
+                settings["layoutMode"] = "force-two-page".into();
+                settings["marginsMm"] =
+                    serde_json::json!({"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0});
+                settings["pageOverrides"]["1"] = serde_json::json!({"manualSplit":{"xNormalized":0.5,"rotationDegrees":0},
+                "manualContentBoxes":{"left":crop,"right":crop}});
+            }
+            detect(
+                &host,
+                &DetectOptions {
+                    settings: settings.clone(),
+                },
+            )?;
+            host.rename("output", "records")?;
+            let report = convert(
+                &host,
+                &ConvertOptions {
+                    settings,
+                    detection: Some(true),
+                    ..Default::default()
+                },
+            )?;
+            let out = host.scratch("output")?.unwrap();
+            let pages = evb_pdf_page_ops::ScanSource::open(&out)?.outline()?;
+            assert_eq!(pages.len(), if split { 2 } else { 1 });
+            assert_eq!(report.summary.unwrap().output_pages as usize, pages.len());
+            // The placed image and the output box use four decimal places.
+            // Rasterizing the box can add one source pixel on either axis.
+            let pixel = (width / w as f64).max(height / h as f64);
+            let (width, height) = if split {
+                (width / 4., height / 2.)
+            } else {
+                (width, height)
+            };
+            for page in pages {
+                for (key, expected) in [("widthPoints", width), ("heightPoints", height)] {
+                    assert!(
+                        (page[key].as_f64().unwrap() - expected).abs() <= pixel + 0.0001,
+                        "{name} split={split} {page}"
+                    );
+                }
+            }
+            fs::remove_dir_all(host.dir)?;
+        }
+    }
     Ok(())
 }

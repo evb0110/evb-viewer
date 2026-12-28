@@ -305,6 +305,16 @@ impl Manifest {
         }
     }
 
+    // Older stores preserve unknown fields and still see the conversion's clean baseline.
+    pub(super) fn set_picture(&mut self, original: &crate::workspace::document::Original) {
+        self.extra
+            .insert("evbViewedPicture".into(), serde_json::json!(original));
+    }
+
+    pub(crate) fn picture(&self) -> Option<crate::workspace::document::Original> {
+        serde_json::from_value(self.extra.get("evbViewedPicture")?.clone()).ok()
+    }
+
     /// `isDirty`: drafts exist, a publish is unresolved, or the current bytes are not known to be the baseline.
     pub fn is_dirty(&self) -> bool {
         self.drafts.is_some() || self.needs_publication()
@@ -343,8 +353,16 @@ impl Manifest {
     /// Recovery may have consumed the drafts into working bytes before
     /// publication. Those bytes still need Save even with an empty history.
     pub fn needs_publication(&self) -> bool {
-        // A finished Save whose rest is still beside the PDF has saved it all the same.
-        let is_open = |record: &PendingPublish| !record.is_installed();
+        // After Save As, the old drive can still owe us a settlement. Its record
+        // keeps the directory alive, but cannot make the new, acknowledged copy dirty.
+        let is_open = |record: &PendingPublish| {
+            let proof = record.witness.as_deref().and_then(witness::content_fact);
+            let here = self
+                .destination
+                .as_ref()
+                .is_none_or(|p| p == &record.destination);
+            !record.is_installed() && (proof.is_none() || self.current.is_none() || here)
+        };
         self.pending_publish.is_some()
             || (self.unsettled.iter().flatten()).any(is_open)
             || self.current.as_ref().is_some_and(|current| {

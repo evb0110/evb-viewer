@@ -30,6 +30,12 @@ Never uninstall, clear data or bypass a platform downgrade check to change track
   or `deploy:web:nightly`), builds target the isolated `evb-viewer-nightly` project
   with `EVB_NOINDEX=1` (`X-Robots-Tag: noindex, nofollow`, `Disallow: /`, no sitemap).
 
+Native Stable checks include the installed build's OS (`macos`, `windows` or
+`linux`) and architecture (`x64` or `arm64`) as `os` and `arch` on
+`/api/releases/latest`. These describe the binary, including under emulation.
+The website ignores these fields and serves one shared Stable catalog, including
+for older clients that omit them. Nightly endpoints are unchanged.
+
 ## First release gates
 
 Keep `NIGHTLY_RELEASE_READY` off until the protected release and return path
@@ -438,10 +444,16 @@ again, in one line.
 - **Complete set on a pull request:** add the `full-ci` label, then push,
   reopen or mark the pull request ready (a label alone starts no run). For one
   run without a label: `gh workflow run ci.yml --ref <branch>`.
-- **`gates_ok` and releases:** a pull request's `gates_ok` is not a release
-  verdict. The gate fails when any other event runs less than the complete set,
-  and the release scripts read only `push` runs on `main`
-  (`wait-for-exact-sha-ci.mjs`).
+- **Release CI** requires a green `ci.yml` push on `main` for Nightly and Next.
+  Stable also accepts a successful `workflow_dispatch` run on any branch in
+  this repository at the exact candidate SHA, with a successful `gates_ok`.
+  A writer can run `gh workflow run ci.yml --ref <branch>` before merging.
+  Dispatch selects every lane, so one run also satisfies the desktop-focus
+  full CI gate. Both gates compare the entire `.github/` tree, the CI classifier,
+  lane policy and release verifier, including their relative imports, with
+  protected `origin/main`. A difference or Git error blocks the dispatch.
+  The SHA must still be an ancestor of `origin/main` at release.
+  Pull request runs and pushes to other branches never qualify.
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL

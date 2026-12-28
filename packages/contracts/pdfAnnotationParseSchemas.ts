@@ -219,6 +219,7 @@ const textBoxSchema = v.pipe(
 );
 const noteCommon = {
     kind: v.literal('note'),
+    generatedName: v.optional(v.literal(true)),
     pageIndex: pageIndexSchema,
     name: nonEmptyString('name'),
     author: nullableString('author'),
@@ -275,6 +276,8 @@ const noteSchema = v.union([indirectNoteSchema, inlineNoteSchema], (issue) => {
 const highlightSchema = v.strictObject(
     {
         kind: v.literal('highlight'),
+        generatedName: noteCommon.generatedName,
+        recoveryData: indirectNoteSchema.entries.recoveryData,
         ...parseIdentity,
         subtype: v.picklist(PDF_ANNOTATION_MARKUP_SUBTYPES, 'annotation parse highlight.subtype is unsupported'),
         quadPoints: v.pipe(

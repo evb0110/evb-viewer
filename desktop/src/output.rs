@@ -11,7 +11,7 @@ mod printing;
 mod publication;
 #[cfg(test)]
 pub use printing::Warning;
-pub use printing::{Orientation, Prepared, Print};
+pub use printing::{Orientation, Paper, PdfLayout, Prepared, Print};
 #[cfg(test)]
 pub(crate) use publication::tests::{Cut, Interrupted};
 pub(crate) use publication::{Recovered, recover};
@@ -130,16 +130,17 @@ impl Format {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod snapshot;
 use crate::{
     engine::{self, Error},
     jobs::{self, Output, Spec, Stop},
+    ocr::session::fill,
     shell::catalog::Strings,
 };
 use serde_json::{Value, json};
-pub use snapshot::Source;
+pub use snapshot::{PreviewSource, Source};
 use std::fs;
 
 /// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):
@@ -200,8 +201,8 @@ impl Conversion {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::CompactSmall => "djvu.convertDialog.quarterResolution",
-            Self::CompactBalanced => "djvu.convertDialog.sourceDetailCompactDescription",
+            Self::CompactSmall => "djvu.convertDialog.adaptiveSmall",
+            Self::CompactBalanced => "djvu.convertDialog.adaptiveText",
             Self::CompactArchival => "djvu.convertDialog.original",
             Self::Original => "djvu.convertDialog.original",
             Self::Half => "djvu.convertDialog.halfResolution",
@@ -210,6 +211,7 @@ impl Conversion {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Export {
     pub format: Format,
     pub pages: Vec<u32>,
@@ -218,13 +220,98 @@ pub struct Export {
 }
 
 /// The file an `Export` may write, and the format its extension names.
-pub struct Chosen {
-    destination: Destination,
-    format: Format,
+pub enum Chosen {
+    File(Destination, Format),
+    Layout(pdf_copy::PdfCopy, PdfLayout),
+}
+
+#[derive(Default)]
+struct ConversionReport {
+    signature_warning: bool,
+    text_lost: Vec<u32>,
+    dpi_clamped: Option<(u32, u32, u32)>,
+}
+
+/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+pub(crate) fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    const NAMED: usize = 20;
+    let mut listed = pages
+        .iter()
+        .take(NAMED)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() > NAMED {
+        listed = fill(
+            strings.text("scanCleanup.sourceTextOmittedMorePages"),
+            &[
+                ("pages", listed),
+                ("remaining", (pages.len() - NAMED).to_string()),
+            ],
+        );
+    }
+    fill(
+        &strings.count("djvu.textLostPages", pages.len()),
+        &[("pages", listed)],
+    )
+}
+
+pub(crate) fn append_conversion_notes(
+    summary: &mut String,
+    text_lost: &[u32],
+    dpi_clamped: Option<(u32, u32, u32)>,
+    strings: &Strings,
+) {
+    if !text_lost.is_empty() {
+        summary.push_str(" · ");
+        summary.push_str(&text_lost_message(text_lost, strings));
+    }
+    if let Some((requested, used, page_count)) = dpi_clamped {
+        summary.push_str(" · ");
+        summary.push_str(&fill(
+            strings.text("export.loweredDpi"),
+            &[
+                ("count", page_count.to_string()),
+                ("requested", requested.to_string()),
+                ("used", used.to_string()),
+            ],
+        ));
+    }
+}
+
+impl ConversionReport {
+    fn published(
+        self,
+        result: Result<Vec<PathBuf>, publication::Failure>,
+        stop: &Stop,
+        strings: &Strings,
+    ) -> Outcome {
+        match result {
+            Ok(paths) => Outcome::Saved {
+                signature_warning: self.signature_warning,
+                paths,
+                text_lost: self.text_lost,
+                dpi_clamped: self.dpi_clamped,
+            },
+            Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
+            Err(failure @ publication::Failure::Kept(..)) => {
+                let mut notice = failure.report(strings);
+                append_conversion_notes(
+                    &mut notice.line,
+                    &self.text_lost,
+                    self.dpi_clamped,
+                    strings,
+                );
+                Outcome::Warning(notice)
+            }
+            Err(failure) => Outcome::Warning(failure.report(strings)),
+        }
+    }
 }
 
 pub enum Outcome {
     Saved {
+        signature_warning: bool,
         paths: Vec<PathBuf>,
         /// The pages of a converted DjVu whose text the PDF does not hold in full.
         text_lost: Vec<u32>,
@@ -356,7 +443,7 @@ fn process_named(
                 owner,
                 inputs,
                 job,
-                resumable: false,
+                storage: crate::jobs::Storage::Scratch,
             },
             display_name,
             stop,
@@ -374,6 +461,45 @@ fn valid_pages(pages: &[u32], total: u32) -> bool {
 }
 
 impl Export {
+    fn conversion_report(&self, report: &Value) -> Result<ConversionReport, Error> {
+        let invalid = || Error::new("output", "Invalid conversion report");
+        let mut notices = ConversionReport::default();
+        if self.format == Format::Pdf {
+            // DjVu reports original page numbers even for a sparse selection.
+            let lost: Vec<u32> = serde_json::from_value(report["sourceTextLostPages"].clone())
+                .map_err(|_| invalid())?;
+            if report["pageCount"] != self.pages.len()
+                || report["sourceTextNotPreserved"] != !lost.is_empty()
+                || lost.windows(2).any(|pair| pair[0] >= pair[1])
+                || lost
+                    .iter()
+                    .any(|page| self.pages.binary_search(page).is_err())
+            {
+                return Err(invalid());
+            }
+            notices.text_lost = lost;
+        }
+        if let Some(limit) = report.get("dpiClamped").filter(|v| !v.is_null()) {
+            let number = |key: &str| {
+                limit[key]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(invalid)
+            };
+            let (requested, used, count) = (
+                number("requestedDpi")?,
+                number("usedDpi")?,
+                number("pageCount")?,
+            );
+            if used >= requested || count as usize > self.pages.len() {
+                return Err(invalid());
+            }
+            notices.dpi_clamped = Some((requested, used, count));
+        }
+        Ok(notices)
+    }
+
     pub(crate) fn job(&self, format: Format, djvu: bool, components: &[String]) -> Value {
         let mut job = match format {
             Format::Pdf => json!({"kind":"djvu-to-pdf","options":{
@@ -416,11 +542,9 @@ impl Export {
                     ),
             )
         })?;
-        Destination::select(path, &source.protected(), source.store.root())
-            .map(|destination| Chosen {
-                destination,
-                format,
-            })
+        source
+            .approve(path)
+            .map(|destination| Chosen::File(destination, format))
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
@@ -447,16 +571,18 @@ impl Export {
 
     pub fn run(
         &self,
-        source: &Source,
+        source: Source,
         chosen: Chosen,
         stop: &Stop,
         strings: &Strings,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Outcome {
-        let Chosen {
-            destination,
-            format,
-        } = chosen;
+        let (destination, format) = match chosen {
+            Chosen::File(destination, format) => (destination, format),
+            Chosen::Layout(copy, layout) => {
+                return self.save_layout(layout, source, copy, stop, strings, progress);
+            }
+        };
         let prepared = (|| -> Result<_, Error> {
             let djvu = source.components.is_some();
             if !valid_pages(&self.pages, source.total) || (format == Format::Pdf && !djvu) {
@@ -481,45 +607,29 @@ impl Export {
                 progress,
             )?;
             snapshot::check(stop)?;
-            let mut text_lost = Vec::new();
+            let notices = self.conversion_report(&report)?;
             if format == Format::Pdf {
                 let count = self.pages.len() as u32;
-                if report["pageCount"].as_u64() != Some(u64::from(count))
-                    || engine::read_page_sizes(&output.path)?.page_count != count
+                if engine::read_page_sizes_cancellable(&output.path, &|| stop.stopped())?.page_count
+                    != count
                 {
                     return Err(Error::new("output", "Invalid converted PDF"));
                 }
-                text_lost = serde_json::from_value(report["sourceTextLostPages"].clone())
-                    .map_err(|_| Error::new("output", "Missing source text status"))?;
                 output = optimize(source.owner, output, count, stop)?;
             }
-            let dpi_clamped = report.get("dpiClamped").and_then(|limit| {
-                Some((
-                    u32::try_from(limit["requestedDpi"].as_u64()?).ok()?,
-                    u32::try_from(limit["usedDpi"].as_u64()?).ok()?,
-                    u32::try_from(limit["pageCount"].as_u64()?).ok()?,
-                ))
-            });
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((output, parts, text_lost, dpi_clamped))
+            Ok((output, parts, notices))
         })();
-        let (output, parts, text_lost, dpi_clamped) = match prepared {
+        let (output, parts, notices) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
             Err(error) => return Outcome::Warning(self.failed(error, strings)),
         };
-        match destination.publish(source.store.root(), &output.path, &parts, &|| {
+        let published = destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
-        }) {
-            Ok(paths) => Outcome::Saved {
-                paths,
-                text_lost,
-                dpi_clamped,
-            },
-            Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
-            Err(failure) => Outcome::Warning(failure.report(strings)),
-        }
+        });
+        notices.published(published, stop, strings)
     }
 }
 
@@ -538,10 +648,12 @@ fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Outpu
         && fs::metadata(&candidate.path).is_ok_and(|m| {
             m.len() > 0 && fs::metadata(&output.path).is_ok_and(|o| m.len() < o.len())
         })
-        && engine::read_page_sizes(&candidate.path).is_ok_and(|s| s.page_count == count)
+        && engine::read_page_sizes_cancellable(&candidate.path, &|| stop.stopped())
+            .is_ok_and(|s| s.page_count == count)
     {
         return Ok(candidate);
     }
+    snapshot::check(stop)?;
     Ok(output)
 }
 

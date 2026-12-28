@@ -209,6 +209,7 @@ struct Probe {
     root: TempDir,
     dir: PathBuf,
     releases: Arc<AtomicUsize>,
+    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     confirmed: AtomicUsize,
     reported: AtomicUsize,
     disk_full: AtomicBool,
@@ -240,6 +241,7 @@ impl Probe {
             root,
             dir,
             releases: Arc::default(),
+            cleanup: Mutex::default(),
             confirmed: AtomicUsize::new(0),
             reported: AtomicUsize::new(0),
             disk_full: AtomicBool::new(false),
@@ -333,7 +335,7 @@ impl Installer for Probe {
     fn did_not_start(&self, _: &Path) -> bool {
         self.copy_did_not_start.load(Ordering::SeqCst)
     }
-    fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, _: &Path, _: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
         let releases = self.releases.clone();
         Ok(Box::new(move || {
             releases.fetch_add(1, Ordering::SeqCst);
@@ -385,7 +387,17 @@ impl Installer for Probe {
         let releases = self.releases.clone();
         let store = self.store();
         let refuse = self.refuse.load(Ordering::SeqCst);
+        struct Cleanup(Option<Box<dyn FnOnce() + Send>>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Some(cleanup) = self.0.take() {
+                    cleanup();
+                }
+            }
+        }
+        let cleanup = Cleanup(self.cleanup.lock().unwrap().take());
         Ok(Box::new(move || {
+            let _cleanup = cleanup;
             let marker = store.legacy_marker().unwrap();
             assert_eq!(marker.pending_version, stage.tag().version());
             assert_eq!(marker.startup_attempts, 0.0);
@@ -523,6 +535,15 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
         ],
         &[],
     );
+    // The opted-in Stable should see the newest feed even with an intervening personal copy.
+    let mut stable = viewer(&probe, &server, "0.1.629");
+    *probe.newer_copy.lock().unwrap() = Some("0.1.630");
+    stable.set_native_nightly(Some(true));
+    let check = stable.check().unwrap();
+    assert_eq!(stable.finish(check.run()), Event::Available);
+    assert!(matches!(stable.state(), State::Available(offer, _) if offer.tag == release(VERSION)));
+    drop(stable);
+    *probe.newer_copy.lock().unwrap() = None;
     let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
     ready(&mut app);
     assert_eq!(
@@ -599,23 +620,17 @@ fn retry_keeps_the_offer_but_rechecks_it_before_install() {
 }
 
 #[test]
-fn a_newer_release_replaces_the_offer_within_the_same_download() {
+fn a_release_replaced_before_download_needs_another_click() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = offered(&probe, &server);
     publish(&server, NEWER);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let download = app.download(move |p| tx.send(p).unwrap()).unwrap();
-    let completion = download.run();
-    assert!(app.advance(rx.recv().unwrap()));
-    assert!(
-        matches!(app.state(), State::Downloading { tag, .. } if *tag == release(NEWER)),
-        "{:?}",
-        app.state()
-    );
-    assert_eq!(app.finish(completion), Event::Ready);
-    assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    assert!(!requested(&server, VERSION), "fetched a replaced installer");
-    // The new selection passed the whole trust path and can be installed.
+    let download = app.download(|_| panic!("no replacement transfer")).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(c, _) if c.tag == release(NEWER)));
+    assert!(app.begin_install().is_none());
+    assert!(!requested(&server, VERSION) && !requested(&server, NEWER));
+    let download = app.download(|_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
     let ticket = app.begin_install().unwrap();
     let job = preserved(&mut app, ticket);
     assert_eq!(app.finish(job.run()), Event::Exit);
@@ -623,7 +638,7 @@ fn a_newer_release_replaces_the_offer_within_the_same_download() {
 }
 
 #[test]
-fn a_release_replaced_during_its_transfer_is_followed_too() {
+fn a_release_replaced_during_its_transfer_is_discarded_not_followed() {
     let (probe, server) = (Probe::new(), Arc::new(feed()));
     let mut app = offered(&probe, &server);
     let publisher = server.clone();
@@ -635,15 +650,12 @@ fn a_release_replaced_during_its_transfer_is_followed_too() {
             }
         })
         .unwrap();
-    assert_eq!(app.finish(download.run()), Event::Ready);
-    assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    // Both releases have the same bytes here, and so the same name in the stage.
-    assert_eq!(fs::read(probe.dir.join(staged())).unwrap(), BYTES);
-    let receipt = fs::read_to_string(probe.dir.join("stage.json")).unwrap();
-    assert!(
-        receipt.contains(NEWER) && !receipt.contains(VERSION),
-        "{receipt}"
-    );
+    assert_eq!(app.finish(download.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(c, _) if c.tag == release(NEWER)));
+    assert!(!probe.dir.join("stage.json").exists());
+    assert!(!probe.dir.join(staged()).exists());
+    assert!(requested(&server, VERSION));
+    assert!(!requested(&server, NEWER));
 }
 
 #[test]
@@ -679,6 +691,9 @@ fn a_replacement_is_still_authenticated() {
         &format!("/assets/{}", installer(NEWER)),
         Response::ok(vec![0; BYTES.len()]),
     );
+    let download = app.download(|_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Available);
+    assert!(!requested(&server, NEWER));
     let download = app.download(|_| {}).unwrap();
     assert!(matches!(
         app.finish(download.run()),
@@ -892,13 +907,35 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
 }
 
 #[test]
+fn personal_copy_replaced_while_persisting_inferred_nightly_needs_fresh_consent() {
+    let (probe, server) = (Probe::new(), Server::new());
+    let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
+    *probe.newer_copy.lock().unwrap() = Some("0.2.1");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Ready);
+    assert_eq!(app.state(), &State::Ready(release("0.2.1")));
+
+    // The UI still shows the original Ready while saving the inferred choice.
+    *probe.newer_copy.lock().unwrap() = Some("0.2.2");
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Ready);
+    assert_eq!(app.state(), &State::Ready(release("0.2.2")));
+    probe.uncharged();
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     let (probe, server) = (Probe::new(), feed());
     *probe.newer_copy.lock().unwrap() = Some(VERSION);
     let mut app = probe.start(&server, "0.1.630");
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Ready);
-    assert_eq!(app.way(), &Way::NewerCopy);
+    assert_eq!(app.way(), &Way::NewerCopy(false));
     assert_eq!(app.state(), &State::Ready(release(VERSION)));
     assert!(server.requests().is_empty());
 
@@ -916,7 +953,10 @@ fn a_copy_that_did_not_start_opens_again_when_asked_and_only_a_newer_release_rep
     *probe.newer_copy.lock().unwrap() = Some(VERSION);
     probe.copy_did_not_start.store(true, Ordering::SeqCst);
     let folder = probe.root.path().to_owned();
-    let way = Way::CopyDidNotStart { folder };
+    let way = Way::CopyDidNotStart {
+        folder,
+        for_me: false,
+    };
     let mut app = probe.start(&server, "0.1.630");
     // The feed has that same version, or does not answer.
     for answers in [true, false] {
@@ -1133,10 +1173,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     let failed = app.begin_install().unwrap();
     assert!(!app.accepts_mutations());
     assert!(matches!(
-        app.preservation_finished(failed.clone(), Err("active note".into())),
+        app.preservation_finished(failed.clone(), Err("active note")),
         InstallStep::Held
     ));
-    assert!(matches!(app.state(), State::Held { reason, .. } if reason == "active note"));
+    assert!(matches!(app.state(), State::Held { reason, .. } if *reason == "active note"));
     assert!(!app.accepts_mutations());
     assert!(app.cancel_install());
     assert!(app.accepts_mutations());
@@ -1147,7 +1187,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     probe.uncharged();
     let retry = app.begin_install().unwrap();
     assert!(matches!(
-        app.preservation_finished(retry.clone(), Err("busy".into())),
+        app.preservation_finished(retry.clone(), Err("busy")),
         InstallStep::Held
     ));
     let fresh = app.retry_preservation().unwrap();
@@ -1156,8 +1196,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         InstallStep::Stale
     ));
     let job = preserved(&mut app, fresh);
-    let completion = std::thread::spawn(move || job.run()).join().unwrap();
+    let (decision, worker) = waiting(job);
     probe.uncharged();
+    app.authorize(decision);
+    let completion = worker.join().unwrap();
     assert_eq!(app.finish(completion), Event::Exit);
     assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
     assert!(!app.cancel_install() && !app.accepts_mutations());
@@ -1205,8 +1247,11 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     assert_eq!(server.requests().len(), before);
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
+    assert!(app.stopping() && app.check().is_none());
+    app.authorize(decision);
+    let prepared = worker.join().unwrap();
     let new_check = app.check().unwrap();
     assert_eq!(app.finish(prepared), Event::Stale);
     assert_eq!(app.state(), &State::Checking);
@@ -1247,11 +1292,12 @@ fn marker_failure_and_spawn_refusal_keep_the_app_usable() {
         ready(&mut app);
         probe.refuse.store(spawn, Ordering::SeqCst);
         let ticket = app.begin_install().unwrap();
-        let prepared = preserved(&mut app, ticket).run();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
         if !spawn {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        let event = app.finish(prepared);
+        app.authorize(decision);
+        let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(event, Event::InstallFailed(_)),
             "spawn={spawn}: {event:?}"
@@ -1470,10 +1516,17 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     };
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(!probe.dir.join(HANDOFF_FILE).exists());
     let path = probe.dir.join(HANDOFF_FILE).with_extension("partial");
-    let manifest: Handoff = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .unwrap()
+            .get("native_nightly")
+            .is_none()
+    );
+    let manifest: Handoff = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(manifest.schema, evb_updater::windows::HANDOFF_SCHEMA);
     assert_eq!(manifest.install_dir, install);
     assert_eq!(manifest.version, VERSION);
@@ -1481,7 +1534,8 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
     assert!(app.cancel_install());
-    assert_eq!(app.finish(prepared), Event::Stale);
+    app.authorize(decision);
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     assert!(!path.exists() && !probe.dir.join(LAUNCHER_EXECUTABLE).exists());
     assert!(
         !probe
@@ -2635,12 +2689,39 @@ fn an_installed_native_evb_viewer_is_only_started() {
     for version in [SUCCESSOR, "0.2.1"] {
         let mut moving = Moving::new(true);
         moving.computer.put(version, Start::Works);
-        moving.ready();
+        assert_eq!(moving.check(), Event::Available);
+        let job = moving.app.download(|_| {}).unwrap();
+        assert_eq!(moving.app.finish(job.run()), Event::Ready);
+        assert_eq!(moving.app.state(), &State::Ready(release(version)));
+        assert_eq!(moving.starts(), 0);
         assert_eq!(moving.install(), Event::Exit);
         assert!(moving.handover());
         assert_eq!(moving.starts(), 1);
         assert!(!moving.downloaded());
     }
+}
+
+#[test]
+fn a_newer_personal_successor_is_still_opened_in_its_own_folder() {
+    let mut moving = Moving::new(true);
+    let own = Arc::new(Computer {
+        root: moving.probe.root.path().join("own"),
+        profile: moving.computer.profile.clone(),
+        ..Computer::default()
+    });
+    own.put("0.2.1", Start::Works);
+    *moving.computer.others.lock().unwrap() = Some([Computer::at(&moving.probe), own.clone()]);
+    *moving.computer.obstacle.lock().unwrap() = Some(Blocked::new(
+        Problem::NeedsAdministrator,
+        "Permission denied",
+    ));
+    assert_eq!(moving.check(), Event::Available);
+    let job = moving.app.download_by(Way::ForMe, |_| {}).unwrap();
+    assert_eq!(moving.app.finish(job.run()), Event::Ready);
+    assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
+    assert_eq!(moving.install(), Event::Exit);
+    assert_eq!(own.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(moving.starts(), 0);
 }
 
 #[test]
@@ -2672,31 +2753,31 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     for start in [Start::Refused, Start::Silent, Start::Dies] {
         let mut moving = Moving::new(true);
         moving.computer.put("0.2.1", start);
-        for _ in 0..2 {
-            moving.ready();
-            let event = moving.install();
-            assert!(
-                matches!(event, Event::InstallBlocked(Problem::DidNotStart, _)),
-                "{start:?}"
-            );
-            moving.stays();
-            let installed = moving.computer.native().unwrap().version;
-            assert_eq!(installed, Some(release("0.2.1")));
-            assert!(!moving.downloaded());
-        }
+        assert_eq!(moving.check(), Event::Available);
+        let job = moving.app.download(|_| {}).unwrap();
+        assert_eq!(moving.app.finish(job.run()), Event::Ready);
+        assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
+        // Offering the older release here would only lead back to the broken copy.
+        assert_eq!(moving.install(), Event::Ready);
+        assert!(matches!(moving.app.way(), Way::CopyDidNotStart { .. }));
+        assert!(moving.app.release_page().unwrap().ends_with("0.2.1"));
+        moving.stays();
+        assert_eq!(
+            moving.computer.native().unwrap().version,
+            Some(release("0.2.1"))
+        );
+        assert!(!moving.downloaded());
         moving.computer.put("0.2.1", Start::Works);
-        moving.ready();
-        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+        assert_eq!(moving.install(), Event::Exit);
     }
     // It arrives after Next has downloaded the older one.
     let mut moving = Moving::new(true);
     moving.ready();
     assert!(moving.downloaded());
     moving.computer.put("0.2.1", Start::Silent);
-    assert!(matches!(
-        moving.install(),
-        Event::InstallBlocked(Problem::DidNotStart, _)
-    ));
+    assert_eq!(moving.install(), Event::Ready);
+    assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
+    assert_eq!(moving.starts(), 0);
     let installed = moving.computer.native().unwrap().version;
     assert_eq!(installed, Some(release("0.2.1")));
 }
@@ -3255,7 +3336,7 @@ fn the_own_copy_of_a_user_never_waits_for_a_setup() {
         assert!(!previous.unfinished());
         let job = app.check().unwrap();
         assert_eq!(app.finish(job.run()), Event::Ready, "{previous:?}");
-        assert_eq!(app.way(), &Way::NewerCopy);
+        assert_eq!(app.way(), &Way::NewerCopy(false));
         let awaited = previous == PreviousHandoff::Finalizing;
         assert_eq!(app.confirm_start().is_some(), awaited);
     }
@@ -3625,4 +3706,106 @@ fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
             matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
         );
     }
+}
+
+impl Job {
+    /// Synchronous tests that have no intervening owner action grant the request immediately.
+    fn run(self) -> Completion {
+        self.run_with(Decision::approve)
+    }
+}
+
+/// Stop the worker after real preparation, just before the owner decides.
+fn waiting(job: Job) -> (Decision, std::thread::JoinHandle<Completion>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        job.run_with(move |decision| {
+            let _ = tx.send(decision);
+        })
+    });
+    (
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("no prepared handoff"),
+        worker,
+    )
+}
+
+#[test]
+fn late_cancel_and_marker_failure_keep_cleanup_on_the_worker() {
+    for cancel in [true, false] {
+        let (probe, server) = (Probe::new(), feed());
+        let mut app = probe.start(&server, "0.1.630");
+        ready(&mut app);
+        let (entered, cleanup) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        *probe.cleanup.lock().unwrap() = Some(Box::new(move || {
+            entered.send(std::thread::current().id()).unwrap();
+            paused.recv_timeout(Duration::from_secs(10)).unwrap();
+        }));
+        let ticket = app.begin_install().unwrap();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
+        if cancel {
+            assert!(app.cancel_install());
+        } else {
+            fs::create_dir(probe.store().legacy_marker_path()).unwrap();
+        }
+        app.authorize(decision);
+        assert_eq!(
+            cleanup.recv_timeout(Duration::from_secs(10)).unwrap(),
+            worker.thread().id()
+        );
+        assert!(!app.cancel_install() && app.check().is_none());
+        assert!(!worker.is_finished());
+        resume.send(()).unwrap();
+        let event = app.finish(worker.join().unwrap());
+        if cancel {
+            assert_eq!(event, Event::Stale);
+        } else {
+            assert!(matches!(event, Event::InstallFailed(_)));
+            fs::remove_dir(probe.store().legacy_marker_path()).unwrap();
+        }
+        assert!(app.accepts_mutations() && !app.stopping());
+        probe.uncharged();
+    }
+}
+
+#[test]
+fn losing_the_decision_channel_aborts_without_charging_the_install() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
+    drop(app);
+    drop(decision);
+    assert!(matches!(worker.join().unwrap().result, Ok(Done::Cancelled)));
+    probe.uncharged();
+}
+
+#[test]
+fn a_dropped_current_decision_unseals_the_owner_and_allows_a_new_check() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
+    drop(decision);
+    let event = app.finish(worker.join().unwrap());
+    assert!(matches!(event, Event::InstallFailed(_)), "{event:?}");
+    assert!(app.accepts_mutations() && app.check().is_some());
+    probe.uncharged();
+}
+
+#[test]
+fn a_dropped_decision_after_the_successor_started_still_exits_once() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let ticket = moving.app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut moving.app, ticket));
+    assert_eq!(moving.starts(), 1);
+    assert!(!moving.app.can_cancel());
+    drop(decision);
+    assert_eq!(moving.app.finish(worker.join().unwrap()), Event::Exit);
+    assert_eq!(moving.starts(), 1);
+    moving.probe.uncharged();
 }
