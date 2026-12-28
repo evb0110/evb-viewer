@@ -199,6 +199,8 @@ pub enum Saved {
     Unadopted,
 }
 
+type Proof = Option<store::witness::Look<String>>;
+
 /// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
 /// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
 struct Slot {
@@ -567,10 +569,36 @@ impl Slot {
             .or_else(|| self.content.get().cloned())
     }
 
+    /// Read the first Save's missing witness without blocking another view.
+    fn for_save<'a>(&'a self, mut slot: Held<'a>) -> (Held<'a>, Proof) {
+        for _ in 0..2 {
+            let Some(dir) = slot.as_ref() else { break };
+            let state = dir.state();
+            let Some(path) = state.destination else { break };
+            if state.current.is_some()
+                || dir.is_away()
+                || self.changed_since_crash
+                || self.opened_content(dir).is_some()
+            {
+                break;
+            }
+            drop(slot);
+            let read = store::witness::first_look(Path::new(&path));
+            slot = self.hold();
+            if let Some(now) = slot.as_ref().map(DocumentDirectory::state)
+                && (now.id, now.byte_revision, now.baseline)
+                    == (state.id, state.byte_revision, state.baseline)
+            {
+                return (slot, read);
+            }
+        }
+        (slot, None)
+    }
+
     /// Makes the store know the opened bytes while the destination alone holds them: a Save replaces
     /// them, and Undo must tell them from another program's.
-    fn describe_opened(&self, directory: &mut DocumentDirectory) -> Result<(), Error> {
-        let manifest = directory.snapshot();
+    fn describe_opened(&self, dir: &mut DocumentDirectory, proof: Proof) -> Result<(), Error> {
+        let manifest = dir.snapshot();
         let Some(path) = manifest.destination.as_ref().filter(|_| {
             manifest.current.is_none()
                 && manifest.opened_content().is_none()
@@ -578,12 +606,12 @@ impl Slot {
         }) else {
             return Ok(());
         };
-        let opened = match self.content.get() {
-            Some(content) => content.clone(),
+        let known = self.content.get().cloned();
+        let opened = match known.or_else(|| proof?.still_at(Path::new(path))) {
+            Some(known) => known,
             None => content(&mut File::open(path)?)?,
         };
-        directory
-            .describe_opened(&opened, None, None)
+        dir.describe_opened(&opened, None, None)
             .map_err(store_error)
     }
 
@@ -612,7 +640,7 @@ impl Slot {
     /// The bytes the edits belong to: the working revision, or without one the destination while it is
     /// still the file they were made on. When another program has replaced or moved that file, its bytes
     /// are read through the open handle.
-    fn base(&self, directory: &mut DocumentDirectory) -> Result<Base, Error> {
+    fn base(&self, directory: &mut DocumentDirectory, proof: Proof) -> Result<Base, Error> {
         let destination = self.destination(directory)?;
         if let Some(lease) = directory.lease_current() {
             return Ok(Base {
@@ -621,7 +649,7 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
-            self.describe_opened(directory)?;
+            self.describe_opened(directory, proof)?;
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -3748,9 +3776,11 @@ impl SaveTicket {
         }
         let mut slot = document.hold();
         crate::store::drill::delay_at("save-run");
+        let ready = ensure_directory(&mut slot, &document, &source, &revision).map(|_| ());
+        let (mut slot, proof) = document.for_save(slot);
         let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
-            match ensure_directory(&mut slot, &document, &source, &revision) {
+            match ready.and_then(|()| slot.as_mut().ok_or_else(changed)) {
                 Ok(directory) => {
                     let (files, earlier) = directory.begin_meanwhile();
                     let revision = history_revision(directory);
@@ -3769,6 +3799,7 @@ impl SaveTicket {
                     }
                     let done = publish(
                         directory,
+                        proof,
                         &document,
                         save_as.as_deref(),
                         save_as_expected,
@@ -4010,6 +4041,7 @@ fn keep_incomplete_original(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
+    proof: Proof,
     slot: &Slot,
     save_as: Option<&Path>,
     save_as_expected: Expected,
@@ -4046,7 +4078,7 @@ fn publish(
     {
         reach::is_silent(Path::new(&own));
     }
-    let base = match slot.base(document) {
+    let base = match slot.base(document, proof) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
     };

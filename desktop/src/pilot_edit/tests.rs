@@ -2132,7 +2132,7 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
                 "{case}"
             );
             // The edits stay on the opened pages, or say that these are gone.
-            match edits.document.base(directory) {
+            match edits.document.base(directory, None) {
                 Ok(base) => assert_eq!(std::fs::read(&base.path).unwrap(), opened, "{case}"),
                 Err(error) => assert!(
                     copy == Copy::Absent && !matches!(other, Other::Renamed | Other::Deleted),
@@ -2224,7 +2224,7 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
         let id = edits.directory_id().unwrap();
         let mut slot = edits.document.directory.lock().unwrap();
         let directory = slot.as_mut().unwrap();
-        drop(edits.document.base(directory).unwrap());
+        drop(edits.document.base(directory, None).unwrap());
         directory
             .mutate(
                 None,
@@ -2292,7 +2292,7 @@ fn a_first_edit_after_a_replacement_keeps_the_opened_bytes() {
     std::fs::rename(&next, &source).unwrap();
     let mut slot = edits.document.directory.lock().unwrap();
     let directory = ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
-    let base = edits.document.base(directory).unwrap();
+    let base = edits.document.base(directory, None).unwrap();
     assert_eq!(std::fs::read(&base.path).unwrap(), b"%PDF-1.7\nopened\n");
     assert!(directory.snapshot().destination.is_some());
     assert!(!directory.snapshot().needs_publication());
@@ -2352,7 +2352,7 @@ fn a_crash_recovers_the_edits_with_their_own_pages() {
             edits.document.destination(directory).unwrap().is_some(),
             touched
         );
-        let base = edits.document.base(directory).unwrap();
+        let base = edits.document.base(directory, None).unwrap();
         assert_eq!(std::fs::read(&base.path).unwrap(), opened);
     }
     std::fs::remove_dir_all(root).unwrap();

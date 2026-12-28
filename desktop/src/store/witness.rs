@@ -188,6 +188,11 @@ pub struct Look<T> {
 }
 
 impl<T> Look<T> {
+    /// Discard a worker read if the file changed while the caller reclaimed its directory.
+    pub fn still_at(self, path: &Path) -> Option<T> {
+        (approval(path).ok()?? == self.seen.approval).then_some(self.found)
+    }
+
     /// Counts the wait from `at` on.
     pub fn wait_from(&mut self, at: Instant) {
         self.at = at;
