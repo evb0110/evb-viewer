@@ -1141,7 +1141,9 @@ impl Viewer {
         Some(output::Source {
             originals: shared.originals(),
             grant,
-            destination: shared.destination(),
+            destination: shared
+                .clean_picture()
+                .map_or_else(|| shared.destination(), Path::to_owned),
             lease,
             edits: None,
             total: view.pages.len() as u32,

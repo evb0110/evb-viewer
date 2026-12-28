@@ -700,6 +700,7 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
             false,
             stop.clone(),
             events,
+            None,
             cx,
         );
     });
@@ -781,18 +782,16 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
 #[gpui::test]
 fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("picture-window");
+    cx.executor().allow_parking();
+    let source = root.join("scan.tif");
+    std::fs::write(&source, b"original").unwrap();
     let (reporter, events) = combine_progress::reports(cx.executor());
     let stop = Stop::default();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        follow_image(
-            PathBuf::from("scan.tif"),
-            None,
-            false,
-            stop.clone(),
-            events,
-            cx,
-        );
+        cx.global_mut::<Session>().profile = Some(root.join("profile"));
+        cx.global_mut::<Session>().store = Some(Store::open(&root).unwrap());
+        follow_image(source.clone(), None, false, stop.clone(), events, None, cx);
         options
     });
     cx.run_until_parked();
@@ -830,7 +829,7 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let store = Store::open(&root).unwrap();
     let name = PathBuf::from("scan.pdf");
-    let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &source, &made).unwrap();
     // A live reader answers from its own thread, which the test scheduler refuses.
     let _reader = cx.read(|cx| {
         let page = crate::layout::PageBox {
@@ -849,8 +848,36 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
             assert_eq!(tabs.len(), 1, "the empty tab gave way");
             let opened = tabs[0].3.read(cx).shared().is_some();
             assert_eq!(opened, window == picture);
+            if opened {
+                let viewer = tabs[0].3.read(cx);
+                assert_eq!(viewer.title(cx), "scan.tif");
+                assert_eq!(viewer.agent_tab(cx).file_name.as_deref(), Some("scan.tif"));
+                let export = viewer.output_source_for_test(cx).unwrap();
+                assert_eq!(export.destination, source);
+                assert_eq!(export.originals.len(), 1);
+                let original = &export.originals[0];
+                assert_eq!(original.path, source);
+                assert_eq!(
+                    original.version,
+                    crate::store::witness::path_fact(&source).unwrap()
+                );
+                assert_eq!(
+                    export.snapshot_bytes_for_test().unwrap(),
+                    crate::whiteboard::build_blank_pdf(1)
+                );
+                assert!(!viewer.unsaved(cx));
+                let state = viewer.checkpoint_tab("tab", "pane", cx);
+                assert_eq!(state.source_ref.as_deref(), source.to_str());
+                assert_ne!(state.requires_save_as_on_first_save, Some(true));
+                assert_eq!(
+                    viewer.shared().unwrap().read(cx).save_as_name().as_deref(),
+                    Some("scan.pdf")
+                );
+            }
         }
     });
+    history::drain_recent_for_test(cx);
+    assert_eq!(cx.read(recent_files)[0].1, source);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3543,13 +3570,27 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::TestAppContext) {
+    deferred_restore(false, cx);
+}
+
+#[gpui::test]
+fn viewed_picture_restores_only_on_activation_even_with_plenty_of_memory(
+    cx: &mut gpui::TestAppContext,
+) {
+    // The picture was replaced by a PDF while the viewer was closed.
+    deferred_restore(true, cx);
+}
+
+fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hidden.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
     let _reader = cx.update(|cx| {
         let mut options = test_session(cx);
-        options.memory = Some(1 << 30);
+        if !picture {
+            options.memory = Some(1 << 30);
+        }
         let stored = Stored {
             directories: BTreeMap::new(),
             workspace: checkpoint::Workspace {
@@ -3567,6 +3608,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
                 tabs: vec![
                     checkpoint::TabState::blank("blank".into(), Some("pane".into())),
                     checkpoint::TabState {
+                        picture,
                         tab_id: "hidden".into(),
                         pane_id: Some("pane".into()),
                         source_ref: Some(path.to_string_lossy().into_owned()),
@@ -19317,6 +19359,64 @@ fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppConte
         "External MCP must never take focus from an inactive window"
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn viewed_picture_fifty_clean_closes_and_a_crash_leave_no_recovery_or_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let pdf = root.path().join("converted.pdf");
+    for i in 0..=50 {
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let picture = root.path().join(format!("{i}.png"));
+        std::fs::write(&picture, b"picture").unwrap();
+        let edits = PilotEdit::viewed_picture(&store, &picture, &pdf).unwrap();
+        let dir = edits.working().unwrap().path.parent().unwrap().to_owned();
+        assert!(dir.exists());
+        assert!(crate::store::signed::read(store.root(), &edits.directory_id().unwrap()).is_none());
+        if i < 50 {
+            assert!(edits.retire(false).unwrap().is_empty());
+        } else {
+            drop(edits);
+            let restored = claim(&checkpoints).unwrap();
+            assert!(restored.recovered.is_empty());
+            assert!(restored.kept_originals.is_empty());
+            assert_eq!(restored.claim.documents(), 0);
+        }
+        assert!(!dir.exists(), "picture {i}");
+        assert_eq!(std::fs::read(picture).unwrap(), b"picture");
+    }
+}
+
+#[gpui::test]
+fn viewed_picture_dropped_restore_leaves_the_bounded_queue(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.tiff");
+    let mut lanes = files::testing::Guard::new(2, Duration::from_secs(60));
+    let pending = cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(dir.path()).unwrap());
+        lanes.hold(path.clone());
+        convert_image(
+            path,
+            None,
+            false,
+            Some(Box::new(|made, _| {
+                assert!(matches!(made, Err(None)));
+            })),
+            cx,
+        )
+    });
+    let first = Rc::new(PictureGroup::default());
+    assert!(first.work.borrow().set(pending).is_ok());
+    let second = first.clone();
+    assert_eq!(lanes.waiting_count(), 1);
+    drop(first);
+    assert_eq!(lanes.waiting_count(), 1, "the linked view still waits");
+    drop(second);
+    assert_eq!(lanes.waiting_count(), 0);
+    lanes.release();
 }
 
 #[gpui::test]

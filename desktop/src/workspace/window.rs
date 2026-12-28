@@ -744,19 +744,19 @@ pub fn open_restored(
         workspace.active_pane_id.as_deref(),
     )
     .unwrap_or_else(Model::new);
-    if !session::needs_activation_inspection(cx) {
-        for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
-            if seed.notice.is_none()
-                && seed.tab.silent.is_none()
-                && seed.tab.shared.is_none()
-                && tab.has_document()
-                && tab.requires_save_as_on_first_save != Some(true)
-                && model
-                    .pane_of(&tab.tab_id)
-                    .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
-            {
-                seed.tab.cold_checkpoint = Some(tab.clone());
-            }
+    let inspect = session::needs_activation_inspection(cx);
+    for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
+        if (!inspect || tab.picture)
+            && seed.notice.is_none()
+            && seed.tab.silent.is_none()
+            && seed.tab.shared.is_none()
+            && tab.has_document()
+            && tab.requires_save_as_on_first_save != Some(true)
+            && model
+                .pane_of(&tab.tab_id)
+                .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
+        {
+            seed.tab.cold_checkpoint = Some(tab.clone());
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
