@@ -2496,6 +2496,8 @@ export default {
         exportPages: 'Seiten exportieren',
         extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
         extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        omittedAnswers:
+            'Diese Seiten lassen sich nicht löschen oder extrahieren. Die PDF könnte Antworten von ausgelassenen Seiten behalten.',
         extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
         extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
         extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',

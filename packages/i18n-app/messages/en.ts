@@ -2450,6 +2450,7 @@ export default {
         exportPages: 'Export Pages',
         extractUnknown: 'We could not check for attachments or metadata. Choose what to leave out.',
         extractPageItems: 'Items attached only to individual pages stay with them.',
+        omittedAnswers: 'You can’t delete or extract these pages. The PDF could keep answers from pages left out.',
         extractShared: 'A selected page or another item still uses the data you chose to leave out. No PDF was created.',
         extractIncludesBoth: 'Document-wide attachments and document metadata stay in the new PDF unless you leave them out.',
         extractIncludesAttachments: 'Document-wide attachments stay in the new PDF unless you leave them out.',

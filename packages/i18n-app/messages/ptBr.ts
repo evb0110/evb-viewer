@@ -2473,6 +2473,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
         extractPageItems: 'Os itens exclusivos de cada página são mantidos.',
+        omittedAnswers: 'Não é possível excluir ou extrair estas páginas. O PDF pode manter respostas das páginas omitidas.',
         extractShared: 'Uma página ou outro item usa os dados a omitir. Nenhum PDF foi criado.',
         extractIncludesBoth:
             'Os anexos de todo o documento e os metadados do documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
