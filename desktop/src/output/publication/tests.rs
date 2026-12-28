@@ -2273,3 +2273,38 @@ fn only_a_durably_absent_export_plan_allows_marker_cleanup() {
     assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
     assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
 }
+
+#[test]
+fn the_displaced_export_waits_for_its_durable_kept_name() {
+    for point in [
+        "manifest-temp-written",
+        "atomic-directory-sync",
+        "kept-synced",
+        "kept-listed",
+    ] {
+        let (batch, files, folder) = abandoned();
+        let file = &files[0];
+        let other = batch.path("third.png");
+        fs::write(&other, b"another writer").unwrap();
+        fs::rename(other, &file.target).unwrap();
+        let copy = batch.path("one (original).png");
+        testing::on(point, || Err(io::Error::other(drill::Forced)));
+        let interrupted = recover([batch.store.as_path()]);
+        testing::clear();
+        assert_eq!(interrupted.problems.len(), 1, "{point}");
+        assert!(folder.join(PLAN).exists() && !copy.exists(), "{point}");
+        assert_eq!(fs::read(&file.backup).unwrap(), b"old one.png");
+        let resumed = recover([batch.store.as_path()]);
+        assert!(
+            resumed.problems.is_empty(),
+            "{point}: {:?}",
+            resumed.problems
+        );
+        assert_eq!(resumed.kept.len(), 1, "{point}");
+        assert_eq!(resumed.kept[0].copy, copy);
+        assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(&file.target).unwrap(), b"another writer");
+        resumed.told();
+        assert!(settled(&batch.store).is_empty());
+    }
+}
