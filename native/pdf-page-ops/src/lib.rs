@@ -204,6 +204,7 @@ mod tests {
     include!("tests/rotation.rs");
     include!("tests/catalog.rs");
     include!("tests/page_tree_ops.rs");
+    include!("tests/form_actions.rs");
     include!("tests/imported_structure.rs");
     include!("tests/resource_pruning.rs");
 }
