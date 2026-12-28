@@ -1,5 +1,5 @@
 use crate::{policy::*, Result};
-use evb_native_support::{NativeError, NativeErrorEnvelope};
+use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
@@ -19,6 +19,7 @@ pub struct Sheet {
     /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
     pub annotations: Vec<[f64; 4]>,
     pub complete: bool,
+    pub turn_pixels: Option<u64>,
     pub binary: bool,
     pub facing: bool,
     pub background: Option<f64>,
@@ -325,12 +326,86 @@ impl Sheet {
                 rects => serde_json::from_value(rects.clone())?,
             },
             complete: p["rasterInventoryComplete"] == true,
+            turn_pixels: match p["rasterUses"].as_array().map(Vec::as_slice) {
+                Some([]) => Some(0),
+                Some([im]) if num(&im["objectNumber"]) > 0. => {
+                    Some((num(&im["widthPx"]) * num(&im["heightPx"])) as u64)
+                }
+                _ => None,
+            },
             binary,
             facing: false,
             background,
             detected,
             dpi,
         })
+    }
+    // Hold the only decoded picture across all four tiles. Multi-image,
+    // incomplete and over-budget sheets cannot prove a clear perimeter.
+    pub fn plain_perimeter(
+        &self,
+        host: &impl Host,
+        source: &mut ScanSource<'_>,
+        page: &Page,
+        media: bool,
+        angle: f64,
+    ) -> Result<bool> {
+        let budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
+        let max_pixels = (budget / 8).min(evb_pdf_tile::MAX_IMAGE_PIXELS);
+        if !self.complete || self.annotated || self.turn_pixels.is_none_or(|p| p > max_pixels) {
+            return Ok(false);
+        }
+        let v = self.view(media);
+        let dpi = page.options.dpi.max(self.dpi);
+        let (w, h) = dimensions(physical(v), dpi.ceil() as u32);
+        if w > EDGE || h > EDGE || w * h > limit("bw") {
+            return Ok(false);
+        }
+        let (sin, cos) = (-angle.to_radians()).sin_cos();
+        let (cx, cy) = (w as f64 / 2., h as f64 / 2.);
+        let apron = 1. + (cos.abs() + sin.abs()) / 2.;
+        let band = |half: f64| (apron + sin.abs() * half).ceil() as u64;
+        let (a, b) = (band(cy), band(cx));
+        if a * 2 >= w || b * 2 >= h || (a * h).max(b * w) > budget / 32 {
+            return Ok(false);
+        }
+        let cancel = host.cancel_flag().unwrap_or_default();
+        let stop = move || cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let cap = MAX_PDF_BYTES.min((budget / 2) as usize);
+        let bytes = source.slice_view(page.index as u32 + 1, media, cap)?;
+        let limits = ImageBudget::new(0, stop.clone()).with_cache_bytes(0);
+        let mut pdf = SinglePageSlice::open_with_image_budget(bytes, limits)?;
+        pdf.hold_oversized_picture(true);
+        let mut paper = None;
+        let middle = h - 2 * b;
+        let sides = [(0, b, a, middle), (w - a, b, a, middle)];
+        for (x, y, width, height) in [(0, 0, w, b), (0, h - b, w, b)].into_iter().chain(sides) {
+            let mut m = affine(|x, y| point(v, w as f64, h as f64, x, y));
+            m[4] -= x as f64;
+            m[5] -= y as f64;
+            let pixels = pdf
+                .render_tile(width as u32, height as u32, TileBackground::OpaqueWhite, m)?
+                .complete()?;
+            for (j, row) in pixels.chunks_exact(4 * width as usize).enumerate() {
+                if stop() {
+                    return Ok(false);
+                }
+                let dy = (y + j as u64) as f64 + 0.5 - cy;
+                for (i, p) in row.chunks_exact(4).enumerate() {
+                    let dx = (x + i as u64) as f64 + 0.5 - cx;
+                    if (cos * dx - sin * dy).abs() <= cx - apron
+                        && (sin * dx + cos * dy).abs() <= cy - apron
+                    {
+                        continue;
+                    }
+                    let reference = paper.get_or_insert([p[0], p[1], p[2]]);
+                    if p.iter().zip(reference).any(|(c, r)| c.abs_diff(*r) >= 14) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(!stop())
     }
     fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
         let facing = self.facing;
@@ -1155,11 +1230,11 @@ fn intact(p: &Page, record: &V) -> bool {
         && p.options.manual_skew_degrees.is_none()
         && p.options.placement_overrides.full.is_none()
         && p.options.manual_content_boxes.full.is_none()
-        && record["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] == true
+        && !record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"].is_null()
         && p.options
             .source_cleanup_geometry
             .as_ref()
-            .is_some_and(|g| g.vertical_ownership.is_empty() && g.leaf_boundaries.is_none())
+            .is_some_and(|g| g.leaf_boundaries.is_none())
 }
 
 fn paper_extent(p: &Page, record: &V, size: Size) -> Size {
@@ -1243,9 +1318,8 @@ impl MatchedCanvas {
         p.options.crop_content = p.options.margins_mm.is_some();
         p.options.cropped_margin_scale = Some(1.);
         p.options.page_alignment = evb_scan_cleanup::PageAlignment::TopLeft;
-        if full["straightConfirmed"] == true {
-            p.options.automatic_skew_degrees.full = Some(0.);
-        }
+        // Only a certified angle may turn a fixed sheet, even if rendering finds fresh skew.
+        p.options.automatic_skew_degrees.full = Some(full["paperTurn"].as_f64().unwrap_or(0.));
     }
 }
 
@@ -1297,7 +1371,7 @@ impl CanvasAccumulator {
             self.compatible_count += 1;
             // Only body text establishes a format. Its paper must accommodate
             // the full extent of every compatible sheet on both axes.
-            let vote = full["straightConfirmed"] == true
+            let vote = full["paperTurn"].is_number()
                 && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
             self.formats.add(page.key, page.size, usize::from(vote));
             // The bounded vote tally can discard a sparse sheet that still needs paper.
@@ -1938,8 +2012,7 @@ mod tests {
         let mut r = synthetic_record(i + 1, area, None);
         r["pagePlanEvidence"]["layoutClassification"] = r["classification"].clone();
         let full = &mut r["pagePlanEvidence"]["outputs"]["full"];
-        full["intactStraightFrame"] = json!(true);
-        full["straightConfirmed"] = json!(rows >= 4);
+        full["paperTurn"] = json!(0.);
         full["printLandmarks"]["bodyRows"] = json!(rows);
         (p, r)
     }
@@ -2226,6 +2299,37 @@ mod tests {
     }
 
     #[test]
+    fn unknown_paper_turn_keeps_fixed_paper_unturned_without_voting() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        let (mut p, mut r) = leaf(0, 500., 20);
+        r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("unknown");
+        for _ in 0..4 {
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        assert!(plan.papers.iter().all(Option::is_none));
+        plan.place(&mut p, &r, &settings);
+        assert!(p.options.original_paper.is_some());
+        assert_eq!(p.options.automatic_skew_degrees.full, Some(0.));
+    }
+
+    #[test]
+    fn blocked_turn_retains_paper_without_establishing_a_format() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..4 {
+            let (p, mut r) = leaf(i, 500., 20);
+            if i == 3 {
+                r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
+            }
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        assert!(plan.papers.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn automatic_paper_keeps_two_formats_and_sparse_marks_without_training_on_them() {
         let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
         for count in [3, 4] {
@@ -2233,10 +2337,9 @@ mod tests {
             for width in [500., 600.] {
                 for i in 0..=count {
                     let (p, mut r) = leaf(i, width, if i == count { 1 } else { 20 });
-                    // Excluded ink on one of four body sheets cannot change the book's paper.
+                    // A safe small turn still establishes the physical format.
                     if i == 0 {
-                        r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] =
-                            json!(false);
+                        r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!(0.5);
                     }
                     acc.add(&p, &r, &settings);
                 }
@@ -2246,8 +2349,9 @@ mod tests {
                 let (mut p, r) = leaf(count, width, 1);
                 plan.place(&mut p, &r, &settings);
                 assert_eq!(
-                    p.options.automatic_skew_degrees.full, None,
-                    "sparse evidence must allow final deskew"
+                    p.options.automatic_skew_degrees.full,
+                    Some(0.),
+                    "abstention must hold the retained frame unturned"
                 );
                 assert_eq!(
                     p.options.original_paper.map(|c| c.width_points),
@@ -2271,7 +2375,7 @@ mod tests {
                 manual.unwrap().width
             );
             p.options.manual_content_boxes.full = None;
-            r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] = json!(false);
+            r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = V::Null;
             r["pagePlanEvidence"]["outputs"]["full"]["contentBox"]["widthNormalized"] = json!(0.98);
             plan.place(&mut p, &r, &settings);
             assert_eq!(p.options.original_paper.is_some(), count == 4);
