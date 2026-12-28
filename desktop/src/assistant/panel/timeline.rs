@@ -2677,7 +2677,7 @@ mod tests {
             "Added six genus bookmarks from the identification key on page 14 through the appendix without gaps or overlap.",
             None,
         );
-        let key = cx.update(|cx| {
+        let (key, _chat_dir) = cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
@@ -2737,7 +2737,7 @@ mod tests {
                 &[("provider", "Codex"), ("detail", "timeout")],
             )),
         );
-        let key = cx.update(|cx| {
+        let (key, _chat_dir) = cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
