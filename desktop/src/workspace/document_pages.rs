@@ -1444,6 +1444,89 @@ mod draft_receipts {
     }
 
     #[gpui::test]
+    fn admitted_ordinary_write_invalidates_the_old_handover_proof(cx: &mut TestAppContext) {
+        use std::{sync::mpsc, time::Duration};
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let change = |text: &str, cx: &mut TestAppContext| {
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = text.into();
+            cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", Some(note), cx)));
+        };
+        change("A", cx);
+        deliver(&shared, write_receipt(&shared, cx), cx);
+        cx.run_until_parked();
+        let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+        assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("A"));
+        change("B", cx);
+        let writer = queue_draft(&shared, cx);
+        let during = crate::pilot_edit::DuringSave::new(writer.edits.clone());
+        let (ready, admitted) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        let limit = Duration::from_secs(15);
+        let task = std::thread::spawn(move || {
+            crate::store::drill::testing::on("commit", move || {
+                ready.send(()).unwrap();
+                proceed.recv_timeout(limit).unwrap();
+                Ok(())
+            });
+            writer.run()
+        });
+        admitted.recv_timeout(limit).unwrap();
+        change("A", cx);
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.persist = true;
+                doc.handover(during, cx);
+            })
+        });
+        resume.send(()).unwrap();
+        deliver(&shared, task.join().unwrap(), cx);
+        assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("B"));
+        let mut flush = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+        cx.run_until_parked();
+        assert_eq!(flush.try_recv().unwrap(), None);
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.end_handover(cx, true)));
+        cx.run_until_parked();
+        assert_eq!(flush.try_recv().unwrap(), Some(true));
+        assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("A"));
+    }
+
+    #[gpui::test]
+    fn ordinary_flush_refuses_a_partial_picture(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(16, 8)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
+        let (lease, mut flush) = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .accept_image(picture.clone())
+                    .unwrap();
+                doc.set_picture(&lease, Some(picture), cx);
+                doc.persist = true;
+                (lease, doc.flush_drafts(cx))
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(flush.try_recv().unwrap(), Some(false));
+        let mut complete = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_picture(&lease, None, cx);
+                doc.flush_drafts(cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(complete.try_recv().unwrap(), Some(true));
+    }
+
+    #[gpui::test]
     fn shutdown_flush_waits_for_the_note_across_ocr_handover(cx: &mut TestAppContext) {
         for outcome in ["cancel", "complete", "refuse"] {
             let root = tempfile::tempdir().unwrap();
@@ -1518,8 +1601,12 @@ mod draft_receipts {
                         "drafts"
                     }
                 );
-                assert_eq!(flush.try_recv().unwrap(), None);
+                let refused = outcome == "refuse";
+                assert_eq!(flush.try_recv().unwrap(), refused.then_some(false));
                 cx.update(|cx| shared.update(cx, |doc, cx| doc.end_handover(cx, true)));
+                if refused {
+                    flush = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+                }
                 assert_eq!(flush.try_recv().unwrap(), None);
                 cx.run_until_parked();
                 assert_eq!(
