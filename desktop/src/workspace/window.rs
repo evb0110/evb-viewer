@@ -14,6 +14,8 @@ mod first_frame;
 #[cfg(test)]
 mod focus_redraw;
 #[cfg(test)]
+mod linked_wake;
+#[cfg(test)]
 mod same_place;
 pub(crate) mod teardown;
 
@@ -718,6 +720,61 @@ pub fn open(
         }
     })
     .detach();
+}
+
+/// Only explicit links between plain source tabs can supply a sleeping view's owner.
+/// Recovered copies already have one, and a missing directory must stay a separate recovery.
+#[derive(Default)]
+pub struct RestoreLinks(BTreeMap<String, Rc<crate::viewport::RestoreGroup>>);
+
+impl RestoreLinks {
+    pub fn new(windows: &[Stored]) -> Self {
+        let sources: BTreeMap<_, _> = windows
+            .iter()
+            .flat_map(|w| {
+                w.workspace
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.picture
+                            && t.lost_directory.is_none()
+                            && !w.directories.contains_key(&t.tab_id)
+                            && t.source_ref.is_some()
+                    })
+                    .map(|t| (t.tab_id.as_str(), t))
+            })
+            .collect();
+        let mut links = Self(
+            sources
+                .keys()
+                .map(|id| (id.to_string(), Rc::default()))
+                .collect(),
+        );
+        for tab in sources.values() {
+            if let Some(first) = tab
+                .linked_to_tab_id
+                .as_deref()
+                .and_then(|id| sources.get(id))
+                && first.linked_to_tab_id.is_none()
+                && first.source_ref == tab.source_ref
+            {
+                let group = links.0[&first.tab_id].clone();
+                links.0.insert(tab.tab_id.clone(), group);
+            }
+        }
+        links
+    }
+
+    pub fn prepare(&self, seeds: &mut [Seed]) {
+        for seed in seeds {
+            seed.tab.restore_group = seed
+                .tab
+                .tab_id
+                .as_ref()
+                .and_then(|id| self.0.get(id))
+                .cloned();
+        }
+    }
 }
 
 /// Opens a claimed window under `id`, whose checkpoint the claim already wrote marked restoring.
