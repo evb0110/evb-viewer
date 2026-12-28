@@ -3292,15 +3292,11 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
             })
             .unwrap();
         drill::clear();
-        let kept = match saved {
-            SaveResult::Conflict { .. } => source,
-            SaveResult::Saved {
-                kept_original: Some(kept),
-                ..
-            } => kept.kept,
-            saved => panic!("{case}: {saved:?}"),
-        };
-        assert_eq!(std::fs::read(kept).unwrap(), other, "{case}");
+        assert!(
+            matches!(saved, SaveResult::Conflict { .. }),
+            "{case}: {saved:?}"
+        );
+        assert_eq!(std::fs::read(source).unwrap(), other, "{case}");
     }
 }
 
@@ -3463,18 +3459,6 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                     ..SaveOptions::default()
                 })
                 .unwrap();
-            if known == Known::Copy && in_place {
-                // The store compares only the numbers here, and keeps the bytes it replaced.
-                let SaveResult::Saved {
-                    kept_original: Some(kept),
-                    ..
-                } = saved
-                else {
-                    panic!("{case}: {saved:?}");
-                };
-                assert_eq!(std::fs::read(&kept.kept).unwrap(), bytes, "{case}");
-                continue;
-            }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
         }
@@ -4397,6 +4381,52 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
             }
             Err(error) => assert_eq!(error.code, "file-changed"),
         }
+    }
+}
+
+#[test]
+fn recovered_input_survives_replacement_before_inventory_and_save_as() {
+    for import in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        as_an_older_version(&store, &id);
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let mut bytes = std::fs::read(&source).unwrap();
+        let replace = |bytes: &[u8]| {
+            let other = root.path().join("other.pdf");
+            std::fs::write(&other, bytes).unwrap();
+            File::options()
+                .write(true)
+                .open(&other)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            std::fs::rename(other, &source).unwrap();
+        };
+        bytes[10] ^= 1;
+        replace(&bytes);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |i| {
+            (i < 3).then(page)
+        })
+        .unwrap();
+        assert!(edits.changed_since_crash());
+        let mut intervening = bytes.clone();
+        intervening[11] ^= 1;
+        replace(&intervening);
+        if import {
+            let input = edits.projection().working;
+            let view = input.as_ref().map_or(&source, |lease| &lease.path);
+            assert_eq!(std::fs::read(view).unwrap(), bytes);
+        } else {
+            let mut held = edits.document.hold();
+            let base = edits.document.base(held.as_mut().unwrap(), None).unwrap();
+            assert_eq!(std::fs::read(&base.path).unwrap(), bytes);
+            base.check().unwrap();
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), intervening);
     }
 }
 
