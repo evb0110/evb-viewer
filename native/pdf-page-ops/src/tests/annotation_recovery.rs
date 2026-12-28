@@ -2014,6 +2014,21 @@ fn comment_thread_indirect_subtypes_and_an_identical_survivor_restore_separately
             assert_eq!(mark.name,name);
             assert_eq!(mark.replies[0].contents,answer);
         }
+        let PdfAnnotationParseEntry::Highlight(mark) = &parsed[1] else { unreachable!() };
+        let edit = serde_json::from_value(serde_json::json!({
+            "subtype":"Highlight", "pageIndex":0, "appAnnotationId":"N", "source":"editor",
+            "annotationId":format!("{} {} R", mark.object_number, mark.generation_number),
+            "markerRect":mark.quad_points[0], "markupGeometry":mark.quad_points, "contents":"Edited",
+        })).unwrap();
+        let edited = recovery_save(restored, &NativeMutationsFile {
+            markup:Some(MarkupMutation { hints:vec![edit] }), ..Default::default()
+        }, append);
+        let parsed = collect_parsed_annotations(&edited, "").unwrap();
+        for (entry, text, reply) in [(&parsed[0], "", "B"), (&parsed[1], "Edited", "A")] {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("{entry:?}") };
+            assert_eq!(mark.contents, text);
+            assert_eq!(mark.replies[0].contents, reply);
+        }
     }
 }
 

@@ -5322,3 +5322,51 @@ fn comment_thread_removal_uses_the_bound_markup_even_when_a_reply_has_its_name()
         }]
     );
 }
+
+#[test]
+fn comment_thread_keeps_its_binding_after_two_reads_without_an_undo_graph() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let mark = |name: &str, object: u32, admitted: bool| {
+        let mut entry = source.last().unwrap().clone();
+        entry["name"] = json!(name);
+        entry["objectNumber"] = json!(object);
+        entry["replies"] = json!([{"contents": object.to_string()}]);
+        if admitted {
+            entry["recoveryData"] = json!("deadbeef");
+        }
+        kinds::from_parse(&entry).unwrap()
+    };
+    edits
+        .import(vec![mark("N", 19, true), mark("other", 7, true)], "1")
+        .unwrap();
+    for revision in ["2", "3"] {
+        edits
+            .import(vec![mark("N", 7, true), mark("N-1", 19, false)], revision)
+            .unwrap();
+        edits.set_locked_reply_refs(BTreeSet::from(["19 0 R".into()]));
+        let restored = edits.get("N").unwrap();
+        assert_eq!(restored.identity.pdf_ref.as_deref(), Some("19 0 R"));
+        assert!(!restored.fields.contains_key("recoveryData"));
+    }
+    edits
+        .update(
+            "N",
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    assert_eq!(
+        edits.get("N").unwrap().identity.pdf_ref.as_deref(),
+        Some("19 0 R")
+    );
+    assert!(edits.remove("N").is_err());
+    edits
+        .import(vec![mark("N", 7, true), mark("N-1", 19, true)], "4")
+        .unwrap();
+    edits.set_locked_reply_refs(BTreeSet::new());
+    edits.remove("N").unwrap();
+    assert_eq!(
+        edits.live().next().unwrap().identity.pdf_ref.as_deref(),
+        Some("7 0 R")
+    );
+}

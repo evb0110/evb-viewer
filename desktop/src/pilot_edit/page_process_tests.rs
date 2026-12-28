@@ -7210,6 +7210,28 @@ fn comment_thread_namesakes_survive_saved_deletion_and_a_drafted_undo() {
                     assert_eq!(mark.fields["replies"][0]["contents"], reply, "{case}");
                 }
                 reread(&mut doc);
+                doc.edits
+                    .update(
+                        "N",
+                        [("contents".into(), "Edited".into())].into_iter().collect(),
+                    )
+                    .unwrap();
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                let edited = PilotEdit::read_annotations(&doc.source).unwrap();
+                assert_eq!(edited.len(), 2);
+                for (id, reply, text) in [
+                    (bound.as_str(), "A", "Edited"),
+                    ("7 0 R", "B", if identical { "First" } else { "Other" }),
+                ] {
+                    let mark = edited
+                        .iter()
+                        .find(|e| e.identity.pdf_ref.as_deref() == Some(id))
+                        .unwrap();
+                    assert_eq!(mark.fields["contents"], text, "{case}");
+                    assert_eq!(mark.fields["replies"][0]["contents"], reply, "{case}");
+                }
+                reread(&mut doc);
                 doc.edits.remove("N").unwrap();
                 doc.revision = engine::file_revision(&doc.source).unwrap();
                 doc.edits.save(None, &doc.revision, &pages).unwrap();
