@@ -2273,6 +2273,56 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
 }
 
 #[test]
+fn ocr_records_only_a_lasting_baseline_approval() {
+    use store::drill::testing;
+    for (weak, retimed) in [(false, false), (false, true), (true, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        let candidate = root.path().join("recognized.pdf");
+        std::fs::write(&source, ORIGINAL).unwrap();
+        std::fs::write(&candidate, b"%PDF-1.7 recognized\n%%EOF\n").unwrap();
+        if weak {
+            testing::on(
+                "change-time",
+                || Err(std::io::ErrorKind::Unsupported.into()),
+            );
+        } else {
+            testing::let_time_pass();
+        }
+        let edits = PilotEdit::new(
+            source.clone(),
+            Some(Store::open(&root.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        let revision = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        basis.pin(|| true).unwrap();
+        if retimed {
+            File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+                .unwrap();
+        }
+        let expected = witness::Seen::at_path(&source).unwrap().unwrap().lasting();
+        assert_eq!(expected.is_none(), weak);
+        let adopted = edits.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false);
+        testing::clear();
+        adopted.unwrap();
+        let slot = edits.document.hold();
+        let manifest = slot.as_ref().unwrap().snapshot();
+        assert_eq!(
+            manifest
+                .extra
+                .get("evbBaselineApproval")
+                .and_then(serde_json::Value::as_str),
+            expected.as_deref()
+        );
+    }
+}
+
+#[test]
 fn save_reuses_only_a_lasting_read() {
     use store::{drill::testing, witness::first_look};
     let root = tempfile::tempdir().unwrap();
@@ -4439,11 +4489,119 @@ fn ocr_does_not_date_an_unconfirmed_file_change_to_the_run() {
 }
 
 #[test]
-fn ocr_p10_mutable_source_requires_unchanged_revision() {
+fn full_scratch_never_sends_a_replacement_to_ocr_while_the_opening_copy_arrives() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+    edits.remember_content(u64::MAX);
+    let a = std::fs::read(&source).unwrap();
+    let staged = edits.document.hold().as_ref().unwrap().copy_path();
+    std::fs::write(&staged, &a).unwrap();
+    let date = source.metadata().unwrap().modified().unwrap();
+    let mut b = a.clone();
+    b[10] ^= 1;
+    std::fs::write(&source, b).unwrap();
+    File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(date)
+        .unwrap();
+    store::drill::testing::stop_clock();
+    let basis = edits.ocr_basis().unwrap();
+    store::drill::testing::on("ocr-input", || Err(std::io::ErrorKind::StorageFull.into()));
+    let input = basis.pin(|| true);
+    store::drill::testing::clear();
+    edits
+        .document
+        .hold()
+        .as_mut()
+        .unwrap()
+        .adopt_copy(&staged)
+        .unwrap();
+    assert_eq!(input.unwrap_err().code, "temporary-disk-full");
+    assert_eq!(std::fs::read(edits.ocr_basis().unwrap().input).unwrap(), a);
+}
+
+#[test]
+fn ocr_cannot_replace_a_different_first_revision_that_arrived_during_handover() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let revision = engine::file_revision(&source).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.path().join("recognized.pdf");
+    std::fs::copy(basis.pin(|| true).unwrap(), &candidate).unwrap();
+    let mut other = std::fs::read(&source).unwrap();
+    other[10] ^= 1;
+    let during = DuringSave::new(edits.clone());
+    let side = during.clone();
+    let result = edits.apply_ocr(
+        &basis,
+        &revision,
+        &candidate,
+        || {
+            let mut slot = edits.document.hold();
+            let doc = slot.as_mut().unwrap();
+            let staged = doc.copy_path();
+            std::fs::write(&staged, &other).unwrap();
+            doc.adopt_copy(&staged).unwrap();
+            drop(slot);
+            store::drill::testing::on("whole-read", move || {
+                assert!(
+                    side.is_written(),
+                    "handover left notes without crash recovery"
+                );
+                Ok(())
+            });
+            Some(during)
+        },
+        None,
+        &|| false,
+    );
+    store::drill::testing::clear();
+    assert_eq!(result.unwrap_err().code, "file-changed");
+    assert_eq!(
+        std::fs::read(edits.ocr_basis().unwrap().input).unwrap(),
+        other
+    );
+}
+
+#[test]
+fn ocr_selects_the_opened_pages_after_a_touch_and_keeps_a_no_text_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let edits = PilotEdit::new(path.clone(), None);
+    edits.remember_content(u64::MAX);
+    let basis = edits.ocr_basis().unwrap();
+    let touch = |seconds| {
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    };
+    touch(400_000);
+    let selected = basis.pin(|| true).unwrap();
+    touch(500_000);
+    assert!(edits.ocr_holds(&basis));
+    let next = edits.ocr_basis().unwrap();
+    let mut other = std::fs::read(&path).unwrap();
+    other[10] ^= 1;
+    std::fs::write(&path, other).unwrap();
+    touch(500_000);
+    assert_eq!(std::fs::read(selected).unwrap(), ORIGINAL);
+    assert!(!edits.ocr_holds(&basis));
+    assert!(next.pin(|| true).is_err());
+}
+
+#[test]
+fn ocr_applies_only_to_the_pinned_bytes_even_when_the_date_changes() {
     for (changed, touched, should_apply) in [
         (false, false, true),
-        (false, true, false),
+        (false, true, true),
         (true, true, false),
+        (true, false, false),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source.pdf");
@@ -4455,8 +4613,19 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
         );
         edits.remember_content(u64::MAX);
         let basis = edits.ocr_basis().unwrap();
+        let pinned = basis.pin(|| true).unwrap();
+        let date = std::fs::metadata(&path).unwrap().modified().unwrap();
         if changed {
-            std::fs::write(&path, b"%PDF-1.4\n% new page\n").unwrap();
+            let mut other = std::fs::read(&path).unwrap();
+            other[10] ^= 1;
+            std::fs::write(&path, other).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(date)
+                .unwrap();
+            assert_eq!(engine::file_revision(&path).unwrap(), revision);
         }
         if touched {
             let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
@@ -4465,6 +4634,7 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
             )
             .unwrap();
         }
+        assert_eq!(std::fs::read(pinned).unwrap(), ORIGINAL);
         let candidate = dir.path().join("candidate.pdf");
         std::fs::write(&candidate, ORIGINAL).unwrap();
         let result = edits.adopt_ocr(
@@ -4688,13 +4858,26 @@ fn ocr_accepts_the_background_copy_but_rechecks_the_proven_destination() {
                 edits.keep_copy_with(&mut Default::default(), |_, _| true, |_| None);
                 assert!(copied(&edits));
                 if replace {
-                    std::fs::write(&source, b"new file after proof").unwrap();
+                    let date = std::fs::metadata(&source).unwrap().modified().unwrap();
+                    let mut bytes = std::fs::read(&source).unwrap();
+                    bytes[10] ^= 1;
+                    std::fs::write(&source, bytes).unwrap();
+                    File::options()
+                        .write(true)
+                        .open(&source)
+                        .unwrap()
+                        .set_modified(date)
+                        .unwrap();
+                    assert_eq!(engine::file_revision(&source).unwrap(), revision);
+                    // A distinct change time even on a coarse test filesystem.
+                    store::drill::testing::stop_clock();
                 }
                 Some(DuringSave::new(edits.clone()))
             },
             None,
             &|| false,
         );
+        store::drill::testing::clear();
         if replace {
             assert_eq!(result.unwrap_err().code, "file-changed");
             assert_eq!(edits.ocr_basis().unwrap().revision(), 1);

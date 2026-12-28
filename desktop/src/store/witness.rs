@@ -602,6 +602,10 @@ impl Seen {
         }
     }
 
+    pub(crate) fn approval(&self) -> &str {
+        &self.approval
+    }
+
     /// A local change time exists but was too recent at opening to stand for the bytes.
     pub(crate) fn recent_local(&self, file: &File) -> bool {
         !self.is_lasting
