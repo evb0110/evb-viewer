@@ -49,3 +49,124 @@ fn in_two_detaches_signature_before_appearance_and_preserves_xfa_fallback() {
     let error = crate::split_output::write_split_pages_full(pdf, &in_two_test_plan(), Vec::new()).unwrap_err();
     assert!(error.to_string().contains("requires XFA rendering and has no reliable AcroForm fallback"));
 }
+
+#[test]
+fn in_two_preserves_whole_page_and_crossing_marks_in_both_writers() {
+    let (mut doc, first) = create_test_document();
+    let parent = doc.get_dictionary(first).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+    let contents = doc.add_object(Stream::new(dictionary! {}, b"0 0 m 30 30 l S".to_vec()));
+    let second = doc.add_object(dictionary! {"Type" => "Page", "Parent" => parent, "Contents" => contents});
+    doc.get_dictionary_mut(parent).unwrap().set("Kids", vec![Object::Reference(first), Object::Reference(second)]);
+    doc.get_dictionary_mut(parent).unwrap().set("Count", 2);
+    let note = doc.add_object(dictionary! {"Type"=>"Annot", "Subtype"=>"Text", "Rect"=>vec![90.into(),40.into(),110.into(),60.into()], "P"=>first, "Contents"=>Object::string_literal("note")});
+    let reply = doc.add_object(dictionary! {"Type"=>"Annot", "Subtype"=>"Text", "Rect"=>vec![20.into(),20.into(),30.into(),30.into()], "P"=>first, "IRT"=>note, "Contents"=>Object::string_literal("reply")});
+    let highlight = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Highlight","Rect"=>vec![80.into(),10.into(),120.into(),30.into()],"QuadPoints"=>vec![80.into(),30.into(),120.into(),30.into(),80.into(),10.into(),120.into(),10.into()]});
+    let field = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Tx","T"=>Object::string_literal("one"),"Rect"=>vec![80.into(),70.into(),120.into(),90.into()],"V"=>Object::string_literal("answer"),"P"=>first});
+    doc.get_dictionary_mut(first).unwrap().set("Annots", vec![Object::Reference(note), Object::Reference(reply),Object::Reference(highlight),Object::Reference(field)]);
+    doc.get_dictionary_mut(first).unwrap().set("TrimBox", vec![50.into(),10.into(),150.into(),90.into()]);
+    let kept_note = doc.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Text","Rect"=>vec![30.into(),30.into(),45.into(),45.into()],"P"=>second,"Contents"=>Object::string_literal("kept")});
+    let annots = doc.add_object(vec![Object::Reference(kept_note)]);
+    let kept = doc.get_dictionary_mut(second).unwrap();
+    kept.set("Annots", annots);
+    kept.set("MediaBox",vec![(-10).into(),(-20).into(),210.into(),120.into()]);
+    kept.set("CropBox",vec![0.into(),0.into(),200.into(),100.into()]);
+    kept.set("TrimBox",vec![10.into(),10.into(),190.into(),90.into()]);
+    kept.set("BleedBox",vec![5.into(),5.into(),195.into(),95.into()]);
+    kept.set("ArtBox",vec![20.into(),20.into(),180.into(),80.into()]);
+    kept.set("UserUnit",2);
+    kept.set("Rotate",90);
+    let root=doc.root_id().unwrap();
+    doc.get_dictionary_mut(root).unwrap().set("AcroForm",dictionary! {"Fields"=>vec![Object::Reference(field)]});
+    let mut plan = in_two_test_plan();
+    let one = parse_split_pages(br#"{"pages":[{"sourcePageIndex":1,"rotationQuarterTurns":0,"wholePage":true,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":100}}]}]}"#).unwrap();
+    plan.pages.extend(one.pages);
+    let input=save_document_to_bytes(&mut doc).unwrap();
+    let pdf=SourcePdf::open_plaintext(input.as_slice(),input.len() as u64).unwrap();
+    let (_,_,full)=crate::split_output::write_split_pages_full(pdf,&plan,Vec::new()).unwrap();
+    let mut pdf=SourcePdf::open_append_base(input.as_slice(),input.len() as u64).unwrap();
+    let mut inc=pdf.take_append_base().unwrap();
+    assert!(split_pages_incremental(&mut inc,Some(&pdf as StructuralSource),&plan).unwrap());
+    let revision=build_incremental_revision(&mut inc).unwrap();
+    let mut appended=input.clone();
+    appended.extend_from_slice(&revision);
+    for bytes in [full,appended] {
+        let saved=Document::load_mem(&bytes).unwrap();
+        let pages=saved.get_pages();
+        assert_eq!(pages.len(),3);
+        assert_eq!(pages[&3],second);
+        for key in ["Contents","MediaBox","CropBox","TrimBox","BleedBox","ArtBox","UserUnit","Rotate","Annots"] {
+            assert_eq!(saved.get_dictionary(second).unwrap().get(key.as_bytes()).unwrap(),doc.get_dictionary(second).unwrap().get(key.as_bytes()).unwrap(),"{key}");
+        }
+        assert_eq!(saved.get_dictionary(kept_note).unwrap(),doc.get_dictionary(kept_note).unwrap());
+        let left=source_annotation_entries(&saved,pages[&1]).unwrap();
+        let right=source_annotation_entries(&saved,pages[&2]).unwrap();
+        assert_eq!(left.len(),2);
+        assert_eq!(right.len(),4);
+        let on_page=|items:&[Object],kind:&[u8]| items.iter().filter_map(|item| item.as_reference().ok())
+            .find(|&id| saved.get_dictionary(id).unwrap().get(b"Subtype").and_then(Object::as_name).ok()==Some(kind)).unwrap();
+        let left_field=on_page(&left,b"Widget");
+        let right_field=on_page(&right,b"Widget");
+        let field_id=saved.get_dictionary(left_field).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+        assert_eq!(saved.get_dictionary(right_field).unwrap().get(b"Parent").unwrap().as_reference().unwrap(),field_id);
+        assert_eq!(saved.get_dictionary(field_id).unwrap().get(b"V").unwrap().as_str().unwrap(),b"answer");
+        let first_trim=parse_rect(saved.get_dictionary(pages[&1]).unwrap().get(b"TrimBox").unwrap()).unwrap();
+        let second_trim=parse_rect(saved.get_dictionary(pages[&2]).unwrap().get(b"TrimBox").unwrap()).unwrap();
+        assert_eq!((first_trim.x1,first_trim.x2),(50.0,100.0));
+        assert_eq!((second_trim.x1,second_trim.x2),(100.0,150.0));
+    }
+}
+
+#[test]
+fn ordinary_scan_assembly_kept_pages_match_the_legacy_graph_bytes() {
+    let (mut doc, first) = create_test_document();
+    let parent=doc.get_dictionary(first).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+    let content=doc.add_object(Stream::new(dictionary! {}, b"0 0 m 50 50 l S".to_vec()));
+    doc.get_dictionary_mut(first).unwrap().set("Contents",content);
+    doc.get_dictionary_mut(first).unwrap().set("TrimBox",vec![10.into(),10.into(),190.into(),90.into()]);
+    let second=doc.add_object(dictionary! {"Type"=>"Page","Parent"=>parent,"Contents"=>content});
+    doc.get_dictionary_mut(parent).unwrap().set("Kids",vec![Object::Reference(first),Object::Reference(second)]);
+    doc.get_dictionary_mut(parent).unwrap().set("Count",2);
+    let input=save_document_to_bytes(&mut doc).unwrap();
+    let json=br#"{"catalog":"assembly","pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"wholePage":true,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":100}}]},{"sourcePageIndex":1,"rotationQuarterTurns":0,"wholePage":true,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":100}}]}]}"#;
+    let mut plan=parse_split_pages(json).unwrap();
+    plan.from_scan_inspection=true;
+    let pdf=SourcePdf::open_plaintext(input.as_slice(),input.len() as u64).unwrap();
+    let (_,_,actual)=crate::split_output::write_split_pages_full(pdf,&plan,Vec::new()).unwrap();
+
+    // Independent snapshot of the previous assembly graph for this ordinary
+    // two-page, annotation-free book. No new planner or split graph invoked.
+    let mut pdf=SourcePdf::open_plaintext(input.as_slice(),input.len() as u64).unwrap();
+    let mut old=std::mem::take(&mut pdf.document);
+    let mut expected=Document::with_version(old.version.clone());
+    expected.max_id=old.max_id;
+    let old_root=old.root_id().unwrap();
+    let new_parent=expected.new_object_id();
+    let mut kids=Vec::new();
+    let crop=PdfRect{x1:0.0,y1:0.0,x2:200.0,y2:100.0};
+    for id in old.get_pages().into_values() {
+        let mut page=materialized_page_dictionary(&old,id).unwrap();
+        let out=expected.new_object_id();
+        page.set("MediaBox",exact_box_object_and_spellings(b"MediaBox",crop).unwrap().0);
+        page.set("CropBox",exact_box_object_and_spellings(b"CropBox",crop).unwrap().0);
+        for key in [b"BleedBox".as_slice(),b"TrimBox",b"ArtBox"] {page.remove(key);}
+        page.set("Rotate",0);
+        page.set("Parent",new_parent);
+        expected.set_object(out,page);
+        kids.push(Object::Reference(out));
+    }
+    expected.set_object(new_parent,dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>2});
+    expected.set_object(old_root,dictionary! {"Type"=>"Catalog","Pages"=>new_parent});
+    expected.trailer=dictionary! {"Root"=>old_root};
+    let packed=crate::page_structure_edit::packs_objects([&old]);
+    for id in pdf.stream_ids() {
+        if let Some(Object::Stream(stream))=old.objects.get_mut(&id) {
+            if stream.content.is_empty() {stream.start_position=Some(0);}
+        }
+    }
+    for (id,object) in old.objects {
+        if !matches!(object,Object::Null) {expected.objects.entry(id).or_insert(object);}
+    }
+    expected.prune_objects();
+    let expected=crate::page_structure_edit::write_like_sources(&expected,packed,|id|pdf.stream_range(id),|_,_,_|None,Vec::new()).unwrap();
+    assert_eq!(actual,expected);
+}

@@ -110,6 +110,7 @@ pub(crate) struct SplitOutputPage {
     pub(crate) source_id: ObjectId,
     pub(crate) id: ObjectId,
     pub(crate) page: Dictionary,
+    pub(crate) preserve_page: bool,
     pub(crate) crop: PdfRect,
     /// This output's own clip in source space, if any.
     pub(crate) source_clip: Option<PdfRect>,
@@ -190,7 +191,8 @@ pub(crate) fn build_split_output(
                 }
             }
             let mut page = materialized_page_dictionary(&source_view, source_page_id)?;
-            let page_id = target.new_object_id();
+            let preserve_page = instructions.page_operation && instruction.whole_page;
+            let page_id = if preserve_page { source_page_id } else { target.new_object_id() };
             page_origins.insert(page_id, source_page_id);
             apply_content_transform_incremental(
                 source,
@@ -203,28 +205,59 @@ pub(crate) fn build_split_output(
                 unavailable_base_streams,
                 &mut scanned_balance,
             )?;
-            let (media_obj, media_spellings) = exact_box_object_and_spellings(b"MediaBox", crop)?;
-            let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", crop)?;
-            page.set("MediaBox", media_obj);
-            page.set("CropBox", crop_obj);
-            if !media_spellings.is_empty() || !crop_spellings.is_empty() {
-                let entry = target_reals.entry(page_id).or_default();
-                for (path, bits, text) in media_spellings.into_iter().chain(crop_spellings) {
-                    entry.insert(path, (bits, text));
+            if preserve_page {
+                // Inherited direct real boxes have their decimal spellings on
+                // the old parent, not the leaf now being written.
+                for key in [b"MediaBox".as_slice(), b"CropBox"] {
+                    if page.has(key) && !source.get_dictionary(source_page_id)?.has(key) {
+                        if let Ok(rect) = resolve_inherited_box(&source_view, source_page_id, key) {
+                            let (value, spellings) = exact_box_object_and_spellings(key, rect)?;
+                            page.set(key.to_vec(), value);
+                            target_reals.entry(page_id).or_default().extend(
+                                spellings.into_iter().map(|(path,bits,text)| (path,(bits,text))),
+                            );
+                        }
+                    }
                 }
+            } else {
+                let (media_obj, media_spellings) = exact_box_object_and_spellings(b"MediaBox", crop)?;
+                let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", crop)?;
+                page.set("MediaBox", media_obj);
+                page.set("CropBox", crop_obj);
+                if !media_spellings.is_empty() || !crop_spellings.is_empty() {
+                    let entry = target_reals.entry(page_id).or_default();
+                    for (path, bits, text) in media_spellings.into_iter().chain(crop_spellings) {
+                        entry.insert(path, (bits, text));
+                    }
+                }
+                for key in [b"BleedBox".as_slice(), b"TrimBox", b"ArtBox"] {
+                    if instructions.page_operation {
+                        if page.has(key) {
+                            let rect = resolve_inherited_box(&source_view, source_page_id, key)?;
+                            if let Some(clipped) = intersect_rect(rect, crop) {
+                                let (value, spellings) = exact_box_object_and_spellings(key, clipped)?;
+                                page.set(key.to_vec(), value);
+                                target_reals.entry(page_id).or_default().extend(
+                                    spellings.into_iter().map(|(path, bits, text)| (path, (bits, text))),
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    page.remove(key);
+                }
+                if instructions.page_operation { page.remove(b"Thumb"); }
+                page.set(
+                    "Rotate",
+                    normalize_page_rotation(source_rotation + instruction.rotation_quarter_turns * 90),
+                );
             }
-            page.remove(b"BleedBox");
-            page.remove(b"TrimBox");
-            page.remove(b"ArtBox");
-            page.set(
-                "Rotate",
-                normalize_page_rotation(source_rotation + instruction.rotation_quarter_turns * 90),
-            );
             page.set("Parent", pages_id);
             pages.push(SplitOutputPage {
                 source_id: source_page_id,
                 id: page_id,
                 page,
+                preserve_page,
                 crop,
                 source_clip: clips[index],
                 facing_clip: clips.get(1 - index).copied().flatten(),
@@ -275,6 +308,10 @@ pub(crate) fn build_split_output(
         // have no object id, and a spread can keep either or both copies.
         let mut retained = HashSet::new();
         for page in &pages {
+            if page.preserve_page {
+                retained.extend(source_annotation_entries(source, page.source_id)?.iter().enumerate().map(|(slot, _)| (page.source_id, slot)));
+                continue;
+            }
             for entry in page
                 .page
                 .get(b"Annots")
@@ -318,6 +355,16 @@ pub(crate) fn build_split_output(
         }
     }
     for page in pages {
+        if page.preserve_page {
+            for entry in source_annotation_entries(source, page.source_id)? {
+                if let Ok((Some(id), original)) = source.dereference(&entry) {
+                    if target.objects.get(&id) == Some(original) {
+                        // No reason to emit a new version of an unchanged annotation.
+                        target.objects.remove(&id);
+                    }
+                }
+            }
+        }
         target.set_object(page.id, page.page);
     }
     target.set_object(catalog_id, Object::Dictionary(catalog));
@@ -446,7 +493,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         |id, path, value| {
             lookup_real_spelling(&target_reals, id, path, value).or_else(|| {
                 if let Some(&src_page) = page_origins.get(&id) {
-                    if matches!(path_first_key(path), Some(b"MediaBox" | b"CropBox")) {
+                    if id != src_page && matches!(path_first_key(path), Some(b"MediaBox" | b"CropBox")) {
                         return None;
                     }
                     return source.spelling(src_page, path, value);
@@ -485,6 +532,17 @@ pub(crate) fn allocate_split_annotations(
     for index in 0..pages.len() {
         let output = &pages[index];
         let entries = source_annotation_entries(source, output.source_id)?;
+        if output.preserve_page {
+            for entry in entries {
+                let Some((Some(id), annotation)) = source.dereference(&entry).ok()
+                    .and_then(|(id, object)| Some((id, object.as_dict().ok()?.clone()))) else {
+                    continue;
+                };
+                copies.entry(id).or_default().push((output.id, id));
+                pending.push((index, id, annotation));
+            }
+            continue;
+        }
         let mut kept = Vec::with_capacity(entries.len());
         let page_context = if entries.is_empty() {
             None

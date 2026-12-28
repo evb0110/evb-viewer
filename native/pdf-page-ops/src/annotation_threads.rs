@@ -264,6 +264,9 @@ pub(crate) fn transform_split_annotations(
                 }
                 // Source coordinates do not move in a page split. Keep even an invisible
                 // signature's appearance bytes; only fit a note whose marker needs it.
+                if output.preserve_page {
+                    return Ok(());
+                }
                 crate::split_navigation::prepare_retained(source, &mut annotation, page_index, &named_destinations)?;
                 let note = crate::note_placement::prepare_note_copy(source, &mut annotation, source, output.source_id)?;
                 crate::note_placement::fit_note_to_view(source, &mut annotation, output.crop, note_copy.rotation, note)
@@ -415,6 +418,7 @@ mod tests {
         let right_id = target.new_object_id();
         let mut split_pages = vec![
             crate::split_output::SplitOutputPage {
+                preserve_page: false,
                 source_id: page_id,
                 id: left_id,
                 page: dictionary! {
@@ -435,6 +439,7 @@ mod tests {
                 transform: None,
             },
             crate::split_output::SplitOutputPage {
+                preserve_page: false,
                 source_id: page_id,
                 id: right_id,
                 page: dictionary! {
