@@ -1284,13 +1284,13 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
             panel.checking_requested = false;
             panel.focus_chooser = false;
         } else if panel.instance.is_none()
+            && !panel.choose_again
             && !panel
                 .pending_send
                 .as_ref()
                 .is_some_and(|p| p.instance.is_none())
         {
             if prior.is_none() {
-                panel.choose_again = false;
                 panel.focus_chooser = false;
             } else {
                 panel.instance = prior.clone();

@@ -1988,6 +1988,24 @@ fn another_account_under_a_removed_id_is_not_the_chosen_one(cx: &mut gpui::TestA
         assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
     }
 
+    // Removing the default leaves both tabs needing a choice. Picking in B
+    // must not redirect A's next message, even before it has a pending send.
+    let dir = tempfile::tempdir().unwrap();
+    let a = start(dir.path(), cx);
+    let b = DocumentTab {
+        tab: "other".into(),
+        document: Some(2),
+    };
+    add_work_account(cx);
+    cx.update(|cx| {
+        ensure(&b, cx);
+        runtime::select_instance(&a, "claude_work".into(), cx);
+        runtime::remove_instance("claude_work", cx).unwrap();
+        runtime::select_instance(&b, "codex".into(), cx);
+    });
+    assert_eq!(receiver(&b, cx).unwrap(), "codex");
+    assert_eq!(receiver(&a, cx), asked());
+
     // The tab used another one than the last chosen: it asks, and the last choice stays.
     let dir = tempfile::tempdir().unwrap();
     let owner = start(dir.path(), cx);
