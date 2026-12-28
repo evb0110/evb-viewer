@@ -1641,6 +1641,9 @@ fn partial_slice_error() -> Box<dyn std::error::Error> {
     ))
 }
 fn named_page_error(number: u32, error: Box<dyn std::error::Error>) -> NativeError {
+    if evb_native_support::job::is_io_failure(error.as_ref()) {
+        return NativeError::new(evb_native_support::NativeErrorCode::Io, error.to_string());
+    }
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
     let prefix = format!("Page {number}: ");
     if message.starts_with(&prefix) {
