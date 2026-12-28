@@ -900,7 +900,7 @@ fn put_back(cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     assistant.close_external();
     assistant.applied.1 = false;
-    Settings::set_agent_mcp(false, cx);
+    Settings::rollback_agent_mcp(cx);
 }
 
 fn register_codex(cx: &mut App) {
