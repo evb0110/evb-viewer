@@ -2090,6 +2090,10 @@ export default {
         bugReportUnavailable: 'Bug report capture is unavailable in this build',
     },
     noteWindow: {
+        closeAll: 'Close all notes',
+        placeholder: 'Write a note…',
+        emptyHint: 'An empty note is not kept when you close it.',
+        deleted: 'Note deleted',
         popUpNote: 'Page {page}',
         unknownAuthor: 'Unknown Author',
         noDate: 'No date',

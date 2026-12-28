@@ -2127,6 +2127,10 @@ export default {
         bugReportUnavailable: 'La capture de rapport de bogue est indisponible dans cette version',
     },
     noteWindow: {
+        closeAll: 'Fermer toutes les notes',
+        placeholder: 'Écrire une note…',
+        emptyHint: 'Une note vide disparaît à la fermeture.',
+        deleted: 'Note supprimée',
         popUpNote: 'Page {page}',
         unknownAuthor: 'Auteur inconnu',
         noDate: 'Pas de date',

@@ -2120,6 +2120,10 @@ export default {
         bugReportUnavailable: 'La cattura della segnalazione di errore non è disponibile in questa build',
     },
     noteWindow: {
+        closeAll: 'Chiudi tutte le note',
+        placeholder: 'Scrivi una nota…',
+        emptyHint: 'Una nota vuota non viene salvata alla chiusura.',
+        deleted: 'Nota eliminata',
         popUpNote: 'Pagina {page}',
         unknownAuthor: 'Autore sconosciuto',
         noDate: 'Nessuna data',

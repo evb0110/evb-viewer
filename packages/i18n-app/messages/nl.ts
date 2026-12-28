@@ -2120,6 +2120,10 @@ export default {
         bugReportUnavailable: 'Foutrapportvastlegging is niet beschikbaar in deze build',
     },
     noteWindow: {
+        closeAll: 'Alle notities sluiten',
+        placeholder: 'Schrijf een notitie…',
+        emptyHint: 'Een lege notitie verdwijnt bij het sluiten.',
+        deleted: 'Notitie verwijderd',
         popUpNote: 'Pagina {page}',
         unknownAuthor: 'Onbekende auteur',
         noDate: 'Geen datum',

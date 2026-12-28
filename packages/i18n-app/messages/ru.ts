@@ -2167,6 +2167,10 @@ export default {
         bugReportUnavailable: 'Сохранение отчёта об ошибке недоступно в этой сборке',
     },
     noteWindow: {
+        closeAll: 'Закрыть все заметки',
+        placeholder: 'Напишите заметку…',
+        emptyHint: 'При закрытии пустая заметка не сохранится.',
+        deleted: 'Заметка удалена',
         popUpNote: 'Стр. {page}',
         unknownAuthor: 'Неизвестный автор',
         noDate: 'Нет даты',

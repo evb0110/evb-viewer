@@ -2133,6 +2133,10 @@ export default {
         bugReportUnavailable: 'Die Fehlerberichterfassung ist in diesem Build nicht verfügbar',
     },
     noteWindow: {
+        closeAll: 'Alle Notizen schließen',
+        placeholder: 'Notiz schreiben…',
+        emptyHint: 'Eine leere Notiz wird beim Schließen verworfen.',
+        deleted: 'Notiz gelöscht',
         popUpNote: 'Seite {page}',
         unknownAuthor: 'Unbekannter Autor',
         noDate: 'Kein Datum',

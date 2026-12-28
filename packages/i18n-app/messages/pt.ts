@@ -2117,6 +2117,10 @@ export default {
         bugReportUnavailable: 'A captura de relatórios de erro não está disponível nesta compilação',
     },
     noteWindow: {
+        closeAll: 'Fechar todas as notas',
+        placeholder: 'Escreva uma nota…',
+        emptyHint: 'Uma nota vazia é descartada ao fechá-la.',
+        deleted: 'Nota eliminada',
         popUpNote: 'Página {page}',
         unknownAuthor: 'Autor desconhecido',
         noDate: 'Sem data',

@@ -2575,6 +2575,7 @@ impl Viewer {
                     "page-op",
                     cx.global::<Settings>().active.strings.count(key, count),
                 ),
+                None if notice.note => ("annotation-removed", text(cx, "noteWindow.deleted")),
                 None => ("annotation-removed", text(cx, "annotations.removed")),
             };
             let dismiss = weak.clone();

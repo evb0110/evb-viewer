@@ -37,6 +37,7 @@ static UNDO_NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 /// One Undo action per view, valid only for this change to the document.
 #[derive(Clone, Copy)]
 pub(super) struct UndoNotice {
+    pub(super) note: bool,
     pub(super) seq: u64,
     pub(super) content: u64,
     pub(super) pages: Option<(&'static str, usize)>,
@@ -107,6 +108,8 @@ pub(super) enum Choice {
     /// A row of a list the window shows on this view, such as a tab's menu (W17). The chosen row
     /// goes back to the window as `TabEvent::Chosen`.
     Row(usize),
+    DeleteNote(gpui::EntityId),
+    CloseAllNotes,
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
@@ -555,6 +558,8 @@ impl Choice {
             Self::Command { action, .. } => action.descriptor().0,
             Self::Dispatch(action) => action.0.name(),
             Self::Row(_) => "row",
+            Self::DeleteNote(_) => "delete-note",
+            Self::CloseAllNotes => "close-all-notes",
             Self::Canvas(choice) => choice.name(),
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
@@ -757,6 +762,7 @@ impl Viewer {
         pages: Option<(&'static str, usize)>,
     ) {
         self.controls.undo_notice = Some(UndoNotice {
+            note: false,
             seq: UNDO_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
             content,
             pages,
@@ -1864,6 +1870,8 @@ impl Viewer {
                     viewer.update(cx, |_, cx| cx.emit(super::TabEvent::OpenSplitMenu));
                 });
             }
+            Choice::DeleteNote(field) => self.delete_note_from_menu(field, window, cx),
+            Choice::CloseAllNotes => self.close_all_notes(window, cx),
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {
                 if self.document.is_some() {
