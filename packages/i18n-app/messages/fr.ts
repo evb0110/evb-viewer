@@ -2815,13 +2815,16 @@ export default {
         restartingStatus: 'Redémarrage pour la mise à jour...',
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
-        restartHeldDescription: 'D’autres tâches étaient en cours. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
-        draftPending: 'Un brouillon était en attente dans EVB Assistant. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+        restartHeldDescription:
+            'D’autres tâches étaient en cours. Une fois celles-ci terminées, fermez cet avis et relancez l’application.',
+        draftPending:
+            'Un message était en attente dans EVB Assistant. Envoyez-le ou effacez-le, puis fermez cet avis et relancez l’application.',
         draftOff:
-            'EVB Assistant était désactivé. Le brouillon est visible à la réactivation. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
-        combinePending: 'Des fichiers restaient à combiner. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+            'EVB Assistant est désactivé, mais un message est resté en attente. Réactivez-le pour envoyer ou effacer le message, puis fermez cet avis et relancez l’application.',
+        combinePending:
+            'Il restait des fichiers à combiner. Combinez-les ou videz la liste, puis fermez cet avis et relancez l’application.',
         draftNotKept:
-            'Les modifications non enregistrées n’ont pas pu être conservées. Fermez cet avis. Une fois prêt, cliquez à nouveau sur Redémarrer.',
+            'Certaines modifications n’ont pas pu être enregistrées. Enregistrez le document, puis fermez cet avis et relancez l’application.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },

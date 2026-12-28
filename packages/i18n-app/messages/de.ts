@@ -2819,13 +2819,15 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription: 'Andere Arbeiten liefen noch. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
-        draftPending: 'In EVB Assistant lag ein Entwurf vor. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+        restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftPending:
+            'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, schließen Sie diesen Hinweis und starten Sie neu.',
         draftOff:
-            'EVB Assistant war aus. Der Entwurf ist nach dem Einschalten sichtbar. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
-        combinePending: 'Die Dateiliste zum Zusammenführen war offen. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+            'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Schließen Sie den Hinweis und starten Sie neu.',
+        combinePending:
+            'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Schließen Sie dann den Hinweis und starten Sie neu.',
         draftNotKept:
-            'Ungespeicherte Änderungen konnten nicht gesichert werden. Schließen Sie den Hinweis. Klicken Sie danach erneut auf Neustart.',
+            'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, schließen Sie diesen Hinweis und starten Sie neu.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },

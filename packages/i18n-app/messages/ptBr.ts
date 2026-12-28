@@ -2792,12 +2792,14 @@ export default {
         restartingStatus: 'Reiniciando para atualizar...',
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
-        restartHeldDescription: 'Havia outras tarefas em andamento. Feche este aviso. Quando terminar, clique em Reiniciar de novo.',
-        draftPending: 'Havia um rascunho não enviado no EVB Assistant. Feche este aviso. Quando terminar, clique em Reiniciar de novo.',
+        restartHeldDescription: 'Havia outras tarefas em andamento. Quando terminarem, feche este aviso e reinicie o aplicativo.',
+        draftPending:
+            'Ficou uma mensagem não enviada no EVB Assistant. Envie ou apague a mensagem, feche este aviso e reinicie o aplicativo.',
         draftOff:
-            'O EVB Assistant estava desativado. O rascunho aparece ao ativá-lo. Feche este aviso. Quando terminar, clique em Reiniciar de novo.',
-        combinePending: 'Ainda havia arquivos para combinar. Feche este aviso. Quando terminar, clique em Reiniciar de novo.',
-        draftNotKept: 'Não foi possível manter as alterações não salvas. Feche este aviso. Quando terminar, clique em Reiniciar de novo.',
+            'O EVB Assistant está desativado, mas ficou uma mensagem não enviada. Ative-o para enviar ou apagar a mensagem, feche este aviso e reinicie o aplicativo.',
+        combinePending:
+            'Ainda havia arquivos na lista para combinar. Combine os arquivos ou limpe a lista, feche este aviso e reinicie o aplicativo.',
+        draftNotKept: 'Não foi possível salvar algumas alterações. Salve o documento, feche este aviso e reinicie o aplicativo.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

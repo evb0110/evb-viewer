@@ -2801,12 +2801,15 @@ export default {
         restartingStatus: 'Herstarten om bij te werken...',
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
-        restartHeldDescription: 'Er waren nog taken bezig. Sluit dit bericht. Klik daarna opnieuw op Herstarten.',
-        draftPending: 'Er stond een conceptbericht in EVB Assistant. Sluit dit bericht. Klik daarna opnieuw op Herstarten.',
+        restartHeldDescription: 'Er waren nog andere taken bezig. Sluit dit bericht zodra ze klaar zijn en start het programma opnieuw.',
+        draftPending:
+            'In EVB Assistant stond nog een niet-verzonden bericht. Verstuur of verwijder het, sluit deze melding en start het programma opnieuw.',
         draftOff:
-            'EVB Assistant stond uit. Het concept is na inschakelen weer zichtbaar. Sluit dit bericht. Klik daarna opnieuw op Herstarten.',
-        combinePending: 'Er waren nog bestanden om samen te voegen. Sluit dit bericht. Klik daarna opnieuw op Herstarten.',
-        draftNotKept: 'Niet-opgeslagen wijzigingen konden niet worden bewaard. Sluit dit bericht. Klik daarna opnieuw op Herstarten.',
+            'EVB Assistant staat uit, maar er stond nog een niet-verzonden bericht. Zet EVB Assistant aan om het te versturen of te verwijderen. Sluit daarna deze melding en start het programma opnieuw.',
+        combinePending:
+            'Er stonden nog bestanden in de lijst. Voeg ze samen of maak de lijst leeg, sluit deze melding en start het programma opnieuw.',
+        draftNotKept:
+            'Sommige wijzigingen konden niet worden opgeslagen. Sla het document op, sluit deze melding en start het programma opnieuw.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },
