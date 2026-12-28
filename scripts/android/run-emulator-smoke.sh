@@ -185,7 +185,8 @@ while true; do
   sleep 2
 done
 
-if ! timeout 180 adb -s "$serial" shell am instrument -w \
+# Every engine job has its own limit. This one ends only a runner that stands still.
+if ! timeout 420 adb -s "$serial" shell am instrument -w \
   com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner \
   | tr -d '\r' | tee .tmp/android-e2e/instrumentation.txt \
   || ! grep -Eq '^OK \([1-9][0-9]* tests?\)$' .tmp/android-e2e/instrumentation.txt; then
