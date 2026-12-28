@@ -105,6 +105,7 @@ pub(crate) fn reopen_digests(file: &mut File, length: u64) -> io::Result<(String
     read_first(file, length, |bytes| {
         content.update(bytes);
         hash.update(bytes);
+        Ok(())
     })?;
     Ok((content.finish(), hex(&hash.finalize())))
 }
