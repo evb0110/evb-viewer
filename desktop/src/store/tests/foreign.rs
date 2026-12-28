@@ -851,7 +851,7 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
 /// Where no change time is told, the reader's choice is known by its bytes.
 #[test]
 fn save_as_keeps_a_change_where_no_change_time_is_told() {
-    for (foreign, moves) in [(true, false), (false, false), (true, true)] {
+    for (foreign, moves) in [(true, false), (false, false), (true, true), (false, true)] {
         let fixture = Fixture::new("untold-approval");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let target = fixture.file("Copy.pdf", EXTERNAL);
@@ -863,11 +863,8 @@ fn save_as_keeps_a_change_where_no_change_time_is_told() {
         let chosen = witness::choice(&target).unwrap().unwrap();
         if moves {
             // A sync client keeps touching the file after the reader confirmed its bytes.
-            let path = target.clone();
-            hooks::on("change-time", move || {
-                let file = fs::OpenOptions::new().write(true).open(&path)?;
-                file.set_modified(file.metadata()?.modified()?)
-            });
+            hooks::clear();
+            hooks::sync_file(witness::path_stat(&target).unwrap().unwrap());
         }
         if foreign {
             change_in_place(&target).unwrap();
@@ -885,8 +882,25 @@ fn save_as_keeps_a_change_where_no_change_time_is_told() {
             assert!(matches!(result, SaveResult::Conflict { .. }));
             assert_eq!(fs::read(&target).unwrap(), changed(EXTERNAL));
         } else {
-            assert_saved(&result);
             assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+            if moves
+                && matches!(
+                    &result,
+                    SaveResult::Saved {
+                        kept_original: Some(_),
+                        acknowledgment_error: None,
+                        ..
+                    }
+                )
+            {
+                assert_kept(&result, "Copy (original).pdf", EXTERNAL);
+                assert_eq!(
+                    fixture.beside(),
+                    ["Book.pdf", "Copy (original).pdf", "Copy.pdf"]
+                );
+                continue;
+            }
+            assert_saved(&result);
         }
         assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
     }
