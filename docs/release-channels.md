@@ -443,7 +443,10 @@ again, in one line.
   this repository at the exact candidate SHA, with a successful `gates_ok`.
   A writer can run `gh workflow run ci.yml --ref <branch>` before merging.
   Dispatch selects every lane, so one run also satisfies the desktop-focus
-  full CI gate. The SHA must still be an ancestor of `origin/main` at release.
+  full CI gate. Both gates compare the entire `.github/` tree, the CI classifier,
+  lane policy and release verifier, including their relative imports, with
+  protected `origin/main`. A difference or Git error blocks the dispatch.
+  The SHA must still be an ancestor of `origin/main` at release.
   Pull request runs and pushes to other branches never qualify.
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`

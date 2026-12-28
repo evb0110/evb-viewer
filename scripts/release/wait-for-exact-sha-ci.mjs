@@ -89,6 +89,39 @@ export function isDesktopFocusEnabledAtCommit(targetSha, runCommand = defaultCom
     return resolvePolicyModeAtCommit(targetSha, runCommand) === 'desktop-focus';
 }
 
+const PROTECTED_MAIN = 'refs/remotes/origin/main';
+
+// The workflow runs the candidate's classifier, and finalize runs its verifier.
+// Compare both import trees to the policy in the protected checkout.
+const DISPATCH_POLICY = [
+    '.github',
+    'scripts/ci/classify-changed-areas.mjs',
+    'scripts/ci/lanes.ts',
+    'desktop-shell-inputs.ts',
+    'scripts/electron-e2e-lanes.mjs',
+    'scripts/lib/browser-integration-shards.mjs',
+    'scripts/lib/unit-app-shards.mjs',
+    'scripts/release/wait-for-exact-sha-ci.mjs',
+    'scripts/lib/cli-error.mjs',
+    'scripts/release/shared.mjs',
+    'scripts/release/command-runner.mjs',
+    'scripts/release/releaseTag.mjs',
+    'packages/contracts/releaseChannels.mjs',
+];
+
+/** @param {string} targetSha @param {TCommandRunner} runCommand */
+function requireDispatchPolicy(targetSha, runCommand) {
+    const args = [PROTECTED_MAIN, targetSha, '--', ...DISPATCH_POLICY];
+    try {
+        runCommand('git', ['diff', '--quiet', ...args]);
+    } catch (cause) {
+        const files = runCommand('git', ['diff', '--name-only', ...args]);
+        throw new Error(`Cannot verify dispatched CI against origin/main for ${targetSha}. ${files || getCliErrorMessage(cause)}`, {
+            cause,
+        });
+    }
+}
+
 /** @param {string} targetSha @param {TCommandRunner} runCommand @param {boolean} stable @param {boolean} full @returns {IWorkflowRun | null} */
 function findLatestCiRun(targetSha, runCommand, stable, full) {
     const branch = stable ? '' : '&branch=main';
@@ -138,7 +171,11 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
  * @returns {{required: boolean, run: IWorkflowRun | null}}
  */
 export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultCommandRunner) {
-    const mode = resolvePolicyModeAtCommit(targetSha, runCommand);
+    const stable = process.env.EVB_RELEASE_CHANNEL === 'stable';
+    const mode =
+        stable && isDesktopFocusEnabledAtCommit(PROTECTED_MAIN, runCommand)
+            ? 'desktop-focus'
+            : resolvePolicyModeAtCommit(targetSha, runCommand);
     const requirements = selectReleaseGateRequirements('stable', mode);
     if (!requirements.requireFullCi) {
         return { required: false, run: null };
@@ -152,6 +189,9 @@ export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultComm
                 `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping CI_POLICY_MODE to 'full'. ` +
                 'Dispatch one with: gh workflow run ci.yml --ref main',
         );
+    }
+    if (stable && fullRun.event === 'workflow_dispatch') {
+        requireDispatchPolicy(targetSha, runCommand);
     }
     const gatesConclusion = readGatesOkConclusion(fullRun.id, runCommand);
     if (gatesConclusion !== 'success') {
@@ -353,6 +393,9 @@ export async function waitForExactShaCiGates(
             }
             if (knownRun.conclusion !== 'success') {
                 throw new Error(`Exact-SHA CI ${describeRun(knownRun)} for ${targetSha} concluded '${knownRun.conclusion}'.`);
+            }
+            if (stable && knownRun.event === 'workflow_dispatch') {
+                requireDispatchPolicy(targetSha, runCommand);
             }
             // The run's verdict is final, so a failed gates_ok read is the same
             // transient API failure as a failed run lookup: keep polling inside

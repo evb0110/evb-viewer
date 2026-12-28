@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     isDesktopFocusEnabledAtCommit,
@@ -21,6 +23,8 @@ interface IScriptedMinute {
     branch?: string;
     repository?: string;
     sha?: string;
+    changedFile?: string;
+    gitError?: boolean;
 }
 
 // Deterministic virtual-clock harness: each poll advances the clock by the
@@ -45,7 +49,25 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
             return '';
         }
         if (command === 'git' && spec.endsWith(':scripts/ci/lanes.ts')) {
+            if (frame.changedFile === 'scripts/ci/lanes.ts' && args[1]?.startsWith(TARGET_SHA)) {
+                return "export const CI_POLICY_MODE: TCiPolicyMode = 'full';";
+            }
             return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';";
+        }
+        if (command === 'git' && args[0] === 'diff' && args[1] !== '--numstat') {
+            expect(args.slice(2, 5)).toEqual(['refs/remotes/origin/main', TARGET_SHA, '--']);
+            if (frame.gitError) {
+                throw new Error('cannot read origin/main');
+            }
+            const changed = frame.changedFile;
+            if (changed && args.slice(5).some((file) => changed === file || changed.startsWith(file.replace(/\/$/u, '') + '/'))) {
+                if (args[1] === '--quiet') {
+                    throw new Error('git diff exited 1');
+                }
+                expect(args[1]).toBe('--name-only');
+                return changed;
+            }
+            return '';
         }
         if (spec.includes('/runs?head_sha=')) {
             if (frame.status === 'absent' || (frame.branch && frame.branch !== 'main' && spec.includes('&branch=main'))) {
@@ -293,6 +315,35 @@ describe('waitForExactShaCiGates', () => {
             vi.stubEnv('EVB_RELEASE_CHANNEL', 'nightly');
             await expect(waitForExactShaCiGates(TARGET_SHA, harness)).rejects.toThrow(/No ci\.yml push run/u);
             expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow(/require a completed green/u);
+        });
+
+        // Follow the real imports, including re-exports, so a new dependency cannot silently escape the guard.
+        const policy = new Set([
+            'scripts/ci/classify-changed-areas.mjs',
+            'scripts/ci/lanes.ts',
+            'scripts/release/wait-for-exact-sha-ci.mjs',
+        ]);
+        for (const file of policy) {
+            for (const [, specifier] of readFileSync(file, 'utf8').matchAll(/\bfrom\s+['"](\.[^'"]+)['"]/gu)) {
+                if (specifier) {
+                    policy.add(join(dirname(file), specifier).replaceAll('\\', '/'));
+                }
+            }
+        }
+
+        it.each(['.github/workflows/ci.yml', '.github/actions/setup-ci-env/action.yml', ...policy])(
+            'refuses a dispatch with a different %s at both gates',
+            async (changedFile) => {
+                const harness = createHarness(() => ({ ...dispatch, changedFile }));
+                await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, stable: true })).rejects.toThrow(changedFile);
+                expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow(changedFile);
+            },
+        );
+
+        it('fails both gates if git cannot compare the candidate to protected main', async () => {
+            const harness = createHarness(() => ({ ...dispatch, gitError: true }));
+            await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, stable: true })).rejects.toThrow('cannot read origin/main');
+            expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow('cannot read origin/main');
         });
 
         it.each([
