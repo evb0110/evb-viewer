@@ -1805,6 +1805,49 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Keep an opening document's search slot through protected/repair handover.
+    /// The normal ready notification will supply the new source and queue it.
+    pub(in crate::viewport) fn all_search_join_prepared(
+        &self,
+        shared: &Entity<SharedDocument>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(all) = AllSearch::try_entity(cx) else {
+            return;
+        };
+        let old = DocKey::Viewer(cx.entity_id());
+        let new = DocKey::Shared(shared.entity_id());
+        let protected = shared.read(cx).protected;
+        all.update(cx, |state, cx| {
+            if state.cancelled {
+                return;
+            }
+            let Some(pos) = state.entries.iter().position(|entry| {
+                entry.key == old && entry.source.is_none()
+                    && matches!(entry.state, DocState::Opening | DocState::Failed(_))
+            }) else {
+                return;
+            };
+            if state.origin == Some(old) {
+                state.origin = Some(new);
+            }
+            if state.header == Some(old) {
+                state.header = Some(new);
+            }
+            // Another view may already own the destination's search slot.
+            // In that case the normal close removes only the redundant old slot.
+            if !state.entries.iter().any(|entry| entry.key == new) {
+                let entry = &mut state.entries[pos];
+                entry.key = new;
+                entry.shared = Some(shared.downgrade());
+                entry.protected = protected;
+                entry.state = DocState::Opening;
+                state.cut.clear();
+            }
+            cx.notify();
+        });
+    }
+
     pub(in crate::viewport) fn all_search_open_failed(&self, cx: &mut Context<Self>) {
         let Some(all) = AllSearch::try_entity(cx) else {
             return;
@@ -4580,6 +4623,118 @@ mod tests {
                 request().is_some(),
                 "drift was sent to the native placement worker"
             );
+        });
+    }
+
+    // Drive the real password/prepared handover and ready notification with
+    // synthetic engine answers, so no encrypted fixture or provider is needed.
+    #[gpui::test]
+    fn prepared_open_hands_over_the_running_all_search(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["password.pdf", "restrictions.pdf", "cancelled.pdf", "closed.pdf"]
+            .map(|name| dir.path().join(name));
+        for path in &paths {
+            std::fs::write(path, b"%PDF-1.4\n").unwrap();
+        }
+        let (first_owner, first_request) = cx.update(|cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+            let options = test_session(cx);
+            let (first_owner, first, request) = make_pdf_seed(dir.path(), "first.pdf", 1, cx);
+            let mut seeds = vec![first];
+            seeds.extend((0..paths.len()).map(|_| Seed::blank()));
+            window::open(options, seeds, None, cx);
+            (first_owner, request)
+        });
+        cx.run_until_parked();
+        let win = cx.read(|cx| session::workspaces(cx)[0]);
+        let viewers = win.update(cx, |ws, window, cx| {
+            let first_id = ws.agent_tabs().1[0].0.clone();
+            ws.activate_tab(&first_id, window, cx);
+            let tabs = ws.agent_tabs().1;
+            let viewers: Vec<_> = tabs[1..].iter().map(|tab| tab.3.clone()).collect();
+            for (viewer, path) in viewers.iter().zip(&paths) {
+                viewer.update(cx, |v, cx| {
+                    v.remember_viewer_id(cx);
+                    v.options.file = Some(path.clone());
+                    v.status = Status::Opening;
+                });
+            }
+            tabs[0].3.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.set_search_scope(SearchScope::All, window, cx);
+                v.run_search("word", cx);
+            });
+            viewers
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(first_request().is_some(), "the original search is running");
+        let generation = cx.read(|cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            let state = all.read(cx);
+            assert_eq!(state.entries.len(), 5);
+            for viewer in &viewers {
+                let key = DocKey::Viewer(viewer.entity_id());
+                assert_eq!(state.entries.iter().find(|e| e.key == key).unwrap().state, DocState::Opening);
+            }
+            state.generation
+        });
+        win.update(cx, |_, window, cx| {
+            // The password check blocks the first, third and fourth opening.
+            // Restrictions alone prepare without displaying a question.
+            for i in [0, 2, 3] {
+                viewers[i].update(cx, |v, cx| {
+                    v.show_password_for_test(paths[i].clone(), false, window, cx);
+                });
+            }
+            viewers[2].update(cx, |v, cx| v.dismiss(window, cx));
+            viewers[3].update(cx, |v, cx| v.release(cx));
+        }).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            let state = all.read(cx);
+            assert!(state.entries.iter().find(|e| e.key == DocKey::Viewer(viewers[2].entity_id()))
+                .is_none_or(|entry| matches!(entry.state, DocState::Failed(_))));
+            assert!(!state.entries.iter().any(|e| e.key == DocKey::Viewer(viewers[3].entity_id())));
+        });
+
+        // Free the origin's queue slot even on a one-worker machine.
+        deliver_results(DocKey::Shared(first_owner.entity_id()), vec![], false, cx);
+        for i in [0, 1] {
+            let (key, requests) = win.update(cx, |_, window, cx| {
+                viewers[i].update(cx, |v, cx| {
+                    let old = DocKey::Viewer(viewers[i].entity_id());
+                    let slow = crate::viewport::SLOW_FILES.with(|flag| flag.replace(true));
+                    let edits = crate::pilot_edit::PilotEdit::new(paths[i].clone(), None);
+                    v.unlock_for_test(paths[i].clone(), edits, window, cx);
+                    crate::viewport::SLOW_FILES.with(|flag| flag.set(slow));
+                    let owner = v.owner().unwrap().clone();
+                    let key = DocKey::Shared(owner.entity_id());
+                    let all = AllSearch::try_entity(cx).unwrap();
+                    let state = all.read(cx);
+                    assert_eq!(state.generation, generation);
+                    assert!(!state.entries.iter().any(|entry| entry.key == old));
+                    assert_eq!(state.entries.iter().filter(|entry| entry.key == key).count(), 1);
+                    assert_eq!(state.entries.iter().find(|entry| entry.key == key).unwrap().state, DocState::Opening);
+                    let path = owner.read(cx).view_path();
+                    let revision = crate::engine::file_revision(&path).unwrap();
+                    let requests = owner.update(cx, |owner, _| owner.search.observe_requests(&revision));
+                    let opened = cx.global::<session::Session>().readers
+                        .inert_pdf_pages(path, vec![sample_page_box()]);
+                    v.finish_opened(v.next_document, Ok(opened), None, cx);
+                    (key, requests)
+                })
+            }).unwrap();
+            cx.run_until_parked();
+            assert!(requests().is_some(), "prepared document must be searched after ready");
+            deliver_results(key, vec![hit(1, 0, 0, "word")], false, cx);
+        }
+        cx.read(|cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            assert_eq!(all.read(cx).generation, generation);
+            assert_eq!(all.read(cx).total_hits(), 2);
         });
     }
 

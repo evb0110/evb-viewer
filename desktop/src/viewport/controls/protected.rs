@@ -404,11 +404,12 @@ impl Viewer {
 
     /// The view opens the working copy of `shared`, which it joins.
     fn join_prepared(&mut self, shared: gpui::Entity<SharedDocument>, cx: &mut Context<Self>) {
-        // Let any document go first: closing an attached view would retire this one.
+        // This is a handover of the opening tab, not a second document opening.
+        self.all_search_join_prepared(&shared, cx);
         self.close(cx);
         let path = shared.read(cx).view_path();
         self.set_owner(shared);
-        self.open(path, cx);
+        self.start_open(path, cx);
     }
 
     fn fail_prepared(&mut self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
