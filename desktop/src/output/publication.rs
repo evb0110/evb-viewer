@@ -248,7 +248,7 @@ impl Destination {
             check,
             |entry, _, locks| {
                 let mut partial = false;
-                entry.write(|file| {
+                entry.write(check, |file| {
                     partial = write(file)?;
                     Ok(())
                 })?;
@@ -488,10 +488,14 @@ impl Entry {
         buffer: &mut [u8],
         check: &dyn Fn() -> io::Result<()>,
     ) -> io::Result<()> {
-        self.write(|file| copy_blocks(file, input, left, buffer, check))
+        self.write(check, |file| copy_blocks(file, input, left, buffer, check))
     }
 
-    fn write(&mut self, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    fn write(
+        &mut self,
+        check: &dyn Fn() -> io::Result<()>,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
         fsio::assert_no_symlink(&self.temp)?;
         let mut file = OpenOptions::new().read(true).write(true).open(&self.temp)?;
         let initial = witness::stat(&file)?;
@@ -500,8 +504,9 @@ impl Entry {
         }
         let content = write(&mut file)
             .and_then(|()| fsio::sync_file(&file))
+            .and_then(|()| check())
             .and_then(|()| witness::stat(&file))
-            .and_then(|stat| witness::content_of_file(&mut file, stat.size));
+            .and_then(|stat| witness::content_of_file_checked(&mut file, stat.size, check));
         let written = witness::stat(&file)?;
         let is_ours = |stat: &witness::Stat| stat.dev == written.dev && stat.nlink == 1;
         let named = witness::path_stat(&self.temp)?;
@@ -526,7 +531,7 @@ impl Entry {
         Ok(())
     }
 
-    fn install(&self) -> io::Result<()> {
+    fn install(&self, check: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
         let current = || {
             fsio::assert_no_symlink(&self.target)?;
             fsio::assert_no_symlink(&self.temp)?;
@@ -542,7 +547,7 @@ impl Entry {
             replace::atomic_replace(
                 &self.temp,
                 &self.target,
-                replace::Target::BackUp(&self.backup),
+                replace::Target::BackUp(&self.backup, check),
                 &mut || {
                     current()?;
                     publication::assert_writable(&self.target)
@@ -550,6 +555,9 @@ impl Entry {
             )?;
         } else {
             current()?;
+            #[cfg(test)]
+            drill::point("export-create")?;
+            check()?;
             fsio::move_to_new(&self.temp, &self.target)?;
             fsio::sync_install(&self.target)?;
         }
@@ -702,7 +710,7 @@ fn promote(
     for entry in files {
         drill::point("export-promote")?;
         check()?;
-        entry.install()?;
+        entry.install(check)?;
         drill::point("export-installed")?;
     }
     // A streamed document is committed to its single replacement once it starts.

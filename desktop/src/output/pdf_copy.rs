@@ -228,12 +228,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancelling_during_the_staged_pdf_flush_skips_verification() {
+        let _clear = ClearHooks;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("copy.pdf");
+        let candidate = dir.path().join("book.pdf");
+        fs::write(&candidate, b"book").unwrap();
+        let strings = Strings::default();
+        let copy =
+            PdfCopy::select(target.clone(), &[], &dir.path().join("store"), &strings).unwrap();
+        let stop = Stop::default();
+        let stopping = stop.clone();
+        testing::on("export-block-written", move || {
+            let stopping = stopping.clone();
+            testing::on("full-sync", move || {
+                stopping.stop();
+                Ok(())
+            });
+            Ok(())
+        });
+        testing::take_read();
+        assert_eq!(
+            copy.write_unless(&stop, &candidate, &strings)
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+        assert_eq!(testing::take_read(), 0);
+        assert!(!target.exists());
+        assert_no_stage_files(dir.path());
+    }
+
     /// A stopped extraction leaves the destination whole: the old file, or none.
     #[test]
     fn a_stop_before_the_promotion_leaves_the_destination_as_it_was() {
         let _clear = ClearHooks;
         let strings = Strings::default();
-        for existed in [false, true] {
+        for (existed, point) in [
+            (false, "export-promote"),
+            (true, "export-promote"),
+            (false, "export-create"),
+            (true, "s4-checked"),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let store = dir.path().join("store");
             let source = dir.path().join("source.pdf");
@@ -248,7 +285,7 @@ mod tests {
                 PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
             let stop = Stop::default();
             let stopping = stop.clone();
-            testing::on("export-promote", move || {
+            testing::on(point, move || {
                 stopping.stop();
                 Ok(())
             });

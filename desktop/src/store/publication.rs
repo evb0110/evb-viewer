@@ -1082,7 +1082,7 @@ pub fn publish(
             Expected::Fresh(_) => Target::Fresh,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
-                Target::BackUp(&backup)
+                Target::BackUp(&backup, &|| Ok(()))
             }
         };
         let mut sha256 = None;

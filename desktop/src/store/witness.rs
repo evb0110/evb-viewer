@@ -81,8 +81,17 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
+    content_of_file_checked(file, length, &|| Ok(()))
+}
+
+pub(crate) fn content_of_file_checked(
+    file: &mut File,
+    length: u64,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<String> {
     let mut hasher = ContentHasher::default();
-    read_first(file, length, |bytes| hasher.update(bytes))?;
+    read_first_checked(file, length, check, |bytes| hasher.update(bytes))?;
+    check()?;
     Ok(hasher.finish())
 }
 
@@ -100,9 +109,14 @@ pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io:
     let mut hasher = ContentHasher::default();
     for group in prefixes.chunk_by(|a, b| a.0 == b.0) {
         let length = group[0].0;
-        read_next(&mut file, &mut buffer, hasher.size, length, |bytes| {
-            hasher.update(bytes)
-        })?;
+        read_next(
+            &mut file,
+            &mut buffer,
+            hasher.size,
+            length,
+            &|| Ok(()),
+            |bytes| hasher.update(bytes),
+        )?;
         // Finishing chains a partial block. Longer prefixes still need those bytes in the carry.
         let actual = hasher.clone().finish();
         if group.iter().any(|&(_, expected)| actual != expected) {
@@ -120,9 +134,18 @@ pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
 }
 
 pub(crate) fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
+    read_first_checked(file, length, &|| Ok(()), each)
+}
+
+fn read_first_checked(
+    file: &mut File,
+    length: u64,
+    check: &dyn Fn() -> io::Result<()>,
+    each: impl FnMut(&[u8]),
+) -> io::Result<()> {
     super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
-    read_next(file, &mut vec![0; READ_BYTES], 0, length, each)
+    read_next(file, &mut vec![0; READ_BYTES], 0, length, check, each)
 }
 
 fn read_next(
@@ -130,10 +153,12 @@ fn read_next(
     buffer: &mut [u8],
     start: u64,
     length: u64,
+    check: &dyn Fn() -> io::Result<()>,
     mut each: impl FnMut(&[u8]),
 ) -> io::Result<()> {
     let mut left = length - start;
     while left > 0 {
+        check()?;
         let want = READ_BYTES.min(usize::try_from(left).unwrap_or(READ_BYTES));
         let read = fill(file, &mut buffer[..want])?;
         if read == 0 {
