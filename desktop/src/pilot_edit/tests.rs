@@ -4596,21 +4596,23 @@ fn ocr_selects_the_opened_pages_after_a_touch_and_keeps_a_no_text_verdict() {
 }
 
 /// macOS writes the date of the last use just after it handed over the file, which moves only the change
-/// time. A large book has just a sample of its opening, and OCR still reads it.
+/// time. A large book has just a sample of its opening, or none if the date came first. OCR still reads it.
 #[test]
 fn ocr_reads_a_large_book_whose_change_time_alone_moved() {
-    for (elsewhere, reads) in [(false, true), (true, false)] {
+    for (sampled, rewritten) in [(true, false), (false, false), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source.pdf");
         std::fs::write(&path, ORIGINAL).unwrap();
         store::drill::testing::let_time_pass();
         let edits = PilotEdit::new(path.clone(), None);
-        edits.remember_sample(1);
-        assert!(edits.document.sample.get().is_some());
+        if sampled {
+            edits.remember_sample(1);
+        }
+        assert_eq!(edits.document.sample.get().is_some(), sampled);
         let opened = witness::approval(&path).unwrap();
         let date = std::fs::metadata(&path).unwrap().modified().unwrap();
         while witness::approval(&path).unwrap() == opened {
-            if elsewhere {
+            if rewritten {
                 let mut other = ORIGINAL.to_vec();
                 other[10] ^= 1;
                 std::fs::write(&path, other).unwrap();
@@ -4619,9 +4621,9 @@ fn ocr_reads_a_large_book_whose_change_time_alone_moved() {
             file.set_modified(date).unwrap();
         }
         let basis = edits.ocr_basis().unwrap();
-        assert_eq!(basis.pin(|| true).is_ok(), reads);
+        assert_eq!(basis.pin(|| true).is_err(), rewritten);
         store::drill::testing::clear();
-        assert!(!reads || edits.ocr_holds(&basis));
+        assert!(rewritten || edits.ocr_holds(&basis));
     }
 }
 
