@@ -5625,7 +5625,7 @@ fn check_turn_at_dpi(
             assert!(planned.is_none());
         }
         let mut slice = evb_pdf_tile::SinglePageSlice::open(
-            pdf.slice(i as u32 + 1, evb_pdf_tile::MAX_PDF_BYTES)?,
+            pdf.slice(i as u32 + 1, evb_pdf_tile::MAX_PDF_BYTES)?.bytes,
         )?;
         if case == "thin" {
             let scale = 600. / 72.;
