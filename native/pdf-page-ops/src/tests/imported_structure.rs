@@ -1145,3 +1145,16 @@ fn import_keeps_a_loss_notice_for_a_widget_missing_from_its_parents_kids() {
             loss.input == 1 && serde_json::to_value(loss.action).unwrap() == "field"));
     }
 }
+
+#[test]
+fn import_keeps_quiet_about_an_already_detached_widget() {
+    let mut pdf = Document::load_mem(&form_document("detached")).unwrap();
+    pdf.catalog_mut().unwrap().remove(b"AcroForm");
+    let first = saved(pdf);
+    let second = saved(create_test_document().0);
+    let sources = [&first, &second].map(|bytes| SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap());
+    for edit in [PageStructureEdit::Merge, PageStructureEdit::Insert { after_page: 1 }] {
+        let subset = edit_page_structure(edit, &sources).unwrap();
+        assert!(!subset.disabled_actions.iter().any(|loss| loss.action == FormAction::Field));
+    }
+}
