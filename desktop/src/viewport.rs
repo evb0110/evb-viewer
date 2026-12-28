@@ -6313,23 +6313,11 @@ impl Viewer {
         if self.document.is_none() || matches!(self.status, Status::Opening) || no_fit {
             return "–".into();
         }
-        let fmt = |p| Self::format_zoom_pct(strings, p);
-        match self.pending_zoom_percents() {
-            Some((shown, wanted)) => format!("{} → {}", fmt(shown), fmt(wanted)),
-            None => fmt(self.zoom_percent()),
-        }
+        Self::format_zoom_pct(strings, self.zoom_percent())
     }
 
-    /// `(shown, wanted)` percentages while a zoom hold shows a different scale than requested.
-    pub(in crate::viewport) fn pending_zoom_percents(&self) -> Option<(i64, i64)> {
-        let hold = self.page_turn_hold.as_ref()?;
-        hold.zoom_before()?;
-        let shown = (f64::from(hold.frame.zoom) * 100.0).round() as i64;
-        let wanted = self.zoom_percent();
-        (shown != wanted).then_some((shown, wanted))
-    }
-
-    /// The zoom in whole percent, a half rounded up, as every surface shows it.
+    /// The zoom in whole percent, a half rounded up, as every surface shows it. It is the zoom the
+    /// reader asked for, also while the sharp picture of the zoom before is still on screen.
     fn zoom_percent(&self) -> i64 {
         (self.scale(self.viewport) * 100.0).round() as i64
     }
@@ -11034,7 +11022,7 @@ mod tests {
         let (holding, frame) = zoom(1.2, Duration::ZERO, cx);
         assert!(holding, "zoom hold stays sharp past 2 seconds");
         assert_eq!(frame, old);
-        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "100% → 144%");
+        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "144%");
         cx.update(|window, cx| {
             view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
             window.draw(cx).clear(cx);
@@ -11134,7 +11122,7 @@ mod tests {
             viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
             let during = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(shown(&during), old_1x);
-            assert_eq!(viewer.zoom_label(), "100% → 200%");
+            assert_eq!(viewer.zoom_label(), "200%");
             assert!(viewer.restore_zoom_hold(false, None));
             assert_eq!(viewer.zoom, Zoom::Manual(1.0));
             assert!(viewer.page_turn_hold.is_none());
@@ -11538,6 +11526,81 @@ mod tests {
         });
     }
 
+    /// The reader clicks + again and again without looking, so nothing may slide under the pointer
+    /// while the picture of the zoom before is still shown.
+    #[gpui::test]
+    fn toolbar_buttons_stay_in_place_while_a_zoom_waits_for_its_picture(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("zoom-toolbar-still", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, size(px(1440.), px(820.)));
+        let mut generation = 1000;
+        let places = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            [
+                "previous-page",
+                "page-navigation",
+                "next-page",
+                "zoom-out",
+                "actual-size",
+                "zoom-in",
+                "status-file-size",
+                "status-zoom",
+            ]
+            .map(|id| {
+                cx.debug_bounds(id)
+                    .unwrap_or_else(|| panic!("missing {id}"))
+            })
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.zoom = Zoom::Manual(1.0);
+                cx.notify();
+            })
+        });
+        places(cx);
+        cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
+        let still = places(cx);
+        let waits = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let hold = view.read(cx).page_turn_hold.as_ref();
+                hold.is_some_and(|hold| hold.zoom_before().is_some())
+            })
+        };
+        for (button, steps) in [(5, 6), (3, 9)] {
+            let at = still[button].center();
+            for step in 0..steps {
+                let before = cx.read(|cx| view.read(cx).zoom_percent());
+                cx.simulate_click(at, gpui::Modifiers::default());
+                assert_eq!(places(cx), still, "button {button}, click {step}");
+                let after = cx.read(|cx| view.read(cx).zoom_percent());
+                assert_eq!(after > before, button == 5, "button {button}, click {step}");
+                assert!(after != before && (waits(cx) || after == 100));
+            }
+        }
+        // A pinch, up to numbers with one digit more.
+        for factor in [1.9, 3.1, 2.3, 0.4] {
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    let at = v.page_hitbox.as_ref().unwrap().bounds.center();
+                    v.zoom_by(factor, at, Duration::ZERO, cx)
+                })
+            });
+            assert_eq!(places(cx), still, "pinch {factor}");
+            assert!(waits(cx));
+        }
+        cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
+        assert_eq!(places(cx), still, "the new picture arrived");
+        cx.simulate_click(still[2].center(), gpui::Modifiers::default());
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        assert_eq!(places(cx), still, "the next page has no picture yet");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn dot559_2_page_turn_during_pending_zoom_ends_interactive_zoom_and_blocks_old_page_input(
         cx: &mut gpui::TestAppContext,
@@ -11599,7 +11662,11 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
                 assert_eq!(v.page, 2);
-                assert!(v.pending_zoom_percents().is_none());
+                assert!(
+                    v.page_turn_hold
+                        .as_ref()
+                        .is_none_or(|hold| hold.zoom_before().is_none())
+                );
                 let bounds = v.page_hitbox.as_ref().unwrap().bounds;
                 let frame = v.prepare(bounds, v.scale_factor, false, cx);
                 assert!(frame.held, "page turn during zoom must be non-interactive");

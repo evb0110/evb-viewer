@@ -1415,7 +1415,6 @@ impl Viewer {
         let zoom_w = zoom_field_width(&active.strings, scale, window);
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
-        let pending = self.pending_zoom_percents();
         let mut display = div()
             .id("zoom-label")
             .role(Role::Button)
@@ -1435,14 +1434,8 @@ impl Viewer {
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
             .whitespace_nowrap()
-            .when_some(pending, |item, (shown, wanted)| {
-                let s = &active.strings;
-                let arrow = format!(" → {}", Self::format_zoom_pct(s, wanted));
-                item.min_w(px(zoom_w))
-                    .child(Self::format_zoom_pct(s, shown))
-                    .child(div().text_color(theme.muted).child(arrow))
-            })
-            .when(pending.is_none(), |item| item.w(px(zoom_w)).child(zoom))
+            .w(px(zoom_w))
+            .child(zoom)
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
