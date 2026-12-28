@@ -4149,7 +4149,7 @@ fn suppress_scanner_edge_bands(
                 && !rule
                 && c.area >= (mm * mm * 12.).round().max(16.) as usize
                 && sum >= c.area * 72;
-            if pictures * 4 >= c.area || (owned * 4 >= c.area && !shadow) {
+            if rim * 4 < c.area * 3 || pictures * 4 >= c.area || (owned * 4 >= c.area && !shadow) {
                 continue;
             }
             let grouped = x_gap == 0
@@ -4159,10 +4159,7 @@ fn suppress_scanner_edge_bands(
                 (true, side, height, width, x_gap, h),
                 (false, end, width, height, y_gap, w),
             ] {
-                if !eligible
-                    || (rule && gap > boundary_contact)
-                    || (length < depth * 2 && rim * 4 < c.area * 3)
-                {
+                if !eligible || (rule && gap > boundary_contact) {
                     continue;
                 }
                 let allow_dark = depth <= (mm * 12.).round() as usize

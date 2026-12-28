@@ -461,3 +461,33 @@ fn nested_frames_cannot_starve_the_opposite_rail() {
     assert_authored_pixels(&frames, |x, y| clean.get(x, y) && !removed.get(x, y));
     assert_eq!(removed.count_black(), w * 20);
 }
+
+fn border_with_printed_panel(scale: usize, rotated: bool) {
+    let (w, h) = if rotated { (1800, 1000) } else { (1000, 1800) };
+    let (w, h) = (w * scale, h * scale);
+    let ink = BinaryImage::from_fn_parallel(w, h, |x, y| {
+        let (x, y) = if rotated { (y, w - 1 - x) } else { (x, y) };
+        let (x, y) = (x / scale, y / scale);
+        (400..1400).contains(&y) && (x < 30 || (x < 430 && (750..1050).contains(&y)))
+    });
+    let (clean, removed) = suppress_scanner_edge_bands(
+        &ink,
+        &GrayImage::new(w, h, 140),
+        &BinaryImage::new(w, h),
+        None,
+        150. * scale as f64,
+    );
+    assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+}
+
+#[test]
+fn tall_border_keeps_its_printed_panel() {
+    border_with_printed_panel(1, false);
+    border_with_printed_panel(4, false);
+}
+
+#[test]
+fn rotated_tall_border_keeps_its_printed_panel() {
+    border_with_printed_panel(4, true);
+    border_with_printed_panel(1, true);
+}
