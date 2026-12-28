@@ -112,9 +112,6 @@ fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, V
         .collect();
     frame.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let ui = cx.global::<Settings>().active.scale();
-    let height = |height: f32| (height * ui).round();
-    let toolbar = height(crate::ui::tokens::TOOLBAR_ROW_HEIGHT);
-    let control = height(crate::ui::tokens::TOOLBAR_CONTROL_SIZE);
     // Each side of an outline has its own clip, together they are what shows of the element.
     let mut shown: Vec<([f32; 4], [f32; 4])> = Vec::new();
     for (bounds, side) in &frame {
@@ -123,8 +120,6 @@ fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, V
             _ => shown.push((*bounds, *side)),
         }
     }
-    // A clip is rounded outward, so what it leaves may pass its own box by one device pixel.
-    let inside = |a: &[f32; 4], b: &[f32; 4]| covers_within(a, b, 1. / scale + 0.01);
     let tab_rects: Vec<[f32; 4]> = if shell::fullscreen(window) {
         Vec::new()
     } else {
@@ -145,26 +140,43 @@ fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, V
             })
             .collect()
     };
+    let crowded = bar_overlaps(&shown, &tab_rects, ui, scale);
+    (outlines, crowded)
+}
+
+fn bar_overlaps(
+    shown: &[([f32; 4], [f32; 4])],
+    tab_rects: &[[f32; 4]],
+    ui: f32,
+    scale: f32,
+) -> Vec<[[f32; 4]; 2]> {
+    let height = |height: f32| (height * ui).round();
+    let toolbar = height(crate::ui::tokens::TOOLBAR_ROW_HEIGHT);
+    let control = height(crate::ui::tokens::TOOLBAR_CONTROL_SIZE);
+    let strip = height(crate::ui::tokens::TABBAR_HEIGHT);
+    // A clip is rounded outward, so what it leaves may pass its own box by one device pixel.
+    let inside = |a: &[f32; 4], b: &[f32; 4]| covers_within(a, b, 1. / scale + 0.01);
     let mut crowded = Vec::new();
-    for (bar, _) in &shown {
+    for (bar, bar_mask) in shown {
         let is_toolbar = (bar[3] - toolbar).abs() <= 1.;
         // Only classify a TABBAR_HEIGHT row as a tab strip when it actually holds a shown tab;
         // Start-page recent-file rows also contain 36 px `DOCUMENT_ICON_HEIGHT` name cells whose
         // overhanging SVG-parity file-type badge is intentional.
-        let is_strip = (bar[3] - height(crate::ui::tokens::TABBAR_HEIGHT)).abs() <= 1.
-            && tab_rects.iter().any(|tab| meet(tab, bar));
+        let is_strip = (bar[3] - strip).abs() <= 1. && tab_rects.iter().any(|tab| meet(tab, bar));
         if bar[2] < 200. || !is_toolbar && !is_strip {
             continue;
         }
+        // A settings row can be toolbar-height but scroll out of view above the status bar.
+        let visible = common(bar, bar_mask);
         let mut controls: Vec<[f32; 4]> = Vec::new();
-        for (bounds, mask) in &shown {
+        for (bounds, mask) in shown {
             let seen = common(bounds, mask);
-            if bounds[3] > bar[3] + 1. || !meet(&seen, bar) {
+            if bounds[3] > bar[3] + 1. || !meet(&seen, &visible) {
                 continue;
             }
             let cut = is_toolbar && (bounds[3] - control).abs() <= 0.5 && !covers(mask, bounds);
             if cut || !inside(bar, &seen) && !inside(&seen, bar) {
-                crowded.push([*bar, *bounds]);
+                crowded.push([visible, seen]);
             }
             for other in &controls {
                 if meet(&seen, other) && !inside(&seen, other) && !inside(other, &seen) {
@@ -174,7 +186,20 @@ fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, V
             controls.push(seen);
         }
     }
-    (outlines, crowded)
+    crowded
+}
+
+#[test]
+fn a_scrolled_row_only_overlaps_the_status_bar_where_painted() {
+    let row = [144., 746.5, 368., 46.5];
+    let status = [0., 770., 540., 30.];
+    let check = |height| {
+        let clip = [144., 746.5, 368., height];
+        bar_overlaps(&[(row, clip), (status, status)], &[], 1., 2.)
+    };
+    assert!(check(23.5).is_empty());
+    // The row counts as the bar and as a control in it, so the pair is there twice.
+    assert!(check(46.5).contains(&[row, status]));
 }
 
 /// The smallest box with both `a` and `b` in it.
