@@ -3961,6 +3961,24 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(viewer.scan_press(&press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(141.), px(350.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_content_boxes
+                        .get(Half::Full)
+                        .is_none()
+                );
+                assert!(viewer.scan_press(&press, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),

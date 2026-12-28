@@ -6219,6 +6219,76 @@ pub(super) mod tests {
         (dir, path, viewer, cx)
     }
 
+    #[gpui::test]
+    fn a_scan_review_follows_the_open_tab_but_not_a_new_open(cx: &mut gpui::TestAppContext) {
+        let (dir, path, viewer, cx) = open_remembering("scan-review", cx);
+        let owner = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| owner.update(cx, |d, cx| d.open_scan(6, cx)));
+        cx.run_until_parked();
+        let (checkpoint, linked) = cx.update(|window, cx| {
+            owner.update(cx, |d, cx| {
+                d.edit_scan(
+                    6,
+                    |o| {
+                        o.edit_page(2, |p| {
+                            p.excluded = true;
+                            p.manual_split = Some(crate::scan::settings::Split {
+                                x_normalized: 0.494,
+                                rotation_degrees: 0,
+                            });
+                        })
+                    },
+                    cx,
+                );
+                d.flush_scan_preferences_sync(cx);
+            });
+            let seed = viewer.read(cx).linked_seed(cx).unwrap();
+            let linked = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+            let cp = viewer.read(cx).checkpoint_tab("review", "pane", cx);
+            viewer.update(cx, |v, cx| v.detach(false, cx));
+            (serde_json::to_vec(&cp).unwrap(), linked)
+        });
+        cx.run_until_parked();
+        let (resume, fresh) = cx.update(|_, cx| {
+            let shared = linked.read(cx).shared().unwrap().read(cx);
+            assert!(shared.scan.options.page(2).excluded);
+            let cp: TabState = serde_json::from_slice(&checkpoint).unwrap();
+            let resume = ViewState::from_checkpoint(&cp);
+            let fresh = linked.read(cx).closed_tab_record(cx).unwrap().view;
+            linked.update(cx, |v, cx| v.detach(false, cx));
+            (resume, fresh)
+        });
+        cx.run_until_parked();
+        for (view, expected) in [(resume, true), (fresh, false)] {
+            let tab = cx.update(|window, cx| {
+                let seed = TabSeed {
+                    initial: Some(Ok(viewer.read(cx).opened_clone().unwrap())),
+                    path: Some(path.clone()),
+                    view: Some(view),
+                    ..Default::default()
+                };
+                let tab = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+                tab.read(cx)
+                    .shared()
+                    .unwrap()
+                    .clone()
+                    .update(cx, |d, cx| d.open_scan(6, cx));
+                tab
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let p = tab.read(cx).shared().unwrap().read(cx).scan.options.page(2);
+                assert_eq!(p.excluded, expected);
+                assert_eq!(
+                    p.manual_split.map(|s| s.x_normalized),
+                    expected.then_some(0.494)
+                );
+                tab.update(cx, |v, cx| v.detach(false, cx));
+            });
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// A01.03: another program put a different PDF at the path while the view still shows the old one.
     #[gpui::test]
     fn a_position_in_a_replaced_file_is_not_remembered_for_the_new_one(

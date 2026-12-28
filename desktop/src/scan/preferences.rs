@@ -1506,6 +1506,20 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_scan_settings_stay_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        for data in ["{ damaged", r#"{"schemaVersion":999,"settings":{}}"#] {
+            std::fs::write(&file, data).unwrap();
+            let _ = load(dir.path(), 1.);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), data);
+            let patch = GeneralPatch { thickness: Some(3), ..Default::default() };
+            assert!(update_patch(dir.path(), &patch, 2.).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), data);
+        }
+    }
+
+    #[test]
     fn a_bad_file_is_moved_aside_and_defaults_are_used() {
         let dir = scratch("corrupt");
         std::fs::write(path(&dir), b"{ not json").unwrap();
