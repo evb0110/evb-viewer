@@ -278,7 +278,7 @@ impl Assistant {
     /// Reads or writes a file, so it is for a worker.
     fn external_token(&self, profile: PathBuf) -> TokenRead {
         let configured = self.var("EVB_MCP_TOKEN");
-        Box::new(move || super::token::external(&profile, configured))
+        Box::new(move || super::token::external(&profile, configured, false))
     }
 
     /// Ends the access to the external server. Its port is released by the worker.
@@ -664,8 +664,20 @@ fn start_servers(
             cx.update(|cx| {
                 // Ended meanwhile: the job that closes it follows.
                 let result = (!access.is_cancelled()).then(|| {
+                    let running = opened.map_err(|error| {
+                        #[cfg(windows)]
+                        if error
+                            .get_ref()
+                            .is_some_and(|e| e.is::<super::token::windows::TokenStorage>())
+                        {
+                            put_back(cx);
+                            let strings = &cx.global::<Settings>().active.strings;
+                            return strings.text("settings.agentMcpTokenPrivate").to_owned();
+                        }
+                        error.to_string()
+                    })?;
                     let assistant = cx.global_mut::<Assistant>();
-                    assistant.external = Some(opened.map_err(|error| error.to_string())?);
+                    assistant.external = Some(running);
                     assistant.guide.error = None;
                     Ok(())
                 });

@@ -2664,6 +2664,8 @@ export default {
         agentMcpStatusServerStopped: 'De lokale MCP-server draait niet.',
         agentMcpStatusStarting: 'Status controleren',
         agentMcpStatusError: 'Status niet beschikbaar',
+        agentMcpTokenPrivate:
+            'Externe MCP staat uit omdat Windows de toegangssleutel niet beveiligd kon opslaan. Gebruik een beschrijfbare NTFS-map voor je profiel.',
         agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpEntryKept:
             'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',

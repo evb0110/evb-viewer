@@ -2663,6 +2663,8 @@ export default {
         agentMcpStatusServerStopped: 'Il server MCP locale non è in esecuzione.',
         agentMcpStatusStarting: 'Verifica stato',
         agentMcpStatusError: 'Stato non disponibile',
+        agentMcpTokenPrivate:
+            'L’MCP esterno è disattivato perché Windows non ha potuto proteggere la chiave di accesso. Usa una cartella NTFS con permessi di scrittura per il profilo.',
         agentMcpEntryLeft: 'L’MCP esterno è disattivato, ma la sua voce è ancora nelle impostazioni di Codex: {error}',
         agentMcpEntryKept:
             'L’MCP esterno è disattivato, ma la voce «{name}» nelle impostazioni di Codex non è più come l’ha creata EVB Viewer, quindi è ancora lì.',

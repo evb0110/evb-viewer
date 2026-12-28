@@ -208,7 +208,10 @@ fn start_external_inner(
     workspace: Arc<dyn Workspace>,
     #[cfg_attr(not(test), allow(unused_variables))] reserved: Option<std::net::TcpListener>,
 ) -> io::Result<Running> {
-    let token = token::external(profile, configured_token)?;
+    let token = token::external(profile, configured_token, true);
+    #[cfg(windows)]
+    let token = token.map_err(|error| io::Error::other(token::windows::TokenStorage(error)));
+    let token = token?;
     if access.is_cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }

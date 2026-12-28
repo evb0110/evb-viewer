@@ -528,6 +528,7 @@ mod tests {
             "settings.agentMcpStatusServerStopped",
             "settings.agentMcpStatusStarting",
             "settings.agentMcpStatusError",
+            "settings.agentMcpTokenPrivate",
             "settings.agentMcpEntryLeft",
             "settings.agentMcpEntryKept",
             "settings.agentMcpSetupCodexTitle",

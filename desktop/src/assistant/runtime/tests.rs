@@ -1063,3 +1063,47 @@ fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
     });
     cx.update(shutdown);
 }
+
+/// The old token can still be read but Windows will not let the server replace it.
+#[cfg(windows)]
+#[gpui::test]
+fn a_blocked_token_replacement_turns_off_saved_external_access(cx: &mut gpui::TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, true);
+    let path = crate::assistant::token::path(profile.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = "a".repeat(64);
+    std::fs::write(&path, &original).unwrap();
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    let (listener, port) = reserve_port();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with_reserved_listener(
+            Some(profile.path().to_owned()),
+            false,
+            vec![("EVB_MCP_PORT".into(), port.to_string().into())],
+            listener,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        let active = &cx.global::<Settings>().active;
+        assert!(state.external.is_none());
+        assert!(!active.agent_mcp);
+        assert_eq!(
+            state.guide.error.as_deref(),
+            Some(active.strings.text("settings.agentMcpTokenPrivate"))
+        );
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    cx.update(shutdown);
+}
