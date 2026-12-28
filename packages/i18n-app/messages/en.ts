@@ -1422,6 +1422,7 @@ export default {
             failed: 'These settings could not be saved. They apply until you close the document.',
         },
         notSavedYet: 'Not saved yet.',
+        waitingCopyKept: 'The waiting copy is kept until it can be verified.',
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',

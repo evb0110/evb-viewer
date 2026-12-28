@@ -387,7 +387,7 @@ pub fn combine(
                 owner,
                 job,
                 inputs: files,
-                resumable: false,
+                storage: crate::jobs::Storage::Scratch,
             };
             let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
@@ -403,7 +403,7 @@ pub fn combine(
         owner,
         job,
         inputs: effective,
-        resumable: false,
+        storage: crate::jobs::Storage::Scratch,
     };
     let mut done = 0;
     let mut place = Counter::new(inputs.len());
@@ -495,7 +495,16 @@ pub fn one_pdf_reporting(
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
     pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
-        Self::from_conversion(store, name, bytes, None)
+        Self::generated_as(store, name, bytes, None)
+    }
+
+    pub fn generated_as(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+    ) -> Result<PilotEdit, Error> {
+        Self::from_conversion(store, name, bytes, id, None)
     }
 
     #[cfg(test)]
@@ -504,6 +513,7 @@ impl PilotEdit {
             store,
             combined_name(&[image.to_owned()]),
             bytes,
+            None,
             Some(&crate::workspace::document::Original {
                 protected_pdf: false,
                 path: image.to_owned(),
@@ -534,8 +544,8 @@ impl PilotEdit {
         let _scratch = scratch.ok_or_else(|| Some(no_pdf()))?;
         grant.check_picture().map_err(Some)?;
         let name = combined_name(&[image.to_owned()]);
-        let edits =
-            Self::from_conversion(store, name.clone(), &pdf, Some(&original)).map_err(Some)?;
+        let edits = Self::from_conversion(store, name.clone(), &pdf, None, Some(&original))
+            .map_err(Some)?;
         Ok((edits, name))
     }
 
@@ -543,6 +553,7 @@ impl PilotEdit {
         store: &Store,
         name: PathBuf,
         bytes: &Path,
+        id: Option<String>,
         image: Option<&crate::workspace::document::Original>,
     ) -> Result<Self, Error> {
         use crate::store::directory::{Init, Name, Source};
@@ -565,7 +576,7 @@ impl PilotEdit {
             )
             .map_err(store_error)?
         } else {
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?
+            DocumentDirectory::generated(store, &file, id, bytes).map_err(store_error)?
         };
         let mut edits = PilotEdit::on(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();

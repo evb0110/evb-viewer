@@ -41,7 +41,7 @@ fn raster(file: &Path) -> Spec {
             "options": { "source": "pdf", "format": "png", "desktop": true, "print": true },
         }),
         inputs: vec![file.to_owned()],
-        resumable: true,
+        storage: crate::jobs::Storage::Resume,
     }
 }
 

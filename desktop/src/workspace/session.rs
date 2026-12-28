@@ -362,7 +362,10 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
+pub(super) mod finished;
+
 pub struct Session {
+    finished: finished::Results,
     writer: Option<Writer>,
     pub store: Option<Store>,
     profile: Option<PathBuf>,
@@ -484,6 +487,7 @@ pub fn install(
     let install_about_close_hook = !cx.has_global::<Session>();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
+        finished: Default::default(),
         writer,
         store,
         recent,
@@ -3322,7 +3326,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
 }
 
 /// A document directory to reopen, and the tab that shows it.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Reopen {
     directory: String,
     tab: String,
@@ -3483,18 +3487,26 @@ pub async fn start(
             .as_ref()
             .map(|writer| writer.ledger.checkpoints.clone())
     });
+    let mut pending = vec![];
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            let Brought { kept, waiting } = profile
-                .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
+            let (kept, waiting, pending) = profile
+                .map(|profile| {
+                    let Brought { kept, mut waiting } =
+                        crate::scan::completed::bring_in(&profile, &checkpoints);
+                    let pending = finished::reserve(&profile, &checkpoints.store, &mut waiting);
+                    (kept, waiting, pending)
+                })
                 .unwrap_or_default();
-            (kept, claim_with(&checkpoints, &waiting), checkpoints)
+            let claim = claim_with(&checkpoints, &waiting);
+            (kept, claim, checkpoints, pending)
         });
-        let (brought_kept, claimed, checkpoints) = task.await;
+        let (brought_kept, claimed, checkpoints, adoptions) = task.await;
+        pending = adoptions;
         match claimed {
             Ok(mut restore) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -3822,6 +3834,7 @@ pub async fn start(
     }
     finish_stable_import(cx);
     cx.update(finish_next_import);
+    cx.update(|cx| finished::run(pending, cx));
     empty_start
 }
 

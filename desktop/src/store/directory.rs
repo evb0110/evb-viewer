@@ -426,7 +426,10 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id, base.clone());
         doc.first_copy = true;
-        if !fsio::list(&doc.dir)?.is_empty() {
+        if (doc.id.starts_with("finished-")
+            && (doc.dir.try_exists()? || store.root().join(format!(".{}", doc.id)).try_exists()?))
+            || !fsio::list(&doc.dir)?.is_empty()
+        {
             return Err(StoreError::Invalid(format!(
                 "document directory {} already exists",
                 doc.id
@@ -507,7 +510,13 @@ impl DocumentDirectory {
             open_only: false,
             destination: None,
         };
-        Self::create(store, Name::File(file), id, init)
+        let dir = store.root().join(DOCUMENTS_DIR);
+        let made = Self::create(store, Name::File(file), id, init)?;
+        if made.id.starts_with("finished-") {
+            drill::point("generated-parent")?;
+            fsio::where_able(fsio::sync_dir(&dir))?;
+        }
+        Ok(made)
     }
 
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.

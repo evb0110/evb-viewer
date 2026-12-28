@@ -534,6 +534,7 @@ export default {
             failed: 'Não foi possível salvar estas configurações. Elas valem até você fechar o documento.',
         },
         notSavedYet: 'Ainda não foi salvo.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Salvar como não está mais disponível nesta notificação. Use Salvar como na aba do PDF limpo ou reabra o PDF.',
