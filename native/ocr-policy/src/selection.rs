@@ -9,6 +9,10 @@ pub struct Visibility {
     pub uncertain: Option<String>,
     pub unsupported: Option<String>,
     pub image_coverage: f64,
+    #[serde(skip)]
+    pub uncovered_scan: bool,
+    #[serde(skip)]
+    pub replacement_text: Option<String>,
     pub bitonal_image_coverage: f64,
 }
 
@@ -116,6 +120,11 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
             ForeignHiddenOcr
         };
     }
+    classify_print(text, v)
+}
+
+fn classify_print(text: &str, v: &Visibility) -> Classification {
+    use Classification::*;
     let n: usize = text
         .chars()
         .filter(|&c| !c.is_whitespace() && c != '\u{feff}')
@@ -148,7 +157,8 @@ pub fn recognizes(
     languages: &[String],
 ) -> bool {
     let class = classify(text, v, languages);
-    if class.should_ocr(policy, v, text, languages)
+    if v.uncovered_scan && v.uncertain.is_none()
+        || class.should_ocr(policy, v, text, languages)
         || policy == Policy::ReplaceAll && v.hidden_text && v.uncertain.is_none()
     {
         return true;
@@ -174,7 +184,7 @@ pub fn needs_boxes(v: &Visibility, unreadable: Option<usize>) -> bool {
     v.painted_text || unreadable.is_some() && !v.evb_ocr_layer && !v.foreign()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub page_number: u32,
@@ -184,6 +194,8 @@ pub struct Request {
     /// The boxes can cover single letters of words nobody can read whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partly_readable: bool,
+    #[serde(skip)]
+    pub picture_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -232,7 +244,14 @@ pub fn select(mut input: SelectionInput) -> Selection {
             |reason: &str| format!("its existing text cannot be replaced safely ({reason})");
         let detail = if let Some(text) = input.texts.get(&n) {
             let unreadable = input.unreadable.get(&n).copied();
-            if !recognizes(policy, v, text, unreadable, &page.languages) {
+            // A damaged font or unresolved form can leave neither words nor
+            // boxes. Only counted unmapped glyphs establish what OCR can add.
+            if policy == Policy::MissingOnly
+                && text.trim().is_empty()
+                && (unreadable == Some(0) || v.uncertain.is_some())
+            {
+                unsupported("the page could not be inspected completely")
+            } else if !recognizes(policy, v, text, unreadable, &page.languages) {
                 if unreadable.is_some() && !v.evb_ocr_layer {
                     format!("part of its existing text cannot be read, and the readable part was kept under {name} policy")
                 } else {
@@ -252,6 +271,14 @@ pub fn select(mut input: SelectionInput) -> Selection {
                         if !b.is_empty() {
                             page.painted_text_boxes = b;
                             page.partly_readable = unreadable.is_some();
+                            if let Some(print) = v
+                                .replacement_text
+                                .as_deref()
+                                .or(v.uncovered_scan.then_some(text))
+                            {
+                                let class = classify_print(print, v);
+                                page.picture_only = matches!(class, Classification::NativeText);
+                            }
                         }
                         out.pages.push(page);
                         continue;

@@ -78,6 +78,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
+            profile: None,
             basis: &basis,
             output_edits: None,
             options: &options,
@@ -273,6 +274,7 @@ fn cleanup(
         &jobs::app().unwrap(),
         3,
         job::Cleanup {
+            profile: None,
             basis,
             output_edits: None,
             options,
@@ -381,6 +383,7 @@ fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
+            profile: None,
             basis: &basis,
             output_edits: Some(&edits),
             options: &options,
@@ -428,6 +431,7 @@ fn a_stopped_cleanup_leaves_nothing() {
         &supervisor,
         4,
         job::Cleanup {
+            profile: None,
             basis: &basis,
             output_edits: None,
             options: &options,
@@ -1260,6 +1264,61 @@ fn normalized_ink_bbox(img: &image::RgbaImage) -> (f64, f64, f64, f64) {
     )
 }
 
+mod turned_export {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn turn_restore_exports_one_page_with_the_kept_ink() {
+        use crate::scan::settings::{PageLayout, Split};
+        let dir = tempfile::tempdir().unwrap();
+        let mut raster = synthetic_spread_raster(800, 560, 36, 40);
+        for row in raster.as_chunks_mut::<800>().0 {
+            row[400..].fill(255);
+        }
+        let basis = Basis {
+            input: dir.path().join("leaf.pdf"),
+            generation: 0,
+            file_revision: None,
+            copy_of: None,
+        };
+        std::fs::write(&basis.input, minimal_spread_pdf(&[(800, 560, &raster)])).unwrap();
+        let mut options = Options {
+            match_page_size: false,
+            ..Default::default()
+        };
+        options.edit_page(1, |p| {
+            p.layout_override = PageLayout::KeepLeft;
+            p.manual_split = Some(Split {
+                x_normalized: 0.5,
+                rotation_degrees: 0,
+            });
+            p.manual_content_boxes.left = Some(Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.04,
+                y_normalized: 0.07,
+                width_normalized: 0.42,
+                height_normalized: 0.86,
+            });
+            p.rotate_to(180);
+        });
+        let records = detect(&basis, &options);
+        let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+        let path = &cleaned.output.path;
+        assert_eq!(crate::engine::read_page_sizes(path).unwrap().page_count, 1);
+        let written = Basis {
+            input: path.clone(),
+            ..basis
+        };
+        let image = preview(&written, &whole_pages(), None, 1).original;
+        let dark = image.pixels().filter(|p| p[0] < 100).count();
+        assert!(
+            dark > image.pixels().len() / 20,
+            "the kept leaf has text across its width"
+        );
+    }
+}
+
 /// Verifies that `PreviewOutput::composed()` matches the actual written PDF pages produced by
 /// `scan-convert` when `matchPageSize` rescales a wider two-page spread onto a matched book canvas.
 #[test]
@@ -1399,6 +1458,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
+            profile: None,
             basis: &basis,
             output_edits: Some(&edit.output_edits([page].into())),
             options: &options,
@@ -1415,4 +1475,188 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
             .is_empty()
     );
     assert_eq!(std::fs::read(&basis.input).unwrap(), original);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn finished_scan_restarts_once() {
+    use crate::{
+        jobs::Output,
+        pilot_edit::PilotEdit,
+        store::{Store, drill::testing},
+    };
+    use std::{fs, io, process};
+    const CHILD: &str = "EVB_SCAN_HANDOFF_CHILD";
+    if let Some(root) = env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let case = env::var("EVB_SCAN_HANDOFF_CASE").unwrap();
+        let profile = root.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        if case == "fallback" {
+            fs::write(profile.join("finished-v1"), b"blocked").unwrap();
+        }
+        let input = root.join("source.pdf");
+        let mut pixels = vec![255; 256 * 256];
+        pixels[3000..7000].fill(0);
+        fs::write(&input, minimal_spread_pdf(&[(256, 256, &pixels)])).unwrap();
+        let basis = Basis {
+            input,
+            generation: 1,
+            file_revision: None,
+            copy_of: None,
+        };
+        let options = whole_pages();
+        let records = detect(&basis, &options);
+        let name = root.join("cleaned.pdf");
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = PilotEdit::new(basis.input.clone(), Some(store));
+        let result = job::convert(
+            &jobs::app().unwrap(),
+            1,
+            job::Cleanup {
+                profile: Some((
+                    profile.clone(),
+                    serde_json::json!({"id":"finished-test","name":name,"revision":"one"}),
+                )),
+                basis: &basis,
+                output_edits: None,
+                options: &options,
+                records: &records,
+                pages: None,
+            },
+            &Stop::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let out = result.output;
+        fs::copy(&out.path, root.join("expected")).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        if case == "full" {
+            testing::on("manifest-temp-written", full);
+        }
+        let recorded = out.validated(serde_json::json!({"name":name,"summary":result.summary}));
+        testing::clear();
+        if case == "full" {
+            assert!(recorded.is_err());
+            testing::on("copy-new-checked", full);
+        }
+        if case == "parent" {
+            testing::on("generated-parent", full);
+        }
+        let made = source.adopt_scan(name, &out, "finished-test".into());
+        match case.as_str() {
+            "full" | "parent" => assert!(made.is_err()),
+            "discarded" => {
+                made.unwrap().retire(true).unwrap();
+            }
+            "fallback" | "commit" => {
+                made.unwrap();
+            }
+            _ => unreachable!(),
+        }
+        process::exit(77);
+    }
+    let mut errors = Vec::new();
+    for case in ["full", "commit", "fallback", "parent", "discarded"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let child = process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "scan::process_tests::finished_scan_restarts_once",
+                "--nocapture",
+            ])
+            .env(CHILD, root)
+            .env("EVB_SCAN_HANDOFF_CASE", case)
+            .output()
+            .unwrap();
+        if child.status.code() != Some(77) {
+            errors.push(format!(
+                "{case}: {}",
+                String::from_utf8_lossy(&child.stderr)
+            ));
+            continue;
+        }
+        let profile = root.join("profile");
+        let store = Store::open(&root.join("store")).unwrap();
+        let slots = profile.join("finished-v1/engine-checkpoints");
+        for entry in fs::read_dir(&slots).into_iter().flatten().flatten() {
+            if case == "full" {
+                assert!(!entry.path().join(".evb-checkpoint.json").exists());
+                fs::File::options()
+                    .write(true)
+                    .open(entry.path().join(jobs::checkpoint::waiting::WAITING))
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+            if let Ok(record) = fs::File::options()
+                .write(true)
+                .open(entry.path().join(".evb-checkpoint.json"))
+            {
+                record
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+        }
+        if case == "parent" {
+            assert!(
+                fs::read_dir(&slots)
+                    .unwrap()
+                    .flatten()
+                    .any(|s| s.path().join(jobs::checkpoint::waiting::WAITING).exists())
+            );
+        }
+        let mut results = Output::recover(&profile, &store);
+        if case == "fallback" {
+            assert!(results.pop().unwrap().1.is_err());
+            assert_eq!(store.document_ids().unwrap().len(), 1);
+        }
+        if case == "parent" {
+            assert_eq!(results.pop().unwrap().1.unwrap()["verify"], true);
+        }
+        let expected = usize::from(case == "full");
+        if results.len() != expected {
+            errors.push(format!(
+                "{case}: {} offered, expected {expected}",
+                results.len()
+            ));
+            continue;
+        }
+        if case == "full" {
+            let (dir, receipt) = results.pop().unwrap();
+            let receipt = receipt.unwrap();
+            assert!(receipt["summary"].is_null());
+            let path = dir.join(receipt["file"].as_str().unwrap());
+            assert_eq!(crate::engine::read_page_sizes(&path).unwrap().page_count, 1);
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                fs::read(root.join("expected")).unwrap()
+            );
+            let made =
+                jobs::checkpoint::waiting::act(&store, &dir, receipt.clone(), false, |selected| {
+                    let jobs::checkpoint::waiting::Selected::Pdf(path) = selected else {
+                        panic!()
+                    };
+                    assert_eq!(crate::engine::read_page_sizes(path).unwrap().page_count, 1);
+                    PilotEdit::generated_as(
+                        &store,
+                        root.join("cleaned.pdf"),
+                        path,
+                        Some(receipt["id"].as_str().unwrap().into()),
+                    )
+                    .map_err(|e| io::Error::other(e.to_string()))
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                fs::read(made.working().unwrap().path.clone()).unwrap(),
+                fs::read(root.join("expected")).unwrap()
+            );
+            assert!(Output::recover(&profile, &store).is_empty());
+            assert_eq!(store.document_ids().unwrap().len(), 1);
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
 }

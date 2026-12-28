@@ -44,7 +44,7 @@ export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu
 /**
  * The DjVu's own page numbers.
  */
-sourceTextLostPages: Array<number>, };
+sourceTextLostPages: Array<number>, unresolvedBookmarks: number, };
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
@@ -76,7 +76,7 @@ export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutatio
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
-export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button" | "signature" | "xfa" | "script" | "visibility" | "keystroke" | "import";
+export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button" | "signature" | "xfa" | "script" | "visibility" | "keystroke" | "import" | "field";
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 

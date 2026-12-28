@@ -336,9 +336,10 @@ fn read_first_tiff_export_page_from_reader<'a, R: Read + Seek>(
     let (width, height) = decoder.dimensions()?;
     assert_pixel_limit(width, height, max_pixels)?;
     let orientation = read_tiff_orientation(&mut decoder);
-    let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder, orientation)
-        .map(|(x, y)| (x.round() as u32, y.round() as u32))
-        .unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
+    let (dpi_x, dpi_y) =
+        read_tiff_dpi_axes(&mut decoder, orientation, f64::from(crate::DEFAULT_DPI))
+            .map(|(x, y)| (x.round() as u32, y.round() as u32))
+            .unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
     let color_type = decoder.colortype()?;
     // Reject sample types the exporter cannot write before decoding a raster.
     match color_type {

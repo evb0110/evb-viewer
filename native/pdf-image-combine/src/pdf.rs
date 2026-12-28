@@ -1028,7 +1028,10 @@ impl<W: IoWrite> PdfWriter<W> {
                 decode_params,
             },
             ImagePayload::Jpeg { data } => ColorImagePayloadRef::Jpeg { data },
-            ImagePayload::Jpx { data } => ColorImagePayloadRef::Jpx { data },
+            ImagePayload::Jpx { data } => ColorImagePayloadRef::Jpx {
+                data,
+                embedded_color: icc_object.is_none(),
+            },
         };
         self.push_color_image_stream(
             object_number,
@@ -1126,13 +1129,19 @@ impl<W: IoWrite> PdfWriter<W> {
                 );
                 self.push_stream_object(object_number, dict.as_bytes(), data)
             }
-            ColorImagePayloadRef::Jpx { data } => {
+            ColorImagePayloadRef::Jpx {
+                data,
+                embedded_color,
+            } => {
                 self.uses_jpx = true;
+                // Without an ICC override, JPXDecode uses the stream's own colour declaration.
+                let color = if embedded_color {
+                    String::new()
+                } else {
+                    format!(" /ColorSpace {color_space_value}")
+                };
                 let dict = format!(
-                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /JPXDecode /Length {} >>",
-                    width,
-                    height,
-                    color_space_value,
+                    "<< /Type /XObject /Subtype /Image /Width {width} /Height {height}{color} /BitsPerComponent 8 /Filter /JPXDecode /Length {} >>",
                     data.len()
                 );
                 self.push_stream_object(object_number, dict.as_bytes(), data)
@@ -1732,6 +1741,7 @@ enum ColorImagePayloadRef<'a> {
         data: &'a [u8],
     },
     Jpx {
+        embedded_color: bool,
         data: &'a [u8],
     },
 }
@@ -1747,7 +1757,10 @@ impl<'a> From<&'a LayeredImagePayload> for ColorImagePayloadRef<'a> {
                 decode_params,
             },
             LayeredImagePayload::Jpeg { data } => Self::Jpeg { data },
-            LayeredImagePayload::Jpx { data } => Self::Jpx { data },
+            LayeredImagePayload::Jpx { data } => Self::Jpx {
+                data,
+                embedded_color: false,
+            },
         }
     }
 }

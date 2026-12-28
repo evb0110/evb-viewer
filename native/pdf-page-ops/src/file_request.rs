@@ -854,6 +854,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
                     {
                         fields.remove("bookmarks");
+                        if catalog_reads_right_to_left(source) {
+                            fields.insert("rightToLeft".into(), true.into());
+                        }
                     }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
@@ -1634,10 +1637,13 @@ fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
     if let Some(names) = value(document, catalog, b"Names")? {
         if let Some(tree) = value(document, names.as_dict()?, b"EmbeddedFiles")? {
             let tree = tree.as_dict()?;
-            files |= value(document, tree, b"Names")?
-                .map(Object::as_array)
-                .transpose()?
-                .is_some_and(|a| a.len() >= 2);
+            if let Some(names) = value(document, tree, b"Names")? {
+                let entries = names.as_array()?;
+                if !entries.len().is_multiple_of(2) {
+                    return Err("Incomplete attachment name pair".into());
+                }
+                files |= !entries.is_empty();
+            }
             if !files
                 && value(document, tree, b"Kids")?
                     .map(Object::as_array)

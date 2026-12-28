@@ -42,6 +42,7 @@ fn read_selected_page_slice<S: ByteSource>(
         prefix_len,
         &hooks,
     )
+    .map(|s| s.bytes)
 }
 
 fn read_stamp_slice_with_prefix<S: ByteSource>(
@@ -968,8 +969,54 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
         assert!(
             read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 3, 64 * 1024).is_err()
         );
+        // Cyclic /Contents member is omitted in display slices and reported incomplete.
+        let mut s1 = ViewerSourceSession::request(bytes.as_slice(), bytes.len() as u64).unwrap();
+        let p1_slice = super::read_selected_page_slice(
+            &s1.source,
+            s1.len,
+            &mut s1.indexes,
+            1,
+            64 * 1024,
+            0,
+            &evb_pdf_reader::pdf_source::viewer::appearances::ReaderSliceOptions::default(),
+        )
+        .unwrap();
         assert!(
-            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
+            !p1_slice.complete,
+            "cyclic /Contents slice must be incomplete"
+        );
+        let p1_doc = load_slice(&p1_slice.bytes);
+        assert_eq!(
+            slice_page_dict(&p1_doc).get(b"EVBPartial").ok(),
+            Some(&Object::Boolean(true)),
+            "cyclic /Contents display slice must be marked EVBPartial"
+        );
+        // Re-slicing an already-incomplete slice with its typed completeness preserves EVBPartial.
+        let mut s2 =
+            ViewerSourceSession::request(p1_slice.bytes.as_slice(), p1_slice.bytes.len() as u64)
+                .unwrap();
+        let p1_resliced = super::read_selected_page_slice(
+            &s2.source,
+            s2.len,
+            &mut s2.indexes,
+            1,
+            64 * 1024,
+            0,
+            &evb_pdf_reader::pdf_source::viewer::appearances::ReaderSliceOptions {
+                prior_incomplete: !p1_slice.complete,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !p1_resliced.complete,
+            "re-sliced incomplete slice stays incomplete"
+        );
+        let p1_resliced_doc = load_slice(&p1_resliced.bytes);
+        assert_eq!(
+            slice_page_dict(&p1_resliced_doc).get(b"EVBPartial").ok(),
+            Some(&Object::Boolean(true)),
+            "re-slicing an incomplete slice must preserve EVBPartial"
         );
 
         // Stream admission rejects before reading oversized stream body past the 4 KiB header window!
@@ -2095,6 +2142,12 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
             .as_reference()
             .is_ok());
     };
+    let prune = |doc: &mut Document| {
+        let data = save_pdf(doc);
+        let result =
+            read_viewer_page_slice(data.as_slice(), data.len() as u64, 1, 1024 * 1024).unwrap();
+        assert!(find_subslice(&result, b"BackBack").is_none());
+    };
     let SharedScans {
         doc: original,
         page,
@@ -2112,16 +2165,53 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
         "/Front Do 42",
         "/Fr#ZZ Do /Front Do",
         "(unterminated /Front Do",
-        "/G gs /Front Do",
         "/S sh /Front Do",
         "10 0 d0 /Front Do",
         "/Pattern cs /Front Do",
         "/P scn /Front Do",
-        "0 0 100 100 re f",
         "/Front Do /Back Do",
         "/Missing Do",
     ] {
         let stream = doc.add_object(Stream::new(Dictionary::new(), body.as_bytes().to_vec()));
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", stream);
+        keep(&mut doc);
+    }
+    // Known-unused cases: undefined plain `gs` with no ExtGState resource and
+    // vector-only content prove /Back is never drawn.
+    let mut doc = original.clone();
+    for body in ["/G gs /Front Do", "0 0 100 100 re f"] {
+        let stream = doc.add_object(Stream::new(Dictionary::new(), body.as_bytes().to_vec()));
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", stream);
+        prune(&mut doc);
+    }
+    // A defined ExtGState whose soft mask draws /Back must keep /Back.
+    {
+        let mut doc = original.clone();
+        let mask_form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+            },
+            b"/Back Do".to_vec(),
+        ));
+        let gs = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "SMask" => dictionary! {
+                "Type" => "Mask",
+                "S" => "Luminosity",
+                "G" => mask_form,
+            },
+        });
+        doc.get_dictionary_mut(resources)
+            .unwrap()
+            .set("ExtGState", dictionary! { "G" => gs });
+        let stream = doc.add_object(Stream::new(Dictionary::new(), b"/G gs /Front Do".to_vec()));
         doc.get_dictionary_mut(page)
             .unwrap()
             .set("Contents", stream);
@@ -2259,11 +2349,61 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
     let annot = doc.add_object(dictionary!{
         "Type" => "Annot", "Subtype" => "Stamp", "Rect" => vec![10.into(), 10.into(), 60.into(), 60.into()], "F" => 4, "AP" => dictionary! { "N" => ap },
     });
+    let ft_ap = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+        },
+        b"".to_vec(),
+    ));
+    let ft_annot = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "Rect" => vec![70.into(), 10.into(), 120.into(), 60.into()], "F" => 4, "AP" => dictionary! { "N" => ft_ap },
+    });
     doc.get_dictionary_mut(page)
         .unwrap()
-        .set("Annots", vec![annot.into()]);
+        .set("Annots", vec![annot.into(), ft_annot.into()]);
     let bytes = save_pdf(&mut doc);
     let id = format!("{}R", annot.0);
+    let ft_id = format!("{}R", ft_annot.0);
+    let mut writer_doc = Document::with_version("1.7");
+    let writer_ap = writer_doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+        },
+        b"/Back Do".to_vec(),
+    ));
+    let writer_annot = writer_doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FreeText",
+        "Rect" => vec![10.into(), 10.into(), 60.into(), 60.into()],
+        "F" => 4,
+        "AP" => dictionary! { "N" => writer_ap },
+    });
+    let writer_pages = writer_doc.new_object_id();
+    let writer_page = writer_doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => writer_pages,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Annots" => vec![writer_annot.into()],
+    });
+    writer_doc.set_object(
+        writer_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Count" => 1,
+            "Kids" => vec![writer_page.into()],
+        },
+    );
+    let writer_catalog = writer_doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => writer_pages,
+    });
+    writer_doc.trailer.set("Root", writer_catalog);
+    use base64::Engine as _;
+    let writer_b64 = base64::engine::general_purpose::STANDARD.encode(save_pdf(&mut writer_doc));
+
     for (options, expected) in [
         (serde_json::json!({ "intent": "display" }), true),
         (
@@ -2272,6 +2412,32 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
         ),
         (
             serde_json::json!({ "intent": "display", "edits": {"documents": [], "entries": [{"action": "delete", "id": id}] }}),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "intent": "display",
+                "edits": {
+                    "documents": [writer_b64.clone()],
+                    "entries": [
+                        {"action": "delete", "id": id},
+                        {"action": "append", "id": "live-1", "appearanceDocument": 0, "appearanceIndex": 0}
+                    ]
+                }
+            }),
+            true,
+        ),
+        (
+            serde_json::json!({
+                "intent": "display",
+                "edits": {
+                    "documents": [writer_b64],
+                    "entries": [
+                        {"action": "delete", "id": id},
+                        {"action": "replace", "id": ft_id, "appearanceDocument": 0, "appearanceIndex": 0}
+                    ]
+                }
+            }),
             true,
         ),
         (serde_json::json!({ "intent": "none" }), false),

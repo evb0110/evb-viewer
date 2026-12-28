@@ -65,11 +65,20 @@ pub(crate) struct OcrPageTextVisibility {
     pub(crate) evb_ocr_lines: Option<Vec<OcrLayerLine>>,
     /// Fraction of the visible page area covered by qualifying drawn raster images (`0.0..=1.0`).
     pub(crate) image_coverage: f64,
+    #[serde(skip)]
+    pub(crate) scans: Option<ScanRegions>,
     /// Fraction of the visible page area covered by qualifying 1-bit monochrome
     /// (`ImageMask` or `BitsPerComponent == 1`) scan images (`0.0..=1.0`).
     pub(crate) bitonal_image_coverage: f64,
     /// Page clockwise rotation in degrees (`0`, `90`, `180`, or `270`).
     pub(crate) rotation: u16,
+}
+
+/// Unrotated page and large image rectangles for the in-process text census.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScanRegions {
+    pub(crate) view: [f64; 4],
+    pub(crate) images: Vec<[f64; 4]>,
 }
 
 /// One recognized line of an EVB OCR layer, in the layer's text space (y up).
@@ -1278,16 +1287,37 @@ fn inspect_page_text_visibility(
 
     let painted_text = scan.painted || inspection.painted;
     let visible_area = visible.map_or(0.0, |rect| rect.width().max(0.0) * rect.height().max(0.0));
-    let coverage_fraction = |tiles: Vec<ImageTile>| {
+    let coverage_fraction = |tiles: &[PdfRect]| {
         if visible_area > 0.0 && !tiles.is_empty() {
-            let raw = (union_rect_area(&scan_rects(tiles)) / visible_area).clamp(0.0, 1.0);
+            let raw = (union_rect_area(tiles) / visible_area).clamp(0.0, 1.0);
             (raw * 10_000.0).round() / 10_000.0
         } else {
             0.0
         }
     };
-    let image_coverage = coverage_fraction(image_tiles);
-    let bitonal_image_coverage = coverage_fraction(bitonal_image_tiles);
+    let images = scan_rects(image_tiles);
+    let image_coverage = coverage_fraction(&images);
+    let bitonal_image_coverage = coverage_fraction(&scan_rects(bitonal_image_tiles));
+    let scans = visible
+        .filter(|_| painted_text && !scan.hidden && image_coverage >= 0.25)
+        .and_then(|v| {
+            let images: Vec<_> = images
+                .iter()
+                .filter(|r| r.width() * r.height() >= visible_area * 0.25)
+                .map(|r| {
+                    [
+                        (r.x1 - v.x1) / v.width(),
+                        (v.y2 - r.y2) / v.height(),
+                        (r.x2 - v.x1) / v.width(),
+                        (v.y2 - r.y1) / v.height(),
+                    ]
+                })
+                .collect();
+            (!images.is_empty()).then_some(ScanRegions {
+                view: [v.x1, v.y1, v.x2, v.y2],
+                images,
+            })
+        });
     let rotation = resolve_page_rotation(&incremental.previous_document, page_id)
         .ok()
         .unwrap_or(0) as u16;
@@ -1301,6 +1331,7 @@ fn inspect_page_text_visibility(
         unsupported: scan.unsupported.map(str::to_string),
         evb_ocr_lines,
         image_coverage,
+        scans,
         bitonal_image_coverage,
         rotation,
     })

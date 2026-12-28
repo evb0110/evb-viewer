@@ -40,11 +40,31 @@ pub struct ReadingView {
     pub page_count: usize,
     pub zoom: f64,
     pub zoom_mode: String,
-    pub view_mode: String,
+    #[serde(flatten)]
+    pub view_mode: ReadingMode,
     pub continuous_scroll: bool,
     pub view_rotation: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+}
+
+/// Keep the shared viewMode values readable by earlier versions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingMode {
+    #[serde(rename = "viewMode")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_to_left: Option<bool>,
+}
+
+impl From<&str> for ReadingMode {
+    fn from(mode: &str) -> Self {
+        Self {
+            name: mode.into(),
+            right_to_left: None,
+        }
+    }
 }
 
 impl ReadingView {
@@ -708,7 +728,11 @@ impl Recent {
 /// A stale availability hint is never a reason to forget a document.
 /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
 pub(super) fn is_missing(path: &Path) -> bool {
-    fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
+    fs::metadata(path).is_err_and(|error| missing_on_disk(path, &error))
+}
+
+pub(super) fn missing_on_disk(path: &Path, error: &io::Error) -> bool {
+    fsio::is_missing(error) && volume_mounted(path)
 }
 
 pub(super) fn availability(path: &Path) -> Availability {
@@ -724,7 +748,7 @@ pub(super) fn availability(path: &Path) -> Availability {
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
 /// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
-fn is_gone(path: &Path) -> bool {
+pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
     }

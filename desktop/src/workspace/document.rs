@@ -27,7 +27,7 @@ use crate::{
     shell::settings::Settings,
     store::lease::ReadLease,
 };
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
 
@@ -43,8 +43,8 @@ pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
-/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. A larger
-/// one is read after its first edit.
+/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
+/// local files also get a whole read when their change time is too recent to trust.
 pub(crate) const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
 /// A failure remembers the command, never a destination or a replacement approval.
@@ -102,6 +102,14 @@ pub struct ScanProgressChanged;
 
 impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
 
+/// A receipt updates protection, never the annotations shown in a pane.
+/// Close and stalled-save prompts also depend on ordinary writes completing.
+pub struct DraftReceiptChanged {
+    pub refresh: bool,
+}
+
+impl gpui::EventEmitter<DraftReceiptChanged> for SharedDocument {}
+
 impl FailedSave {
     /// The file the reader chose, or the one whose name and folder a new copy gets.
     pub fn chosen(&self) -> Option<&Path> {
@@ -121,6 +129,13 @@ impl FailedSave {
     }
 }
 
+struct CardOwner {
+    tab: String,
+    view: gpui::EntityId,
+    pending: Option<usize>,
+    composing: bool,
+}
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
@@ -131,6 +146,7 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
+    picture: Option<Original>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -170,12 +186,14 @@ pub struct SharedDocument {
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
+    owners: std::collections::HashMap<String, CardOwner>,
     notes: NoteDrafts,
     pictures: Vec<Picture>,
     drafts: Drafts,
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
+    opening_witness: Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>>,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -197,13 +215,14 @@ pub struct SharedDocument {
     pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub scan_review: String,
+    pending_scan: Option<super::checkpoint::ScanCheckpoint>,
     pub(super) scan_run: Option<files::Cancel>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     pub(super) paging_work: Option<files::Cancel>,
-    keep_copy: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
@@ -254,6 +273,8 @@ struct Drafts {
     failure: Option<Error>,
     /// Tries a failed write again, so that protection comes back without another edit.
     retry: Option<gpui::Task<()>>,
+    /// One copy per draft generation. Reset drops its timer or queued file job.
+    copy: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
     /// The latest state on its way to the disk while a Save runs.
@@ -320,6 +341,7 @@ impl SharedDocument {
             || DocumentProjection {
                 destination: path,
                 published_destination: true,
+                picture: None,
                 directory: None,
                 requires_save_as: false,
                 pages_missing: false,
@@ -344,6 +366,7 @@ impl SharedDocument {
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
+            picture: projection.picture,
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
@@ -373,11 +396,13 @@ impl SharedDocument {
             chooser_turns: 0,
             views: 0,
             scan_views: Vec::new(),
+            owners: Default::default(),
             notes: NoteDrafts::new(),
             pictures: Vec::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
+            opening_witness: None,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -390,11 +415,12 @@ impl SharedDocument {
             correction: None,
             correction_seq: 0,
             scan: Review::of_file(on_disk),
+            scan_review: super::model::new_id("review"),
+            pending_scan: None,
             scan_run: None,
             scan_progress: Default::default(),
             paging: false,
             paging_work: None,
-            keep_copy: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -635,15 +661,22 @@ impl SharedDocument {
         if self.importing.is_some() {
             return;
         }
-        if self.edits.as_ref().is_none_or(PilotEdit::ready) {
+        let ready = self.edits.as_ref().is_none_or(PilotEdit::ready);
+        // A restored draft may already have annotations before its first scan review.
+        if self.opening_witness.is_none()
+            && (!ready || self.scan.on_disk.is_some())
+            && let Some(edits) = self.edits.clone()
+        {
+            let (done, witness) = futures::channel::oneshot::channel();
+            self.opening_witness = Some(witness.shared());
+            files::run_detached(self.destination(), cx.background_executor(), move || {
+                edits.remember_opening(CONTENT_AT_OPEN_BYTES);
+                let _ = done.send(());
+            });
+        }
+        if ready {
             self.refresh_previews(cx);
             return;
-        }
-        if let Some(edits) = self.edits.clone() {
-            files::run_detached(self.destination(), cx.background_executor(), move || {
-                edits.remember_content(CONTENT_AT_OPEN_BYTES);
-                edits.remember_sample(CONTENT_AT_OPEN_BYTES);
-            });
         }
         let (path, lease) = self.view_source();
         // The application wrote this page itself. Reading it back would only show a new
@@ -870,6 +903,7 @@ impl SharedDocument {
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
         }
+        self.picture = projection.picture;
         self.destination = projection.destination;
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
@@ -915,8 +949,16 @@ impl SharedDocument {
         self.view_source().0
     }
 
+    pub(crate) fn clean_picture(&self) -> Option<&Path> {
+        self.picture
+            .as_ref()
+            .map(|image| image.path.as_path())
+            .filter(|_| !self.published_destination && !self.unsaved())
+    }
+
     pub fn name(&self) -> String {
-        self.destination()
+        self.clean_picture()
+            .unwrap_or(&self.destination)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
@@ -948,9 +990,7 @@ impl SharedDocument {
             self.cancel_correction(cx);
             self.cancel_paging(cx);
             self.stop_scan_run(cx);
-            if self.keep_copy.as_ref().is_some_and(files::Cancel::cancel) {
-                self.keep_copy = None;
-            }
+            self.drafts.copy = None;
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
@@ -999,7 +1039,8 @@ impl SharedDocument {
         self.scan.stop_all();
         self.drafts.reset();
         self.settle_flushes();
-        self.notes.clear();
+        self.notes = NoteDrafts::new();
+        self.owners.clear();
         if let Some(edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
@@ -1026,7 +1067,15 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+    pub fn set_edits(&mut self, _tab: &str, edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        self.apply_edits(edits, &[], cx)
+    }
+    pub fn apply_edits(
+        &mut self,
+        mut edits: PilotEdit,
+        committed: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if crate::application::update::sealed(cx) {
             session::log(
                 serde_json::json!({"event": "edit-held", "reason": "update-restart"}),
@@ -1045,7 +1094,8 @@ impl SharedDocument {
             return false;
         }
         // Commit an admitted composition and its edit in one draft write.
-        self.notes.remove(tab);
+        self.notes
+            .retain(|_, n| !committed.iter().any(|id| id == n.id()));
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         let changed_bytes = self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes());
         let changed_store = self
@@ -1132,19 +1182,55 @@ impl SharedDocument {
 
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
+    #[cfg(test)]
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
-        let note = note.filter(NoteDraft::worth_recovering);
-        if note.is_some() && crate::application::update::sealed(cx) {
+        self.replace_notes(tab, note.into_iter().collect(), cx);
+    }
+
+    pub fn release_cards(&mut self, view: gpui::EntityId) {
+        self.owners.retain(|_, owner| owner.view != view);
+    }
+
+    pub fn sync_cards(
+        &mut self,
+        tab: &str,
+        view: gpui::EntityId,
+        mut notes: Vec<(NoteDraft, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owners.values().any(|o| o.tab == tab && o.view != view) {
             return;
         }
-        if self.notes.get(tab) == note.as_ref() {
+        notes.retain(|(n, _)| self.note_owner(n.id()).is_none_or(|owner| owner == tab));
+        self.release_cards(view);
+        for (n, composing) in &notes {
+            let pending = (*composing || n.has_local_changes()).then_some(n.page());
+            self.owners.insert(
+                n.id().to_owned(),
+                CardOwner {
+                    tab: tab.to_owned(),
+                    view,
+                    pending,
+                    composing: *composing,
+                },
+            );
+        }
+        self.replace_notes(tab, notes.into_iter().map(|(n, _)| n).collect(), cx);
+    }
+
+    fn replace_notes(&mut self, tab: &str, mut notes: Vec<NoteDraft>, cx: &mut Context<Self>) {
+        notes.retain(NoteDraft::worth_recovering);
+        if (!notes.is_empty() && crate::application::update::sealed(cx))
+            || self.notes.for_tab(tab).eq(&notes)
+        {
             return;
         }
-        let added = !self.notes.contains_key(tab) && note.is_some();
-        if let Some(note) = note {
+        let added = notes
+            .iter()
+            .any(|n| !self.notes.for_tab(tab).any(|old| old.id() == n.id()));
+        self.notes.retain(|t, _| t != tab);
+        for note in notes {
             self.notes.insert(tab.to_owned(), note);
-        } else {
-            self.notes.remove(tab);
         }
         self.persist_drafts(cx);
         if added {
@@ -1214,8 +1300,8 @@ impl SharedDocument {
             self.pictures[index].placed = placed;
         } else {
             self.pictures.remove(index);
-            cx.notify();
         }
+        cx.notify();
         self.persist_drafts(cx);
     }
 
@@ -1280,26 +1366,65 @@ impl SharedDocument {
         Ok(self.edits.as_ref().expect("the edit was admitted").clone())
     }
 
-    pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
-        self.notes.get(tab)
+    #[cfg(test)]
+    pub fn note<'a>(&'a self, tab: &'a str) -> Option<&'a NoteDraft> {
+        self.notes.for_tab(tab).next()
+    }
+    pub fn notes_for(&self, tab: &str) -> Vec<NoteDraft> {
+        self.notes.for_tab(tab).cloned().collect()
+    }
+
+    pub fn unfinished_note(&self) -> Option<(&str, usize)> {
+        self.owners
+            .iter()
+            .find_map(|(id, owner)| owner.pending.map(|p| (id.as_str(), p)))
+    }
+
+    pub fn note_pending(&self, id: &str) -> bool {
+        self.owners.get(id).is_some_and(|o| o.pending.is_some())
+            || self
+                .notes
+                .values()
+                .any(|n| n.id() == id && n.has_local_changes())
     }
 
     pub fn note_owner(&self, id: &str) -> Option<&str> {
-        self.notes
-            .iter()
-            .find_map(|(tab, draft)| (draft.id() == id).then_some(tab.as_str()))
+        self.owners
+            .get(id)
+            .map(|owner| owner.tab.as_str())
+            .or_else(|| {
+                self.notes
+                    .iter()
+                    .find_map(|(t, n)| (n.id() == id).then_some(t.as_str()))
+            })
     }
 
-    /// Keep the live composition when another view opens the same annotation.
-    /// The move and the next recovery snapshot must include the same text.
-    pub fn edit_note(&mut self, tab: &str, note: NoteDraft, cx: &mut Context<Self>) -> NoteDraft {
-        let owner = self.note_owner(note.id()).map(str::to_owned);
-        let note = owner
-            .and_then(|owner| self.notes.remove(&owner))
-            .unwrap_or(note);
-        self.set_note(tab, Some(note.clone()), cx);
+    pub fn edit_note(
+        &mut self,
+        tab: &str,
+        view: gpui::EntityId,
+        note: NoteDraft,
+        cx: &mut Context<Self>,
+    ) -> Result<NoteDraft, (String, String)> {
+        if let Some(owner) = self.owners.get(note.id()).filter(|o| o.composing) {
+            return Err((owner.tab.clone(), note.id().to_owned()));
+        }
+        self.owners.insert(
+            note.id().to_owned(),
+            CardOwner {
+                tab: tab.to_owned(),
+                view,
+                pending: None,
+                composing: false,
+            },
+        );
+        let live = self.notes.values().find(|n| n.id() == note.id()).cloned();
+        if let Some(n) = &live {
+            self.notes.insert(tab.to_owned(), n.clone());
+            self.persist_drafts(cx);
+        }
         cx.notify();
-        note
+        Ok(live.unwrap_or(note))
     }
 
     /// Why the newest edits are not protected. A write that lost to the new bytes of a running
@@ -1353,7 +1478,11 @@ impl SharedDocument {
     pub(super) fn discard_confirmed(&self, answers: &super::close::Confirmations) -> bool {
         let review = self.review.pending();
         let dirty = self.edits.as_ref().filter(|edits| edits.dirty());
-        (dirty.is_some() || review.is_some())
+        (dirty.is_some() || review.is_some() || self.has_open_note())
+            && self
+                .notes
+                .iter()
+                .all(|(tab, n)| !n.has_local_changes() || answers.covers_note(tab, n))
             && dirty.is_none_or(|edits| answers.covers_document(self.key, edits.generation()))
             && review.is_none_or(|generation| answers.covers_review(self.key, generation))
     }
@@ -1390,41 +1519,22 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> futures::channel::oneshot::Receiver<bool> {
         let (sender, receiver) = futures::channel::oneshot::channel();
-        self.persist_drafts(cx);
-        let Some(during) = self.during_save.clone() else {
-            self.drafts.flushes.push(sender);
+        // A refusal may be visible before its receipt reaches the window.
+        // Answer existing requests first, then retry under a new state number.
+        if self.during_save.is_some() {
             self.settle_flushes();
-            return receiver;
-        };
-        // The Save can wait for its drive for good, and what is written beside it is as safe.
-        let written = files::run_apart(cx.background_executor(), move || during.write());
-        cx.spawn(async move |this, cx| {
-            if written.await {
-                let _ = this.update(cx, |document, _| {
-                    let partial = document
-                        .drafts
-                        .queued
-                        .as_ref()
-                        .map_or(document.drafts.partial, |queued| queued.partial);
-                    let complete = !partial
-                        && !document
-                            .edits
-                            .as_ref()
-                            .is_some_and(PilotEdit::recovering_drafts);
-                    let _ = sender.send(complete);
-                });
-                return;
-            }
-            let _ = this.update(cx, |document, _| {
-                if document.save_hangs() {
-                    let _ = sender.send(false);
-                    return;
-                }
-                document.drafts.flushes.push(sender);
-                document.settle_flushes();
-            });
-        })
-        .detach();
+        }
+        self.write_drafts(cx, true);
+        self.drafts.flushes.push(sender);
+        self.settle_flushes();
+        if let Some(during) = self.during_save.clone()
+            && !self.drafts.flushes.is_empty()
+        {
+            // Register before starting the write so even an immediate refusal
+            // answers this request through the numbered receipt.
+            let task = files::run_apart(cx.background_executor(), move || during.write());
+            cx.background_executor().spawn(task).detach();
+        }
         receiver
     }
 
@@ -1447,10 +1557,36 @@ impl SharedDocument {
                 .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)))
     }
 
-    /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
-    fn settle_flushes(&mut self) {
-        if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
+    pub(crate) fn settle_flushes(&mut self) {
+        if self.drafts.flushes.is_empty() {
             return;
+        }
+        let Some(written) = self.flush_result() else {
+            return;
+        };
+        for flush in self.drafts.flushes.drain(..) {
+            let _ = flush.send(written);
+        }
+    }
+
+    /// A handover keeps its waiters until the latest side receipt arrives or
+    /// the ordinary writer takes them back. A current refusal answers immediately.
+    fn flush_result(&self) -> Option<bool> {
+        if let Some(during) = &self.during_save {
+            let Some(written) = during.write_result() else {
+                return (self.save_hangs() && during.waiting_for_place()).then_some(false);
+            };
+            if !written {
+                return Some(false);
+            }
+            return self
+                .drafts
+                .queued
+                .is_none()
+                .then(|| self.is_kept_beside_save());
+        }
+        if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
+            return None;
         }
         // The old crash checkpoint stays intact until its working baseline
         // arrives. Never acknowledge a newer composition as already stored.
@@ -1460,29 +1596,26 @@ impl SharedDocument {
                     && self.drafts.stored.as_ref() != Some(&self.drafting(edits))
             });
         if deferred && self.importing.is_some() {
-            return;
+            return None;
         }
-        let written = !deferred && self.drafts.failure.is_none();
-        for flush in self.drafts.flushes.drain(..) {
-            let _ = flush.send(written);
-        }
+        Some(!deferred && !self.drafts.partial && self.drafts.failure.is_none())
     }
 
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
-        self.write_drafts(cx);
+        self.write_drafts(cx, false);
         self.settle_flushes();
     }
 
-    fn write_drafts(&mut self, cx: &mut Context<Self>) {
+    fn write_drafts(&mut self, cx: &mut Context<Self>, flushing: bool) {
         let Some(edits) = &self.edits else {
             return;
         };
         if !self.persist || self.paging {
             return;
         }
-        if self.saving {
+        if self.during_save.is_some() {
             if !edits.recovering_drafts() {
-                self.write_during_save(cx);
+                self.write_during_save(cx, flushing);
             }
             return;
         }
@@ -1501,7 +1634,7 @@ impl SharedDocument {
         let prove = std::mem::take(&mut self.drafts.prove);
         if stored && !prove {
             if self.drafts.failure.take().is_some() {
-                cx.notify();
+                cx.emit(DraftReceiptChanged { refresh: true });
             }
             return;
         }
@@ -1532,14 +1665,16 @@ impl SharedDocument {
 
     /// The Save's worker holds the directory: the latest state goes beside its drafts, and into the
     /// revision the Save commits.
-    fn write_during_save(&mut self, cx: &mut Context<Self>) {
+    fn write_during_save(&mut self, cx: &mut Context<Self>, flushing: bool) {
         let (Some(during), Some(edits)) = (self.during_save.clone(), &self.edits) else {
             return;
         };
         let wanted = self.drafting(edits);
         let is_queued = self.drafts.failure.is_none()
             && matches!(&self.drafts.queued, Some(queued) if queued.content == wanted);
-        if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
+        if (is_queued || self.drafts.stored.as_ref() == Some(&wanted))
+            && (!flushing || during.is_written())
+        {
             return;
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
@@ -1553,7 +1688,8 @@ impl SharedDocument {
         if dropped_stored {
             cx.notify();
         }
-        if needs_writer {
+        // A flush launches its own write outside the file lanes.
+        if needs_writer && !flushing {
             cx.background_executor()
                 .spawn(async move { during.write() })
                 .detach();
@@ -1570,6 +1706,7 @@ impl SharedDocument {
         let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
             return;
         };
+        let refresh = self.drafts.failure.as_ref() != result.as_ref().err();
         match result {
             Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
@@ -1579,7 +1716,7 @@ impl SharedDocument {
                 self.drafts.retry = None;
             }
         }
-        cx.notify();
+        cx.emit(DraftReceiptChanged { refresh });
     }
 
     /// The disk does not have the newest unsaved work. The reader is told, and it is tried again.
@@ -1617,6 +1754,15 @@ impl SharedDocument {
         if !std::sync::Weak::ptr_eq(&permit, &std::sync::Arc::downgrade(&self.drafts.permit)) {
             return;
         }
+        let previous_directory = self.directory.clone();
+        let previous_failure = self.drafts.failure.clone();
+        let metadata_changed = projection.as_ref().is_some_and(|next| {
+            self.destination != next.destination
+                || self.published_destination != next.published_destination
+                || self.requires_save_as != next.requires_save_as
+                || self.pages_missing != next.pages_missing
+                || self.version != next.version
+        });
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
         let switched_working = projection
@@ -1635,31 +1781,58 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if self.keep_copy.is_none()
-                    && let Some(edits) = self.edits.clone()
-                {
-                    let (cancel, task) =
-                        files::run(self.destination(), cx.background_executor(), move || {
-                            edits.keep_copy()
-                        })
-                        .cancellable();
-                    self.keep_copy = Some(cancel);
-                    cx.spawn(async move |this, cx| {
-                        if task.await.is_some() {
-                            let _ = this.update(cx, |document, _| document.keep_copy = None);
+                if self.directory.is_some() && self.drafts.copy.is_none() {
+                    self.drafts.copy = Some(cx.spawn(async move |this, cx| {
+                        let lifetime = std::sync::Arc::new(());
+                        let mut progress = crate::pilot_edit::CopyProgress::default();
+                        progress.permits = Some([permit, std::sync::Arc::downgrade(&lifetime)]);
+                        while let Ok(Some((path, edits))) = this.read_with(cx, |doc, _| {
+                            doc.edits.clone().map(|edits| (doc.destination(), edits))
+                        }) {
+                            let (retry, next) =
+                                files::run(path, cx.background_executor(), move || {
+                                    (edits.keep_copy(&mut progress), progress)
+                                })
+                                .await;
+                            if !retry {
+                                break;
+                            }
+                            progress = next;
+                            cx.background_executor().timer(DRAFTS_RETRY).await;
                         }
-                    })
-                    .detach();
+                    }));
                 }
             }
             Err(error) => self.draft_refused(error, cx),
         }
         if std::mem::take(&mut self.drafts.again) {
-            self.write_drafts(cx);
+            self.write_drafts(cx, false);
         }
         self.settle_flushes();
-        // The directory may be new: the window checkpoints name it.
-        cx.notify();
+        if switched_working || metadata_changed {
+            cx.notify();
+        } else {
+            // The first directory needs a window checkpoint, even without an edit.
+            cx.emit(DraftReceiptChanged {
+                refresh: self.directory != previous_directory
+                    || self.drafts.failure != previous_failure
+                    || proven,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deliver_draft_receipt_for_test(
+        &mut self,
+        proven: bool,
+        result: Result<Option<String>, Error>,
+        projection: Option<DocumentProjection>,
+        cx: &mut Context<Self>,
+    ) {
+        let permit = std::sync::Arc::downgrade(&self.drafts.permit);
+        let wanted = self.drafting(self.edits.as_ref().unwrap());
+        self.drafts.writing = true;
+        self.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
     }
 
     /// S1 of a Save from any view, or of Repair PDF and Save (`repair`, M18). `None` when one is
@@ -1777,41 +1950,58 @@ impl SharedDocument {
             self.chooser_turns += 1;
             self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
-            let stored = self.drafts.stored.take();
-            let partial = self.drafts.partial;
-            self.drafts.reset();
             self.know_scan_source(cx);
-            if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
-                let wanted = self.drafting(edits);
-                let during = ticket.during();
-                // The Save's worker writes it as soon as it has the directory.
-                let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
-                let (number, _) = during.update(edits, wanted.notes.clone());
-                if !partial && complete && stored.as_ref() == Some(&wanted) {
-                    during.mark_stored();
-                    self.drafts.stored = stored;
-                } else {
-                    self.drafts.queued = Some(Queued {
-                        number,
-                        content: wanted,
-                        partial: !complete,
-                    });
-                }
-                let mut receipts = during.receipts();
-                self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
-                    while let Some(receipt) = receipts.next().await {
-                        let settled = this
-                            .update(cx, |document, cx| document.settle_side_receipt(receipt, cx));
-                        if settled.is_err() {
-                            break;
-                        }
-                    }
-                }));
-                self.during_save = Some(during);
+            if let Ok(ticket) = &ticket {
+                self.handover(ticket.during(), cx);
             }
         }
         cx.notify();
         Some(ticket)
+    }
+
+    pub(super) fn handover(&mut self, during: DuringSave, cx: &mut Context<Self>) {
+        let stored = self.drafts.stored.take();
+        let can_inherit = !self.drafts.partial && !self.drafts.writing;
+        self.drafts.reset();
+        if let Some(edits) = &self.edits {
+            let wanted = self.drafting(edits);
+            // The Save's worker writes it as soon as it has the directory.
+            let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
+            let (number, _) = during.update(edits, wanted.notes.clone());
+            if can_inherit && complete && stored.as_ref() == Some(&wanted) {
+                during.mark_stored();
+                self.drafts.stored = stored;
+            } else {
+                self.drafts.queued = Some(Queued {
+                    number,
+                    content: wanted,
+                    partial: !complete,
+                });
+            }
+            let mut receipts = during.receipts();
+            self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
+                while let Some(receipt) = receipts.next().await {
+                    let settled = this.update(cx, |document, cx| {
+                        document.settle_side_receipt(receipt, cx);
+                        document.settle_flushes();
+                    });
+                    if settled.is_err() {
+                        break;
+                    }
+                }
+            }));
+            self.during_save = Some(during);
+        }
+    }
+
+    pub(super) fn end_handover(&mut self, cx: &mut Context<Self>, failed: bool) {
+        if let Some(during) = self.during_save.take() {
+            during.end();
+            self.drafts.reset();
+            if failed {
+                self.persist_drafts(cx);
+            }
+        }
     }
 
     /// S5: settles the Save on the history as it is now. Views reopen at the bytes that hold the edits.

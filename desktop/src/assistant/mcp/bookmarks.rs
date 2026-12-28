@@ -137,6 +137,32 @@ fn trimmed_named(input: &Map<String, Value>) -> Value {
         .map_or(Value::Null, Into::into)
 }
 
+fn children(
+    input: &Map<String, Value>,
+    outline: &Outline,
+    id: &str,
+) -> Result<Option<Vec<Value>>, String> {
+    let Some(raw) = input.get("items").or_else(|| input.get("children")) else {
+        return Ok(None);
+    };
+    if input.get("children").is_some_and(|other| other != raw) {
+        return Err("items and children disagree.".into());
+    }
+    let list = raw
+        .as_array()
+        .ok_or("Expected a list of child bookmarks.")?;
+    list.iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let child = value
+                .as_object()
+                .ok_or_else(|| format!("Child {} must be a bookmark object.", i + 1))?;
+            entry(child, outline, id).map_err(|error| format!("Child {}: {error}", i + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 /// `normalizeBookmarkEntry`.
 fn entry(input: &Map<String, Value>, outline: &Outline, id: &str) -> Result<Value, String> {
     let title = raw_string(input, "title")
@@ -144,16 +170,46 @@ fn entry(input: &Map<String, Value>, outline: &Outline, id: &str) -> Result<Valu
         .filter(|t| !t.is_empty())
         .unwrap_or(outline.untitled);
     let index = page_index_input(input, outline.total, id)?;
-    let raw_items = match input.get("items") {
-        Some(Value::Array(items)) => Some(items),
-        _ => input.get("children").and_then(Value::as_array),
-    };
-    let items = raw_items
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .map(|item| entry(item, outline, id))
-        .collect::<Result<Vec<_>, _>>()?;
+    for (key, value) in input {
+        let expected = match key.as_str() {
+            "page" | "pageNumber" | "pageIndex" | "pageYRatio" | "yRatio" | "pageAnchorRatio"
+                if !value.is_number() && !value.is_null() =>
+            {
+                "a number"
+            }
+            "bold" | "italic" if !value.is_boolean() => "true or false",
+            "title" if !value.is_string() => "text",
+            "namedDest" | "dest" | "color" if !value.is_string() && !value.is_null() => {
+                "text or null"
+            }
+            _ => continue,
+        };
+        return Err(format!("Bookmark {key} must be {expected}."));
+    }
+    if let Some(index) = index {
+        for (key, expected) in [
+            ("page", index + 1),
+            ("pageNumber", index + 1),
+            ("pageIndex", index),
+        ] {
+            if number(input, key).is_some_and(|n| n != expected as f64) {
+                return Err(format!("Bookmark {key} conflicts with another page field."));
+            }
+        }
+    }
+    for (key, alias) in [
+        ("namedDest", "dest"),
+        ("pageYRatio", "yRatio"),
+        ("pageYRatio", "pageAnchorRatio"),
+        ("yRatio", "pageAnchorRatio"),
+    ] {
+        if let (Some(a), Some(b)) = (input.get(key), input.get(alias))
+            && a != b
+        {
+            return Err(format!("Bookmark {key} and {alias} disagree."));
+        }
+    }
+    let items = children(input, outline, id)?.unwrap_or_default();
     Ok(json!({
         "title": title,
         "pageIndex": index,
@@ -1053,17 +1109,8 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             if has(changes, "color") {
                 updated["color"] = nullable_color(changes, "color");
             }
-            let children = match changes.get("items") {
-                Some(Value::Array(items)) => Some(items),
-                _ => changes.get("children").and_then(Value::as_array),
-            };
-            if let Some(children) = children {
-                updated["items"] = children
-                    .iter()
-                    .filter_map(Value::as_object)
-                    .map(|item| entry(item, outline, id))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into();
+            if let Some(children) = children(changes, outline, id)? {
+                updated["items"] = children.into();
             }
             list[index] = updated;
             check_change(outline, &items, id)?;
@@ -1092,9 +1139,10 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             remove_paths(&items, &roots, &mut Vec::new())
         }
         "bookmarks.set_style" => {
-            let by_path = ["path", "paths", "items", "bookmarks", "range"]
-                .iter()
-                .any(|key| has(input, key));
+            let by_path = path_input(input, "parentPath").is_some_and(|path| !path.is_empty())
+                || ["path", "paths", "items", "bookmarks", "range"]
+                    .iter()
+                    .any(|key| has(input, key));
             check_revision(outline, input, id, by_path)?;
             let targets = style_targets(&mut items, input, id)?;
             let (bold, italic, color) = style_update(input, id)?;

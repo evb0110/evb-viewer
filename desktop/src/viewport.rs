@@ -915,6 +915,8 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    /// Explicit reading order for this view. Otherwise follow the file.
+    right_to_left: Option<bool>,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -923,7 +925,7 @@ pub struct Viewer {
     last_scroll: Scroll,
     /// A facing spread can tie, and a low bookmark can show more of the next
     /// page. Keep the requested page until the reader moves away.
-    jump_landing: Option<Scroll>,
+    jump_landing: Option<usize>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
@@ -1262,6 +1264,7 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            right_to_left: None,
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -1403,9 +1406,14 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
+        }
+        self.set_pane_visible(shown);
+        if resumed {
+            self.refresh_pdf(false, cx);
         }
     }
 
@@ -1415,6 +1423,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
@@ -1728,6 +1737,12 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        if self.tab.picture_open.is_some()
+            || (self.owner().is_none() && crate::pilot_edit::combine::is_image(&path))
+        {
+            self.restore_picture(cx);
+            return;
+        }
         #[cfg(test)]
         if SLOW_FILES.get() {
             cx.notify();
@@ -1744,7 +1759,15 @@ impl Viewer {
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            let grant = Grant::acquire(path)?;
+            if lease.is_none()
+                && grant
+                    .format
+                    .is_some_and(crate::pilot_edit::combine::image_format)
+            {
+                return Ok(None);
+            }
+            Opened::from_grant(grant, edits, readers, lease).map(Some)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1752,7 +1775,11 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
+                Some(result) => viewer.opened(id, result, cx),
+                None if id == viewer.next_document => viewer.restore_picture(cx),
+                None => {}
+            });
         })
         .detach();
         cx.notify();
@@ -1988,8 +2015,12 @@ impl Viewer {
                     kind,
                     mut reply,
                     rejected,
+                    text_box,
                 } in replies
                 {
+                    if sender.is_closed() {
+                        break;
+                    }
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
                         Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
@@ -2001,7 +2032,9 @@ impl Viewer {
                     // Build the inventory off the UI thread after the worker
                     // admitted the envelope and checked its generation.
                     let text = match &mut reply {
-                        Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
+                        Ok(Reply::Data { data, .. }) => data
+                            .take()
+                            .and_then(|data| PageData::decode_for_page(data, text_box)),
                         _ => None,
                     };
                     if sender
@@ -2393,6 +2426,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
@@ -2599,6 +2633,7 @@ impl Viewer {
             self.rotation,
             self.equalize_widths,
             self.view_mode,
+            self.right_to_left(),
             self.continuous,
             self.page,
             scale,
@@ -3131,6 +3166,7 @@ impl Viewer {
     fn set_current_page(&mut self, page: usize) {
         if self.page != page {
             self.clear_active_bookmark();
+            self.jump_landing = None;
             self.page = page;
         }
     }
@@ -3167,7 +3203,7 @@ impl Viewer {
         let previous = self.page;
         self.set_current_page(page);
         place(self);
-        self.jump_landing = self.continuous.then_some(self.scroll);
+        self.jump_landing = self.continuous.then_some(self.page);
         self.resize_anchor = None;
         self.rested = false;
         if self.page != previous {
@@ -3310,6 +3346,21 @@ impl Viewer {
         }
         let centre = self.centre();
         self.relayout_around(centre, false, |viewer| viewer.view_mode = view_mode);
+    }
+
+    fn right_to_left(&self) -> bool {
+        self.right_to_left.unwrap_or_else(|| {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.reader.catalog.as_ref())
+                .is_some_and(|catalog| catalog.right_to_left)
+        })
+    }
+
+    fn set_right_to_left(&mut self, rtl: bool) {
+        self.relayout_around(self.centre(), false, |viewer| {
+            viewer.right_to_left = Some(rtl)
+        });
     }
 
     /// The next or previous row's first page.
@@ -3540,6 +3591,15 @@ impl Viewer {
         }
         let before = self.scroll;
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
+        if self.scroll.left != before.left || self.scroll.top != before.top {
+            self.jump_landing = None;
+        }
+        // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
+        // bubble and the fast strip read this same page until the next move.
+        if self.continuous && self.thumb_owns_page() && self.scroll != before {
+            let page = geometry.page_indicator(self.scroll, self.page);
+            self.set_current_page(page);
+        }
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -3807,7 +3867,7 @@ impl Viewer {
                     || sidebar.focuses.list.is_focused(window)
             });
             if self.document.is_some()
-                && !self.editor.composing()
+                && self.editor.label_draft().is_none()
                 && !self.controls.entering_page()
                 && self.controls.zoom_popover_field().is_none()
                 && !self.controls.menu_open(cx)
@@ -3838,27 +3898,14 @@ impl Viewer {
             return;
         }
         // C3: Shift+F10 or the Menu key opens the canvas context menu at focus.
-        if !self.editor.composing() && context_menu::is_context_menu_key(event) {
+        if self.editor.label_draft().is_none() && context_menu::is_context_menu_key(event) {
             self.canvas_context_menu_from_keyboard(window, cx);
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape"
-            && self.editor.composing_sticky_note()
-            && let Some(note) = self.editor.draft_focus(cx)
-        {
-            // Text beside the open note was selected: Escape leaves it and returns to the note.
-            if let Some(document) = &mut self.document {
-                document.text.clear();
-            }
-            window.focus(&note, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
-        if self.editor.composing()
+        if self.editor.label_draft().is_some()
             || self.document.is_none()
             || modifiers.alt
             || modifiers.control
@@ -3879,7 +3926,7 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_for_link(cx);
+                    self.release_annotation_focus(cx);
                     cx.stop_propagation();
                     cx.notify();
                 } else if self.step_note_marker(modifiers.shift, bounds, cx) {
@@ -3973,7 +4020,12 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.jump_landing == Some(scroll) {
+        let landed = self.jump_landing == Some(self.page)
+            && geometry
+                .page_rects
+                .get(self.geometry_page(self.page) - 1)
+                .is_some_and(|rect| geometry.visible_area(rect, scroll, 0.) > 0.);
+        if self.thumb_owns_page() || landed {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)
@@ -3995,7 +4047,7 @@ impl Viewer {
                 if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
                     self.scroll = scroll;
                 }
-                self.jump_landing = self.continuous.then_some(self.scroll);
+                self.jump_landing = self.continuous.then_some(self.page);
                 // This size may not show all of it: the next one starts from it again.
                 self.resize_anchor = Some(anchor);
             }
@@ -4052,9 +4104,6 @@ impl Viewer {
                 }
                 self.last_scroll = self.scroll;
             }
-        }
-        if self.jump_landing != Some(self.scroll) {
-            self.jump_landing = None;
         }
         if self.continuous {
             self.set_current_page(self.indicated_page(&geometry, self.scroll));
@@ -4621,6 +4670,7 @@ impl Viewer {
                     self.rotation,
                     self.equalize_widths,
                     self.view_mode,
+                    self.right_to_left(),
                     target_page,
                     target_scale,
                     viewport,
@@ -4948,9 +4998,10 @@ impl Viewer {
             && let Some(query) = document.text.request(read_id, self.page)
         {
             self.tile_request_id = read_id;
+            let text_box = document.text.pending_text_box(&document.pages);
             let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(read_id, query),
-                Source::Djvu(_) => document.session.read_djvu(read_id, query),
+                Source::Pdf(_) => document.session.read_viewer_data(read_id, query, text_box),
+                Source::Djvu(_) => document.session.read_djvu(read_id, query, text_box),
             };
             if let Err(error) = sent {
                 failed = Some(error.to_string());
@@ -6280,6 +6331,57 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
     Some(Arc::new(RenderImage::new([image::Frame::new(rotated)])))
 }
 
+impl Viewer {
+    fn can_select_page_text(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.document.is_some()
+            && !crate::assistant::panel::has_open_guide(
+                window.window_handle().window_id().as_u64(),
+                cx,
+            )
+            && !self.scan_open()
+            && !self.converting()
+            && self.dialog_kind().is_none()
+    }
+
+    fn select_page_text(
+        &mut self,
+        doc_id: u64,
+        runs: &[crate::selection::layer::PublishedRun],
+        data: Option<&accesskit::ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_select_page_text(window, cx)
+            && let Some(accesskit::ActionData::SetTextSelection(selection)) = data
+            && let Some(doc) = &mut self.document
+            && doc.id == doc_id
+        {
+            let accepted =
+                crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
+                    .is_some_and(|(anchor, focus)| doc.text.select_accessible(anchor, focus));
+            if !accepted {
+                // Foreign or obsolete positions do not replace a current selection.
+                if ![selection.anchor, selection.focus]
+                    .iter()
+                    .all(|pos| runs.iter().any(|run| run.contains(*pos)))
+                {
+                    return;
+                }
+                doc.text.clear();
+                self.editor.feedback_key("common.selectionUnavailable");
+            }
+            doc.text.leave_link();
+            self.release_annotation_focus(cx);
+            window.focus(&self.focus, cx);
+            if accepted {
+                // SetTextSelection submits a range atomically. A caret has no markup.
+                self.apply_armed_markup(cx);
+            }
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::motion::note_window_renderer(window);
@@ -6367,6 +6469,10 @@ impl Render for Viewer {
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
+        let text_runs = Rc::new(std::cell::OnceCell::<(
+            u64,
+            Vec<crate::selection::layer::PublishedRun>,
+        )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
         let conversion = self.conversion_dialog(cx);
@@ -6377,6 +6483,20 @@ impl Render for Viewer {
             .when(reading && conversion.is_none(), |area| {
                 area.track_focus(&self.focus)
             })
+            .when(self.can_select_page_text(window, cx), |area| {
+                let text_runs = text_runs.clone();
+                let entity = entity.clone();
+                area.on_a11y_action(
+                    accesskit::Action::SetTextSelection,
+                    move |data, window, cx| {
+                        if let Some((doc_id, runs)) = text_runs.get() {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.select_page_text(*doc_id, runs, data, window, cx)
+                            });
+                        }
+                    },
+                )
+            })
             .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
                 if viewer.review_open() {
                     viewer.clear_review_selection(false, window, cx);
@@ -6385,10 +6505,14 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let text_runs = text_runs.clone();
                 let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
                     if let Some((id, scale, text, note, labels)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, &strings, &labels, builder));
+                        let (actions, runs) =
+                            text.accessible(id, scale, note, &strings, &labels, builder);
+                        links.set(actions);
+                        let _ = text_runs.set((id, runs));
                     }
                 }
             })
@@ -6799,9 +6923,11 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
+                viewer.target_focused_note(window, cx);
                 viewer.commit_note(window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CancelNote, window, cx| {
+                viewer.target_focused_note(window, cx);
                 viewer.escape_note(window, cx)
             }))
             .size_full()
@@ -6971,7 +7097,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
-        self.scroll.top = (self.scroll.top + dy).max(0.0);
+        self.scroll_by(0., dy);
         cx.notify();
     }
 
@@ -7771,6 +7897,47 @@ mod tests {
             viewer.prepare(bounds, 1., false, cx);
             assert_eq!(viewer.page, 1, "scrolling back must not replay the jump");
         });
+    }
+
+    #[gpui::test]
+    fn a_jump_to_the_last_page_survives_a_resize_that_fits_the_book(cx: &mut gpui::TestAppContext) {
+        for (focus, expected) in [(Some(560.), 3), (Some(340.), 2), (None, 3)] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    PageBox {
+                        view_box: [0., 0., 600., 200.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    3
+                ];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.zoom = Zoom::Manual(1.);
+                viewer.continuous = true;
+                viewer.view_mode = layout::ViewMode::Single;
+                let bounds =
+                    |height| Bounds::new(point(px(0.), px(0.)), size(px(800.), px(height)));
+                viewer.prepare(bounds(400.), 1., false, cx);
+                viewer.jump(3);
+                viewer.prepare(bounds(400.), 1., false, cx);
+                assert!(viewer.scroll.top > 0.);
+                viewer.prepare(bounds(900.), 1., false, cx);
+                assert_eq!(viewer.scroll.top, 0.);
+                assert_eq!(viewer.page, 3);
+                if let Some(y) = focus {
+                    viewer.zoom_to(Zoom::Manual(8.), (400., y));
+                    // The toolbar reads before the page surface prepares this frame.
+                    assert_eq!(viewer.pending_toolbar_page(), expected);
+                } else {
+                    viewer.set_continuous(false);
+                    viewer.prepare(bounds(900.), 1., false, cx);
+                    viewer.set_continuous(true);
+                }
+                viewer.prepare(bounds(900.), 1., false, cx);
+                assert_eq!(viewer.page, expected);
+            });
+        }
     }
 
     /// L03: growing a viewport near the end of a document clamps scroll, and

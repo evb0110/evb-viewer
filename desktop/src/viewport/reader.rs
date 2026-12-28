@@ -192,7 +192,7 @@ impl Readers {
     }
 
     #[cfg(test)]
-    fn inert(
+    pub(super) fn inert(
         &self,
         path: std::path::PathBuf,
         pages: Vec<PageBox>,
@@ -398,6 +398,7 @@ impl Reader {
                 sender: Arc::new(sender),
                 generation: 0,
                 wanted: true,
+                text_box: None,
             },
         );
         let _ = self.wake.try_send(());
@@ -479,6 +480,7 @@ pub(super) struct Message {
     pub kind: RequestKind,
     pub reply: Result<Reply, Error>,
     pub rejected: Option<String>,
+    pub text_box: Option<([f64; 4], u16)>,
 }
 
 pub(super) struct Client {
@@ -490,6 +492,7 @@ struct Interest {
     sender: Arc<mpsc::Sender<Message>>,
     generation: u64,
     wanted: bool,
+    text_box: Option<([f64; 4], u16)>,
 }
 
 enum Work {
@@ -886,7 +889,8 @@ impl Client {
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false).map(|_| ())
+        self.submit_work(work, key, generation, false, None)
+            .map(|_| ())
     }
 
     fn submit_work(
@@ -895,6 +899,7 @@ impl Client {
         mut key: Option<TileKey>,
         generation: u64,
         optional_base: bool,
+        text_box: Option<([f64; 4], u16)>,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -915,6 +920,7 @@ impl Client {
             sender: self.sender.clone(),
             generation,
             wanted: true,
+            text_box,
         };
         if optional_base {
             if !queue.try_submit_base(demand, view) {
@@ -957,19 +963,43 @@ impl Client {
         appearances: Vec<Arc<Appearance>>,
     ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
+        self.submit_work(
+            Work::Pdf(tile, appearances),
+            Some(key),
+            generation,
+            true,
+            None,
+        )
     }
 
     pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu { preview: false }, Some(key), generation, true)
+        self.submit_work(
+            Work::Djvu { preview: false },
+            Some(key),
+            generation,
+            true,
+            None,
+        )
     }
 
-    pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
-        self.submit(Work::Text(query), None, generation)
+    pub fn read_viewer_data(
+        &self,
+        generation: u64,
+        query: Value,
+        text_box: Option<([f64; 4], u16)>,
+    ) -> Result<(), Error> {
+        self.submit_work(Work::Text(query), None, generation, false, text_box)
+            .map(|_| ())
     }
 
-    pub fn read_djvu(&self, generation: u64, task: Value) -> Result<(), Error> {
-        self.submit(Work::DjvuText(task), None, generation)
+    pub fn read_djvu(
+        &self,
+        generation: u64,
+        task: Value,
+        text_box: Option<([f64; 4], u16)>,
+    ) -> Result<(), Error> {
+        self.submit_work(Work::DjvuText(task), None, generation, false, text_box)
+            .map(|_| ())
     }
 
     pub fn release(&self) -> Result<(), Error> {
@@ -1020,6 +1050,7 @@ impl Interest {
                 error: Error::new("cancelled", "The view moved away"),
             }),
             rejected: None,
+            text_box: None,
         });
     }
 }
@@ -1059,6 +1090,7 @@ fn deliver(
             kind,
             reply,
             rejected: rejected.clone(),
+            text_box: view.text_box,
         });
     }
 }
@@ -1738,6 +1770,7 @@ mod tests {
                 sender: Arc::new(sender),
                 generation,
                 wanted: true,
+                text_box: None,
             },
             receiver,
         )
@@ -2297,7 +2330,7 @@ mod tests {
         let (reader, left) = refusing(&path, ended, 100);
         let (client, replies) = reader.subscribe();
         for asked in 1..=2 {
-            client.read_viewer_data(asked, json!({})).unwrap();
+            client.read_viewer_data(asked, json!({}), None).unwrap();
             let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(answer.reply.unwrap_err().code, "refused-in-test");
             assert_eq!(client.process_id(), 0);
@@ -2375,7 +2408,7 @@ mod tests {
             .send(crate::engine::ReplyEvent::Reply(1, Ok(Reply::Tile(wrong))))
             .unwrap();
         for asked in 1..=2 {
-            client.read_viewer_data(asked, json!({})).unwrap();
+            client.read_viewer_data(asked, json!({}), None).unwrap();
             let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(answer.reply.unwrap_err().code, "revision");
             assert_eq!(reader.pid(), None);
@@ -2694,6 +2727,7 @@ mod tests {
                     sender: sender.clone(),
                     generation: 5,
                     wanted: true,
+                    text_box: None,
                 },
             );
         }
@@ -3097,6 +3131,7 @@ mod tests {
                 sender: sender_b.clone(),
                 generation: 1,
                 wanted: true,
+                text_box: None,
             },
         );
 
@@ -3114,6 +3149,7 @@ mod tests {
                 sender: sender_a.clone(),
                 generation: 1,
                 wanted: true,
+                text_box: None,
             },
         );
         assert_eq!(
@@ -3126,6 +3162,7 @@ mod tests {
                 sender: sender_a.clone(),
                 generation: 2,
                 wanted: true,
+                text_box: None,
             },
         );
 
@@ -3306,6 +3343,7 @@ mod tests {
                         sender: sender.clone(),
                         generation,
                         wanted: true,
+                        text_box: None,
                     },
                 );
             }
@@ -3327,6 +3365,7 @@ mod tests {
                         sender: sender.clone(),
                         generation,
                         wanted: true,
+                        text_box: None,
                     },
                 );
             }
@@ -3399,6 +3438,7 @@ mod tests {
                     sender: sender.clone(),
                     generation: next_gen,
                     wanted: true,
+                    text_box: None,
                 },
             );
             let _ = queue.next();

@@ -185,6 +185,7 @@ fn sample_layer(text: &str) -> Layer {
                 text_angle: None,
                 paragraph_break: None,
                 words: vec![LayerWord {
+                    confidence: 95.,
                     text: text.to_owned(),
                     bbox: [100.0, 120.0, 480.0, 160.0],
                     direction: Direction::Ltr,
@@ -1186,6 +1187,15 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
 /// One page of 24 pt lines. `/F1` is an ordinary Helvetica; `/F2` is the same
 /// font with `second` in its dictionary.
 fn page_with_two_fonts(content: &[u8], second: &str, objects: &[Vec<u8>]) -> Vec<u8> {
+    page_with_resources(content, "/Font << /F1 5 0 R /F2 6 0 R >>", second, objects)
+}
+
+fn page_with_resources(
+    content: &[u8],
+    resources: &str,
+    second: &str,
+    objects: &[Vec<u8>],
+) -> Vec<u8> {
     let stream = |data: &[u8]| {
         [
             format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
@@ -1197,9 +1207,7 @@ fn page_with_two_fonts(content: &[u8], second: &str, objects: &[Vec<u8>]) -> Vec
     let mut bodies: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources \
-          << /Font << /F1 5 0 R /F2 6 0 R >> >> >>"
-            .to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << {resources} >> >>").into_bytes(),
         stream(content),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_vec(),
@@ -1399,6 +1407,39 @@ fn a_word_read_in_part_is_not_added_a_second_time() {
 }
 
 #[test]
+fn missing_only_refuses_an_unreadable_font() {
+    let pdf = page_with_resources(
+        b"BT /F 12 Tf 72 720 Td (unreadable) Tj ET",
+        "/Font << /F 7 0 R >>",
+        "",
+        &[b"<< /Type /Font /Subtype /Type3 /BaseFont /Helvetica >>".to_vec()],
+    );
+    assert_unsafe_text_skipped(pdf);
+}
+
+#[test]
+fn missing_only_refuses_a_form_without_a_stream() {
+    let pdf = page_with_resources(
+        b"/Fm Do",
+        "/XObject << /Fm 7 0 R >>",
+        "",
+        &[b"<< /Type /XObject /Subtype /Form >>".to_vec()],
+    );
+    assert_unsafe_text_skipped(pdf);
+}
+
+fn assert_unsafe_text_skipped(pdf: Vec<u8>) {
+    let host = MemoryHost::new(vec![pdf], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::MissingOnly, true);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Failed, "{report:?}");
+    assert!(report.diagnostics.iter().any(|d| d.page_number == Some(1)
+        && d.code == OcrDiagnosticCode::ExistingTextSkipped
+        && d.severity == OcrDiagnosticSeverity::Warning));
+    assert!(host.output().is_none());
+}
+
+#[test]
 fn good_incomplete_text_is_kept_with_a_warning_that_names_the_page() {
     use OcrSupersessionPolicy::{MissingOnly, ReplaceAll, ReplaceEvb};
     let select = |pdf: &[u8], policy| {
@@ -1589,4 +1630,210 @@ fn ocr_reports_every_page_without_recognized_text_including_empty_pages() {
             "page {page}: {single_report:?}"
         );
     }
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[test]
+fn ocr_search_and_selection_follow_the_print_after_reopening() {
+    use evb_pdf_reader::{
+        pdf_source::viewer::{ReaderQuery, ViewerSourceSession},
+        viewer_text::TextOptions,
+    };
+    let Some(eng) = read_model("eng") else {
+        return;
+    };
+    for degrees in [7.0_f64, -7., 100., 0., 4.] {
+        let (s, c) = (-degrees).to_radians().sin_cos();
+        let (x, y) = if degrees == 100. {
+            (500., 720.)
+        } else {
+            (40., 520.)
+        };
+        let mut options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+        let (inputs, word) = if degrees == 4. {
+            let (Some(ell), Some(grc)) = (read_model("ell"), read_model("grc")) else {
+                continue;
+            };
+            let png =
+                read_fixture("tests/fixtures/electron/greek-sublanguage/ell-registry-200ppi.png");
+            let image = evb_raster_io::decode_png_gray(
+                &png[..],
+                evb_raster_io::DecodeLimits {
+                    max_pixels: 1_000_000,
+                    max_dimension: 2000,
+                    max_compressed_bytes: 1_000_000,
+                },
+            )
+            .unwrap();
+            let mut content = format!("q {c} {s} {} {c} {x} {y} cm 540 0 0 144 0 -144 cm BI /W 1654 /H 440 /BPC 8 /CS /G /F /AHx ID\n", -s);
+            for byte in image.data() {
+                write!(content, "{byte:02x}").unwrap();
+            }
+            content.push_str(">\nEI Q");
+            options.models = vec!["ell".into(), "grc".into()];
+            options.pages = OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["ell".into()],
+            };
+            (
+                vec![letters_without_unicode(content.as_bytes()), ell, grc],
+                "σελίδα",
+            )
+        } else {
+            let content = format!(
+                "BT /F2 16 Tf {c} {s} {} {c} {x} {y} Tm 32 TL \
+                (the quiet archive records each measurement) Tj T* \
+                (a reader can follow the numbered route) Tj T* \
+                (clear pages keep every line in order) Tj T* \
+                (tilted scans need accurate word boxes) Tj T* \
+                (every rotated line stays readable now) Tj T* \
+                (accurate coordinates survive turn and tilt) Tj ET",
+                -s
+            );
+            (
+                vec![letters_without_unicode(content.as_bytes()), eng.clone()],
+                "archive",
+            )
+        };
+        let host = MemoryHost::new(inputs, 1);
+        let report = run(&host, &options).unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written, "{degrees}° {report:?}");
+        let pdf = host.output().unwrap();
+        let mut reader =
+            ViewerSourceSession::persistent_decrypting(&pdf[..], pdf.len() as u64).unwrap();
+        let bytes = reader
+            .execute_reader_query(
+                ReaderQuery::Text {
+                    page_number: 1,
+                    options: TextOptions {
+                        omit_unmapped_text: true,
+                        include_char_metrics: true,
+                        ..TextOptions::default()
+                    },
+                },
+                Some(""),
+            )
+            .unwrap();
+        let text: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let items = text["content"]["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| {
+                let value = item["str"].as_str().unwrap_or_default();
+                evb_pdf_search::match_page_window(value, word, false, true, false, 1, None)
+                    .unwrap()
+                    .match_count
+                    == 1
+            })
+            .unwrap_or_else(|| panic!("missing {word} at {degrees}°"));
+        let [a, b, _, _, left, bottom]: [f64; 6] =
+            serde_json::from_value(item["transform"].clone()).unwrap();
+        let width = item["width"].as_f64().unwrap();
+        let along = (left - x) * c + (bottom - y) * s;
+        let across = (bottom - y) * c - (left - x) * s;
+        assert!(
+            (b.atan2(a).to_degrees() + degrees).abs() < 1.,
+            "{degrees}° {item}"
+        );
+        // The Greek second word spans x=215..313 on the 1654 px scan.
+        // The English positions use the printed 16 pt Helvetica advances.
+        let (start, end, baseline) = if degrees == 4. {
+            (70., 102., -32.)
+        } else {
+            (66., 117., 0.)
+        };
+        assert!(
+            (along - start).abs() < 5.
+                && (along + width - end).abs() < 6.
+                && (across - baseline).abs() < 4.,
+            "{degrees}° {item} along={along} across={across}"
+        );
+        if degrees == 0. {
+            let checkpoint: OcrCheckpoint =
+                serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+            assert_eq!(checkpoint.layer.unwrap().preprocess_inverse, None);
+        }
+    }
+}
+
+#[test]
+fn a_scanned_letter_beside_long_typed_notes_is_selected() {
+    use OcrSupersessionPolicy::{MissingOnly, ReplaceAll};
+    let notes = "BT /F 11 Tf 30 740 Td 16 TL ".to_owned()
+        + &"(The committee met on the first Monday to examine the original letter.) Tj T* "
+            .repeat(8)
+        + "ET";
+    for (height, bottom, expected) in [
+        (396, 0, OcrOutcome::Selected),
+        (198, 0, OcrOutcome::Selected),
+        (197, 0, OcrOutcome::NoPagesToProcess),
+        (396, 396, OcrOutcome::NoPagesToProcess),
+    ] {
+        let content = format!("q 612 0 0 {height} 0 {bottom} cm /I Do Q\n{notes}");
+        let pdf = image_page_pdf(&[("I", 612, 396)], &content, None);
+        for policy in [MissingOnly, ReplaceAll] {
+            let host = MemoryHost::new(vec![pdf.clone()], 1);
+            let mut options = incomplete_text_options(policy, true);
+            if policy == MissingOnly {
+                options.pages = OcrPageSelection::Pages {
+                    pages: vec![OcrPageRequest {
+                        page_number: 1,
+                        languages: vec!["eng".into()],
+                    }],
+                };
+            }
+            let report = run(&host, &options).unwrap();
+            assert_eq!(report.outcome, expected, "{policy:?} {height} {bottom}");
+        }
+    }
+}
+
+#[test]
+fn replacing_our_layer_keeps_the_same_lines_beside_typed_commentary() {
+    use OcrSupersessionPolicy::{MissingOnly, ReplaceAll, ReplaceEvb};
+    let Some(eng) = read_model("eng") else { return };
+    // Rasterize the letter, including an isolated row of punctuation.
+    let letter = image_page_pdf(
+        &[],
+        "BT /F 18 Tf 60 742 Td 36 TL \
+        (Dear colleagues,) Tj T* (The shipment arrived safely today.) Tj T* \
+        (--- *** --- *** --- *** --- *** ---) Tj T* (Please check the ledger.) Tj T* \
+        (| @ | > < | + | = | # | ~ | % |) Tj T* (Enclosed are some details.) Tj T* \
+        (.... / .... / .... / ....) Tj T* (The last train leaves at noon.) Tj T* \
+        (Yours sincerely, Helen) Tj ET",
+        None,
+    );
+    let source = MemoryHost::new(vec![letter], 1);
+    let (w, h, rgb) = OcrPdfSession::open(&source)
+        .unwrap()
+        .prepare_page_raster(1, 144.)
+        .unwrap()
+        .into_rgb()
+        .unwrap();
+    let notes =
+        "(The committee met on the first Monday to examine the original letter.) Tj T* ".repeat(8);
+    let content = format!("q 612 0 0 396 0 0 cm /I Do Q BT /F 11 Tf 30 740 Td 16 TL {notes} ET");
+    let mut pdf = image_page_pdf(&[("I", w as u32, (h / 2) as u32)], &content, None);
+    let start = pdf.windows(32).position(|s| s == [200; 32]).unwrap();
+    for (pixel, sample) in pdf[start..start + w * (h / 2)]
+        .iter_mut()
+        .zip(rgb.chunks_exact(3))
+    {
+        *pixel = sample[0];
+    }
+    let recognize = |bytes, policy| {
+        let host = MemoryHost::new(vec![bytes, eng.clone()], 1);
+        let report = run(&host, &incomplete_text_options(policy, false)).unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written, "{policy:?} {report:?}");
+        let cp: OcrCheckpoint =
+            serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+        (host.output().unwrap(), cp.text)
+    };
+    let (written, first) = recognize(pdf, MissingOnly);
+    assert!(
+        first.contains("ledger") && first.lines().all(|l| l.contains(char::is_alphanumeric)),
+        "{first}"
+    );
+    let repeated = [ReplaceEvb, ReplaceAll].map(|policy| recognize(written.clone(), policy).1);
+    assert_eq!(repeated, [first.clone(), first]);
 }

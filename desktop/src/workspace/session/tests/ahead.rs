@@ -251,6 +251,25 @@ fn a_recent_file_opens_while_the_history_writer_is_held_up(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_recent_open_is_in_the_queue_before_the_click_returns_and_cancel_keeps_the_row(
+    cx: &mut TestAppContext,
+) {
+    let (mut start, _readers) = start(cx);
+    let gone = start.files[0].clone();
+    std::fs::remove_file(&gone).unwrap();
+    start.view.update(|_, cx| {
+        crate::application::install_test_workspace(cx); // Hold all probe slots.
+        open_recent_in_new_tab(gone.clone(), cx);
+        assert_eq!(crate::application::queued_for_test(cx), [gone]);
+        crate::application::cancel(cx);
+        crate::application::present_for_test(cx);
+    });
+    start.view.run_until_parked();
+    assert_eq!(start.recent(), start.files);
+    assert!(start.shown().is_none());
+}
+
+#[gpui::test]
 fn a_recent_file_that_is_gone_leaves_the_list(cx: &mut TestAppContext) {
     let (mut start, readers) = start(cx);
     let (first, second) = (start.files[0].clone(), start.files[1].clone());
@@ -304,6 +323,10 @@ fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestA
         unavailable(start) == 1
     });
     assert!(shown(&mut start).is_none(), "an offline file is not gone");
+    let mut seen = start.view.read(crate::application::probe_seq_for_test);
+    start.view.update(|_, cx| open_recent(offline.clone(), cx));
+    wait_for_open(&mut start.view, &mut seen);
+    assert!(start.recent().contains(&offline));
 
     let (first, second) = (start.files[0].clone(), start.files[1].clone());
     std::fs::remove_file(&second).unwrap();

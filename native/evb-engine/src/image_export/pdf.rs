@@ -47,7 +47,9 @@ fn probes(count: usize) -> Vec<usize> {
 }
 
 fn export_requested_dpi(detected: Option<u64>) -> u32 {
-    detected.unwrap_or(DEFAULT_EXPORT_DPI).clamp(72, 1200) as u32
+    detected
+        .unwrap_or(DEFAULT_EXPORT_DPI)
+        .clamp(72, u64::from(u32::MAX)) as u32
 }
 
 fn picture_resolution(
@@ -114,10 +116,10 @@ fn resolution_for_pages(
             (w as u64).saturating_mul(h as u64) <= max_pixels
         })
     };
-    if fits(requested) {
+    if requested <= 1200 && fits(requested) {
         return Ok((requested, None));
     }
-    let mut dpi = requested;
+    let mut dpi = requested.min(1200);
     for &(w_pts, h_pts) in pages {
         let longest = w_pts.max(h_pts);
         if !(longest.is_finite() && longest > 0.) {
@@ -842,6 +844,57 @@ mod print_tests {
     }
 
     #[test]
+    fn picture_export_overlay_and_invisible_ocr() {
+        let scan = inline_gray_image(144, 144, "144 0 0 144 0 0");
+        let page = "/MediaBox [0 0 144 144] /Resources << /ExtGState << /Zero << /ca 0 >> >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let note =
+            "/Annots [<< /Type /Annot /Subtype /Text /Rect [10 10 35 35] /Contents (Note) >>]";
+        let hidden =
+            "/Annots [<< /Type /Annot /Subtype /Text /F 2 /Rect [10 10 35 35] /Contents (Note) >>]";
+        let square =
+            "/Annots [<< /Type /Annot /Subtype /Square /Rect [10 10 35 35] /AP << /N 5 0 R >> >>]";
+        let ap = "0 0 25 25 re f";
+        let appearance = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 25 25] /Length {} >>\nstream\n{ap}\nendstream", ap.len());
+        for (paint, extra, side) in [
+            ("", "", 144),
+            ("BT /F1 9 Tf 3 Tr 20 80 Td (OCR) Tj ET", "", 144),
+            ("/Zero gs BT /F1 9 Tf 20 80 Td (OCR) Tj ET", "", 144),
+            ("BT /F1 9 Tf 20 80 Td (Fine text) Tj ET", "", 600),
+            ("0.2 w 5 5 m 120 110 l S", "", 600),
+            ("", note, 600),
+            ("", square, 600),
+            ("", hidden, 144),
+        ] {
+            let pdf = build_raw_pdf_with_extras(
+                "",
+                &[(
+                    &format!("{page} {extra}"),
+                    &format!("1 g 0 0 144 144 re f 0 g {scan} {paint}"),
+                )],
+                std::slice::from_ref(&appearance),
+            );
+            assert_eq!(
+                png_size(&png_pages(&pdf, &[1], false)[0]),
+                (side, side),
+                "{paint} {extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn picture_export_reports_original_microfilm_resolution() {
+        let scan = inline_gray_image(600, 600, "18 0 0 18 0 0");
+        let pdf = build_raw_pdf("", &[("/MediaBox [0 0 18 18]", &scan)]);
+        let (event, output) = run_selection("microfilm", &pdf, "png", Some(&[1]), false);
+        let png = output.unwrap();
+        assert_eq!(png_size(&png), (300, 300));
+        assert_eq!(
+            event["result"]["report"]["dpiClamped"],
+            json!({"requestedDpi":2400,"usedDpi":1200,"pageCount":1})
+        );
+    }
+
+    #[test]
     fn incidental_picture_does_not_reduce_text_or_vector_resolution() {
         let with_text = |dpi, placement| {
             format!(
@@ -973,7 +1026,7 @@ mod print_tests {
         );
         let crop = inline_gray_image(850, 1100, "612 0 0 792 50 100");
         let clipped = format!(
-            "q 72 72 72 72 re W n {} Q 0 0 1 rg 72 600 3 100 re f",
+            "q 72 72 72 72 re W n {} Q",
             inline_gray_image(365, 473, "612 0 0 792 0 0")
         );
         let pdf = build_raw_pdf(
@@ -982,6 +1035,10 @@ mod print_tests {
                 ("/MediaBox [0 0 612 792]", &tiled),
                 ("/MediaBox [0 0 800 900] /CropBox [50 100 662 892]", &crop),
                 ("/MediaBox [0 0 612 792]", &clipped),
+                (
+                    "/MediaBox [0 0 612 792]",
+                    &format!("{clipped} 0 0 1 rg 72 600 3 100 re f"),
+                ),
             ],
         );
         assert_eq!(png_size(&png_pages(&pdf, &[1], false)[0]), (850, 1100));
@@ -990,6 +1047,7 @@ mod print_tests {
         // coverage walk. Keep the previous result rather than upsample an
         // unknown genuine scan. The clipped XObject case below is measurable.
         assert_eq!(png_size(&png_pages(&pdf, &[3], false)[0]), (612, 792));
+        assert_eq!(png_size(&png_pages(&pdf, &[4], false)[0]), (2550, 3300));
     }
 
     #[test]

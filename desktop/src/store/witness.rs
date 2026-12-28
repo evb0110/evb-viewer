@@ -130,7 +130,7 @@ pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
     Ok(hex(&hash.finalize()))
 }
 
-fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
+pub(crate) fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
     super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
     read_next(file, &mut vec![0; READ_BYTES], 0, length, each)
@@ -199,6 +199,11 @@ pub struct Look<T> {
 }
 
 impl<T> Look<T> {
+    /// Discard a worker read if the file changed while the caller reclaimed its directory.
+    pub fn still_at(self, path: &Path) -> Option<T> {
+        (self.seen.lasting()? == approval(path).ok()??).then_some(self.found)
+    }
+
     /// Counts the wait from `at` on.
     pub fn wait_from(&mut self, at: Instant) {
         self.at = at;
@@ -334,24 +339,25 @@ pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
 
 /// `same_bytes` with a file that is already open and not read yet.
 pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bool> {
-    compare(left, right, length, |_| {})
+    compare(left, right, length, |_| true)
 }
 
 /// `same_bytes`, with the SHA-256 of those bytes; `None` when they differ.
 pub fn same_bytes_hash(left: &Path, right: &Path, length: u64) -> io::Result<Option<String>> {
     let mut hash = Sha256::new();
     let same = compare(left, &mut File::open(right)?, length, |bytes| {
-        hash.update(bytes)
+        hash.update(bytes);
+        true
     })?;
     Ok(same.then(|| hex(&hash.finalize())))
 }
 
-/// `each` gets the bytes in order while both files have the same.
-fn compare(
+/// `each` gets the bytes in order while both files have the same. Return false to stop.
+pub(crate) fn compare(
     left: &Path,
     right: &mut File,
     length: u64,
-    mut each: impl FnMut(&[u8]),
+    mut each: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<bool> {
     let mut left = File::open(left)?;
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
@@ -365,10 +371,9 @@ fn compare(
         }
         #[cfg(test)]
         super::drill::testing::count_read(count as u64);
-        if buffers.0[..count] != buffers.1[..count] {
+        if buffers.0[..count] != buffers.1[..count] || !each(&buffers.0[..count]) {
             return Ok(false);
         }
-        each(&buffers.0[..count]);
         rest -= count as u64;
     }
     Ok(true)
@@ -548,7 +553,7 @@ impl Seen {
         }
     }
 
-    fn at(file: &File, stat: &Stat) -> Self {
+    pub(crate) fn at(file: &File, stat: &Stat) -> Self {
         let changed = super::drill::point("change-time")
             .and_then(|()| change_time(file, stat))
             .ok()
@@ -569,6 +574,24 @@ impl Seen {
             is_lasting: is_past && file_id(&fact).is_some() && keeps_our_time(file),
             approval: format!("{fact}{CHANGED}{changed}"),
         }
+    }
+
+    /// A local change time exists but was too recent at opening to stand for the bytes.
+    pub(crate) fn recent_local(&self, file: &File) -> bool {
+        !self.is_lasting
+            && tells_last_change(&self.approval)
+            && file_id(self.fact()).is_some()
+            && keeps_our_time(file)
+    }
+
+    pub fn proves(&self, now: &str) -> bool {
+        self.is_lasting && self.approval == now
+    }
+
+    /// Bracket a worker read. Two missing change times leave only the metadata fact
+    /// to compare, which cannot authorize skipping a later content check.
+    pub fn admits(&self, file: &File) -> bool {
+        approval_of_file(file).is_ok_and(|now| now == self.approval)
     }
 
     pub fn fact(&self) -> &str {

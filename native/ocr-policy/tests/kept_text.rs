@@ -185,3 +185,26 @@ fn a_word_with_one_readable_letter_is_not_added_again() {
     assert_eq!(words([0.285, 0.09, 0.298, 0.115]), ["Mountain", "village"]);
     assert_eq!(words([0.302, 0.095, 0.316, 0.15]), ["Mountain", "village"]);
 }
+
+#[test]
+fn a_picture_keeps_readable_labels_and_numbers_but_not_isolated_icons() {
+    let raster: Raster = serde_json::from_value(json!({"width": 1000, "height": 1000})).unwrap();
+    let pages = [page(vec![vec![
+        vec![
+            word("Typed", [100., 100., 300., 140.], 98.),
+            word("|", [400., 100., 420., 140.], 97.),
+        ],
+        vec![word("xw", [100., 150., 160., 190.], 30.)],
+        vec![word("Open", [100., 200., 250., 240.], 93.)],
+        vec![word("42", [100., 260., 160., 300.], 88.)],
+    ]])];
+    let mut layer = build(
+        &pages,
+        &raster,
+        &Default::default(),
+        &[[0.1, 0.1, 0.3, 0.14]],
+    );
+    assert_eq!(layer.text(), "|\nxw\nOpen\n42");
+    layer.filter_picture_lines();
+    assert_eq!(layer.text(), "Open\n42");
+}

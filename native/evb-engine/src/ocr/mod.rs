@@ -6,6 +6,7 @@
 //! quality decisions (early print, multilingual fusion, Syriac reread, bridged
 //! column re-OCR, empty-replacement guard), D7 per-page scratch resume, and
 //! batched incremental text-layer writing directly to scratch `"output"`.
+mod deskew;
 mod preprocess;
 mod raster;
 mod recognize;
@@ -508,7 +509,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             quality_profile: Some(quality.as_policy_str().to_owned()),
             page_segmentation_mode: options.page_segmentation_mode,
         };
+        let workers = host.workers().max(1);
         let config = PageRecognizeConfig {
+            raster_bytes: evb_native_support::batch::decoded_batch_budget(host.memory_mb())
+                / workers as u64,
             quality,
             preprocessing_mode: options.preprocessing_mode,
             policy_options,
@@ -539,7 +543,6 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         // Group pages stably by engine recipe key so warm recognizers stay hot.
         let ordered = order_pages_by_recipe(pages_to_recognize);
-        let workers = host.workers().max(1);
 
         // Per-page deterministic diagnostics/errors collected by page order so
         // streaming completion order never affects report ordering.
@@ -1036,8 +1039,7 @@ fn expand_selection(
                 .map(|page_number| PolicyPageRequest {
                     page_number,
                     languages: languages.clone(),
-                    painted_text_boxes: Vec::new(),
-                    partly_readable: false,
+                    ..Default::default()
                 })
                 .collect())
         }
@@ -1060,8 +1062,7 @@ fn expand_selection(
                 .map(|page_number| PolicyPageRequest {
                     page_number,
                     languages: languages.clone(),
-                    painted_text_boxes: Vec::new(),
-                    partly_readable: false,
+                    ..Default::default()
                 })
                 .collect())
         }
@@ -1100,8 +1101,7 @@ fn expand_selection(
                     pages.push(PolicyPageRequest {
                         page_number,
                         languages: languages.clone(),
-                        painted_text_boxes: Vec::new(),
-                        partly_readable: false,
+                        ..Default::default()
                     });
                 }
             }
@@ -1137,8 +1137,7 @@ fn expand_selection(
                 out.push(PolicyPageRequest {
                     page_number: page.page_number,
                     languages: page.languages,
-                    painted_text_boxes: Vec::new(),
-                    partly_readable: false,
+                    ..Default::default()
                 });
             }
             Ok(out)
@@ -1154,36 +1153,54 @@ fn run_existing_text_selection(
     diagnostics: &mut MessageCollector<OcrDiagnostic>,
 ) -> Result<(Vec<PolicyPageRequest>, PageOutcomes)> {
     let page_numbers: Vec<u32> = requested.iter().map(|p| p.page_number).collect();
-    let visibility_map: HashMap<u32, Visibility> = match pdf.inspect_text_visibility(&page_numbers)
-    {
-        Ok(pages) => pages
-            .into_iter()
-            .map(|p: PageVisibility| {
-                (
-                    p.page_number,
-                    Visibility {
-                        evb_ocr_layer: p.evb_ocr_layer,
-                        painted_text: p.painted_text,
-                        hidden_text: p.hidden_text,
-                        uncertain: p.uncertain,
-                        unsupported: p.unsupported,
-                        image_coverage: p.image_coverage,
-                        bitonal_image_coverage: p.bitonal_image_coverage,
-                    },
-                )
-            })
-            .collect(),
-        Err(error) => {
-            warnings.push(format!(
-                "OCR text visibility inspection failed; using conservative defaults: {error}"
-            ));
-            HashMap::new()
-        }
-    };
+    let mut scans = HashMap::new();
+    let mut replacements = HashMap::new();
+    let mut visibility_map: HashMap<u32, Visibility> =
+        match pdf.inspect_text_visibility(&page_numbers) {
+            Ok(pages) => pages
+                .into_iter()
+                .map(|p: PageVisibility| {
+                    if let Some(regions) = p.scans {
+                        let target = if p.evb_ocr_layer {
+                            &mut replacements
+                        } else {
+                            &mut scans
+                        };
+                        target.insert(p.page_number, regions);
+                    }
+                    (
+                        p.page_number,
+                        Visibility {
+                            evb_ocr_layer: p.evb_ocr_layer,
+                            painted_text: p.painted_text,
+                            hidden_text: p.hidden_text,
+                            uncertain: p.uncertain,
+                            unsupported: p.unsupported,
+                            image_coverage: p.image_coverage,
+                            uncovered_scan: false,
+                            replacement_text: None,
+                            bitonal_image_coverage: p.bitonal_image_coverage,
+                        },
+                    )
+                })
+                .collect(),
+            Err(error) => {
+                warnings.push(format!(
+                    "OCR text visibility inspection failed; using conservative defaults: {error}"
+                ));
+                HashMap::new()
+            }
+        };
 
     let mut texts = HashMap::new();
     let mut unreadable = HashMap::new();
-    for (page, existing) in pdf.probe_page_texts(&page_numbers).unwrap_or_default() {
+    for (page, existing) in pdf
+        .probe_page_texts_with_scans(&page_numbers, &scans)
+        .unwrap_or_default()
+    {
+        if let Some(vis) = visibility_map.get_mut(&page) {
+            vis.uncovered_scan = existing.uncovered_scan;
+        }
         texts.insert(page, existing.text);
         if let Some(count) = existing.unreadable {
             unreadable.insert(page, count);
@@ -1216,17 +1233,21 @@ fn run_existing_text_selection(
         }
     }
 
-    let mut text_boxes = if fresh_hybrid.is_empty() {
-        HashMap::new()
-    } else {
-        pdf.probe_painted_text_boxes(None, &fresh_hybrid)
-            .unwrap_or_default()
-    };
+    let mut text_boxes = pdf
+        .probe_painted_text_boxes(None, &fresh_hybrid, &HashMap::new())
+        .unwrap_or_default()
+        .boxes;
 
     let mut boxes_after_strip = |pages: &[u32]| -> Result<()> {
         let increment =
             pdf.strip_evb_ocr_increment(pages, strip_hidden_mode(supersession_policy))?;
-        text_boxes.extend(pdf.probe_painted_text_boxes(Some(&increment), pages)?);
+        let painted = pdf.probe_painted_text_boxes(Some(&increment), pages, &replacements)?;
+        text_boxes.extend(painted.boxes);
+        for (n, text) in painted.beside_scan {
+            if let Some(v) = visibility_map.get_mut(&n) {
+                v.replacement_text = Some(text);
+            }
+        }
         Ok(())
     };
     if !repeat_hybrid.is_empty() && boxes_after_strip(&repeat_hybrid).is_err() {

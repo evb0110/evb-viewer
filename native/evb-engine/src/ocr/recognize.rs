@@ -294,6 +294,7 @@ impl ModelStore {
 }
 
 pub(crate) struct PageRecognizeConfig {
+    pub(crate) raster_bytes: u64,
     pub(crate) quality: OcrQualityProfile,
     pub(crate) preprocessing_mode: Option<OcrPreprocessingMode>,
     pub(crate) policy_options: PolicyOptions,
@@ -349,7 +350,33 @@ pub(crate) fn recognize_page_cpu(
     } else {
         inherited_turn
     };
-    let mut rotated = turn.and_then(|turn| rendered_raster.turned(turn).map(|image| (turn, image)));
+    // Only the candidate is straightened. A rejected turn falls back to the
+    // untouched raster. A half turn has the same baseline as upright print,
+    // so check its orientation on straight lines before committing to it.
+    let mut rotated = turn
+        .filter(|&t| t != 180)
+        .and_then(|t| rendered_raster.turned(t).map(|r| (t, r)));
+    if !blank && config.preprocessing_mode != Some(OcrPreprocessingMode::Clean) {
+        let budget = config.raster_bytes;
+        let free = budget.saturating_sub(rendered_raster.pixels.as_slice().len() as u64);
+        let stopped = || models.is_cancelled();
+        if let Some((_, image)) = &mut rotated {
+            if let Some(straight) = image.straightened(free, stopped)? {
+                *image = straight;
+            }
+        } else if let Some(straight) = rendered_raster.straightened(budget, stopped)? {
+            if turn.is_none() {
+                rendered_raster = straight;
+            } else if raster::detected_turn(&straight.detect_orientation()) != Some(180) {
+                rotated = Some((0, straight));
+            } else if 2 * straight.pixels.as_slice().len() as u64 <= free {
+                rotated = straight.turned(180).map(|r| (180, r));
+            }
+        }
+    }
+    if turn == Some(180) && rotated.is_none() {
+        rotated = rendered_raster.turned(180).map(|r| (180, r));
+    }
 
     let is_syriac_latin =
         plan.passes.len() == 2 && plan.passes.iter().any(|p| p.script == Script::Latin);
@@ -422,7 +449,10 @@ pub(crate) fn recognize_page_cpu(
             {
                 return Ok(PageCpuOutcome::NeedsUpsample {
                     lifted_dpi,
-                    detected_turn: rotated.as_ref().map(|(degrees, _)| *degrees),
+                    detected_turn: rotated
+                        .as_ref()
+                        .map(|(degrees, _)| *degrees)
+                        .filter(|&t| t != 0),
                 });
             }
         }
@@ -718,6 +748,9 @@ fn finalize_page_checkpoint(
         }
     }
 
+    if request.picture_only {
+        built_layer.filter_picture_lines();
+    }
     let Some(final_layer) = built_layer.into_replacement() else {
         page_diagnostics.push(OcrDiagnostic {
             code: OcrDiagnosticCode::NoTextRecognized,
@@ -950,11 +983,11 @@ fn a_failed_optional_read_can_finish_an_empty_page_unless_cancelled() {
     let request = selection::Request {
         page_number: 1,
         languages: vec!["ara".into()],
-        painted_text_boxes: Vec::new(),
-        partly_readable: false,
+        ..Default::default()
     };
     let plan = recognition::plan(&request.languages).unwrap();
     let config = PageRecognizeConfig {
+        raster_bytes: 0,
         quality: OcrQualityProfile::Balanced,
         preprocessing_mode: None,
         policy_options: PolicyOptions {

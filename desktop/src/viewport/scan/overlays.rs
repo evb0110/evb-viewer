@@ -1398,11 +1398,21 @@ impl Viewer {
             height_normalized: area.h,
         }
         .clamped();
+        let seam = match half {
+            Half::Left => Some(output.region.w),
+            Half::Right => Some(output.region.x),
+            Half::Full => None,
+        };
         let page = self.scan.page;
         self.record(json!({"event": "scan-crop", "page": page, "half": half.id(),
             "box": [rect.x_normalized, rect.y_normalized, rect.width_normalized, rect.height_normalized]}));
         self.scan_edit(
-            |options| options.edit_page(page, |p| p.manual_content_boxes.set(half, Some(rect))),
+            |options| {
+                options.edit_page(page, |p| {
+                    p.box_seam = seam.or(p.box_seam);
+                    p.manual_content_boxes.set(half, Some(rect));
+                })
+            },
             cx,
         );
     }
@@ -1770,8 +1780,7 @@ impl Viewer {
         };
         // A press inside the box is mostly just a click.
         let travel = event.position - drag.start;
-        if drag.grip == Grip::Move
-            && drag.now == drag.from
+        if drag.now == drag.from
             && f32::from(travel.x).hypot(f32::from(travel.y)) < PLACEMENT_DRAG_THRESHOLD
         {
             return;
@@ -1797,6 +1806,46 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn scan_add_zone(
+        &mut self,
+        kind: ZoneKind,
+        area: Area,
+        rotation: u16,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        if area.w < MIN_BOX || area.h < MIN_BOX {
+            return None;
+        }
+        let poly = ZonePolygon::rectangle(area.x, area.y, area.w, area.h, rotation);
+        let page = self.scan.page;
+        let layer = self.scan.zone_layer;
+        let mut added = None;
+        self.scan_edit(
+            |o| {
+                o.edit_page(page, |p| {
+                    added = Some(match kind {
+                        ZoneKind::Picture => {
+                            p.manual_zones.picture.push(PictureZone {
+                                polygon: poly,
+                                layer,
+                            });
+                            p.manual_zones.picture.len() - 1
+                        }
+                        ZoneKind::Fill => {
+                            p.manual_zones.fill.push(poly);
+                            p.manual_zones.fill.len() - 1
+                        }
+                    });
+                })
+            },
+            cx,
+        );
+        let index = added?;
+        self.scan_select_zone(kind, index, cx);
+        self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{kind:?}")}));
+        Some(index)
+    }
+
     pub(super) fn scan_release(
         &mut self,
         _: &MouseUpEvent,
@@ -1813,44 +1862,7 @@ impl Viewer {
             let area = zone_drag_area(&zone_drag);
             match zone_drag.mode {
                 ZoneDragMode::Draw => {
-                    if area.w >= MIN_BOX && area.h >= MIN_BOX {
-                        let poly = ZonePolygon::rectangle(
-                            area.x,
-                            area.y,
-                            area.w,
-                            area.h,
-                            zone_drag.rotation,
-                        );
-                        let page = self.scan.page;
-                        let layer = self.scan.zone_layer;
-                        let mut new_sel = None;
-                        self.scan_edit(
-                            |o| {
-                                o.edit_page(page, |p| match zone_drag.kind {
-                                    ZoneKind::Picture => {
-                                        p.manual_zones.picture.push(PictureZone {
-                                            polygon: poly.clone(),
-                                            layer,
-                                        });
-                                        new_sel = Some((
-                                            ZoneKind::Picture,
-                                            p.manual_zones.picture.len() - 1,
-                                        ));
-                                    }
-                                    ZoneKind::Fill => {
-                                        p.manual_zones.fill.push(poly.clone());
-                                        new_sel =
-                                            Some((ZoneKind::Fill, p.manual_zones.fill.len() - 1));
-                                    }
-                                })
-                            },
-                            cx,
-                        );
-                        if let Some((kind, index)) = new_sel {
-                            self.scan_select_zone(kind, index, cx);
-                        }
-                        self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{:?}", zone_drag.kind)}));
-                    }
+                    self.scan_add_zone(zone_drag.kind, area, zone_drag.rotation, cx);
                 }
                 ZoneDragMode::Move { index, original }
                 | ZoneDragMode::Resize {
