@@ -114,23 +114,22 @@ impl Rig {
         self.pump(move |c| c.get(&key).is_some_and(|c| !c.busy()));
     }
 
-    /// Drains late events from a discarded conversation until its process reports
-    /// `Event::Exited`, asserting none are accepted by `self.chats`.
-    fn drain_until_exited(&mut self, key: &Key) {
+    /// No event from the retired process may reach the conversation.
+    fn drain_late_until(&mut self, key: &Key, done: impl Fn(&Tagged) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             match self.events.try_recv() {
                 Ok(event) => {
-                    let exited = event.key == *key && matches!(event.event, Ok(Event::Exited(_)));
+                    let finished = event.key == *key && done(&event);
                     assert!(!self.chats.apply(event));
-                    if exited {
+                    if finished {
                         return;
                     }
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
         }
-        panic!("timed out waiting for Exited event on {key:?}");
+        panic!("timed out waiting for late event on {key:?}");
     }
 
     /// The only conversation's process, once it answers.
@@ -420,7 +419,7 @@ fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     assert!(rig.chats.get(&key).is_none());
     assert!(gone(pid));
     // Whatever the old process managed to send is dropped.
-    rig.drain_until_exited(&key);
+    rig.drain_late_until(&key, |e| matches!(e.event, Ok(Event::Exited(_))));
     assert!(rig.chats.conversations.is_empty());
 }
 
@@ -738,6 +737,52 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
 }
 
 #[test]
+fn a_start_finishing_after_stop_cannot_reopen_the_retired_process() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let (entered, starting) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let environment = Arc::get_mut(&mut rig.chats.environment).unwrap();
+    let server = std::mem::replace(&mut environment.server_url, Box::new(|| unreachable!()));
+    environment.server_url = Box::new(move || {
+        if entered.send(()).is_ok() {
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap();
+        }
+        server()
+    });
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("cancelled", None))
+        .unwrap();
+    starting.recv_timeout(Duration::from_secs(20)).unwrap();
+    drop(starting);
+    let chat = rig.chats.get(&key).unwrap();
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    let children = chat.children.clone();
+    rig.chats.stop_provider_process(&key);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !children.ended() {
+        assert!(Instant::now() < deadline, "start was not retired");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    resume.send(()).unwrap();
+    rig.drain_late_until(&key, |event| event.event.is_err());
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("kept", None))
+        .unwrap();
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: kept"));
+    assert_eq!(noted(&rig.records(), "turn/start").len(), 1);
+    rig.chats.shutdown();
+}
+
+#[test]
 fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
     let mut rig = rig("");
     let key = rig.key("claude", "tab-a");
@@ -818,6 +863,195 @@ fn provider_error_keeps_its_original_text() {
         event: Ok(Event::Failed(detail.into())),
     }));
     assert_eq!(rig.last(&key), detail);
+}
+
+#[test]
+fn secret_arguments_cannot_be_echoed_by_a_startup_refusal() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let mut claude = instance("claude", Driver::Claude);
+    claude.launch_args_secret = true;
+    rig.chats
+        .environment
+        .secrets
+        .set("claude", providers::store::LAUNCH_ARGS, "-private-flag")
+        .unwrap();
+    rig.chats
+        .send(&key, &claude, 1, rig.guard("tab-a"), say("hello", None))
+        .unwrap();
+    rig.settle(&key);
+    assert_eq!(
+        rig.last(&key),
+        "The provider could not complete this request."
+    );
+}
+
+#[test]
+fn only_the_launch_with_a_secret_filters_its_failure() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    for (secret, expected) in [
+        (Some("Net"), "The provider could not complete this request."),
+        (Some("Network"), "[redacted] unavailable."),
+        (None, "Network unavailable."),
+    ] {
+        let mut codex = instance("codex", Driver::Codex);
+        if let Some(value) = secret {
+            rig.chats
+                .environment
+                .secrets
+                .set("codex", "env:EXAMPLE", value)
+                .unwrap();
+            codex.environment.push(providers::EnvEntry {
+                name: "EXAMPLE".into(),
+                value: None,
+                secret: true,
+                legacy_blob: false,
+            });
+        }
+        rig.chats
+            .send(
+                &key,
+                &codex,
+                1,
+                rig.guard("tab-a"),
+                say("[network-failure]", None),
+            )
+            .unwrap();
+        rig.settle(&key);
+        assert_eq!(rig.last(&key), expected);
+        rig.chats.discard(&key);
+    }
+}
+
+#[test]
+fn a_failed_providers_exit_cannot_end_the_waiting_message() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    streaming(&mut rig, &key);
+    let generation = rig.chats.get(&key).unwrap().generation;
+    send(&mut rig, "next");
+    // Deliver the terminal pair in order, before pumping any reply to the new turn.
+    let old = |event| Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(event),
+    };
+    assert!(
+        rig.chats
+            .apply(old(Event::Failed("Network unavailable.".into())))
+    );
+    assert!(
+        !rig.chats
+            .apply(old(Event::Exited("provider stopped".into())))
+    );
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let records = rig.records();
+    assert!(records.iter().any(|r| r["method"] == "thread/resume"));
+    assert_eq!(noted(&records, "turn/start").len(), 2);
+    rig.chats.shutdown();
+}
+
+#[test]
+fn claude_without_a_session_id_restarts_after_failure_and_reports_lost_context() {
+    let mut rig = rig("no-session-id");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    streaming(&mut rig, &key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.resumable.is_none());
+    let pid = chat.process_id().unwrap();
+    let generation = chat.generation;
+    send(&mut rig, "next");
+    assert!(rig.chats.apply(Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(Event::Failed("Network unavailable.".into())),
+    }));
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let chat = rig.chats.get(&key).unwrap();
+    assert_ne!(chat.process_id().unwrap(), pid);
+    let fresh = Notice::new(
+        "dialogs.agentAssistant.freshContext",
+        &[("provider", "Claude")],
+    );
+    assert!(
+        chat.messages
+            .iter()
+            .any(|m| m.notice.as_ref() == Some(&fresh))
+    );
+    rig.chats.shutdown();
+}
+
+#[test]
+fn interrupting_claude_without_a_session_retires_the_process_and_its_grant() {
+    let mut rig = rig("no-session-id");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    rig.chats
+        .send(
+            &key,
+            &claude,
+            1,
+            rig.guard("tab-a"),
+            say("[slow] first", None),
+        )
+        .unwrap();
+    let pid = rig.pid_once_running();
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.resumable.is_none());
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    rig.chats.stop(&key);
+    rig.settle(&key);
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    assert!(gone(pid));
+    assert!(rig.last(&key).starts_with("Claude could not continue"));
+    rig.chats.shutdown();
+}
+
+#[test]
+fn pi_keeps_its_conversation_after_a_settled_network_error() {
+    let mut rig = rig("");
+    let key = rig.key("pi", "tab-a");
+    let pi = instance("pi", Driver::Pi);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &pi, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        rig.settle(&key);
+    };
+    send(&mut rig, "first");
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+    send(&mut rig, "[network-failure]");
+    assert_eq!(rig.last(&key), "Network unavailable.");
+    assert_eq!(rig.chats.get(&key).unwrap().process_id(), Some(pid));
+    send(&mut rig, "next");
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.process_id(), Some(pid));
+    let notices: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Notice)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(notices, ["Network unavailable."]);
+    rig.chats.shutdown();
 }
 
 #[test]
@@ -1299,6 +1533,36 @@ fn claude_restarts_with_resume_when_its_fixed_settings_change() {
 }
 
 #[test]
+fn an_interrupt_delayed_until_the_queued_turn_cannot_stop_it() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        streaming(rig, &key);
+    };
+    send(&mut rig, "[slow] first");
+    let chat = rig.chats.get(&key).unwrap();
+    let pid = chat.process_id().unwrap();
+    let delayed = chat.interrupt_task();
+    send(&mut rig, "[slow] second");
+    assert_eq!(rig.chats.get(&key).unwrap().process_id(), Some(pid));
+    delayed();
+    let interrupts = rig
+        .records()
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .count();
+    assert_eq!(
+        interrupts, 1,
+        "only the first turn should have been interrupted"
+    );
+    rig.chats.shutdown();
+}
+
+#[test]
 fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
     for driver in Driver::ALL {
         let mut rig = rig("");
@@ -1388,6 +1652,47 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
 }
 
 #[test]
+fn steers_on_different_revisions_reach_the_provider_as_separate_turns_in_order() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let inst = instance("codex", Driver::Codex);
+    let first = rig.guard("tab-a");
+    let mut next = first.clone();
+    next.content = Some("edited".into());
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("before edit", None))
+        .unwrap();
+    rig.chats
+        .send(&key, &inst, 1, next.clone(), say("after edit", None))
+        .unwrap();
+    rig.pump(|chats| chats.get(&key).unwrap().status != Status::Stopping);
+    assert_eq!(
+        rig.chats.get(&key).unwrap().last_dispatched_guard.as_ref(),
+        Some(&first)
+    );
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.last_dispatched_guard.as_ref(), Some(&next));
+    let replies: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        replies.ends_with(&[
+            "Bound to alpha.pdf (1 tab); you said: before edit",
+            "Bound to alpha.pdf (1 tab); you said: after edit",
+        ]),
+        "{replies:?}"
+    );
+}
+
+#[test]
 fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
@@ -1442,7 +1747,7 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
     let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     rig.chats.discard(&key);
     assert!(gone(pid));
-    rig.drain_until_exited(&key);
+    rig.drain_late_until(&key, |e| matches!(e.event, Ok(Event::Exited(_))));
     assert!(rig.chats.get(&key).is_none());
 }
 
@@ -1488,8 +1793,13 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         (Driver::Pi, vec!["openai/gpt-test", "local/tiny"]),
     ] {
         let env = &rig.chats.environment;
-        let launch =
-            providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
+        let launch = providers::prepare(
+            &instance(driver.id(), driver),
+            &env.secrets,
+            &env.shell,
+            rig.profile.path(),
+        )
+        .unwrap();
         let models = providers::probe(driver, launch, rig.profile.path(), &Default::default())
             .unwrap()
             .models;
@@ -1506,6 +1816,7 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
             &instance("claude", Driver::Claude),
             &rig.chats.environment.secrets,
             &rig.chats.environment.shell,
+            rig.profile.path(),
         )
         .unwrap(),
         rig.profile.path(),

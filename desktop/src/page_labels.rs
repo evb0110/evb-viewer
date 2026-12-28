@@ -417,6 +417,9 @@ impl PageLabels {
             let cycle = match segment.style {
                 Some(Style::UpperRoman | Style::LowerRoman) => 1000,
                 Some(Style::UpperLetters | Style::LowerLetters) => 26,
+                // The toolbar hides a literal equal to its ordinal only on
+                // that one sheet. Its predecessor still needs both numbers.
+                None if segment.prefix.trim() == end.to_string() => 2,
                 _ => 1,
             };
             (segment.start_page.max(end.saturating_sub(cycle - 1))..=end)
@@ -537,12 +540,14 @@ impl PageLabels {
                 })?
             })
             .or_else(|| {
-                input
-                    .bytes()
-                    .all(|b| b.is_ascii_digit())
-                    .then(|| input.parse::<usize>().ok())
-                    .flatten()
-                    .filter(|page| (1..=total).contains(page))
+                let digits = crate::ui::number_field::page_digits(input)?;
+                if digits != input
+                    && let Some(page) = self.find_in_segments(&digits, false)
+                {
+                    return Some(page);
+                }
+                let page = digits.parse().ok()?;
+                (1..=total).contains(&page).then_some(page)
             })
     }
 }

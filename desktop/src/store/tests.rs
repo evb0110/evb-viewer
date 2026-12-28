@@ -2712,7 +2712,7 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
             save(&mut doc);
         }
         "save-foreign" | "save-foreign-sequence" => {
-            foreign::change_at("s3-staged", &fixture.files.join("Book.pdf"));
+            foreign::change_at("s4-checked", &fixture.files.join("Book.pdf"));
             if scenario == "save-foreign-sequence" {
                 foreign::no_exchange();
             }
@@ -2721,7 +2721,7 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
         "save-as-foreign" | "save-as-approved" => {
             let target = fixture.files.join("Other.pdf");
             if scenario == "save-as-foreign" {
-                foreign::change_at("s3-staged", &target);
+                foreign::change_at("s4-checked", &target);
             }
             let fact = witness::path_fact(&target).unwrap().unwrap();
             doc.save(SaveOptions {
@@ -2987,7 +2987,8 @@ fn exchange_supported() -> bool {
     let (left, right) = (dir.join("left"), dir.join("right"));
     fs::write(&left, b"l").unwrap();
     fs::write(&right, b"r").unwrap();
-    let supported = replace::exchange(&left, &right) == replace::Exchange::Swapped;
+    let supported =
+        replace::exchange(&left, &right, &|| Ok(())).unwrap() == replace::Exchange::Swapped;
     fs::remove_dir_all(&dir).unwrap();
     supported
 }
@@ -3024,7 +3025,7 @@ fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
     let backup = volume.join("backup.tmp");
     fs::write(&temp, b"new").unwrap();
     fs::write(&book, b"old").unwrap();
-    let target = replace::Target::BackUp(&backup);
+    let target = replace::Target::BackUp(&backup, &|| Ok(()));
     let replaced = replace::atomic_replace(&temp, &book, target, &mut || Ok(()));
     let found = (fs::read(&book), fs::read(&backup), temp.exists());
 

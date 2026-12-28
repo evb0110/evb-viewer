@@ -267,14 +267,16 @@ impl Viewer {
         let options = self.scan_options(cx);
         let next_excluded = !options.page(page).excluded;
         let targets = scan_rail_exclude_targets(page, &self.scan.selected);
-        self.scan_edit(
+        if !self.scan_edit(
             |o| {
                 o.edit_pages(targets.iter().copied(), |p| {
                     p.excluded = next_excluded;
                 })
             },
             cx,
-        );
+        ) {
+            return;
+        }
         self.record(json!({
             "event": "scan-rail-exclude",
             "pages": targets,
@@ -728,7 +730,7 @@ impl Viewer {
 
         let (records, _, _) = self.scan_preview_plan(cx);
         let flagged = self.scan_rail_findings(cx);
-        let (size_warnings, detecting, running) = self
+        let (size_warnings, detecting, running, verifying) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
@@ -736,6 +738,7 @@ impl Viewer {
                     document.scan.size_warnings(document.generation),
                     document.scan.detecting.is_some(),
                     document.scan.run.is_some() || document.scan.has_queued_run(),
+                    document.scan_verifying(),
                 )
             })
             .unwrap_or_default();
@@ -747,7 +750,7 @@ impl Viewer {
             strings.text("scanCleanup.pages.needsReview"),
             &[("count", flagged_count.to_string())],
         );
-        let can_redetect = !detecting && !running;
+        let can_redetect = !detecting && !running && !verifying;
         let redetect_label = strings.text("scanCleanup.detectAll.action").to_owned();
         let retry_word = strings.text("common.retry").to_owned();
         let selected_count = self.scan.selected.len();
@@ -910,7 +913,7 @@ impl Viewer {
                     {
                         run_state = PageRunState::Detecting;
                     }
-                    let page_findings = findings::page_findings(record, own, size_review);
+                    let page_findings = findings::for_page(options, page, record, size_review);
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
                     let is_selected = viewer.scan.selected.contains(&page);
@@ -1068,6 +1071,7 @@ impl Viewer {
                     };
                     let exclude_btn = div()
                         .id(("scan-page-exclude", page as usize))
+                        .debug_selector(move || format!("scan-page-exclude-{page}"))
                         .role(Role::Switch)
                         .aria_label(SharedString::from(exclude_label.clone()))
                         .aria_toggled(if own.excluded {
@@ -1168,7 +1172,7 @@ impl Viewer {
                                 .w(item.bounds.size.width)
                                 .h(item.bounds.size.height)
                                 .when(own.excluded, |el| el.bg(theme.chrome.opacity(0.55)))
-                                .child(exclude_btn)
+                                .when(!verifying, |el| el.child(exclude_btn))
                                 .when(failed, |el| {
                                     el.child(
                                         div()

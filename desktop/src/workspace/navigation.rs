@@ -23,6 +23,7 @@ pub enum Distance {
 /// The selected leaf can differ from the sheet under the reading edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
+    pub(crate) zoom: crate::viewport::Zoom,
     pub page: usize,
     pub sheet: usize,
     pub point: Option<[f64; 2]>,
@@ -84,7 +85,8 @@ impl Rows {
         match distance {
             Distance::Far => self.index(from.sheet).abs_diff(self.index(to.sheet)) >= FAR_ROWS,
             Distance::Any => {
-                from.sheet != to.sheet
+                from.zoom != to.zoom
+                    || from.sheet != to.sheet
                     || match (from.point, to.point) {
                         (Some(a), Some(b)) => {
                             a.into_iter().zip(b).any(|(x, y)| (x - y).abs() > 1e-7)
@@ -310,6 +312,7 @@ mod tests {
 
     fn at(page: usize) -> Position {
         Position {
+            zoom: crate::viewport::Zoom::FitWidth,
             page,
             sheet: page,
             point: Some([80., 250.]),
@@ -349,6 +352,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn zoom_alone_at_the_same_point_is_a_back_step() {
+        let rows = single(1);
+        let link = at(1);
+        let detail = Position {
+            zoom: crate::viewport::Zoom::Manual(2.5),
+            ..link
+        };
+        let mut history = History::default();
+        history.explicit_jump(1, link, rows);
+        assert_eq!(history.step(1, Step::Back, detail, rows), Some(link));
     }
 
     #[test]

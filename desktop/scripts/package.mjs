@@ -115,7 +115,13 @@ try {
         copyFileSync(input, path.join(payload, destination));
     }
     const app = path.join(payload, executable + plan.extension);
+    const verifiedMac = mac && plan.identity === 'stable' && plan.signed && process.env.EVB_MAC_VERIFIED_PARTS === 'true';
     const checkBinaries = () => {
+        // The app builder and a clean runner checking both signed installers
+        // own these executions. Never launch the candidate beside signing keys.
+        if (verifiedMac) {
+            return;
+        }
         if (windows) {
             checkWindowsPayload(activePlan, payload);
         }
@@ -132,9 +138,13 @@ try {
     }
 
     const notices = path.join(resources, 'THIRD-PARTY-NOTICES.txt');
-    const generator = path.join(desktop, 'scripts', 'notices.mjs');
-    execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
-    execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
+    if (verifiedMac) {
+        copyFileSync(path.join(bin, 'THIRD-PARTY-NOTICES.txt'), notices);
+    } else {
+        const generator = path.join(desktop, 'scripts', 'notices.mjs');
+        execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
+        execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
+    }
     if (mac) {
         prepareMacBundle({ plan: activePlan, bin, stage, prepackaged, resources, payload, shipping, builder });
     }

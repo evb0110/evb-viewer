@@ -5505,7 +5505,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
 fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
     let _ = during.update(edits.clone(), notes.clone());
-    during.write();
+    let _ = during.write();
 }
 
 /// The Save has settled which revision it makes, and the reader types on. The app dies when the disk has the
@@ -6209,11 +6209,10 @@ fn a_step_refuses_a_file_changed_under_the_same_metadata() {
 }
 
 /// Where the disk shares no blocks, the Save makes the copy of the opened version Undo needs. When the
-/// file changed unseen before that, the version is gone: Undo says so and never shows the other bytes.
+/// file changed unseen before that, Save refuses, keeps the other version and the reader's own changes.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
-    use crate::history::ledger::Direction;
     for ocr in [false, true] {
         for changed in [false, true] {
             crate::store::fsio::NO_CLONE.set(true);
@@ -6239,19 +6238,21 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             }
             reread(&mut check);
             if changed {
-                change_unseen(&check.source);
+                // The bytes tell the other version under the same numbers, so Save leaves it alone.
+                let foreign = change_unseen(&check.source);
+                let pages = boxes(&check);
+                let error = check.edits.save(None, &check.revision, &pages).unwrap_err();
+                crate::store::fsio::NO_CLONE.set(false);
+                assert_eq!(error.code, "conflict", "{case}");
+                assert_eq!(fs::read(&check.source).unwrap(), foreign, "{case}");
+                assert!(check.edits.dirty(), "{case}");
+                assert_eq!(numbers(&current(&check)), ["1", "2"], "{case}");
+                continue;
             }
             save(&mut check);
             crate::store::fsio::NO_CLONE.set(false);
-            if changed {
-                let error = check.edits.step(Direction::Undo, false).unwrap_err();
-                assert_eq!(error.code, "history-revision", "{case}");
-                assert!(check.edits.can_undo(), "{case}");
-                assert_eq!(numbers(&current(&check)), ["1", "2"], "{case}");
-            } else {
-                undo(&mut check);
-                assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
-            }
+            undo(&mut check);
+            assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
         }
     }
 }
@@ -7205,6 +7206,78 @@ fn recovered_same_name_notes_keep_one_new_note_edited_during_save() {
     assert_eq!(saved[0].fields["contents"], "later");
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_recovered_label_saves_beside_the_replacement_with_the_same_pdf_name() {
+    for count in [1, 2] {
+        let write = |path: &Path, text: &str| {
+            let kids = if count == 1 { "3 0 R" } else { "3 0 R 4 0 R" };
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"),
+            ];
+            for i in 0..count {
+                objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{} 0 R] /Contents {} 0 R >>", 3 + count + 2*i, 4 + count + 2*i));
+            }
+            for i in 0..count {
+                let contents = if i == 0 { text } else { "Other page" };
+                objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (N) /Contents ({contents}) /Rect [20 100 180 140] /DA (/Helv 16 Tf 0 g) >>", 3 + i));
+                let paint = format!("0 0 0 rg {} 10 20 20 re f", 10 + 50 * i);
+                objects.push(format!(
+                    "<< /Length {} >>\nstream\n{paint}\nendstream",
+                    paint.len()
+                ));
+            }
+            write_pdf(path, objects);
+        };
+        let mut doc = check_pdf(&format!("replaced-label-{count}"), |path| {
+            write(path, "Alpha")
+        });
+        let pages = boxes(&doc);
+        let mut draft = super::NoteDraft::editing(doc.edits.get("N").unwrap()).unwrap();
+        draft.text = "Alpha!".into();
+        doc.edits
+            .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
+            .unwrap();
+        crate::store::fsio::NO_CLONE.set(true);
+        store_drafts(&doc);
+        doc.edits.keep_copy_with(
+            &mut Default::default(),
+            |_, _| false,
+            super::recovery::pages(&doc.source),
+        );
+        crate::store::fsio::NO_CLONE.set(false);
+        let replacement = doc.source.with_extension("replacement.pdf");
+        write(&replacement, "Beta");
+        fs::rename(replacement, &doc.source).unwrap();
+        reopen_note_drafts(&mut doc, &pages);
+        assert!(doc.edits.changed_since_crash());
+        reread(&mut doc);
+        if count == 2 {
+            let id = doc.edits.pending().next().unwrap().identity.id.clone();
+            assert!(doc.edits.recolor(&id, "#ef4444").unwrap());
+            assert!(doc.edits.undo() && doc.edits.redo());
+            store_drafts(&doc);
+            reopen_note_drafts(&mut doc, &pages);
+            reread(&mut doc);
+        }
+        let output = doc.source.with_extension("recovered.pdf");
+        let revision = engine::file_revision(&current(&doc)).unwrap();
+        doc.edits.save(Some(&output), &revision, &pages).unwrap();
+        let saved = PilotEdit::read_annotations(&output).unwrap();
+        let mut labels: Vec<_> = saved
+            .iter()
+            .map(|e| (e.page_index, e.fields["text"].as_str().unwrap()))
+            .collect();
+        labels.sort_unstable();
+        let mut expected = vec![(0, "Alpha!"), (0, "Beta")];
+        if count == 2 {
+            expected.push((1, "Other page"));
+        }
+        assert_eq!(labels, expected);
+    }
+}
+
 fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
     let name = if named { "/NM (A)" } else { "" };
     let a = format!(
@@ -7238,8 +7311,13 @@ fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
 fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_rewrite() {
     use super::recovery;
     use crate::store::directory::DocumentDirectory;
-    for (delete, rewrite_again) in [(false, false), (true, false), (false, true)] {
-        let case = format!("swapped-notes-{delete}-{rewrite_again}");
+    for (delete, change) in [
+        (false, "none"),
+        (true, "none"),
+        (false, "rewrite"),
+        (false, "remove"),
+    ] {
+        let case = format!("swapped-notes-{delete}-{change}");
         let mut doc = check_pdf(&case, |path| write_note_pair(path, false, true));
         let pages = boxes(&doc);
         let original = doc.edits.get("A").unwrap();
@@ -7279,15 +7357,10 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
         )
         .unwrap();
         assert!(recovered.changed_since_crash());
-        let revision = engine::file_revision(&source).unwrap();
-        let read = PilotEdit::read_annotations(&source).unwrap();
-        let notice = recovered
-            .import_with_pages(read, &revision, &pages)
-            .unwrap();
-        if rewrite_again {
-            // Restore the pre-crash bytes under the recovered file's size, time and id.
-            // They match the manifest but no longer match the notes we just imported.
-            let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        let input = recovered.working().unwrap();
+        let revision = engine::file_revision(&input.path).unwrap();
+        if change == "rewrite" {
+            let modified = source.metadata().unwrap().modified().unwrap();
             write_note_pair(&source, false, true);
             fs::File::options()
                 .write(true)
@@ -7296,21 +7369,25 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
                 .set_modified(modified)
                 .unwrap();
             assert_eq!(engine::file_revision(&source).unwrap(), revision);
-            let copy = source.with_extension("copy.pdf");
-            let error = recovered.save(Some(&copy), &revision, &pages).unwrap_err();
-            assert_eq!(error.code, "revision");
-            assert!(recovered.dirty() && !copy.exists());
-            continue;
+        } else if change == "remove" {
+            fs::remove_file(&source).unwrap();
         }
-        let output = match recovered.save(None, &revision, &pages) {
-            Ok(_) => source.clone(),
-            Err(error) => {
-                assert_eq!(error.code, "conflict", "{error}");
-                let copy = source.with_extension("copy.pdf");
-                recovered.save(Some(&copy), &revision, &pages).unwrap();
-                copy
-            }
-        };
+        let foreign = fs::read(&source).ok();
+        let read = PilotEdit::read_annotations(&input.path).unwrap();
+        let notice = recovered
+            .import_with_pages(read, &revision, &pages)
+            .unwrap();
+        if change == "none" {
+            assert_eq!(
+                recovered.save(None, &revision, &pages).unwrap_err().code,
+                "conflict"
+            );
+        }
+        let folder = source.with_extension("elsewhere");
+        fs::create_dir(&folder).unwrap();
+        let output = folder.join("copy.pdf");
+        recovered.save(Some(&output), &revision, &pages).unwrap();
+        assert_eq!(fs::read(&source).ok(), foreign);
         let saved = PilotEdit::read_annotations(&output).unwrap();
         assert!(
             saved
@@ -7703,4 +7780,53 @@ fn reply_free_namesakes_survive_undo_and_external_renumbering() {
         assert!(saved.iter().any(|m| m.fields["contents"] == wanted));
         doc.edits.retire(true).unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn undo_insert_restores_the_original_outline_and_form() {
+    let book = |path: &Path, name: &str| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /Outlines 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            format!("<< /Type /Annot /Subtype 7 0 R /FT /Tx /P 3 0 R /Rect [20 20 80 40] /T ({name}) /V ({name}) >>"),
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".into(),
+            format!("<< /Title ({name}) /Parent 5 0 R /Dest [3 0 R /Fit] >>"),
+            "/Widget".into(),
+        ]);
+    };
+    let mut doc = check_pdf("insert-outline-form", |path| book(path, "Original"));
+    reread(&mut doc);
+    let chapter = doc.source.with_file_name("chapter-form.pdf");
+    book(&chapter, "Chapter");
+    let inspect = |doc: &Check, expected: &[&str]| {
+        let path = current(doc);
+        let read = catalog(&path);
+        let bookmarks = read["bookmarks"].as_array().unwrap();
+        assert_eq!(bookmarks.len(), expected.len());
+        let pdf = qpdf_pages_and_objects(&path);
+        let objects = &pdf["objects"];
+        let root = &objects[objects["trailer"]["/Root"].as_str().unwrap()];
+        let fields = root["/AcroForm"]["/Fields"].as_array().unwrap();
+        assert_eq!(fields.len(), expected.len());
+        for (i, &name) in expected.iter().enumerate() {
+            assert_eq!(bookmarks[i]["title"], name);
+            assert_eq!(bookmarks[i]["pageIndex"], i);
+            assert_eq!(objects[fields[i].as_str().unwrap()]["/V"], name);
+        }
+    };
+    inspect(&doc, &["Original"]);
+    run(
+        &mut doc,
+        PageOp::Insert {
+            after: 1,
+            sources: vec![chapter],
+        },
+    )
+    .unwrap();
+    inspect(&doc, &["Original", "Chapter"]);
+    undo(&mut doc);
+    inspect(&doc, &["Original"]);
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
 }

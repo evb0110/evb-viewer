@@ -22,6 +22,7 @@
 - Engine protocol types generated from Rust and validated there are exempt from the TypeScript Valibot rule.
 - In Vue code, re-read objects through a `reactive()` container after insertion, prefer explicit `watch()` sources over `watchEffect()` around mutating helpers, bind composable/async waits and timers to `onScopeDispose`, and key `v-for` on stable IDs rather than translated strings.
 - Prioritize OCR quality and robustness.
+- No change may make opening, page turning, scrolling, zoom, drawing, search or saving slower. Show release-build times before and after (median and worst, also with all cores loaded).
 - Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
   Before adding state, a control or an operation there, find its owner in `desktop/ARCHITECTURE.md` and use it.
 - Run release tooling from an up-to-date `origin/main` checkout, and follow the two-phase release freeze (`APP MERGES OK` / `FREEZE OVER` + `--assert-no-live-release-in-flight`; hold `.github/` merges while a live `release.yml` run is active, ending when the Next draft is ready) (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).

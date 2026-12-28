@@ -465,6 +465,7 @@ pub(super) struct Rail {
     bar_height: f32,
     /// Whether the last layout had the selection footer below the rail.
     bar_shown: bool,
+    had_selection: bool,
     /// The page just ticked, kept in view if the appearing footer would cover it.
     ticked: Option<usize>,
     /// How far past its end the list may stay scrolled, so that a leaving footer moves no row.
@@ -581,6 +582,7 @@ impl Rail {
         self.items.clear();
         self.shown = None;
         self.bar_shown = false;
+        self.had_selection = false;
         self.bar_height = 0.0;
         self.ticked = None;
         self.held = 0.0;
@@ -643,6 +645,7 @@ impl Rail {
             return;
         }
         self.bar_shown = bar;
+        self.had_selection |= bar;
         if !bar {
             self.bar_height = 0.0;
             self.held = self.scroll;
@@ -1463,20 +1466,18 @@ impl Viewer {
     ) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
         let active = &cx.global::<Settings>().active;
+        let strings = &active.strings;
+        let selected_label = strings.count("pageOps.pagesSelected", selected_count);
         if selected_count == 0 {
-            return self.rail.bar_shown.then(|| {
+            return self.rail.had_selection.then(|| {
                 div()
                     .id("page-selection-status")
-                    .message(
-                        Voice::Status,
-                        active.strings.count("pageOps.pagesSelected", 0),
-                    )
+                    .message(Voice::Status, selected_label)
                     .into_any_element()
             });
         }
         let dark = active.dark;
         let theme = Theme::new(dark);
-        let strings = &active.strings;
         let scale = active.scale();
         let is_djvu = self
             .document
@@ -1486,7 +1487,6 @@ impl Viewer {
         let ops_disabled = is_djvu || busy;
         let target = self.document.as_ref().map(|doc| doc.id);
 
-        let selected_label = strings.count("pageOps.pagesSelected", selected_count);
         let deselect_label = strings.text("pageOps.deselect").to_owned();
         let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
         let rotate_cw_label = strings.text("pageOps.rotateCw").to_owned();
@@ -2671,23 +2671,13 @@ mod tests {
 
     #[gpui::test]
     fn space_toggles_separate_pages_and_speaks_the_count(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-space", cx);
+        let (dir, view, cx) = grid_tab("rail-space", cx);
         cx.simulate_accessibility_activation();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![doc.pages[0]; 5];
-                doc.pages_generation += 1;
-                viewer.toggle_sidebar(window, cx);
-                viewer.sidebar_jump(2, cx);
-                window.focus(&viewer.tab.sidebar.as_ref().unwrap().focuses.rail, cx);
-            });
-        });
-        cx.run_until_parked();
         for (keys, pages) in [
-            ("space", vec![2]),
+            ("right space", vec![2]),
             ("end space", vec![2, 5]),
             ("space", vec![2]),
+            ("home right space", vec![]),
         ] {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();

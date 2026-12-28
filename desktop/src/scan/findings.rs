@@ -5,7 +5,7 @@ use super::{
     job::{
         Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, SizeReviewAxes, SizeReviewRole,
     },
-    settings::{Half, Options, PageLayout, PageOverride, Split},
+    settings::{Half, LayoutMode, Options, PageLayout, PageOverride, Split},
 };
 use crate::{ocr::session::fill, shell::catalog::Strings};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,7 @@ pub const MANUAL_SPLIT_MAX: f64 = 0.98;
 /// Open question about one source page (`TScanCleanupPageFinding`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
+    ParkedCrop(Half),
     CohortConflict,
     LayoutFallback,
     LowConfidenceLayout,
@@ -144,10 +145,10 @@ impl SizeWarnings {
     }
 }
 
-/// The single source of truth for whether a page needs review and why (`scanCleanupPageFindings`).
+/// Layout, size and orientation findings (`scanCleanupPageFindings`).
 /// `size_review` must come from the current [`SizeWarnings`] projection (which already filters
 /// stale signatures, excluded pages, and acknowledged measurements).
-pub fn page_findings(
+fn page_findings(
     record: Option<&PageRecord>,
     page_override: &PageOverride,
     size_review: Option<&MatchedSizeEntry>,
@@ -191,12 +192,49 @@ pub fn page_findings(
     findings
 }
 
-pub fn is_page_flagged(
+pub(super) fn uses_halves(mode: LayoutMode, page: &PageOverride, record: &PageRecord) -> bool {
+    match page.layout_override {
+        PageLayout::Single => false,
+        PageLayout::Spread | PageLayout::KeepLeft | PageLayout::KeepRight => true,
+        PageLayout::Auto => match mode {
+            LayoutMode::ForceSingle => false,
+            LayoutMode::ForceTwoPage => true,
+            LayoutMode::Auto => page.manual_split.is_some() || record.layout != Layout::Single,
+        },
+    }
+}
+
+/// A single cover can inherit the book's half crop without needing attention.
+pub fn for_page(
+    options: &Options,
+    number: u32,
     record: Option<&PageRecord>,
-    page_override: &PageOverride,
-    size_review: Option<&MatchedSizeEntry>,
-) -> bool {
-    !page_findings(record, page_override, size_review).is_empty()
+    size: Option<&MatchedSizeEntry>,
+) -> Vec<Finding> {
+    let page = options.page_ref(number);
+    let mut findings = page_findings(record, page, size);
+    if options.crop
+        && !page.excluded
+        && let Some(record) = record
+        && let Some(crop) = page.turned_crop()
+    {
+        if uses_halves(options.layout_mode, page, record) {
+            if page.waiting_for_fold() {
+                // A half turn exchanges left and right.
+                let half = if crop[1].is_some() {
+                    Half::Left
+                } else {
+                    Half::Right
+                };
+                findings.insert(0, Finding::ParkedCrop(half));
+            }
+        } else if Some(crop) != options.page_override_defaults.turned_crop()
+            && page.manual_content_boxes.full.is_none()
+        {
+            findings.insert(0, Finding::ParkedCrop(Half::Full));
+        }
+    }
+    findings
 }
 
 /// All 1-based page numbers that currently have at least one open finding.
@@ -214,8 +252,7 @@ pub fn flagged_pages(
         .filter(|&page| {
             let record = records.and_then(|r| r.page(page));
             let size_review = size_warnings.entry_for(page);
-            let page_override = options.page(page);
-            is_page_flagged(record, &page_override, size_review)
+            !for_page(options, page, record, size_review).is_empty()
         })
         .collect()
 }
@@ -226,6 +263,7 @@ pub fn summary_key(finding: Finding, size_review: Option<&MatchedSizeEntry>) -> 
         | Finding::LayoutFallback
         | Finding::LowConfidenceLayout
         | Finding::LayoutSize => "scanCleanup.pages.findingSummary.checkLayout",
+        Finding::ParkedCrop(_) => "scanCleanup.pages.findingSummary.checkCrop",
         Finding::MatchedSize => match size_review.map(|entry| entry.role) {
             Some(SizeReviewRole::FittedToCanvas) => "scanCleanup.pages.findingSummary.pageReduced",
             _ => "scanCleanup.pages.findingSummary.checkCrop",
@@ -292,6 +330,7 @@ pub fn hint_text(
     strings: &Strings,
 ) -> String {
     match finding {
+        Finding::ParkedCrop(_) => String::new(),
         Finding::SidewaysText => strings.text("scanCleanup.pages.textAxisHint").to_owned(),
         Finding::MatchedSize => size_review
             .map(|entry| strings.text(size_sentence_key(entry)).to_owned())
@@ -346,7 +385,9 @@ pub fn hint_text(
                         )
                     }
                 }
-                Finding::MatchedSize | Finding::SidewaysText => unreachable!(),
+                Finding::ParkedCrop(_) | Finding::MatchedSize | Finding::SidewaysText => {
+                    unreachable!()
+                }
             };
             match size_review {
                 Some(entry) => format!("{lead} {}", strings.text(size_sentence_key(entry))),
@@ -382,6 +423,7 @@ pub fn answers(
                 list
             }
         }
+        Finding::ParkedCrop(half) => vec![FindingAnswer::CheckCrop(half)],
         Finding::MatchedSize => vec![
             FindingAnswer::CheckCrop(size_review.map_or(Half::Full, |entry| entry.half)),
             FindingAnswer::KeepThisSize,
@@ -430,19 +472,19 @@ pub fn apply_override_answer(
 ) -> bool {
     match answer {
         FindingAnswer::Spread => {
-            page_override.layout_override = PageLayout::Spread;
+            page_override.choose_layout(PageLayout::Spread);
             true
         }
         FindingAnswer::Single => {
-            page_override.layout_override = PageLayout::Single;
+            page_override.choose_layout(PageLayout::Single);
             true
         }
         FindingAnswer::KeepLeft | FindingAnswer::KeepRight => {
-            page_override.layout_override = if answer == FindingAnswer::KeepLeft {
+            page_override.choose_layout(if answer == FindingAnswer::KeepLeft {
                 PageLayout::KeepLeft
             } else {
                 PageLayout::KeepRight
-            };
+            });
             if let Some(suggestion) = record.and_then(|r| r.suggested_keep_half) {
                 page_override.manual_split = Some(Split {
                     x_normalized: suggestion

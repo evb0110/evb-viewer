@@ -7,6 +7,7 @@ use evb_ocr_policy::{
 
 fn word(text: &str, bbox: Rect) -> LayerWord {
     LayerWord {
+        confidence: 95.,
         text: text.into(),
         bbox,
         direction: Direction::Ltr,

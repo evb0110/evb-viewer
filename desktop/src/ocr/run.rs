@@ -24,11 +24,7 @@ use crate::{
     store::drill,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    thread,
-};
+use std::{collections::BTreeSet, path::Path, thread};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -44,6 +40,7 @@ pub enum Phase {
     },
     /// The candidate is checked before the document may adopt it.
     Validating,
+    FinishPicture,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,7 +195,7 @@ pub enum Event {
 
 pub struct Request {
     /// The bytes to read: the working revision, or the file as opened.
-    pub input: PathBuf,
+    pub basis: std::sync::Arc<crate::pilot_edit::OcrBasis>,
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
@@ -297,21 +294,20 @@ pub fn start(
 ) -> std::io::Result<Handle> {
     let handle = Handle {
         cancel: Cancel::default(),
-        job: jobs::Stop::default(),
+        job: request.basis.stop.clone(),
     };
     let run = handle.clone();
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
     #[cfg(test)]
-    let written = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take());
+    if let Some((candidate, outline)) = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take()) {
+        // Deliver the scripted reply before GPUI polls the receiver.
+        events(Event::Finished(Finish::Written(candidate, outline)));
+        return Ok(handle);
+    }
     thread::Builder::new()
         .name("evb-ocr".into())
         .spawn(move || {
-            #[cfg(test)]
-            if let Some((candidate, outline)) = written {
-                events(Event::Finished(Finish::Written(candidate, outline)));
-                return;
-            }
             #[cfg(test)]
             while held && !run.cancelled() {
                 thread::sleep(std::time::Duration::from_millis(1));
@@ -368,12 +364,17 @@ fn recognize(
     events: &dyn Fn(Event),
 ) -> Finish {
     let Request {
-        input,
+        basis,
         pages,
         settings,
         owner,
     } = request;
     events(Event::Phase(Phase::Preparing));
+    let input = match basis.pin(|| !handle.cancelled()) {
+        Ok(input) => input,
+        Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(error) => return failed("start", engine_outline(Some(error))),
+    };
     let preflight = engine_run(
         supervisor,
         handle,
@@ -628,7 +629,7 @@ mod tests {
         };
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
-            let dir = PathBuf::from(dir);
+            let dir = std::path::PathBuf::from(dir);
             let handle = Handle {
                 cancel: Cancel::default(),
                 job: jobs::Stop::default(),

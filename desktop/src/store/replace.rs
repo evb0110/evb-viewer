@@ -493,7 +493,11 @@ pub(crate) enum Exchange {
 }
 
 /// Swaps two names in one step.
-pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
+pub(crate) fn exchange(
+    temp: &Path,
+    destination: &Path,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<Exchange> {
     let staged = witness::path_fact(temp).ok().flatten();
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
@@ -503,17 +507,18 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
             CString::new(temp.as_os_str().as_bytes()),
             CString::new(destination.as_os_str().as_bytes()),
         ) else {
-            return Exchange::Refused;
+            return Ok(Exchange::Refused);
         };
         #[cfg(target_vendor = "apple")]
         if !evb_updater::macos::can_swap(destination) {
-            return Exchange::Refused;
+            return Ok(Exchange::Refused);
         }
         // The looks above can have waited for the drive.
         if super::reach::still_wanted().is_err() {
-            return Exchange::Refused;
+            return Ok(Exchange::Refused);
         }
         let _ = drill::point("s4-swap");
+        check()?;
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe {
@@ -530,21 +535,21 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    let _ = destination;
+    let _ = (destination, check);
     // What happened is read from the names, whatever the call reported.
     let fact = |path| witness::path_fact(path).ok().flatten();
     let left = fact(temp);
     if staged.is_none() || left == staged {
-        return Exchange::Refused;
+        return Ok(Exchange::Refused);
     }
     let installed = fact(destination);
     if left.is_none()
         && inspect(temp) == PathState::Missing
         && (installed == staged || witness::renumbered(installed.as_deref(), staged.as_deref()))
     {
-        return Exchange::Overwrote;
+        return Ok(Exchange::Overwrote);
     }
-    Exchange::Swapped
+    Ok(Exchange::Swapped)
 }
 
 fn is_windows_fallback(error: &io::Error) -> bool {
@@ -578,7 +583,7 @@ pub enum Target<'a> {
     /// As `New`, for a name that no earlier step can have used. Nothing is recovered there: what stands beside it
     /// is of one that found the new file.
     Fresh,
-    BackUp(&'a Path),
+    BackUp(&'a Path, &'a dyn Fn() -> io::Result<()>),
 }
 
 /// What `atomic_replace` leaves at the destination.
@@ -641,11 +646,19 @@ pub fn atomic_replace(
             .map(|changed| (changed, kept.lost)),
         None => Ok((false, false)),
     };
+    // Keep the identity of the file whose bytes are checked across the rename.
+    let staged_file =
+        (!matches!(target, Target::Cache | Target::Any)).then(|| witness::open_for_metadata(temp));
+    let installed_stamp = || match &staged_file {
+        Some(Ok(file)) => Stamp(witness::approval_of_file(file).ok()),
+        Some(Err(_)) => Stamp(None),
+        None => Stamp::take(destination),
+    };
     assert_current()?;
     drill::point("s4-checked")?;
     let (_, mut lost_rights) = follow(destination, temp)?;
     let installed = |lost_rights| {
-        let stamp = Stamp::take(destination);
+        let stamp = installed_stamp();
         if matches!(target, Target::Cache) {
             fsio::sync_parent(destination);
         } else {
@@ -667,11 +680,11 @@ pub fn atomic_replace(
         }
         return installed(lost_rights);
     }
-    if let Target::BackUp(backup) = target {
+    if let Target::BackUp(backup, check) = target {
         fsio::assert_no_symlink(backup)?;
         let staged = witness::path_fact(temp)?;
         let exchanged = if !cfg!(windows) && drill::point("s4-exchange").is_ok() {
-            exchange(temp, destination)
+            exchange(temp, destination, check)?
         } else {
             Exchange::Refused
         };
@@ -680,7 +693,7 @@ pub fn atomic_replace(
             return installed(lost_rights);
         }
         if exchanged == Exchange::Swapped {
-            let mut stamp = Stamp::take(destination);
+            let mut stamp = installed_stamp();
             let set_aside = drill::point("s4-exchanged")
                 .and_then(|()| {
                     stamp.renew(destination, || {
@@ -696,7 +709,7 @@ pub fn atomic_replace(
                     && staged.is_some()
                     && witness::path_fact(destination).ok() == Some(staged)
                 {
-                    exchange(temp, destination);
+                    let _ = exchange(temp, destination, &|| Ok(()));
                 }
                 return Err(error);
             }
@@ -707,6 +720,7 @@ pub fn atomic_replace(
         retry_before_displacement(
             || {
                 drill::point("s4-displace")?;
+                check()?;
                 fs::rename(destination, backup)
             },
             assert_current,

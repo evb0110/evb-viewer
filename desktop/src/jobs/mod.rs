@@ -144,15 +144,19 @@ impl Drop for Output {
     }
 }
 
-#[cfg(test)]
 impl Output {
-    pub fn for_test(root: &Path) -> Self {
-        let holder = OwnedScratch::create(root).expect("test scratch");
-        let path = holder.path().join("output");
-        Self {
-            path,
+    /// A private file whose cleanup may be requested from the window thread.
+    pub(crate) fn scratch(root: &Path, name: &str) -> io::Result<Self> {
+        let holder = OwnedScratch::create(root)?;
+        Ok(Self {
+            path: holder.path().join(name),
             holder: Some(Workspace::Scratch(holder, None)),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn for_test(root: &Path) -> Self {
+        Self::scratch(root, "output").expect("test scratch")
     }
 }
 
@@ -1050,8 +1054,7 @@ impl Shared {
 
     /// Takes the next job that may start: short ones first, and with all places taken only a short
     /// one while no other runs.
-    fn next(&self, state: &mut State) -> Option<JobId> {
-        let is_full = state.running >= self.effective_max_running();
+    fn next(state: &mut State, is_full: bool) -> Option<JobId> {
         let runs_short = || {
             state
                 .jobs
@@ -1072,11 +1075,11 @@ impl Shared {
 
     /// What the next job may use. One beyond the limit leaves the running jobs the memory they
     /// were promised, down to what reads an ordinary file.
-    fn budget(&self, state: &State) -> JobBudget {
+    fn budget(state: &State, is_full: bool) -> JobBudget {
         const LEAST_MB: u64 = 512;
         let active_jobs = state.running + 1;
         let mut budget = run_budget(active_jobs);
-        if active_jobs > self.effective_max_running() {
+        if is_full {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();
             let left = budget
                 .memory_mb
@@ -1088,8 +1091,13 @@ impl Shared {
 
     /// Starts queued jobs while the limit allows.
     fn admit(self: &Arc<Self>, state: &mut State) {
-        while let Some(id) = self.next(state) {
-            let budget = self.budget(state);
+        while !state.queue.is_empty() {
+            // The budget must use the capacity that admitted this job.
+            let is_full = state.running >= self.effective_max_running();
+            let Some(id) = Self::next(state, is_full) else {
+                break;
+            };
+            let budget = Self::budget(state, is_full);
             let Some(job) = state.jobs.get_mut(&id) else {
                 continue;
             };

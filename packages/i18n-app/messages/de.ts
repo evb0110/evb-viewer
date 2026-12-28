@@ -938,6 +938,7 @@ export default {
             inspectActive: 'Dokumenttext wird geprüft',
             inspectDone: 'Dokumenttext geprüft',
             readActive: 'Dokument wird gelesen',
+            readFailed: 'Das Dokument konnte nicht gelesen werden',
             readDone: 'Dokument gelesen',
             searchActive: 'Dokument wird durchsucht',
             searchDone: 'Dokument durchsucht',
@@ -1135,6 +1136,8 @@ export default {
         auto: 'Auto',
         reset: 'Zurücksetzen',
         paragraph: 'Absatz {number}',
+        previousCorrection:
+            'Der Text oder das Layout dieser Seite hat sich geändert. Ihre frühere Korrektur bleibt hier erhalten und kann kopiert werden. Verwerfen Sie sie, um den neuen Text zu bearbeiten.',
         copyParagraph: 'Aktuellen Absatz kopieren',
         lines: 'Mit Zeilenumbrüchen kopieren',
         paragraphs: 'Als Absätze kopieren',
@@ -1160,6 +1163,7 @@ export default {
     annotations: {
         externalLink: 'Link zu {url}',
         internalLink: 'Link zu einer anderen Stelle in diesem Dokument',
+        noClipboardImage: 'Die Zwischenablage enthält kein unterstütztes Bild.',
         clipboardImageReadBlocked:
             'Der Browser hat das Lesen der Zwischenablage blockiert. Drücken Sie Strg+V (⌘V auf dem Mac), um das Bild einzufügen.',
         toolDefaults: 'Werkzeugvorgaben',
@@ -1870,6 +1874,8 @@ export default {
                 'Claude Code wurde nicht gefunden. Installieren Sie Claude Code oder legen Sie die claude-Programmdatei für diese Instanz in den Einstellungen fest.',
             piMissing:
                 'Pi wurde nicht gefunden. Installieren Sie Pi oder legen Sie die pi-Programmdatei für diese Instanz in den Einstellungen fest.',
+            signInConfiguredFolder:
+                'Melden Sie sich mit dem für diesen Anbieter eingerichteten Kontoordner an und aktualisieren Sie dann den Status.',
             codexSignIn: 'Codex CLI ist nicht authentifiziert. Führen Sie `{command} login` aus und aktualisieren Sie den Status.',
             codexSignInHome:
                 'Codex CLI ist nicht authentifiziert. Führen Sie `{command} login` mit CODEX_HOME auf {home} aus und aktualisieren Sie den Status.',
@@ -2491,6 +2497,7 @@ export default {
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
         visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
         keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
+        fieldDetached: 'Einige Formularfelder können nicht mehr bearbeitet werden.',
         importDisabled: 'Der Formulardatenimport wurde deaktiviert.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',

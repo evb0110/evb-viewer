@@ -1032,6 +1032,17 @@ impl Viewer {
                 .is_some_and(|page| page.provider_modal_open(cx))
     }
 
+    pub(super) fn blocked_zoom_step(&self, page: usize) -> Option<Action> {
+        let scale = self.scale_for_target(page, self.viewport);
+        if step_zoom(scale, -1) == scale {
+            Some(Action::ZoomOut)
+        } else if step_zoom(scale, 1) == scale {
+            Some(Action::Reader(Command::Zoom))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         // Until an open over Start commits, menus and shortcuts see Start.
         let kept = self.keeping_start_while_opening(cx);
@@ -1075,6 +1086,7 @@ impl Viewer {
             modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
+            blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(self.page)),
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
@@ -1454,11 +1466,10 @@ impl Viewer {
                     chosen,
                     ..
                 },
-            previous,
             ..
         }) = self.controls.dialog.take()
         {
-            window.focus(&previous, cx);
+            crate::workspace::window::focus_after_question(self, window, cx);
             let queue = queues.get(chosen).cloned();
             #[cfg(test)]
             {
@@ -1896,6 +1907,13 @@ impl Viewer {
         self.saved_path(cx).map(std::path::Path::to_path_buf)
     }
 
+    pub(crate) fn has_job_question(&self) -> bool {
+        matches!(
+            self.controls.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::Password(_) | Panel::PrintConfirm { .. })
+        )
+    }
+
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog takes over from an open menu or inline editor after committing it.
         self.commit_inline_editors(window, cx);
@@ -1916,20 +1934,19 @@ impl Viewer {
             .map(|dialog| dialog.previous)
             .or_else(|| window.focused(cx))
             .unwrap_or_else(|| self.focus.clone());
-        let modal = cx.focus_handle();
-        let focus = match &panel {
-            Panel::Ocr(dialog) => dialog.focus(cx).unwrap_or_else(|| modal.clone()),
-            _ => modal.clone(),
-        };
         self.controls.dialog = Some(Dialog {
             panel,
-            focus: modal,
+            focus: cx.focus_handle(),
             previous,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             deferred: None,
         });
-        window.focus(&focus, cx);
+        if self.has_job_question() {
+            crate::workspace::window::focus_after_question(self, window, cx);
+        } else {
+            window.focus(&self.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -1975,8 +1992,11 @@ impl Viewer {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let job_question = self.has_job_question();
         if let Some(dialog) = self.controls.dialog.take() {
-            if self.pane_visible {
+            if job_question {
+                crate::workspace::window::focus_after_question(self, window, cx);
+            } else if self.pane_visible {
                 window.focus(&dialog.previous, cx);
             }
             match dialog.panel {
@@ -2781,6 +2801,17 @@ impl Viewer {
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
+            // Keep short saves from flashing the buttons grey, but answer a refused click.
+            if state.target == target
+                && !focus.modal
+                && (focus.saving || focus.busy)
+                && source != Origin::Agent
+                && action.state(self.visual_focus_state(window, cx)).enabled
+            {
+                cx.emit(super::TabEvent::CommandRefused(
+                    "errors.annotation.historyBusy",
+                ));
+            }
             self.command_event(
                 action,
                 source,

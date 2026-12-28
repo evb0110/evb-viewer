@@ -931,6 +931,7 @@ export default {
             inspectActive: 'Documenttekst controleren',
             inspectDone: 'Documenttekst gecontroleerd',
             readActive: 'Document lezen',
+            readFailed: 'Het document kon niet worden gelezen',
             readDone: 'Document gelezen',
             searchActive: 'Document doorzoeken',
             searchDone: 'Document doorzocht',
@@ -1129,6 +1130,8 @@ export default {
         auto: 'Auto',
         reset: 'Herstellen',
         paragraph: 'Alinea {number}',
+        previousCorrection:
+            'De tekst of indeling van deze pagina is gewijzigd. Je eerdere correctie staat hier en je kunt deze kopiëren. Verwijder de correctie om de nieuwe tekst te bewerken.',
         copyParagraph: 'Huidige alinea kopiëren',
         lines: 'Kopiëren met regeleinden',
         paragraphs: 'Als alinea’s kopiëren',
@@ -1155,6 +1158,7 @@ export default {
     annotations: {
         externalLink: 'Link naar {url}',
         internalLink: 'Link naar een andere plek in dit document',
+        noClipboardImage: 'Het klembord bevat geen ondersteunde afbeelding.',
         clipboardImageReadBlocked:
             'De browser heeft het lezen van het klembord geblokkeerd. Druk op Ctrl+V (⌘V op een Mac) om de afbeelding te plakken.',
         toolDefaults: 'Gereedschapsinstellingen',
@@ -1858,6 +1862,7 @@ export default {
             claudeMissing:
                 'Claude Code is niet gevonden. Installeer Claude Code of stel het claude-programma voor deze instantie in bij Instellingen.',
             piMissing: 'Pi is niet gevonden. Installeer Pi of stel het pi-programma voor deze instantie in bij Instellingen.',
+            signInConfiguredFolder: 'Meld u aan met de accountmap die voor deze provider is ingesteld en vernieuw daarna de status.',
             codexSignIn: 'Codex CLI is niet aangemeld. Voer `{command} login` uit en vernieuw de status.',
             codexSignInHome:
                 'Codex CLI is niet aangemeld. Voer `{command} login` uit met CODEX_HOME ingesteld op {home} en vernieuw de status.',
@@ -2476,6 +2481,7 @@ export default {
         scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',
         visibilityDisabled: 'Sommige acties voor veldzichtbaarheid zijn uitgeschakeld.',
         keystrokeDisabled: 'Sommige invoerfilters zijn uitgeschakeld.',
+        fieldDetached: 'Sommige formuliervelden kunnen niet meer worden bewerkt.',
         importDisabled: 'Het importeren van formuliergegevens is uitgeschakeld.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',

@@ -1381,6 +1381,32 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     inspect(&no_meta_bytes, true, false);
     inspect(&stripped_bytes, false, false);
 
+    // The name is missing but its Filespec and stream are still reachable.
+    let mut damaged = doc.clone();
+    let catalog = damaged.get_dictionary_mut(catalog_id).unwrap();
+    for key in [b"AF".as_slice(), b"Collection", b"Metadata"] {
+        catalog.remove(key);
+    }
+    damaged.trailer.remove(b"Info");
+    damaged
+        .get_dictionary_mut(embedded_files)
+        .unwrap()
+        .set("Names", vec![filespec.into()]);
+    let mut bytes = Vec::new();
+    damaged.save_to(&mut bytes).unwrap();
+    inspect(&extract(&bytes, &[1], b""), true, false);
+    for op in [
+        FileOperation::ReadOpeningCatalog,
+        FileOperation::ReadCatalog,
+    ] {
+        assert_eq!(read_catalog(op, &bytes)["extrasUnknown"], true, "{op:?}");
+    }
+    inspect(
+        &extract(&bytes, &[1], br#"{"includeAttachments":false}"#),
+        false,
+        false,
+    );
+
     let mut compressed = doc.clone();
     compressed
         .get_object_mut(embedded_stream)

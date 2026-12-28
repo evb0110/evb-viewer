@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 
+import { createHash } from 'node:crypto';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { run } from './shared.mjs';
 import { androidAssetNames } from './androidReleaseArtifacts.mjs';
-import { builtDesktopApp, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
+import { builtDesktopApp, macOnlyFiles, macOnlyMarker, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
 import { parseChecksumManifest } from './release-checksums.mjs';
-import { isReleaseTagForChannel } from './releaseTag.mjs';
+import { MAC_ONLY_MARKER, isReleaseTagForChannel } from './releaseTag.mjs';
 import { verifyMirrorObjects } from './verifyReleaseMirror.mjs';
 
 const CHECKSUM_FILENAME = 'SHA256SUMS';
@@ -31,7 +32,7 @@ function recordedFiles(tag, assets, runCommand) {
     }
     const text = runCommand('gh', ['release', 'download', tag, '--pattern', CHECKSUM_FILENAME, '--output', '-']);
     // The runner trims the last newline, which the parser asks for.
-    return parseChecksumManifest(`${text.trimEnd()}\n`).map((entry) => entry.name);
+    return parseChecksumManifest(`${text.trimEnd()}\n`);
 }
 
 /** @param {string} tag @param {{runCommand?: TCommandRunner, listWorkflowRunsFn?: typeof listWorkflowRuns, env?: NodeJS.ProcessEnv, verifyMirrorObjectsFn?: typeof verifyMirrorObjects}} [deps] */
@@ -45,16 +46,18 @@ export async function summarizeReleaseStatus(
     }
     const version = tag.slice(1);
     const release = JSON.parse(runCommand('gh', ['release', 'view', tag, '--json', 'isDraft,isPrerelease,publishedAt,assets,tagName']));
-    /** @type {{name?: unknown}[]} */
+    /** @type {{name?: unknown, digest?: string}[]} */
     const releaseAssets = release.assets ?? [];
     const assetNames = releaseAssets.map((asset) => asset.name);
     const assets = assetNames.filter((name) => typeof name === 'string').sort();
     const androidAssets = assets.filter((name) => /^EVB-Viewer-.+-android-/u.test(name));
-    const recorded = recordedFiles(tag, assets, runCommand);
+    const sums = recordedFiles(tag, assets, runCommand);
+    const recorded = sums.map(({ name }) => name);
+    const mac = channel === 'stable' && recorded.includes(MAC_ONLY_MARKER);
     const androidFiles = Object.values(androidAssetNames(tag));
     const requireAndroid = channel === 'nightly' || androidFiles.some((name) => assets.includes(name) || recorded.includes(name));
     const required = new Set([
-        ...requiredDesktopFiles(version, builtDesktopApp(version, [...assets, ...recorded])),
+        ...(mac ? macOnlyFiles(version) : requiredDesktopFiles(version, builtDesktopApp(version, [...assets, ...recorded]))),
         CHECKSUM_FILENAME,
         ...(requireAndroid ? androidFiles : []),
         ...recorded,
@@ -67,9 +70,34 @@ export async function summarizeReleaseStatus(
     let mirror = 'not checked';
     try {
         const mirrorEnv = { ...env };
-        if (channel === 'nightly') {
+        let common;
+        if (mac) {
+            const expected = macOnlyFiles(version).sort().join('\n');
+            if (
+                recorded.slice().sort().join('\n') !== expected ||
+                assets.filter((name) => name !== CHECKSUM_FILENAME).join('\n') !== expected
+            ) {
+                throw new Error('Unexpected Mac-only release files');
+            }
+            const text = runCommand('gh', ['release', 'download', tag, '--pattern', MAC_ONLY_MARKER, '--output', '-']).trimEnd() + '\n';
+            const marker = JSON.parse(text);
+            if (
+                macOnlyMarker(version, marker.commit, marker.common) !== text ||
+                createHash('sha256').update(text).digest('hex') !== sums.find(({ name }) => name === MAC_ONLY_MARKER)?.sha256 ||
+                !sums.every(({ name, sha256 }) => releaseAssets.find((asset) => asset.name === name)?.digest === 'sha256:' + sha256)
+            ) {
+                throw new Error('Mac-only release binding or GitHub digest differs');
+            }
+            common = marker.common;
+        }
+        if (channel === 'nightly' || mac) {
             const latest = JSON.parse(runCommand('gh', ['api', 'repos/{owner}/{repo}/releases/latest']));
-            if (!isReleaseTagForChannel(latest.tag_name, 'stable') || latest.draft !== false || latest.prerelease !== false) {
+            if (
+                (mac && latest.tag_name !== common) ||
+                !isReleaseTagForChannel(latest.tag_name, 'stable') ||
+                latest.draft !== false ||
+                latest.prerelease !== false
+            ) {
                 throw new Error('GitHub latest is not a published stable release');
             }
         }
@@ -80,6 +108,7 @@ export async function summarizeReleaseStatus(
             tag,
             channel,
             requireAndroid,
+            ...(mac ? { common, sums } : {}),
             env: mirrorEnv,
         });
         mirror = `matches ${tag}`;

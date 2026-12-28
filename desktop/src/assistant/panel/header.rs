@@ -15,6 +15,7 @@ use crate::{
         secrets::Secret,
     },
     shell::{
+        settings::Settings,
         status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
@@ -118,6 +119,7 @@ pub(super) fn open_assistant_settings(window: &mut Window, cx: &mut App) {
 /// clipboard and goes straight to the credential service: it is never shown
 /// or placed in a text field.
 pub(super) fn secret_row(
+    owner: &DocumentTab,
     instance: &str,
     index: usize,
     name: &str,
@@ -128,10 +130,28 @@ pub(super) fn secret_row(
     let state = match secret {
         Secret::Value(_) => "✓".to_owned(),
         Secret::Unavailable(_) => text(cx, "dialogs.agentAssistant.secureStorageUnavailable"),
-        _ => text(cx, "assistant.stateMissing"),
+        Secret::NeedsReauthorization | Secret::Revoked => {
+            text(cx, "assistant.statusNeedsAttention")
+        }
+        Secret::NotConfigured => text(cx, "assistant.stateMissing"),
     };
     let (paste_name, remove_name) = (name.to_owned(), name.to_owned());
     let (paste_instance, remove_instance) = (instance.to_owned(), instance.to_owned());
+    let (paste_owner, remove_owner) = (owner.clone(), owner.clone());
+    fn report_secret_save(saved: runtime::Saved, owner: DocumentTab, cx: &mut App) {
+        cx.spawn(async move |cx| {
+            if let Ok(result) = saved.await {
+                cx.update(|cx| {
+                    let strings = cx.global::<Settings>().active.strings.clone();
+                    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
+                        panel.error = result.err().map(|refused| refused.render(&strings));
+                    }
+                    cx.refresh_windows();
+                });
+            }
+        })
+        .detach();
+    }
     let paste_label = format!(
         "{} · {} {name}",
         text(cx, "menu.paste"),
@@ -158,12 +178,8 @@ pub(super) fn secret_row(
                     .map(|t| t.trim().to_owned())
                     .unwrap_or_default();
                 if !value.is_empty() {
-                    drop(runtime::store_secret(
-                        &paste_instance,
-                        &paste_name,
-                        &value,
-                        cx,
-                    ));
+                    let saved = runtime::store_secret(&paste_instance, &paste_name, &value, cx);
+                    report_secret_save(saved, paste_owner.clone(), cx);
                 }
                 cx.refresh_windows();
             },
@@ -174,7 +190,8 @@ pub(super) fn secret_row(
             remove_label,
             theme,
             move |_, cx| {
-                drop(runtime::revoke_secret(&remove_instance, &remove_name, cx));
+                let saved = runtime::revoke_secret(&remove_instance, &remove_name, cx);
+                report_secret_save(saved, remove_owner.clone(), cx);
                 cx.refresh_windows();
             },
             "✕".into(),
@@ -381,9 +398,12 @@ pub(super) fn chooser_candidates(owner: &DocumentTab, cx: &App) -> (Vec<Instance
         .filter(|i| i.enabled)
         .cloned()
         .collect();
-    let all_missing = enabled.iter().all(
-        |i| matches!(assistant.catalogs.get(&i.id), Some(Catalog::Failed(w)) if w == "Missing"),
-    );
+    let all_missing = enabled.iter().all(|i| {
+        assistant
+            .catalogs
+            .get(&i.id)
+            .is_some_and(Catalog::is_missing)
+    });
     if enabled.is_empty() || all_missing {
         return (Vec::new(), false);
     }
@@ -482,8 +502,14 @@ pub(super) fn render_provider_banner(
                     theme,
                 );
                 let (own, id) = (owner.clone(), inst.id.clone());
-                let (primary, detail) =
+                let (mut primary, mut detail) =
                     providers::clear_label_parts(inst, &candidates, &assistant.statuses, true);
+                let auth = assistant.statuses.get(&inst.id).map(|s| &s.auth);
+                if auth == Some(&providers::account::Auth::Endpoint) {
+                    let endpoint = text(cx, "assistant.authCustomEndpoint");
+                    primary = format!("{primary} · {endpoint}");
+                    detail = Some(inst.id.clone());
+                }
                 let full = match &detail {
                     Some(d) => format!("{primary} · {d}"),
                     None => primary.clone(),
@@ -576,24 +602,23 @@ pub(super) fn render_provider_banner(
                         }
                         (None, String::new(), String::new(), false, false)
                     }
-                    Some(Catalog::Failed(why)) => {
-                        let is_missing = why == "Missing";
+                    Some(catalog @ (Catalog::Blocked(_) | Catalog::Failed(_))) => {
+                        let is_missing = catalog.is_missing();
                         let all_missing = is_missing
                             && all.iter().filter(|i| i.enabled).all(|i| {
-                                matches!(assistant.catalogs.get(&i.id), Some(Catalog::Failed(w)) if w == "Missing")
+                                assistant
+                                    .catalogs
+                                    .get(&i.id)
+                                    .is_some_and(Catalog::is_missing)
                             });
+                        let strings = &cx.global::<Settings>().active.strings;
                         let body = if all_missing {
                             text(cx, "assistant.noProvidersInstalled")
                         } else {
-                            why.clone()
+                            catalog.reason(inst, strings).unwrap_or_default()
                         };
-                        (
-                            Some(label_of(inst)),
-                            body,
-                            format!("{}:failed:{why}", inst.id),
-                            !is_missing,
-                            true,
-                        )
+                        let key = format!("{}:failed:{body}", inst.id);
+                        (Some(label_of(inst)), body, key, !is_missing, true)
                     }
                     Some(Catalog::Ready(_)) | None => {
                         if !assistant.choice_session_only() {

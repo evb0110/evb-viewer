@@ -8,9 +8,10 @@ use crate::{
     jobs::Stop,
     shell::catalog::Strings,
 };
+#[cfg(test)]
+use std::io;
 use std::{
     fs::File,
-    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -116,8 +117,15 @@ impl PdfCopy {
             store,
         } = self;
         let content = destination.write(&store, &|| check(stop), |file| {
-            io::copy(&mut File::open(output)?, file)?;
-            Ok(())
+            let mut input = File::open(output)?;
+            let length = input.metadata()?.len();
+            super::publication::copy_blocks(
+                file,
+                &mut input,
+                length,
+                &mut vec![0; super::publication::COPY_BLOCK],
+                &|| check(stop),
+            )
         })?;
         Ok(Written {
             path,
@@ -182,12 +190,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancelled_pdf_staging_does_not_copy_and_verify_a_whole_book() {
+        // At reservation and again one block into a multi-block copy.
+        for point in ["atomic-directory-sync", "export-block-written"] {
+            let _clear = ClearHooks;
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("copy.pdf");
+            let candidate = dir.path().join("book.pdf");
+            fs::write(&target, b"original").unwrap();
+            let book = vec![7; 2 * 1024 * 1024];
+            fs::write(&candidate, &book).unwrap();
+            let strings = Strings::default();
+            let copy =
+                PdfCopy::select(target.clone(), &[], &dir.path().join("store"), &strings).unwrap();
+            let stop = Stop::default();
+            let stopping = stop.clone();
+            testing::on(point, move || {
+                if point == "export-block-written" {
+                    assert!(
+                        !stopping.stopped(),
+                        "another block was written after cancellation"
+                    );
+                }
+                stopping.stop();
+                Ok(())
+            });
+            testing::take_read();
+            assert!(copy.write_unless(&stop, &candidate, &strings).is_err());
+            assert!(stop.stopped());
+            assert!(
+                testing::take_read() < book.len() as u64,
+                "read the whole staged PDF after Cancel"
+            );
+            assert_eq!(fs::read(target).unwrap(), b"original");
+            assert_no_stage_files(dir.path());
+        }
+    }
+
+    #[test]
+    fn cancelling_during_the_staged_pdf_flush_skips_verification() {
+        let _clear = ClearHooks;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("copy.pdf");
+        let candidate = dir.path().join("book.pdf");
+        fs::write(&candidate, b"book").unwrap();
+        let strings = Strings::default();
+        let copy =
+            PdfCopy::select(target.clone(), &[], &dir.path().join("store"), &strings).unwrap();
+        let stop = Stop::default();
+        let stopping = stop.clone();
+        testing::on("export-block-written", move || {
+            let stopping = stopping.clone();
+            testing::on("full-sync", move || {
+                stopping.stop();
+                Ok(())
+            });
+            Ok(())
+        });
+        testing::take_read();
+        assert_eq!(
+            copy.write_unless(&stop, &candidate, &strings)
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+        assert_eq!(testing::take_read(), 0);
+        assert!(!target.exists());
+        assert_no_stage_files(dir.path());
+    }
+
     /// A stopped extraction leaves the destination whole: the old file, or none.
     #[test]
     fn a_stop_before_the_promotion_leaves_the_destination_as_it_was() {
         let _clear = ClearHooks;
         let strings = Strings::default();
-        for existed in [false, true] {
+        for (existed, point) in [
+            (false, "export-promote"),
+            (true, "export-promote"),
+            (false, "export-create"),
+            (true, "s4-checked"),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let store = dir.path().join("store");
             let source = dir.path().join("source.pdf");
@@ -202,7 +285,7 @@ mod tests {
                 PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
             let stop = Stop::default();
             let stopping = stop.clone();
-            testing::on("export-promote", move || {
+            testing::on(point, move || {
                 stopping.stop();
                 Ok(())
             });

@@ -24,6 +24,11 @@ export const nativeMatrix = {
 export type TNativePlatforms = 'mac' | 'all';
 
 export function nativeTargets(platforms: TNativePlatforms) {
+    // Mac arm64 is the only supported partial release. Windows and Linux pins
+    // reference complete releases until they have their own publication markers.
+    if (platforms !== 'all' && platforms !== 'mac') {
+        throw new Error('Only Mac arm64 may be released separately');
+    }
     return platforms === 'mac' ? { 'mac-arm64': nativeMatrix['mac-arm64'] } : nativeMatrix;
 }
 

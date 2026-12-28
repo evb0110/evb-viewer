@@ -295,6 +295,7 @@ export default {
             inspectActive: 'Проверка текста документа',
             inspectDone: 'Текст документа проверен',
             readActive: 'Чтение документа',
+            readFailed: 'Не удалось прочитать документ',
             readDone: 'Документ прочитан',
             searchActive: 'Поиск по документу',
             searchDone: 'Поиск по документу выполнен',
@@ -495,6 +496,8 @@ export default {
         auto: 'Авто',
         reset: 'Сбросить',
         paragraph: 'Абзац {number}',
+        previousCorrection:
+            'Текст или разметка этой страницы изменились. Здесь сохранена ваша прежняя правка. Её можно скопировать. Чтобы изменить новый текст, удалите прежнюю правку.',
         copyParagraph: 'Копировать текущий абзац',
         lines: 'Копировать с переносами строк',
         paragraphs: 'Копировать абзацами',
@@ -520,6 +523,7 @@ export default {
     annotations: {
         externalLink: 'Ссылка на {url}',
         internalLink: 'Ссылка на другое место в этом документе',
+        noClipboardImage: 'В буфере обмена нет изображения поддерживаемого формата.',
         clipboardImageReadBlocked: 'Браузер запретил чтение буфера обмена. Нажмите Ctrl+V (⌘V на Mac), чтобы вставить изображение.',
         toolDefaults: 'Параметры инструмента',
         selectedProperties: 'Свойства выбранных аннотаций',
@@ -1891,6 +1895,8 @@ export default {
             claudeMissing:
                 'Claude Code не найден. Установите Claude Code или укажите исполняемый файл claude для этого экземпляра в настройках.',
             piMissing: 'Pi не найден. Установите Pi или укажите исполняемый файл pi для этого экземпляра в настройках.',
+            signInConfiguredFolder:
+                'Войдите в систему, используя папку учётной записи, настроенную для этого провайдера, затем обновите статус.',
             codexSignIn: 'Codex CLI не авторизован. Выполните `{command} login` и обновите статус.',
             codexSignInHome: 'Codex CLI не авторизован. Выполните `{command} login` с CODEX_HOME, заданным как {home}, и обновите статус.',
             claudeSignIn: 'Claude Code не авторизован. Выполните `{command} auth login` и обновите статус.',
@@ -2553,6 +2559,7 @@ export default {
         scriptDisabled: 'Некоторые сценарии документа отключены.',
         visibilityDisabled: 'Некоторые действия показа и скрытия полей отключены.',
         keystrokeDisabled: 'Некоторые фильтры ввода отключены.',
+        fieldDetached: 'Некоторые поля формы больше нельзя редактировать.',
         importDisabled: 'Импорт данных формы отключён.',
         deletePages: 'Удалить страницы',
         extractPages: 'Извлечь в новый PDF',

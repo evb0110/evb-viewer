@@ -577,11 +577,13 @@ impl Viewer {
                 }
             }
             if has_flag_sources
-                && findings::is_page_flagged(
+                && !findings::for_page(
+                    options,
+                    page,
                     record,
-                    own,
                     size_warnings.and_then(|w| w.entry_for(page)),
                 )
+                .is_empty()
             {
                 flagged_pages.push(page);
             }

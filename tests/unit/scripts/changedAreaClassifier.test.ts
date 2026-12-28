@@ -1908,6 +1908,23 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(tamperedMatrix, 'push')).toThrow('Invalid desktop_native matrix selection');
         });
 
+        it.each([
+            ['native/ocr-policy/src/selection.rs'],
+            ['native/evb-engine/src/main.rs'],
+            ['native/evb-engine/Cargo.toml'],
+            ['native/pdf-page-ops/Cargo.toml'],
+            ['native/Cargo.toml'],
+            ['native/Cargo.lock'],
+            ['native/ocr-policy/src/selection.rs', 'scripts/verify.mjs'],
+        ])('requires native PDF integration before merging %s', (...files) => {
+            const needs = makeNeeds(files, 'pull_request', { desktopFocus: true });
+            expect(needs.build_native_linux?.result).toBe('success');
+            expect(needs.native_pdf_integration?.result).toBe('success');
+            expect(() => requireWorkflowGates(needs, 'pull_request')).not.toThrow();
+            needs.native_pdf_integration = { result: 'skipped' };
+            expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('native_pdf_integration');
+        });
+
         describe('merge gate and complete set', () => {
             const mergeGate = { desktopFocus: true };
 
@@ -2747,16 +2764,13 @@ describe('changed-area classifier', () => {
             });
         });
 
-        it('scopes a native/** pull request to Rust and policy and runs its consumers on main', () => {
+        it('keeps unrelated native changes scoped to Rust and policy until merge', () => {
             const prFocus = { event: 'pull_request', desktopFocus: true };
             const mainFocus = { event: 'push', ref: 'refs/heads/main', desktopFocus: true };
 
-            // Fixture list: pure native/** edits (engine, crates, Cargo.lock, rust-toolchain)
-            // run Rust (+ catastrophe when scan-cleanup affected) and publication_policy only.
             for (const nativeFile of [
-                'native/evb-engine/src/main.rs',
+                'native/scan-job/src/lib.rs',
                 'native/pdf-page-ops/src/incremental.rs',
-                'native/Cargo.lock',
                 'native/rust-toolchain.toml',
             ]) {
                 const prResult = classifyChangedFiles([nativeFile], prFocus);

@@ -46,6 +46,13 @@ impl Meanwhile {
         fsio::write_atomic(&self.dir.join(name), &encode(states)?)
     }
 
+    /// A manifest replacement may have landed despite a directory sync error.
+    /// Keep the side record until the regular drafts and manifest are durable.
+    pub fn remove_after_commit(&self) -> io::Result<()> {
+        fsio::sync_dir(&self.dir)?;
+        self.remove()
+    }
+
     /// Removes the files up to this number that are not over yet.
     pub fn remove(&self) -> io::Result<()> {
         for name in fsio::list(&self.dir)? {
