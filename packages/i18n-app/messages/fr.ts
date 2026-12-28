@@ -1108,6 +1108,7 @@ export default {
         singlePage: 'Page unique',
         facingPages: 'Pages en vis-à-vis',
         facingWithFirstSingle: 'Vis-à-vis (première page seule)',
+        rightToLeftPages: 'Pages de droite à gauche',
         continuousScroll: 'Défilement continu',
         handTool: 'Outil main',
         textSelect: 'Sélection de texte',
@@ -2897,11 +2898,11 @@ export default {
             failed: 'La capture d’écran n’a pas pu être copiée. Réessayez.',
         },
         copy: {
-            partial: 'Le reste du texte a été copié. Pages sélectionnées qui n’ont pas pu être lues : {count}.',
-            unreadable: 'Pages sélectionnées dont le texte n’a pas pu être lu : {count}.',
+            partial: 'Il manque peut-être du texte. Pages concernées ({count}) : {pages}.',
+            unreadable: 'Aucun texte n’a pu être copié. Pages concernées ({count}) : {pages}.',
             notLoaded: 'Certaines pages sélectionnées ne sont pas chargées et n’ont pas pu être copiées.',
             truncated: 'La sélection a dépassé la capacité du presse-papiers. Seule la première partie a été copiée.',
-            partialTotal: 'Le reste du texte a été copié. Pages sélectionnées qui n’ont pas pu être lues : {count} sur {total}.',
+            partialTotal: 'Il manque peut-être du texte. Pages concernées ({count} sur {total}) : {pages}.',
             failed: 'Le texte n’a pas pu être copié. Réessayez.',
         },
         recent: {

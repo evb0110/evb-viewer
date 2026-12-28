@@ -12041,25 +12041,30 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
     view.run_until_parked();
     assert!(view.update(|window, _| window.is_fullscreen()));
 
-    view.update(|_, cx| {
-        viewer_a.update(cx, |v, cx| v.scroll_for_test(6000.0, cx));
-    });
-    view.run_until_parked();
-
-    let page_a_fs = view.read(|cx| viewer_a.read(cx).page_for_test());
-    let followed_a_fs = view.read(|cx| viewer_a.read(cx).rail_followed_for_test());
-    let rail_scroll_a_fs = view.read(|cx| viewer_a.read(cx).rail_scroll_for_test());
+    // Page 5 can fit in the first three rows. Check the card itself, then move beyond
+    // the first screen so following the current page also requires scrolling the panel.
+    for (delta, minimum_page) in [(6000., 5), (12_000., 10)] {
+        view.update(|_, cx| {
+            viewer_a.update(cx, |v, cx| v.scroll_for_test(delta, cx));
+        });
+        view.run_until_parked();
+        view.read(|cx| {
+            let viewer = viewer_a.read(cx);
+            let page = viewer.page_for_test();
+            assert!(
+                page >= minimum_page,
+                "fullscreen scroll reached page {page}"
+            );
+            assert_eq!(viewer.rail_followed_for_test(), page);
+            assert!(
+                viewer.current_card_visible_for_test(),
+                "fullscreen must show the whole card for page {page}"
+            );
+        });
+    }
     assert!(
-        page_a_fs >= 5,
-        "fullscreen scroll must advance well past page 1, got page {page_a_fs}"
-    );
-    assert_eq!(
-        followed_a_fs, page_a_fs,
-        "fullscreen pages sidebar must auto-follow to page {page_a_fs} (followed={followed_a_fs}, rail_scroll={rail_scroll_a_fs})"
-    );
-    assert!(
-        rail_scroll_a_fs > 0.0,
-        "fullscreen pages sidebar must scroll to reveal page {page_a_fs}"
+        view.read(|cx| viewer_a.read(cx).rail_scroll_for_test()) > 0.0,
+        "fullscreen pages sidebar must scroll beyond the first screen"
     );
 
     std::fs::remove_dir_all(root).unwrap();

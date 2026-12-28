@@ -26,7 +26,7 @@ use crate::{
         close::{Changes, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
-        recent::ReadingView,
+        recent::{ReadingMode, ReadingView},
         session,
     },
 };
@@ -215,6 +215,7 @@ pub struct ViewState {
     rotation: u16,
     continuous: bool,
     view_mode: ViewMode,
+    right_to_left: Option<bool>,
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
@@ -307,6 +308,7 @@ impl ViewState {
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
             view_mode: view_mode_of(tab.view_mode.as_deref()),
+            right_to_left: None,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -321,7 +323,8 @@ impl ViewState {
             zoom: zoom_of(Some(&view.zoom_mode), Some(view.zoom)).unwrap_or(Zoom::FitWidth),
             rotation: view.view_rotation % 360,
             continuous: view.continuous_scroll,
-            view_mode: view_mode_of(Some(&view.view_mode)),
+            view_mode: view_mode_of(Some(&view.view_mode.name)),
+            right_to_left: view.view_mode.right_to_left,
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
@@ -1281,6 +1284,7 @@ impl Viewer {
             rotation: self.rotation,
             continuous: self.continuous,
             view_mode: self.view_mode,
+            right_to_left: self.right_to_left,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             history: if history {
                 self.tab.history.clone()
@@ -1685,6 +1689,7 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.view_mode = view.view_mode;
+            self.right_to_left = view.right_to_left;
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
@@ -2187,7 +2192,10 @@ impl Viewer {
                 page_count: self.pages().len().max(1),
                 zoom: zoom_scale,
                 zoom_mode: zoom_mode(v.zoom).into(),
-                view_mode: view_mode_str(v.view_mode).into(),
+                view_mode: ReadingMode {
+                    name: view_mode_str(v.view_mode).into(),
+                    right_to_left: v.right_to_left,
+                },
                 continuous_scroll: v.continuous,
                 view_rotation: v.rotation,
                 anchor: v.anchor,
@@ -2684,6 +2692,7 @@ impl Viewer {
         Some(
             column
                 .element()
+                .max_w_full()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -6172,6 +6181,19 @@ pub(super) mod tests {
         Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
     ) {
+        open_with_catalog(name, None, cx)
+    }
+
+    fn open_with_catalog<'a>(
+        name: &str,
+        catalog: Option<crate::engine::PdfCatalog>,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("book.pdf");
         let page = crate::layout::PageBox {
@@ -6198,7 +6220,7 @@ pub(super) mod tests {
             );
         });
         let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
-        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let _keep = readers.inert(path.clone(), vec![page; 6], catalog, None);
         let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
         let (viewer, cx) = cx.add_window_view(|window, cx| {
             Viewer::tab(
@@ -6218,6 +6240,38 @@ pub(super) mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|_, cx| viewer.update(cx, |v, _| v.viewport = (1000.0, 760.0)));
         (dir, path, viewer, cx)
+    }
+
+    #[gpui::test]
+    fn right_to_left_book_and_reader_choice(cx: &mut gpui::TestAppContext) {
+        let catalog = serde_json::from_value(serde_json::json!({"rightToLeft": true})).unwrap();
+        let (dir, path, viewer, cx) = open_with_catalog("page-order", Some(catalog), cx);
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.set_view_mode(ViewMode::Facing);
+                let order = |v: &mut Viewer, rtl| {
+                    for continuous in [true, false] {
+                        v.continuous = continuous;
+                        let layout = v.layout(v.viewport, v.scale_factor);
+                        let pages = &layout.page_rects;
+                        assert_eq!(pages[0].left > pages[1].left, rtl);
+                    }
+                };
+                order(v, true);
+                let id = v.document.as_ref().map(|doc| doc.id);
+                v.dispatch(Action::RightToLeftPages, Origin::Menu, id, window, cx);
+                order(v, false);
+                v.turn(true);
+                assert_eq!(v.page, 3);
+                v.remember(cx);
+            })
+        });
+        cx.run_until_parked();
+        let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
+        let view = ViewState::from_reading(kept);
+        assert_eq!(view.view_mode, ViewMode::Facing);
+        assert_eq!(view.right_to_left, Some(false));
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// A01.03: another program put a different PDF at the path while the view still shows the old one.
@@ -6248,7 +6302,7 @@ pub(super) mod tests {
         file.set_modified(time).unwrap();
         drop(file);
         let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
-        assert_eq!(kept.view_mode, "facing-first-single");
+        assert_eq!(kept.view_mode.name, "facing-first-single");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -6266,7 +6320,10 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| kept_view(&path, cx)).unwrap().view_mode
+            cx.update(|_, cx| kept_view(&path, cx))
+                .unwrap()
+                .view_mode
+                .name
         };
         assert_eq!(
             remember(ViewMode::FacingFirstSingle, cx),
@@ -6319,7 +6376,7 @@ pub(super) mod tests {
 
         let remembered = cx.update(|_, cx| kept_view(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
-        assert_eq!(remembered.view_mode, "facing-first-single");
+        assert_eq!(remembered.view_mode.name, "facing-first-single");
         assert_eq!(
             ViewState::from_reading(remembered).view_mode,
             ViewMode::FacingFirstSingle
@@ -6637,7 +6694,7 @@ pub(super) mod tests {
         let layout_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
         assert_eq!(layout_closed.view.view_mode, ViewMode::Facing);
         assert_eq!(layout_cp.view_mode.as_deref(), Some("facing"));
-        assert_eq!(layout_kept.view_mode, "facing");
+        assert_eq!(layout_kept.view_mode.name, "facing");
         assert_eq!(layout_seed.view.unwrap().view_mode, ViewMode::Facing);
 
         let _ = fs::remove_dir_all(&dir);

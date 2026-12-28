@@ -1813,7 +1813,25 @@ impl Viewer {
                         Action::ViewModeFacingFirstSingle,
                         cx,
                     )),
-            );
+            )
+            .when(!single, |panel| {
+                panel.child(
+                    div()
+                        .mt(px(4.0 * scale))
+                        .flex_none()
+                        .flex()
+                        .child(toggle_button(
+                            "zoom-right-to-left",
+                            "ph:book-open",
+                            None,
+                            text(cx, "zoom.rightToLeftPages"),
+                            text(cx, "zoom.rightToLeftPages"),
+                            self.right_to_left(),
+                            Action::RightToLeftPages,
+                            cx,
+                        )),
+                )
+            });
 
         let content = div()
             .id("zoom-popover")
@@ -2680,7 +2698,16 @@ impl Viewer {
                 {
                     let mut item = ToastItem::error(
                         format!("viewer-copy-{tab_id}"),
-                        text(cx, "assistant.copyFailed"),
+                        text(
+                            cx,
+                            match reason.key() {
+                                "errors.copy.partial"
+                                | "errors.copy.partialTotal"
+                                | "errors.copy.truncated"
+                                | "annotations.partlyReadMarks" => "errors.runtime.copied",
+                                _ => "assistant.copyFailed",
+                            },
+                        ),
                         Some(reason.render(&cx.global::<Settings>().active.strings)),
                         detail,
                     );
