@@ -4228,7 +4228,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
             doc.was_overtaken(),
             "B must admit its Save As choice while A's Save is still running"
         );
-        assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Picker));
+        assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Saving));
     });
 
     // Now B's slow-share check expires without finishing in time.
@@ -5691,5 +5691,108 @@ fn refusing_a_background_label_keeps_the_keyboard_and_inspector_on_the_sticky(
         });
     });
     assert!(cx.debug_bounds("annotation-text-resize-hint").is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn save_as_on_a_slow_delivering_drive_shows_busy_after_chooser_and_is_not_refused(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::{drill::testing as hooks, reach::drills};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("slow-delivering-choice");
+    let source = dir.join("sample.pdf");
+    let original = crate::whiteboard::build_blank_pdf(4);
+    fs::write(&source, &original).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+
+    let target = dir.join("Target.pdf");
+    fs::write(
+        &target,
+        b"%PDF-1.4\n% existing target on slow drive\n%%EOF\n",
+    )
+    .unwrap();
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.import(vec![], &revision).unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared =
+            cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("slow-delivering-choice", shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.clone().into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    let other_dead = dir.join("other-drive.pdf");
+    // Sets reach's test silence limit to 1500 ms while `target` itself keeps delivering pieces.
+    let short = drills::Dead::new(&other_dead);
+    let slow_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slow_flag = std::sync::Arc::clone(&slow_ran);
+    hooks::on("whole-read", move || {
+        if !slow_flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            // chance-ok: hold whole-read past reach's 1500 ms test limit to verify delivering drives are not timed out
+            std::thread::sleep(std::time::Duration::from_millis(1800));
+        }
+        Ok(())
+    });
+
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let (release_choice, wait_choice) = futures::channel::oneshot::channel();
+    super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait_choice));
+    let (receipt, mut wait) = SaveReceipt::new("save-as unfinished");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.pick_save_as_from(rx, Some(receipt), cx);
+            assert_eq!(v.editor.busy, Some(BusyKind::Picker));
+            assert!(!v.raw_busy_or_saving(cx));
+        });
+    });
+    tx.send(Ok(Some(target.clone()))).unwrap();
+    cx.run_until_parked();
+
+    // Immediately after the chooser closes, before `look_at_choice` finishes, the saving busy state is active.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            assert_eq!(v.editor.busy, Some(BusyKind::Saving));
+            assert!(v.raw_busy_or_saving(cx));
+            assert!(v.tab_busy_active(cx));
+            assert!(v.focus_state(window, cx).saving);
+            v.force_busy_elapsed_for_test(std::time::Duration::from_secs(1));
+            assert!(v.visual_busy_shown(cx));
+            assert!(v.visual_focus_state(window, cx).saving);
+        });
+    });
+
+    release_choice.send(()).unwrap();
+    cx.run_until_parked();
+    hooks::clear();
+    short.answer();
+    drills::next_start(&other_dead);
+    assert!(slow_ran.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        matches!(cx.update(|_, cx| (wait.poll)(cx)), Some(Ok(_))),
+        "slow drive that still delivers must not refuse Save As choice"
+    );
+    assert_eq!(fs::read(&target).unwrap(), original);
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
     let _ = fs::remove_dir_all(dir);
 }

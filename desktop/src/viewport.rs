@@ -6263,10 +6263,11 @@ impl Viewer {
     }
 
     pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
-        self.shared().is_some_and(|shared| {
-            let doc = shared.read(cx);
-            doc.saving || doc.paging || doc.correcting || doc.ocr.active()
-        })
+        self.saving_document(cx)
+            || self.shared().is_some_and(|shared| {
+                let doc = shared.read(cx);
+                doc.paging || doc.correcting || doc.ocr.active()
+            })
     }
 
     pub(crate) fn tab_busy_shown(&self, cx: &gpui::App) -> bool {

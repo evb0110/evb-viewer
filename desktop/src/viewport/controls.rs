@@ -1120,7 +1120,7 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
-            saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
+            saving: self.saving_document(cx),
             save_failed: self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),

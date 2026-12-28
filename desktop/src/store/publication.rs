@@ -290,8 +290,12 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
     let Expected::Version(version) = &expected else {
         return Ok(expected);
     };
-    if witness::content_fact(version).is_some() {
-        return Ok(expected);
+    if let Some(content) = witness::content_fact(version) {
+        let Some(fact) = witness::approved_fact(version) else {
+            return Ok(expected);
+        };
+        let head = version.trim_end_matches(content).trim_end();
+        return Ok(Expected::Stamped(format!("{fact} {content}"), head.into()));
     }
     if let Some(fact) = witness::approved_fact(version) {
         let is_approved = || witness::is_approved(destination, Some(version));

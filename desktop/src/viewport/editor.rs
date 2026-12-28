@@ -741,6 +741,11 @@ impl Viewer {
         self.editor.busy() || self.shared().is_some_and(|shared| shared.read(cx).saving)
     }
 
+    pub(super) fn saving_document(&self, cx: &gpui::App) -> bool {
+        self.editor.busy == Some(BusyKind::Saving)
+            || self.shared().is_some_and(|shared| shared.read(cx).saving)
+    }
+
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
         if let Some(note) = self.editor.selected_label() {
             return note.label_field("color")?.as_str();
@@ -2575,6 +2580,11 @@ impl Viewer {
             });
             let choice = match choice {
                 Ok(Some(path)) => {
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.editor.busy = Some(BusyKind::Saving);
+                        viewer.sync_loading_delays(cx);
+                        cx.notify();
+                    });
                     #[cfg(test)]
                     if let Some(gate) = take_choice_gate() {
                         let _ = gate.await;
@@ -2608,8 +2618,8 @@ impl Viewer {
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
-                viewer.sync_loading_delays(cx);
                 if receipt.as_ref().is_some_and(|r| r.stale(viewer, cx)) {
+                    viewer.sync_loading_delays(cx);
                     return viewer.settle_close(false, cx);
                 }
                 if serial.is_some() {
@@ -2638,6 +2648,7 @@ impl Viewer {
                     }
                     Err(error) => viewer.save_as_choice_failed(chooser, error, receipt.take(), cx),
                 }
+                viewer.sync_loading_delays(cx);
                 cx.notify();
             });
         })

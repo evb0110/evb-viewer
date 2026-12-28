@@ -190,7 +190,7 @@ impl Viewer {
         let total_pages = self.pages().len();
         let (previous, next) = self.view_mode.turn_targets(page, total_pages);
         let visual_busy = self.visual_busy_shown(cx);
-        let raw_saving = self.shared().is_some_and(|shared| shared.read(cx).saving);
+        let raw_saving = self.saving_document(cx);
         let opening_now = !kept && matches!(self.status, Status::Opening);
         Focus {
             document: document.map(|doc| doc.id),

@@ -720,10 +720,23 @@ fn tells_last_change(approval: &str) -> bool {
         .is_some_and(|(_, changed)| changed != UNKNOWN)
 }
 
-/// The version of `path` as a reader just chose it: its metadata and content, so a move of the
-/// change time alone never counts as a change to content. Can read the whole file.
+/// The version of `path` as a reader just chose it: its metadata and content, plus a lasting
+/// approval shortcut when the file stayed undisturbed and lasting. Can read the whole file.
 pub fn choice(path: &Path) -> io::Result<Option<String>> {
-    file_witness(path, true)
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let before = stat(&file)?;
+    let seen = Seen::at(&file, &before);
+    let content = content_of_file(&mut file, before.size)?;
+    let steady = seen.admits(&file) && approval(path)?.as_deref() == Some(seen.approval());
+    let head = seen
+        .lasting()
+        .filter(|_| steady)
+        .unwrap_or_else(|| before.fact());
+    Ok(Some(format!("{head} {content}")))
 }
 
 /// A sync client can move the change time on every probe, even after the
@@ -865,9 +878,10 @@ fn change_time(file: &File, _stat: &Stat) -> io::Result<Option<i128>> {
 /// Whether the file at `path` is still the one a reader approved, by its `approval` or its `file_witness`.
 pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
     Ok(match version {
-        Some(version) if content_fact(version).is_some() => {
-            same(path_fact(path)?.as_deref(), Some(version))
-        }
+        Some(version) if content_fact(version).is_some() => same(
+            path_fact(path)?.as_deref(),
+            Some(approved_fact(version).unwrap_or(version)),
+        ),
         Some(version) => approval(path)?.is_some_and(|found| proves_unchanged(&found, version)),
         None => approval(path)?.is_none(),
     })

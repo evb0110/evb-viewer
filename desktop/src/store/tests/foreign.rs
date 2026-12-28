@@ -1985,3 +1985,63 @@ fn a_change_after_the_comparison_is_not_taken_for_the_compared_file() {
         assert_eq!((found, read), (Destination::Other, length), "{has_look}");
     }
 }
+
+/// Save As over an existing file keeps the lasting change-time shortcut (one read before
+/// replacement, same as main); when only the change time moved after choice, it falls back
+/// to comparing bytes (+2 target reads) instead of refusing.
+#[test]
+fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
+    for moved_ctime in [false, true] {
+        hooks::let_time_pass();
+        let fixture = Fixture::new("save-as-read-count");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture.file("Copy.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        let staged_len = append(&mut doc, EDIT_A).length;
+        let target_len = EXTERNAL.len() as u64;
+        let has_lasting = witness::Seen::at_path(&target)
+            .unwrap()
+            .and_then(witness::Seen::lasting)
+            .is_some();
+
+        hooks::take_read();
+        let chosen = witness::choice(&target).unwrap().unwrap();
+        if moved_ctime {
+            let mtime = fs::metadata(&target).unwrap().modified().unwrap();
+            let before = witness::approval(&target).unwrap();
+            while witness::approval(&target).unwrap() == before {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&target)
+                    .unwrap()
+                    .set_modified(mtime)
+                    .unwrap();
+            }
+        }
+        let result = doc.save(SaveOptions {
+            expected: doc.state().current.map(|current| current.id),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(chosen),
+            ..SaveOptions::default()
+        });
+        let read = hooks::take_read();
+        hooks::clear();
+
+        let Ok(SaveResult::Saved {
+            kept_original: None,
+            ..
+        }) = result
+        else {
+            panic!("moved_ctime={moved_ctime}: {result:?}");
+        };
+        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        let expected_reads = if has_lasting && !moved_ctime {
+            // 1x choice + 0x with_content + 0x is_at (Stamped shortcut) + 1x check_staged + 2x settle_displaced.
+            staged_len + 3 * target_len
+        } else {
+            // Shortcut missed or unavailable: +2x target_len in holds_choice before replacement.
+            staged_len + 5 * target_len
+        };
+        assert_eq!(read, expected_reads, "moved_ctime={moved_ctime}");
+    }
+}
