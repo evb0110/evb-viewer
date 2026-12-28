@@ -1351,6 +1351,7 @@ jobs:
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_BUILD_GIT_SHA: ${{ needs.gate.outputs.target_sha }}
       EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
       EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
       EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
@@ -1901,6 +1902,7 @@ jobs:
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: '0.1.999'
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_BUILD_GIT_SHA: ${{ needs.gate.outputs.target_sha }}
       EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
       EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
       EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
