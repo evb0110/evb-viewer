@@ -252,6 +252,13 @@ fn compact_preserves_masks_and_selects_background_or_photo() {
                 .unwrap()
                 .unwrap();
             assert_eq!(decoded.rows, original.data);
+            let encoded = jbig2_codec::encode_pdf_generic(jbig2_codec::Bilevel {
+                width: original.width,
+                height: original.height,
+                rows: &original.data,
+            })
+            .unwrap();
+            assert_eq!(image.content, encoded);
         }
         if !mask || layers > 1 {
             assert_eq!(

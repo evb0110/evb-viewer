@@ -53,41 +53,44 @@ fn flat(rgb: &[u8]) -> bool {
     nonwhite * 500 <= total || (low >= 220 && high - low <= 20 && colored * 50 <= total)
 }
 
-fn colored_ink(rgb: &[u8]) -> bool {
-    let (mut nonwhite, mut colored, mut weight) = (0u64, 0u64, 0u64);
-    let mut sums = [0u64; 3];
-    for c in rgb.chunks_exact(3) {
-        let min = c[0].min(c[1]).min(c[2]);
-        let max = c[0].max(c[1]).max(c[2]);
-        if min < 245 {
-            nonwhite += 1;
-            colored += u64::from(max - min > 12);
-        }
-        if max < 230 {
-            let w = u64::from(255 - max);
-            weight += w;
-            for (sum, &v) in sums.iter_mut().zip(c) {
-                *sum += u64::from(v) * w;
-            }
+// PDF stencils paint every covered pixel black. Inspect the actual ink,
+// since averaging a reduced foreground can hide even a whole white glyph.
+fn black_ink(page: &DjVuPage) -> Result<bool> {
+    if page.raw_chunk(b"FG2k").is_some() {
+        return Ok(false);
+    }
+    if let Some(data) = page.raw_chunk(b"FGbz") {
+        // The palette precedes the compressed blit indices. Preserve compact
+        // dark neutral scans without decoding the index stream twice.
+        let [0 | 128, hi, lo, rest @ ..] = data else {
+            return Ok(false);
+        };
+        let count = usize::from(u16::from_be_bytes([*hi, *lo]));
+        if count == 0
+            || !rest.get(..count * 3).is_some_and(|palette| {
+                palette
+                    .chunks_exact(3)
+                    .all(|c| c[0] == c[1] && c[1] == c[2] && c[0] < 40)
+            })
+        {
+            return Ok(false);
         }
     }
-    if weight == 0 || colored * 20 <= nonwhite {
-        return false;
+    if page.raw_chunk(b"FG44").is_some() {
+        return Ok(page
+            .decoded_fg44()
+            .is_some_and(|fg| fg.data.chunks_exact(4).all(|pixel| pixel[..3] == [0; 3])));
     }
-    let [r, g, b] = sums.map(|v| (v + weight / 2) / weight);
-    let max = r.max(g).max(b);
-    max >= 80 && max - r.min(g).min(b) > 24
+    if let Some(bytes) = page.raw_chunk(b"FGjp") {
+        return Ok(render::jpeg_layer(bytes)?.data().iter().all(|&v| v == 0));
+    }
+    Ok(true)
 }
 
-fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
+fn background(page: &DjVuPage) -> Result<Option<Raster>> {
     let (w, h, _) = dimensions(page);
-    let (id, default) = if mode == Mode::Background {
-        (b"BG44", 1)
-    } else {
-        (b"FG44", 12)
-    };
     let (width, height) = page
-        .raw_chunk(id)
+        .raw_chunk(b"BG44")
         .and_then(|b| b.get(4..8))
         .map(|b| {
             (
@@ -95,11 +98,11 @@ fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
                 u16::from_be_bytes([b[2], b[3]]) as usize,
             )
         })
-        .unwrap_or((w.div_ceil(default), h.div_ceil(default)));
+        .unwrap_or((w, h));
     render(
         page,
         &RenderOptions {
-            mode,
+            mode: Mode::Background,
             target_width: Some(width),
             target_height: Some(height),
             ..Default::default()
@@ -111,7 +114,7 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
     if mask_bytes(page).unwrap_or(0) < 128 {
         return Ok(None);
     }
-    if layer(page, Mode::Foreground)?.is_some_and(|fg| colored_ink(&fg.bytes)) {
+    if !black_ink(page)? {
         return Ok(None);
     }
     let Some(mask) = render(
@@ -126,7 +129,7 @@ fn compact_layers(page: &DjVuPage, quality: u8) -> Result<Option<Vec<Image>>> {
         return Ok(None);
     };
     let mut images = Vec::new();
-    if let Some(bg) = layer(page, Mode::Background)? {
+    if let Some(bg) = background(page)? {
         if !flat(&bg.bytes) {
             images.push(jpeg(bg, quality)?);
         }

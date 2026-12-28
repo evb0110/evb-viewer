@@ -88,7 +88,7 @@ fn validate_jpeg_chunk(bytes: &[u8]) -> Result<(usize, usize)> {
     }
     Ok((w, h))
 }
-fn jpeg_layer(bytes: &[u8]) -> Result<RgbImage> {
+pub(crate) fn jpeg_layer(bytes: &[u8]) -> Result<RgbImage> {
     use zune_jpeg::{
         zune_core::{bytestream::ZCursor, options::DecoderOptions},
         JpegDecoder,
