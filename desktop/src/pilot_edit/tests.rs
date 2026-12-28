@@ -2776,8 +2776,8 @@ fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
     file.set_modified(modified).unwrap();
     drop(file);
     let handle = edits.document.opened_bytes().is_err();
-    let beside = edits.sha256_beside_save()(&revision);
-    let opened = edits.opened_sha256()(&revision);
+    let beside = edits.sha256_beside_save(false)(&revision);
+    let opened = edits.opened_sha256(false)(&revision);
     testing::clear();
     assert!(handle && beside.is_none() && opened.is_none());
 }
@@ -2793,9 +2793,9 @@ fn opening_scan_hash_and_content_check_share_one_large_read() {
     let revision = engine::file_revision(&source).unwrap();
     edits.remember_content(u64::MAX);
     testing::take_read();
-    let hash = edits.sha256_beside_save()(&revision).unwrap();
+    let hash = edits.sha256_beside_save(false)(&revision).unwrap();
     assert_eq!(testing::take_read(), length);
-    assert_eq!(edits.opened_sha256()(&revision), Some(hash));
+    assert_eq!(edits.opened_sha256(false)(&revision), Some(hash));
     assert_eq!(testing::take_read(), length);
 }
 
@@ -3496,7 +3496,7 @@ pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageB
     note.text = "Drawn during the Save".into();
     drawn.accept_sticky(note).unwrap();
     assert!(during.update(drawn, Default::default()).1);
-    assert!(during.write());
+    assert_eq!(during.write(), Some(true));
 }
 
 /// Reading the pages can fail after the directory has opened. A later start needs both drafts intact.
@@ -4184,10 +4184,14 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     note.text = "Mine".into();
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
+    // A private clone would restore the original PDF instead of reconciling with the replacement.
+    store::fsio::NO_CLONE.set(true);
     edits
         .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    assert!(!copied(&edits));
     let id = edits.directory_id().unwrap();
     drop(edits);
     let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
@@ -4440,6 +4444,195 @@ fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
             got.is_ok(),
             !overwrite,
             "recovered OCR source changed after start = {overwrite}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn late_inventory_keeps_a_failed_edit_while_ocr_waits_for_the_window() {
+    use std::{sync::mpsc, time::Duration};
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let record =
+        std::fs::read(directory.path(directory.snapshot().drafts.as_ref().unwrap())).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "right", |_| Some(page())).unwrap();
+    // An orphaned editor whose image bytes are missing cannot be replayed.
+    let mut note = NoteDraft::sticky(0, page(), [50., 70.], "#ffd400").unwrap();
+    Arc::make_mut(&mut note.base).kind = Kind::PlacedImage;
+    edits
+        .late
+        .push(late_edits::LateEdit::of_note(note).unwrap());
+    let revision = engine::file_revision(&source).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.path().join("recognized.pdf");
+    std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let (ask, asked) = mpsc::channel();
+    let (send, reply) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    let worker = edits.clone();
+    std::thread::scope(|scope| {
+        let revision = &revision;
+        let task = scope.spawn(move || {
+            worker.apply_ocr(
+                &basis,
+                revision,
+                &candidate,
+                || {
+                    ask.send(()).unwrap();
+                    reply.recv_timeout(limit).ok()
+                },
+                None,
+                &|| false,
+            )
+        });
+        asked.recv_timeout(limit).unwrap();
+        edits
+            .import_with_pages(vec![], revision, &[page(); 2])
+            .unwrap();
+        let kept = store::installed::left_out::name_again(store.root(), &id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), record);
+        let during = DuringSave::new(edits.clone());
+        let _ = during.update(edits.clone(), Default::default());
+        assert!(
+            send.send(during).is_ok(),
+            "inventory could not finish before the handover timed out"
+        );
+        let adopted = task.join().unwrap().unwrap();
+        edits.ocr_adopted(adopted);
+        assert_eq!(edits.file_revision(), adopted.after);
+    });
+}
+
+#[test]
+fn ocr_accepts_the_background_copy_but_rechecks_the_proven_destination() {
+    for replace in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+        let revision = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        assert!(basis.expected.is_none());
+        assert_ne!(basis.pin(|| true).unwrap(), &source);
+        let candidate = root.path().join("recognized.pdf");
+        std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let result = edits.apply_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            || {
+                edits.keep_copy_with(&mut Default::default(), |_, _| true, |_| None);
+                assert!(copied(&edits));
+                if replace {
+                    std::fs::write(&source, b"new file after proof").unwrap();
+                }
+                Some(DuringSave::new(edits.clone()))
+            },
+            None,
+            &|| false,
+        );
+        if replace {
+            assert_eq!(result.unwrap_err().code, "file-changed");
+            assert_eq!(edits.ocr_basis().unwrap().revision(), 1);
+        } else {
+            assert_eq!(result.unwrap().after, 2);
+            assert_eq!(edits.ocr_basis().unwrap().revision(), 2);
+        }
+    }
+}
+
+#[test]
+fn stopped_ocr_comparison_leaves_the_directory_free_and_cannot_commit_late() {
+    use crate::store::reach::drills;
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let revision = engine::file_revision(&source).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    assert_ne!(basis.pin(|| true).unwrap(), &source);
+    let manifest = edits
+        .document
+        .hold()
+        .as_ref()
+        .unwrap()
+        .path("manifest.json");
+    let before = std::fs::read(&manifest).unwrap();
+    let candidate = root.path().join("recognized.pdf");
+    std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let stop = basis.stop.clone();
+    let (signal, watching) = mpsc::channel();
+    let (send, drive) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    let (done, answer) = mpsc::channel();
+    let worker = edits.clone();
+    let reader = std::thread::spawn(move || {
+        let dead = drills::Dead::in_reads(&basis.input);
+        send.send(dead).unwrap();
+        drills::WATCHED.set(Some(signal));
+        let result = worker.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| {
+            basis.stop.stopped()
+        });
+        done.send(result).unwrap();
+    });
+    let drive = drive.recv_timeout(limit).unwrap();
+    let alive = watching.recv_timeout(limit).unwrap();
+    assert!(edits.document.directory.try_lock().is_ok());
+    let since = Instant::now();
+    stop.stop();
+    assert_eq!(
+        answer.recv_timeout(limit).unwrap().unwrap_err().code,
+        "cancelled"
+    );
+    reader.join().unwrap();
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    drive.answer();
+    while alive.upgrade().is_some() && since.elapsed() < limit {
+        std::thread::yield_now();
+    }
+    assert!(alive.upgrade().is_none());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+}
+
+#[test]
+fn ocr_rechecks_stop_and_revision_before_writing_after_the_window_replies() {
+    for stop in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _store, edits) = with_stored_note(root.path(), Copy::Background);
+        let revision = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = root.path().join("recognized.pdf");
+        std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let stopped = std::cell::Cell::new(false);
+        let result = edits.apply_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            || {
+                if stop {
+                    stopped.set(true);
+                } else {
+                    edits
+                        .adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
+                            false
+                        })
+                        .unwrap();
+                }
+                store::drill::testing::on("meanwhile", || panic!("stale handover wrote drafts"));
+                Some(DuringSave::new(edits.clone()))
+            },
+            None,
+            &|| stopped.get(),
+        );
+        store::drill::testing::clear();
+        assert_eq!(
+            result.unwrap_err().code,
+            if stop { "cancelled" } else { "revision" }
         );
     }
 }
@@ -6031,7 +6224,8 @@ fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
     }
 }
 
-#[cfg(unix)]
+// APFS refuses such a name itself.
+#[cfg(target_os = "linux")]
 #[test]
 fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -6039,10 +6233,15 @@ fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let path = root.path().join(OsStr::from_bytes(b"bad\xff.png"));
-    std::fs::write(&path, b"original").unwrap();
+    // macOS can reject the name at creation. The grant must still reject it before lookup.
+    let version = match std::fs::write(&path, b"original") {
+        Ok(()) => crate::store::witness::path_fact(&path).unwrap(),
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => None,
+        Err(error) => panic!("{error}"),
+    };
     let original = crate::workspace::document::Original {
         protected_pdf: false,
-        version: crate::store::witness::path_fact(&path).unwrap(),
+        version,
         path,
     };
     assert!(serde_json::to_value(&original).is_err());

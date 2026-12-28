@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Gemengde uitvoer gebruiken',
             delete: 'Geselecteerde zone verwijderen',
             resizeHandle: 'Zone vanaf de {direction} groter of kleiner maken',
+            added: 'Zone toegevoegd. Verplaats deze met de pijltjestoetsen.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'linkerbovenhoek',
@@ -921,6 +922,7 @@ export default {
         copyMessageCopied: 'Gekopieerd',
         working: 'Bezig',
         toolPhaseFailed: 'Mislukt',
+        toolPhaseUnconfirmed: 'Niet bevestigd',
         turnRetry: 'Opnieuw proberen',
         changeModel: 'Model wijzigen',
         work: {
@@ -2416,6 +2418,7 @@ export default {
             other: '{count} geselecteerde bladwijzers verwijderen',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Bladwijzers verplaatst',
         removed: 'Bladwijzer verwijderd',
         removedMany: plural({
             one: '{count} bladwijzer verwijderd',

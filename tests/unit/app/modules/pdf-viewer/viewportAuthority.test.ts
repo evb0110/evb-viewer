@@ -42,6 +42,25 @@ function ticketedIntent(id: string, page: number): Omit<IPdfViewportIntent, 'int
 }
 
 describe('ViewportAuthority', () => {
+    it('keeps a last-page jump over the settled centre until the reader scrolls', async () => {
+        const authority = createViewportAuthority({
+            getDocumentRevision: () => 1,
+            getInteractionEpoch: () => 0,
+            getGeometryRevision: () => 1,
+            resolveIndicatorPage: () => 8,
+            resolve: async () => ({ anchor: { ...anchor, page: 10 }, left: 0, top: 900 }),
+            awaitMetrics: async () => undefined,
+            awaitVisual: async () => undefined,
+            apply: () => ({ left: 0, top: 900 }),
+        });
+        await authority.submit(intent('end', 10));
+        const centre = { ...anchor, page: 9, affinity: 'center' as const };
+        authority.observeSettledAnchor(centre);
+        expect(authority.currentPage.value).toBe(10);
+        authority.observeUserScroll(centre);
+        expect(authority.currentPage.value).toBe(8);
+    });
+
     it('keeps the committed destination until a navigation target is visually ready', async () => {
         let releaseVisual!: () => void;
         const events: string[] = [];

@@ -156,7 +156,7 @@ struct StatusBarKey {
 }
 
 impl Viewer {
-    fn pending_toolbar_page(&self) -> usize {
+    pub(super) fn pending_toolbar_page(&self) -> usize {
         if self.continuous
             && let Some(geometry) = &self.geometry
         {

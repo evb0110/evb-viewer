@@ -6057,7 +6057,7 @@ fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppCont
     view.update(|_, cx| crate::application::present_for_test(cx));
     for path in [root.join("missing.pdf"), unsupported] {
         let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
-        view.update(|_, cx| crate::application::submit_in_new_tab(path.clone(), cx));
+        view.update(|_, cx| crate::application::submit_recent(path.clone(), true, cx));
         // The probe runs on its own thread.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
@@ -14089,7 +14089,7 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::application::{
-        OpenTarget, queued_requests_for_test, submit, submit_in_new_tab, submit_in_pane,
+        OpenTarget, queued_requests_for_test, submit, submit_in_pane, submit_recent,
     };
 
     let (root, handle, mut view) = window_of("two-pane-open-queue", &[], cx);
@@ -14123,7 +14123,7 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
     };
 
     // 1. While probes are held, requesting the same file into both panes keeps both destinations,
-    //    whereas repeated identical pane or untargeted requests deduplicate, and submit_in_new_tab
+    //    whereas repeated identical pane or untargeted requests deduplicate, and submit_recent
     //    keeps its own request without mutating an earlier untargeted request.
     view.update(|_, cx| {
         submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
@@ -14131,8 +14131,8 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
         submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
         submit(vec![pdf.clone()], cx);
         submit(vec![pdf.clone()], cx);
-        submit_in_new_tab(pdf.clone(), cx);
-        submit_in_new_tab(pdf.clone(), cx);
+        submit_recent(pdf.clone(), true, cx);
+        submit_recent(pdf.clone(), true, cx);
     });
     let queued = view.update(|_, cx| queued_requests_for_test(cx));
     assert_eq!(
@@ -15983,7 +15983,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
                 let (during, edits) = (ticket.during(), edits.clone());
                 move || {
                     let _ = during.update(edits.clone(), notes.clone());
-                    assert!(during.write());
+                    assert_eq!(during.write(), Some(true));
                 }
             };
             // Nothing after the point runs, as after a kill.
@@ -16046,7 +16046,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     let (during, typed) = (ticket.during(), edits.clone());
     testing::on("s3-copied", move || {
         let _ = during.update(typed.clone(), notes.clone());
-        assert!(during.write());
+        assert_eq!(during.write(), Some(true));
         std::panic::resume_unwind(Box::new(Forced))
     });
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));

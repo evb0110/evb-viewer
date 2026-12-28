@@ -144,15 +144,19 @@ impl Drop for Output {
     }
 }
 
-#[cfg(test)]
 impl Output {
-    pub fn for_test(root: &Path) -> Self {
-        let holder = OwnedScratch::create(root).expect("test scratch");
-        let path = holder.path().join("output");
-        Self {
-            path,
+    /// A private file whose cleanup may be requested from the window thread.
+    pub(crate) fn scratch(root: &Path, name: &str) -> io::Result<Self> {
+        let holder = OwnedScratch::create(root)?;
+        Ok(Self {
+            path: holder.path().join(name),
             holder: Some(Workspace::Scratch(holder, None)),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn for_test(root: &Path) -> Self {
+        Self::scratch(root, "output").expect("test scratch")
     }
 }
 
@@ -946,7 +950,7 @@ impl Default for Stop {
 }
 
 /// Whether work has been stopped, and the job running now.
-type StopSlot = (bool, Option<(Supervisor, JobId)>);
+type StopSlot = (bool, Option<(Supervisor, JobId)>, Option<files::Cancel>);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -958,9 +962,26 @@ impl Stop {
     pub fn stop(&self) {
         let mut slot = self.lock();
         slot.0 = true;
+        if let Some(queued) = slot.2.take() {
+            queued.cancel();
+        }
         if let Some((supervisor, id)) = &slot.1 {
             supervisor.cancel(*id);
         }
+    }
+
+    pub(crate) async fn file<T>(&self, answer: files::Answer<T>) -> Option<T> {
+        let (cancel, work) = answer.cancellable();
+        {
+            let mut slot = self.lock();
+            if slot.0 {
+                return None;
+            }
+            slot.2 = Some(cancel);
+        }
+        let result = work.await;
+        self.lock().2 = None;
+        result
     }
 
     pub fn stopped(&self) -> bool {

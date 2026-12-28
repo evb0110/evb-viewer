@@ -720,7 +720,16 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         };
         options.page_overrides.insert(3, page);
         options.page_override_defaults.manual_skew_degrees = Some(1.5);
+        // Stable owns these page fields. A native edit must leave them readable and untouched.
+        let settings = preferences::path(&copy.profile);
+        let mut saved: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        let hash = crate::preview_cache::hash_file(&book).unwrap();
+        let legacy = json!({"overrides":options.page_overrides,"pageOverrideDefaults":options.page_override_defaults,"lastUsedAtMs":now});
+        saved["documentOverrides"][&hash] = legacy.clone();
+        fs::write(&settings, saved.to_string()).unwrap();
+        options.edit_page(3, |page| page.excluded = !page.excluded);
         let document = DocumentWrite {
+            review: "test".into(),
             path: book.clone(),
             file: FileId::of(&book).unwrap(),
             sha256: None,
@@ -730,6 +739,10 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         };
         let stored = preferences::write_document(&copy.profile, &document, now).unwrap();
         assert!(stored.is_ok());
+        let written: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+        for key in ["overrides", "pageOverrideDefaults"] {
+            assert_eq!(written["documentOverrides"][&hash][key], legacy[key]);
+        }
 
         let memory = secrets::double::Memory::new();
         let secret_store = secrets::Store::open(&copy.profile, Box::new(memory));
