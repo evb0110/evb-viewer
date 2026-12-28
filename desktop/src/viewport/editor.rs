@@ -2635,6 +2635,7 @@ impl Viewer {
             Some(Ok(ticket)) => ticket,
         };
         self.editor.busy = Some(BusyKind::Saving);
+        self.editor.announce_saved = false;
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
         // Never behind other work on a drive that does not answer: Save As to another one is the way out.

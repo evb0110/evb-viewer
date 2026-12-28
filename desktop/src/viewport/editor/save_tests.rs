@@ -138,8 +138,12 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
                 .strings
                 .text("status.allSaved");
             crate::ui::a11y_nodes(window)
-                .values()
-                .any(|node| node["aria"]["role"] == "Status" && node["aria"]["value"] == label)
+                .into_iter()
+                .filter(|(_, node)| {
+                    node["aria"]["role"] == "Status" && node["aria"]["value"] == label
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
         })
     };
     let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
@@ -167,7 +171,7 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
         });
     });
     cx.run_until_parked();
-    assert!(!saved(cx), "the newer stroke has not been saved");
+    assert!(saved(cx).is_empty(), "the newer stroke has not been saved");
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             assert!(!viewer.editor.busy());
@@ -182,8 +186,9 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
         assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
         assert!(!viewer.unsaved(cx), "the second Save did");
     });
-    assert!(saved(cx), "complete Save must be spoken");
-    assert!(!saved(cx), "a redraw must not repeat the message");
+    let announcement = saved(cx);
+    assert_eq!(announcement.len(), 1, "one complete Save message");
+    assert_eq!(saved(cx), announcement, "a redraw keeps the same live node");
     fs::remove_dir_all(dir).unwrap();
 }
 
