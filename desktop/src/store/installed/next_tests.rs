@@ -2841,6 +2841,79 @@ fn an_unreadable_next_profile_blocks_completion() {
 }
 
 #[test]
+fn directory_only_checkpoint_survives_until_native_handoff() {
+    let pair = Pair::filled();
+    let source = pair.next.join("document-store");
+    working_copy(&source, "spare", &pair.base.join("spare.pdf"));
+    let bytes =
+        br#"{"version":1,"tabs":{"unshown":{"directory":"spare","view":null}},"layout":null}"#;
+    write(&source.join("workspaces/directory-only.json"), bytes);
+    assert!(pair.run().unwrap());
+    assert_eq!(pair.records()[0]["left"], json!([]));
+    let path = pair.root.join("workspaces/directory-only.json");
+    let checked = inspection::inspect(&pair.root);
+    assert!(checked.unread_windows.is_empty());
+    assert!(checked.named.contains("spare"));
+
+    // A malformed directory in the same shape is still damaged.
+    let broken = pair.root.join("workspaces/broken.json");
+    write(
+        &broken,
+        br#"{"version":1,"tabs":{"t":{"directory":"../outside"}},"layout":null}"#,
+    );
+    let chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
+    let started = prepare_in(&pair.profile, chosen, &build, plenty).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(!broken.exists());
+    let store = Store {
+        root: pair.root.clone(),
+        refused: started.refused.clone().into(),
+        owner: None,
+    };
+    let checkpoints = Checkpoints::new(store);
+    let claim = checkpoints.plan_claim().unwrap();
+    assert!(claim.taken.iter().any(|owner| owner == "directory-only"));
+    assert!(
+        claim
+            .windows
+            .iter()
+            .any(|w| w.directories.values().any(|id| id == "spare"))
+    );
+    assert!(
+        claim
+            .windows
+            .iter()
+            .all(|w| !w.directories.contains_key("unshown"))
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let heirs = &claim.heirs["directory-only"];
+    assert_eq!(heirs.len(), 1);
+    let mut heir = claim.windows[heirs[0]].clone();
+    heir.workspace.restoring = true;
+    for tab in &mut heir.workspace.tabs {
+        tab.holders += 1;
+    }
+    checkpoints.write("heir", &heir).unwrap();
+    // A crash after writing the replacement, before retiring the old owner.
+    let after_crash = checkpoints.plan_claim().unwrap();
+    assert_eq!(
+        after_crash
+            .windows
+            .iter()
+            .flat_map(|w| w.directories.values())
+            .filter(|id| *id == "spare")
+            .count(),
+        1
+    );
+    assert_eq!(after_crash.heirs["directory-only"].len(), 1);
+    checkpoints
+        .hand_over("directory-only", &["heir".into()])
+        .unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
 fn what_could_not_move_is_named() {
     let pair = Pair::filled();
     let store = pair.next.join("document-store");
