@@ -17,20 +17,57 @@ export const LAYOUT_TESTS = Object.freeze([
     'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one',
     'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area',
 ]);
+/** @type {readonly [string, string]} */
 export const EARLY_START_TESTS = Object.freeze([
     'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back',
     'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place',
 ]);
+/** Real Linux per-test times (ms) for the slowest single tests; unlisted tests use DEFAULT_TEST_MS. */
+const DEFAULT_TEST_MS = 150;
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
-    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[0]}`]: 55_000,
-    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[1]}`]: 50_000,
-    [`${MAIN_BIN_ID}::viewport::controls`]: 55_000,
-    [`${MAIN_BIN_ID}::store::installed`]: 48_000,
-    [`${MAIN_BIN_ID}::workspace::window`]: 42_000,
-    [`${MAIN_BIN_ID}::viewport::editor`]: 40_000,
-    [`${MAIN_BIN_ID}::viewport::input`]: 38_000,
-    [`${MAIN_BIN_ID}::viewport::scan`]: 35_000,
+    [EARLY_START_TESTS[0]]: 60_800,
+    [EARLY_START_TESTS[1]]: 55_100,
+    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 44_800,
+    'print::raster::tests::only_a_page_that_would_fill_the_queue_loses_resolution': 27_600,
+    'pilot_edit::tests::opening_scan_hash_and_content_check_share_one_large_read': 26_900,
+    'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 20_100,
+    'workspace::session::tests::recovery::a_killed_move_opens_the_tab_once_in_the_window_that_holds_it': 19_900,
+    'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 19_800,
+    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area_at_a_breakpoint': 16_800,
+    'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_300,
+    'workspace::session::tests::recovery::a_quit_beside_a_hanging_save_takes_the_last_words_along': 15_700,
+    'viewport::controls::more_tools::tests::facing_page_jumps_use_physical_edges_in_toolbar_and_search': 15_000,
+    'svg::tests::a_picture_inside_is_drawn_and_a_file_it_names_is_not_opened': 14_400,
+    'viewport::scan::foot_tests::auto_switch_is_consumed_by_first_deliberate_act_and_blocked_during_gestures': 13_600,
+    'workspace::window::first_frame::start_page_with_recent_files_settles_on_the_first_frame': 13_500,
+    'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 13_500,
+    'viewport::controls::view::tests::continuous_scroll_toolbar_button_toggles_preserves_place_and_never_overlaps': 13_100,
+    'viewport::editor::label::tests::inline_label_keeps_the_first_line_visible_at_the_painted_size': 12_800,
+    'store::tests::a_step_still_under_way_after_the_release_keeps_its_record_and_its_file': 12_800,
+    'workspace::window::first_frame::the_first_frame_after_representative_changes_is_the_settled_one': 12_700,
+    'viewport::tests::a_press_on_the_picture_a_zoom_keeps_works_there_and_does_not_jump': 12_300,
+    'viewport::input::gesture_tests::the_pointer_shows_the_grip_and_keeps_it_for_the_whole_drag': 12_300,
+    'pilot_edit::tests::work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent': 12_100,
+    'store::tests::at_once_child': 12_100,
+    'viewport::editor::save_tests::an_older_chooser_that_fails_leaves_the_newer_attempt_alone': 11_100,
+    'selection::tests::untagged_and_very_long_tagged_pages_stay_fast_and_bounded': 10_800,
+    'assistant::chat::tests::a_codex_error_without_a_completion_ends_its_turn_and_no_later_one': 10_300,
+    'store::installed::tests::of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start': 10_300,
+    'workspace::session::memory::tests::pressure_between_target_change_and_first_plan_preserves_held_picture_and_scan_original': 10_100,
+    a_slow_stable_download_continues_when_the_mirror_answers_wrongly_or_is_no_faster: 10_000,
+    'workspace::session::tests::ahead::recent_buttons_match_and_clear_history_never_moves_in_narrow_german_window': 9_900,
+    'viewport::changed::tests::undo_of_a_page_change_goes_to_the_pages_it_changed': 9_400,
+    a_download_starts_again_when_the_server_cannot_continue_the_same_file: 8_800,
+    'viewport::find::tests::a_djvu_match_far_down_a_page_is_scrolled_into_view': 8_500,
+    'workspace::window::first_frame::the_page_area_leaves_out_the_border_of_a_drawn_frame': 8_300,
+    'svg::tests::a_picture_with_html_labels_is_refused_and_one_that_loses_nothing_is_drawn': 8_300,
+    'output::publication::tests::a_drive_with_another_number_or_other_times_is_known_by_its_files': 8_200,
+    'print::raster::tests::a_marked_line_makes_only_its_own_strips_coloured': 8_000,
+    'viewport::annotations_panel::tests::a_typed_style_value_lands_in_the_save_and_on_a_press_anywhere_else': 7_800,
+    'viewport::controls::view::tests::toolbar_fields_popovers_menus_and_search_restore_reading_keys': 7_700,
+    'viewport::scan::preview::loading_original_tests::closing_before_cleaned_finishes_retires_each_original_once': 7_500,
+    a_slow_first_source_that_later_dies_still_falls_back_to_a_slower_mirror: 7_300,
 });
 
 const ok = (/** @type {unknown} */ v, /** @type {string} */ m) => {
@@ -71,34 +108,32 @@ export function planShards(testsByBinary) {
     );
     /** @type {string[]} */
     const allTests = [];
-    /** @type {Record<string, string[]>} */
-    const groups = {};
+    /** @type {Array<{id: string, ms: number}>} */
+    const mainTests = [];
     const shards = NORMAL_SHARDS.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
     const s1 = /** @type {(typeof shards)[number]} */ (shards[0]);
-    const wt = (/** @type {string} */ k, /** @type {number} */ n) => WEIGHTS_MS[k] ?? (k.includes('#') ? 11_250 : Math.max(100, n * 120));
+    const weight = (/** @type {string} */ name) => WEIGHTS_MS[name] ?? DEFAULT_TEST_MS;
     for (const binId of Object.keys(testsByBinary).sort()) {
         const list = [...new Set(testsByBinary[binId] ?? [])].sort();
         list.forEach((n) => allTests.push(`${binId}::${n}`));
         if (binId !== MAIN_BIN_ID) {
-            s1.ms += list.length > 0 && s1.ms === 0 ? 18_000 : 0;
-            s1.items.push(...list.map((n) => `${binId}::${n}`));
+            for (const name of list) {
+                s1.ms += weight(name);
+                s1.items.push(`${binId}::${name}`);
+            }
             continue;
         }
-        list.filter((n) => !LAYOUT_TESTS.includes(n)).forEach((name, i) => {
-            const full = `${binId}::${name}`;
-            const p = name.split('::');
-            const p2 = `${p[0]}::${p[1] ?? ''}`;
-            const sKey = p.length >= 5 ? `${binId}::${p.slice(0, 4).join('::')}` : `${binId}::session#${i % 4}`;
-            const k = WEIGHTS_MS[full] !== undefined ? full : p2 === 'workspace::session' && p[2] === 'tests' ? sKey : `${binId}::${p2}`;
-            (groups[k] ??= []).push(full);
-        });
+        for (const name of list) {
+            if (!LAYOUT_TESTS.includes(name)) {
+                mainTests.push({ id: `${binId}::${name}`, ms: weight(name) });
+            }
+        }
     }
-    for (const g of Object.entries(groups)
-        .map(([k, items]) => ({ k, items: items.sort(), ms: wt(k, items.length) }))
-        .sort((a, b) => b.ms - a.ms || a.k.localeCompare(b.k))) {
-        const t = /** @type {(typeof shards)[number]} */ ([...shards].sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id))[0]);
-        t.ms += g.ms;
-        t.items.push(...g.items);
+    mainTests.sort((a, b) => b.ms - a.ms || a.id.localeCompare(b.id));
+    for (const test of mainTests) {
+        const target = /** @type {(typeof shards)[number]} */ ([...shards].sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id))[0]);
+        target.ms += test.ms;
+        target.items.push(test.id);
     }
     /** @type {Record<string, string[]>} */
     const lanes = { [LAYOUT_LANE]: LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort() };

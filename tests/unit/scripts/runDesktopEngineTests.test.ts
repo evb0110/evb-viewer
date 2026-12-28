@@ -8,6 +8,7 @@ import {
     ENGINE_TEST_MODULES,
     ranOneTest,
     readTestNames,
+    SERIAL_ENGINE_TESTS,
 } from '../../../scripts/ci/run-desktop-engine-tests.mjs';
 
 const SCRIPT = path.resolve(process.cwd(), 'scripts/ci/run-desktop-engine-tests.mjs');
@@ -61,6 +62,27 @@ describe('desktop engine tests', () => {
             expect(result.stderr).toBe('');
             expect(result.status).toBe(0);
             expect(result.stdout).toContain(`${ENGINE_TEST_MODULES.length} of ${ENGINE_TEST_MODULES.length} engine tests passed`);
+        });
+
+        it('runs stop-timing tests alone at the end after parallel tests finish', () => {
+            const serialName = SERIAL_ENGINE_TESTS[0]!;
+            const withSerial = `${list}\\n${serialName}: test`;
+            const body = `case "$*" in
+                *--list*) printf '${withSerial}\\n' ;;
+                *)
+                    echo "start $1" >> "$EVB_PAGES_CHECK_DIR/../../order.log"
+                    if [ "$1" != "${serialName}" ]; then sleep 0.05; fi
+                    echo "end $1" >> "$EVB_PAGES_CHECK_DIR/../../order.log"
+                    echo '${passes}'
+                ;;
+            esac`;
+            const result = run(body);
+            expect(result.stderr).toBe('');
+            expect(result.status).toBe(0);
+            const total = ENGINE_TEST_MODULES.length + 1;
+            expect(result.stdout).toContain(`${total} of ${total} engine tests passed`);
+            const lines = result.stdout.split('\n').filter((line) => line.startsWith('ok '));
+            expect(lines.at(-1)).toContain(serialName);
         });
 
         it.each([

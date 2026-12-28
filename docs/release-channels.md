@@ -367,15 +367,14 @@ an installed build.
 
 From an up-to-date checkout of protected `origin/main`, keep main fixed and run
 `node scripts/release/cut-next.mjs --native-nightly --build`. The default is
-Apple silicon only. Append `--platforms all` to include both Windows and Linux
-architectures. The command sets `channel=nightly`, `native_nightly=true` and
-`platforms=mac` or `all`. It starts packaging in parallel with push CI and
-the platform breakpoint. Resume app merges at `APP MERGES OK` after tag
-reservation. Keep `.github/` frozen and the shared release lock in place
-through draft creation (`FREEZE OVER`).
+Apple silicon only (`platforms=mac`), which starts packaging in parallel with
+push CI and only the macOS job of `platform-breakpoint.yml` (`-f platform=mac`).
+Append `--platforms all` to include Windows and Linux and run the full
+breakpoint. Resume app merges at `APP MERGES OK` after tag reservation. Keep
+`.github/` frozen and the shared release lock in place through draft creation
+(`FREEZE OVER`).
 
-At `FREEZE OVER`, give the tester the draft at once, with the tests known to
-fail on its commit. Do not wait for push CI:
+At `FREEZE OVER`, give the tester the draft at once:
 `gh release download native-v<version> -p '*.dmg' -D ~/Downloads`.
 Test the signed, notarized Mac installer from the draft, including opening
 existing documents and checking the profile. Leave a rejected draft private
@@ -385,23 +384,17 @@ with the version printed by the build, for example `0.2.1-nightly.20261226.10`.
 
 A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
 
-- One of two macOS jobs is green: the breakpoint's
-  `Desktop Native & Package Dry-Run (macOS)`, or push CI's
-  `Desktop Native (aarch64-apple-darwin)` if it tested the whole workspace.
-  Both run the same Clippy and the desktop tests that need no engine; tests with
-  the real engine run on Linux and Windows only. When little has changed since
-  the last green run on `main`, push CI tests only `evb-desktop`
-  (`DESKTOP_CRATES` in its log). The gate then waits for the breakpoint job. The
-  rest of both runs may be red or unfinished.
-- `Start, open and save in the signed Nightly` is green. It runs in
-  `release.yml` after the draft, on a clean hosted Mac. If it fails by chance,
-  rerun it with `gh run rerun <run-id> --failed`.
+- The `main` push CI Linux gate (`gates_ok`, including `Desktop Engine Tests (Linux)`
+  when desktop or engine sources changed) is green.
+- The breakpoint's `Desktop Native & Package Dry-Run (macOS)` job is green.
+- `Start, open and save in the signed Nightly` is green in `release.yml`. If it
+  fails by chance, rerun it with `gh run rerun <run-id> --failed`.
 - No save or recovery test has failed on any system and no save lane is red. A
   desktop or Rust lane also blocks when its tests crashed or its log counts more
   failures than it names.
 
-Every other red or missing lane, including all of push CI, goes into the release
-notes under "Failed on this commit" or "Not run on this commit".
+Every other red or skipped lane goes into the release notes under "Failed on
+this commit" or "Not run on this commit".
 
 A build of all platforms requires successful push CI and a green platform
 breakpoint on the tagged commit. For both kinds, publication checks the selected
@@ -487,55 +480,47 @@ and `tests/unit/scripts/releasePolicy.test.ts` verify release-gate enforcement).
 Flip `CI_POLICY_MODE` to `'full'` to run the complete set on pull requests
 again, in one line.
 
-- **Pull requests (merge gate):** a pull request runs the lanes its paths
-  select, except those marked `afterMerge` in `lanes.ts`. Its `gates_ok` covers
-  lint, types, Rust tests, Linux desktop tests and Clippy, a Windows desktop
-  `cargo check`, unit tests, save integration and Landing. A `native/**` diff
-  runs `publication_policy` and `rust` (+ `scan_cleanup_catastrophe` when
-  relevant).
-- **`main` (complete set):** every push to `main` runs every lane its paths
-  select, over the whole range since the last green push run
-  (`scripts/ci/push-diff-base.sh`): also macOS and Windows desktop tests, the
-  Windows executable, the desktop tests that need the real engine
-  (`scripts/ci/run-desktop-engine-tests.mjs`), Strict Build, Electron and browser tests, scan export
-  oracles, Windows PDF replacement and Android. Runs queue and are not
-  cancelled; a pending run that a newer push replaces is covered by the newer
-  one. A failed lane fails the run, which starts the repair agent.
-- **Complete set on a pull request:** add the `full-ci` label, then push,
-  reopen or mark the pull request ready (a label alone starts no run). For one
-  run without a label: `gh workflow run ci.yml --ref <branch>`.
-- **Release CI** requires a green `ci.yml` push on `main` for Nightly and Next.
-  Stable also accepts a successful `workflow_dispatch` run on any branch in
-  this repository at the exact candidate SHA, with a successful `gates_ok`.
-  A writer can run `gh workflow run ci.yml --ref <branch>` before merging.
-  Dispatch selects every lane, so one run also satisfies the desktop-focus
-  full CI gate. Both gates compare the entire `.github/` tree, the CI classifier,
-  lane policy and release verifier, including their relative imports, with
-  protected `origin/main`. A difference or Git error blocks the dispatch.
-  The SHA must still be an ancestor of `origin/main` at release.
-  Pull request runs and pushes to other branches never qualify.
-  Before a Stable cut, stop arming pull requests with `full-ci`. Let running
-  full suites finish or cancel their Mac jobs (the enclosing run if needed).
-  Cancel superseded `main` CI runs to free Mac runners. Keep the exact candidate
-  run and all release prerequisites. Cancelled checks never count as passes.
+- **Pull requests (merge gate):** runs the Linux lanes its paths select,
+  including `Desktop Engine Tests (Linux)` in parallel, plus a Windows desktop
+  `cargo check`, skipping the lanes marked `afterMerge` in `lanes.ts`. A
+  `native/**` diff runs `publication_policy` and `rust` (+ `scan_cleanup_catastrophe`
+  and `native_pdf_integration` when relevant).
+- **`main` push:** runs Linux lanes and `Desktop Engine Tests (Linux)` only,
+  over the range since the last green push run (`scripts/ci/push-diff-base.sh`).
+  macOS, Windows, Windows engine, Electron, browser, and Android run once a day
+  (daily `ci.yml` `schedule`, syncing `ci-daily-failure`) and on Stable
+  candidates (`workflow_dispatch`). Runs queue without cancelling in-progress
+  verdicts; a failed run still reports red.
+- **`full-ci` label:** not used for repairs; use `full-ci` only for changes to
+  the engine's file writing, the updater, or packaging (read on the next push,
+  reopen or ready-for-review). For one complete run without a label:
+  `gh workflow run ci.yml --ref <branch>`.
+- **Release CI:** Nightly and Next require a green `ci.yml` push on `main` (and
+  platform breakpoint: macOS-only for Mac Nightly, full for `--platforms all`
+  and Next). Stable requires a full `workflow_dispatch` or `schedule` `ci.yml`
+  run on the exact candidate SHA (`requireFullCiForDesktopFocus`) with green
+  `gates_ok` across every system; pull request and reduced `push` runs never
+  qualify for Stable. Both gates verify `.github/`, the CI classifier, lane
+  policy, and release verifier match protected `origin/main`.
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
-  macOS, and Windows. Triggered daily on `main` (skipped when `main`
-  HEAD already passed green), started in parallel with Next builds by
-  `cut-next.mjs --build` (and required green by `cut-next.mjs --publish`), and via `workflow_dispatch`. A red
-  scheduled run syncs a public `ci-breakpoint-failure` GitHub issue and
-  auto-closes it on the next green run.
+  macOS, and Windows. Triggered daily on `main` (skipped only when `main` HEAD
+  already passed a full breakpoint), started in parallel with builds by
+  `cut-next.mjs --build` (`-f platform=mac` for Mac-only Nightlies, full for
+  all-platform cuts), and via `workflow_dispatch`. A red scheduled run syncs a
+  public `ci-breakpoint-failure` GitHub issue and auto-closes it on the next
+  green run.
 - **How to get a Windows x64 executable on a branch (D25):** dispatch
   `gh workflow run platform-breakpoint.yml --ref <branch>` to upload
   `evb-viewer-next-x86_64-pc-windows-msvc`, or run
   `pnpm run ci:offload -- --lane desktop-build --target win-x64`.
-- **Daily full runs and Stable/Android release safety:** Android, web/WASM, and
-  Electron lanes run after each merge on their own sources, run in full daily on
-  `main` (`ci.yml` `schedule` + `ci-nightly.yml`, syncing `ci-daily-failure`),
-  and are enforced in full before any Stable, Electron Nightly, or Android
-  release (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
+- **Daily full runs and Stable/Android release safety:** macOS, Windows,
+  Windows engine, Electron, browser, and Android lanes run in full daily on
+  `main` (`ci.yml` `schedule`, syncing `ci-daily-failure`) and are enforced in
+  full before any Stable, Electron Nightly, or Android release
+  (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
   `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
   `-O3` (`CGU=1`) release builds.
 - **Partial checkouts and helper archives:** Any script executed from a sparse
@@ -546,24 +531,6 @@ again, in one line.
   and `tests/unit/scripts/workflowSubsetClosure.test.ts` enforce transitive
   relative-import and cone-mode closure across every workflow sparse checkout,
   composite action, and `git archive` helper bundle.
-- **Deferred rolling incremental desktop snapshots (Gain `#10`, not landed):**
-  Branches `ci/gain-10a-incremental-writer` (`main`-push snapshot writer +
-  1-entry pruner) and `ci/desktop-rolling-incremental-snapshot` (PR restore
-  flip) are preserved on `origin` without PRs. Together they cache a single
-  rolling leaf `evb-desktop` `incremental/` session (~358 MiB Linux, ~113 MiB
-  Windows) while keeping `build/evb-desktop/` wiped so Cargo always invokes
-  `build.rs` and `rustc`, targeting ~1m 15s neutral desktop PRs (3.7–4.1× faster
-  leaf compile/check). Deferred because PR CI median is already ~5 min with
-  background auto-merge and incremental state adds permanent cache-headroom and
-  compiler-state maintenance risk. Reopen only if PR CI median stays above
-  10 min for a week or CI begins blocking merges, and only with all guardrails:
-  `main`-push-only writes, strict key covering `rustc -Vv` + target + profile +
-  env + `Cargo.lock` + `gpui` vendor revision, zero retries/clean-fallbacks,
-  clean non-incremental canaries (`schedule`, `workflow_dispatch`,
-  `platform-breakpoint`, `ci-nightly`, `release`), `>= 1.5 GiB` repo cache
-  headroom under 10 GiB (Linux-only if both don't fit), and three hosted proof
-  runs before enabling PR restores (7a cold-vs-warm neutral PR, 7b deliberate
-  type-error PR failing cleanly, 7c `build.rs` input edit rebuilding cleanly).
 
 ## Updates of the native app on Linux
 

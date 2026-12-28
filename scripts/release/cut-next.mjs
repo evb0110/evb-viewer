@@ -497,20 +497,21 @@ function listBreakpointRunsForSha(sha, runCommand) {
 }
 
 /**
- * Reads `breakpoint_ok` conclusion for a completed `platform-breakpoint.yml` run.
+ * Reads all jobs of a `platform-breakpoint.yml` run.
  * @param {number} runId
  * @param {typeof run} runCommand
  */
-function readBreakpointOkConclusion(runId, runCommand) {
-    const payload = runCommand('gh', [
-        'api',
-        '-H',
-        'Accept: application/vnd.github+json',
-        `${API}/actions/runs/${runId}/jobs?per_page=100`,
-    ]);
-    const jobs = parseWorkflowJobs(payload, 'platform-breakpoint jobs');
+function readBreakpointJobs(runId, runCommand) {
+    return parseWorkflowJobs(
+        runCommand('gh', ['api', '-H', 'Accept: application/vnd.github+json', `${API}/actions/runs/${runId}/jobs?per_page=100`]),
+        'platform-breakpoint jobs',
+    );
+}
+
+/** @param {ReturnType<typeof parseWorkflowJobs>} jobs */
+function isFullBreakpointGreen(jobs) {
     const gate = jobs.find((item) => item.name === BREAKPOINT_GATE_JOB_NAME);
-    return gate?.status === 'completed' ? gate.conclusion : null;
+    return gate?.status === 'completed' && gate.conclusion === 'success' && jobs.every((item) => item.conclusion !== 'skipped');
 }
 
 /**
@@ -519,32 +520,52 @@ function readBreakpointOkConclusion(runId, runCommand) {
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   sha: string,
+ *   platform?: TPlatforms | undefined,
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} options
  */
-export function startPlatformBreakpointIfNeeded({ runCommand = run, sha, stderr = { write: (chunk) => process.stderr.write(chunk) } }) {
+export function startPlatformBreakpointIfNeeded({
+    runCommand = run,
+    sha,
+    platform = 'all',
+    stderr = { write: (chunk) => process.stderr.write(chunk) },
+}) {
     const runs = listBreakpointRunsForSha(sha, runCommand);
     for (const candidate of runs) {
-        if (candidate.status === 'completed' && candidate.conclusion === 'success') {
-            if (readBreakpointOkConclusion(candidate.id, runCommand) === 'success') {
-                stderr.write(`Reusing green platform-breakpoint run ${candidate.id} for ${sha}.\n`);
+        if (candidate.status !== 'completed') {
+            continue;
+        }
+        if (platform === 'mac') {
+            if (
+                readBreakpointJobs(candidate.id, runCommand).some(
+                    (job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success',
+                )
+            ) {
+                stderr.write(`Reusing green macOS platform-breakpoint run ${candidate.id} for ${sha}.\n`);
                 return { breakpointRunId: candidate.id, breakpointUrl: candidate.html_url, breakpointStatus: 'green' };
             }
+        } else if (candidate.conclusion === 'success' && isFullBreakpointGreen(readBreakpointJobs(candidate.id, runCommand))) {
+            stderr.write(`Reusing green platform-breakpoint run ${candidate.id} for ${sha}.\n`);
+            return { breakpointRunId: candidate.id, breakpointUrl: candidate.html_url, breakpointStatus: 'green' };
         }
     }
-    const active = runs.find((candidate) => ACTIVE_RELEASE_RUN_STATUSES.has(candidate.status));
+    const active = runs.find(
+        (candidate) =>
+            ACTIVE_RELEASE_RUN_STATUSES.has(candidate.status) &&
+            (platform === 'mac' || readBreakpointJobs(candidate.id, runCommand).every((job) => job.conclusion !== 'skipped')),
+    );
     if (active) {
         stderr.write(`Platform breakpoint run ${active.id} is already running for ${sha}.\n`);
         return { breakpointRunId: active.id, breakpointUrl: active.html_url, breakpointStatus: 'running' };
     }
-    stderr.write(`Starting ${BREAKPOINT_WORKFLOW} on main for candidate ${sha} (runs in parallel with release build)...\n`);
-    runCommand('gh', ['workflow', 'run', BREAKPOINT_WORKFLOW, '--ref', 'main']);
+    stderr.write(`Starting ${BREAKPOINT_WORKFLOW} (${platform}) on main for candidate ${sha} (runs in parallel with release build)...\n`);
+    runCommand('gh', ['workflow', 'run', BREAKPOINT_WORKFLOW, '--ref', 'main', ...(platform === 'mac' ? ['-f', 'platform=mac'] : [])]);
     return { breakpointStatus: 'dispatched' };
 }
 
 /**
- * Requires a completed green `platform-breakpoint.yml` run on `main` for exact `sha`
- * with a green `breakpoint_ok` job.
+ * Requires a completed full green `platform-breakpoint.yml` run on `main` for exact `sha`
+ * with a green `breakpoint_ok` job and no skipped platform jobs.
  * @param {string} sha
  * @param {typeof run} [runCommand]
  */
@@ -552,7 +573,7 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
     const runs = listBreakpointRunsForSha(sha, runCommand);
     for (const candidate of runs) {
         if (candidate.status === 'completed' && candidate.conclusion === 'success') {
-            if (readBreakpointOkConclusion(candidate.id, runCommand) === 'success') {
+            if (isFullBreakpointGreen(readBreakpointJobs(candidate.id, runCommand))) {
                 return candidate;
             }
         }
@@ -560,11 +581,8 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
     throw new Error(`No green ${BREAKPOINT_WORKFLOW} ${BREAKPOINT_GATE_JOB_NAME} run on main for ${sha}`);
 }
 
-// The breakpoint job with macOS Clippy, the desktop tests that need no engine and
-// the package dry-run. Tests with the real engine run on Linux and Windows only.
+// The breakpoint job with macOS Clippy, desktop tests and package dry-run.
 const MAC_EVIDENCE_JOB_NAME = 'Desktop Native & Package Dry-Run (macOS)';
-// The push CI job with the same Clippy and tests, unless it was narrowed to some crates.
-const MAC_PUSH_JOB_NAME = 'Desktop Native (aarch64-apple-darwin)';
 const RUST_TEST_JOB_RE = /^(?:Desktop (?:Native|Engine)\b|Rust \()/u;
 // release.yml runs it on the signed package after the draft.
 const MAC_CHECK_JOB_NAME = 'Start, open and save in the signed Nightly';
@@ -656,22 +674,13 @@ export function readFailedTests(log) {
 }
 
 /**
- * Push CI limits its desktop jobs to the crates in `DESKTOP_CRATES`; an empty
- * list means the whole workspace. A log without the list proves nothing.
- * @param {string} log
- */
-export function ranWholeDesktopWorkspace(log) {
-    const lists = [...log.matchAll(/^\S+Z +DESKTOP_CRATES: (.*?)\r?$/gmu)].map((match) => match[1]);
-    return lists.length > 0 && lists.every((list) => list === '[]');
-}
-
-/**
- * The publication gate of a Mac-only native Nightly. It needs the macOS job of
- * a breakpoint run or of push CI on exactly `sha`, where the push job must have
- * tested the whole workspace. The other jobs of both runs may still be running
- * or red. The build run must have checked the signed app. A save or recovery
- * failure blocks on every system. All other red and missing lanes are returned
- * as release notes.
+ * The publication gate of a Mac-only native Nightly. Publishing needs:
+ *   1. The signed start/open/save check in `release.yml` (`buildRunId`).
+ *   2. The macOS job of `platform-breakpoint.yml` on `main` for `sha`.
+ *   3. The Linux gate (`gates_ok`, including `Desktop Engine Tests (Linux)` when
+ *      desktop or engine sources changed) of `ci.yml` push CI on `main` for `sha`.
+ * A save or recovery failure blocks on every system. All other red or skipped
+ * lanes are returned as release notes.
  * @param {string} sha
  * @param {number} buildRunId
  * @param {typeof run} runCommand
@@ -687,9 +696,12 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
     if (!readJobs(buildRunId, 'build jobs').some((job) => job.name === MAC_CHECK_JOB_NAME && job.conclusion === 'success')) {
         throw new Error(`Build run ${buildRunId} has no green job '${MAC_CHECK_JOB_NAME}'`);
     }
-    const breakpoints = listBreakpointRunsForSha(sha, runCommand).map((item) => ({
-        jobs: readJobs(item.id, 'platform-breakpoint jobs'),
-    }));
+    const breakpointJobs = listBreakpointRunsForSha(sha, runCommand)
+        .map((item) => readJobs(item.id, 'platform-breakpoint jobs'))
+        .find((jobs) => jobs.some((job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success'));
+    if (!breakpointJobs) {
+        throw new Error(`No green ${BREAKPOINT_WORKFLOW} job '${MAC_EVIDENCE_JOB_NAME}' on main for ${sha}`);
+    }
     const push = parseWorkflowRuns(
         runCommand('gh', [
             'api',
@@ -702,25 +714,14 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
         .filter((item) => item.head_branch === 'main' && item.head_sha === sha && item.event === 'push')
         .sort((left, right) => right.id - left.id)[0];
     const pushJobs = push ? readJobs(push.id, 'push CI jobs') : [];
-    const breakpointJobs = breakpoints.flatMap(({ jobs }) => jobs);
-    const pushMacJob = pushJobs.find((job) => job.name === MAC_PUSH_JOB_NAME && job.conclusion === 'success');
-    if (
-        !breakpointJobs.some((job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success') &&
-        !(pushMacJob && ranWholeDesktopWorkspace(readLog(pushMacJob.id)))
-    ) {
-        throw new Error(
-            `No green ${BREAKPOINT_WORKFLOW} job '${MAC_EVIDENCE_JOB_NAME}', and no green push CI job '${MAC_PUSH_JOB_NAME}' ` +
-                `for the whole desktop workspace, on main for ${sha}`,
-        );
+    if (!pushJobs.some((job) => job.name === 'gates_ok' && job.conclusion === 'success')) {
+        throw new Error(`No green push CI job 'gates_ok' on main for ${sha}`);
     }
 
     /** @type {string[]} */
     const failures = [];
     /** @type {string[]} */
-    const missing = [
-        ...(breakpointJobs.length === 0 ? ['the platform breakpoint'] : []),
-        ...(pushJobs.length === 0 ? ["main's full checks"] : []),
-    ];
+    const missing = [];
     /** @type {string[]} */
     const blockers = [];
     for (const job of [...breakpointJobs, ...pushJobs]) {
@@ -728,8 +729,7 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
             continue;
         }
         if (job.status !== 'completed' || job.conclusion === 'cancelled' || job.conclusion === 'skipped') {
-            // One macOS job is enough, so the other one is not missing.
-            if (job.name !== MAC_EVIDENCE_JOB_NAME && job.name !== MAC_PUSH_JOB_NAME) {
+            if (job.name !== MAC_EVIDENCE_JOB_NAME) {
                 missing.push(job.name);
             }
             continue;
@@ -751,7 +751,7 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
     /** @param {string} title @param {string[]} items */
     const section = (title, items) =>
         items.length === 0 ? '' : `\n\n${title}\n${[...new Set(items)].map((item) => `- ${item}`).join('\n')}`;
-    return `Checked on macOS: the desktop tests that need no engine, and starting, opening and saving in the signed app.${section('Failed on this commit:', failures)}${section('Not run on this commit:', missing)}`;
+    return `Checked on this commit: Linux gate and Linux engine tests, macOS desktop tests and package dry-run, and starting, opening and saving in the signed app.${section('Failed on this commit:', failures)}${section('Not run on this commit:', missing)}`;
 }
 
 /**
@@ -1029,6 +1029,7 @@ export async function buildNext({
         breakpointInfo = startPlatformBreakpointIfNeeded({
             runCommand: execute,
             sha,
+            platform: product === 'native' && platforms === 'mac' ? 'mac' : 'all',
             stderr,
         });
     }

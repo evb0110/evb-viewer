@@ -99,6 +99,7 @@ export const DESKTOP_LINUX_GATE_JOBS = Object.freeze([
     'desktop_native_linux_build',
     'desktop_native_linux_tests',
     'desktop_native_linux_roundtrip',
+    'desktop_engine_tests',
 ]);
 
 // Renderer-only changes keep the desktop and browser gates.
@@ -617,10 +618,11 @@ const CANONICAL_DESKTOP_CRATES = Object.freeze(['evb-desktop', 'evb-updater']);
  * in `scripts/ci/lanes.ts`.
  * @param {boolean} desktopSelected
  * @param {boolean} completeSet
+ * @param {string} [event]
  * @returns {IDesktopNativeMatrixEntry[]}
  */
-export function expandDesktopNativeMatrix(desktopSelected, completeSet) {
-    return selectDesktopMatrixLanes(desktopSelected, completeSet);
+export function expandDesktopNativeMatrix(desktopSelected, completeSet, event = 'pull_request') {
+    return selectDesktopMatrixLanes(desktopSelected, completeSet, event);
 }
 
 /**
@@ -861,10 +863,9 @@ export function requireWorkflowGates(needs, event) {
     if (desktopFocus && (fullRunEvent || !configuredDesktopFocus)) {
         throw new Error('Incomplete changed-area job selection');
     }
-    // Releases accept a commit on the green `gates_ok` of its push run, so only
-    // a pull request may pass this gate without the complete set.
-    if (!completeSet && (event !== 'pull_request' || !configuredDesktopFocus)) {
-        throw new Error(`Only a pull request under desktop-focus may run less than the complete set (event: ${event || 'unknown'})`);
+    // Daily schedule and workflow_dispatch (Stable candidate) runs must prove the complete set.
+    if (!completeSet && ((event !== 'pull_request' && event !== 'push') || !configuredDesktopFocus)) {
+        throw new Error(`Only pull_request or push under desktop-focus may run less than the complete set (event: ${event || 'unknown'})`);
     }
     /** @type {Set<string>} */
     const jobs = new Set(selected);
@@ -962,11 +963,10 @@ export function requireWorkflowGates(needs, event) {
         }
     }
 
-    // Both jobs belong to desktop_native in the complete set.
     const desktopCompleteRequired = completeSet && jobs.has('desktop_native');
     if (outputs.desktop_matrix !== undefined) {
         const desktopMatrix = JSON.parse(outputs.desktop_matrix);
-        const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet);
+        const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet, event);
         if (!isDeepStrictEqual(desktopMatrix, expectedDesktopMatrix)) {
             throw new Error('Invalid desktop_native matrix selection');
         }
@@ -1006,7 +1006,7 @@ export function requireWorkflowGates(needs, event) {
                     failures.push(`${companion}: ${companionResult}`);
                 }
             }
-            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests']) {
+            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests_windows']) {
                 const companionResult = needs[companion]?.result ?? 'missing';
                 if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
                     failures.push(`${companion}: ${companionResult}`);
@@ -1024,7 +1024,7 @@ export function requireWorkflowGates(needs, event) {
     }
     const nativeBuildResult = needs.build_native_linux?.result ?? 'missing';
     const nativeBuildValid =
-        desktopCompleteRequired || NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
+        jobs.has('desktop_native') || NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
             ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
             : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
     if (!nativeBuildValid) {
@@ -1135,9 +1135,11 @@ export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
     const fullRunEvent = event === 'workflow_dispatch' || event === 'schedule';
     const desktopFocus = !fullRunEvent && (options.desktopFocus !== undefined ? options.desktopFocus === true : isDesktopFocusMode(null));
-    // The merge gate: a pull request leaves the slow lanes to the push run on
-    // main, unless it carries the full-ci label. Every other event is complete.
-    const mergeGateOnly = event === 'pull_request' && desktopFocus && !(options.prLabels ?? []).includes(FULL_CI_LABEL);
+    // Under desktop-focus, pull requests and main pushes run Linux lanes and
+    // Linux engine tests only; daily schedule, workflow_dispatch, and full-ci
+    // PRs run the complete cross-OS set.
+    const mergeGateOnly =
+        (event === 'pull_request' || event === 'push') && desktopFocus && !(options.prLabels ?? []).includes(FULL_CI_LABEL);
     const completeSet = !mergeGateOnly;
     const includePublicationPolicy = event === 'pull_request' || event === 'push';
     const normalizedFiles = files?.map(normalizePath).filter(Boolean);
@@ -1234,8 +1236,8 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
-        const hasDesktopFiles = normalizedFiles.some((file) => matchesAny(file, DESKTOP_NATIVE_PATTERNS));
-        if (hasDesktopFiles) {
+        const desktopSelected = event === 'push' || normalizedFiles.some((file) => matchesAny(file, DESKTOP_NATIVE_PATTERNS));
+        if (desktopSelected) {
             selected.add('desktop_native');
         }
         const rustTests =
@@ -1248,7 +1250,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...rustTests,
             rust_shards: expandRustShardMatrix(true, rustTests.rust_crates),
             browser_specs: [],
-            desktop_crates: selectDesktopCrates(normalizedFiles, event, hasDesktopFiles, false),
+            desktop_crates: selectDesktopCrates(normalizedFiles, event, desktopSelected, false),
             complete_set: completeSet,
             docsOnly: false,
             desktopFocus: true,
@@ -1536,6 +1538,9 @@ export function classifyChangedFiles(files, options = {}) {
         if (matchesAny(file, NATIVE_PATTERNS)) {
             if (mergeGateOnly && file.startsWith('native/')) {
                 addJobs(selected, nativeMergeJobs);
+                if (event === 'push') {
+                    selected.add('desktop_native');
+                }
             } else {
                 addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
                 selectAllRealAppTests();
@@ -2087,7 +2092,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     });
     const { docsOnly, desktopOnly = false, desktopFocus: activeDesktopFocus = false, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
-    const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set);
+    const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set, event);
     const packagingScripts = selectsPackagingScripts(files, event);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
