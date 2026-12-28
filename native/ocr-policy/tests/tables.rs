@@ -502,3 +502,18 @@ fn sideways_lines_are_not_a_table() {
     assert_eq!(page.text(), before);
     assert!(page.blocks.iter().all(|b| b.table_cell.is_none()));
 }
+
+#[test]
+fn a_hebrew_ledger_reads_right_first_without_renumbering_cells() {
+    let mut lines = vec![];
+    for y in [10., 210.] {
+        let entry = |text, x| vec![word(text, [x, y, x + 30., y + 20.])];
+        lines.push(line(Direction::Ltr, None, entry("12", 10.)));
+        lines.push(line(Direction::Rtl, None, entry("ספר", 220.)));
+    }
+    let mut page = layer(lines);
+    tables::apply(&mut page, &grid());
+    let cells = page.blocks.iter().filter_map(|b| b.table_cell.as_ref());
+    let order: Vec<_> = cells.map(|c| (c.row, c.col)).collect();
+    assert_eq!(order, [(0, 1), (0, 0), (1, 1), (1, 0)]);
+}
