@@ -226,28 +226,37 @@ fn reported_start(dir: &Path, target: &Path) -> Start {
 
 /// Tool failures and access errors are not evidence of damage.
 fn broken(target: &Path) -> bool {
-    match fs::read(target.join("Contents/Info.plist")) {
-        Err(e) => return e.kind() == io::ErrorKind::NotFound,
-        Ok(_) => {
-            if let Err(e) = bundle::info(target) {
-                return e.reason == Reason::Invalid;
-            }
+    use core_foundation::{data::CFData, dictionary::CFDictionary, propertylist as plist};
+    let contents = target.join("Contents");
+    let bytes = match fs::read(contents.join("Info.plist")) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return e.kind() == io::ErrorKind::NotFound
+                && fs::read_dir(target).is_ok()
+                && fs::read_dir(contents).is_ok();
         }
+    };
+    let data = CFData::from_buffer(&bytes);
+    let raw = match plist::create_with_data(data, plist::kCFPropertyListImmutable) {
+        Ok((raw, _)) => raw,
+        Err(error) => return error.code() == plist::kCFPropertyListReadCorruptError,
+    };
+    // SAFETY: create_with_data transfers one owned property list on success.
+    let value = unsafe { plist::CFPropertyList::wrap_under_create_rule(raw) };
+    if !value.instance_of::<CFDictionary>() {
+        return true;
     }
     let flags = ["--verify", "--verbose=1", "--strict", "--deep"].map(std::ffi::OsStr::new);
     let args = [flags.as_slice(), &[target.as_os_str()]].concat();
+    let invalid = [
+        "a sealed resource is missing or invalid",
+        "invalid signature (code or signature have been modified)",
+        "code object is not signed at all",
+    ];
     run_tool("/usr/bin/codesign", &args, Duration::from_secs(120)).is_ok_and(|output| {
-        output.status.code() == Some(1)
-            && output.stderr.lines().any(|line| {
-                matches!(
-                    line.rsplit_once(": ").map(|(_, reason)| reason),
-                    Some(
-                        "a sealed resource is missing or invalid"
-                            | "invalid signature (code or signature have been modified)"
-                            | "code object is not signed at all"
-                    )
-                )
-            })
+        let lines = output.stderr.lines();
+        let mut reasons = lines.filter_map(|line| line.rsplit_once(": "));
+        output.status.code() == Some(1) && reasons.any(|(_, reason)| invalid.contains(&reason))
     })
 }
 
@@ -1065,8 +1074,9 @@ impl Kept {
     }
 
     /// Exchanges the bundles, unless the installation is in use.
-    fn put_back(&self, journal: &Journal) -> Result<bool, Error> {
+    fn put_back(&self, journal: &Journal, require_damage: bool) -> Result<bool, Error> {
         if !matches!(shipit_install_running(&self.identifier), Ok(false))
+            || require_damage && !broken(&journal.target)
             || !bundle_idle(&journal.target)
         {
             return Ok(false);
@@ -1149,6 +1159,7 @@ fn recover_with(
     };
     let interrupted = Some(Reason::Interrupted);
     let at_target = installed_version(&journal.target);
+    let mut require_damage = false;
     let is = |version: &Option<String>, wanted: &str| {
         version
             .as_deref()
@@ -1174,8 +1185,8 @@ fn recover_with(
                     "the installed version acknowledged its launch",
                 );
             }
-            Start::Absent if at_target.is_some() => {}
-            _ if broken(&journal.target) => {}
+            Start::Absent => require_damage = at_target.is_none(),
+            _ if broken(&journal.target) => require_damage = true,
             Start::Unknown(detail) => return Ok(Recovery::Obstructed(detail)),
             _ => {
                 return Ok(Recovery::Pending {
@@ -1241,7 +1252,7 @@ fn recover_with(
                     phase: journal.phase,
                 });
             }
-            if !kept.put_back(&journal)? {
+            if !kept.put_back(&journal, require_damage)? {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
@@ -1263,7 +1274,7 @@ fn recover_with(
         _ => {
             let put_back = check_target(&journal.target, dir)
                 .and_then(|()| Kept::verify(&journal, make_verifier, &policy()?))
-                .and_then(|kept| kept.put_back(&journal));
+                .and_then(|kept| kept.put_back(&journal, require_damage));
             match put_back {
                 Ok(true) => resolve(
                     &mut journal,
