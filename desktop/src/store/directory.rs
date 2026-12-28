@@ -426,7 +426,10 @@ impl DocumentDirectory {
         }
         let base = Manifest::new(ext.clone(), file_name);
         let mut doc = Self::blank(store, id, base.clone());
-        if !fsio::list(&doc.dir)?.is_empty() {
+        if (doc.id.starts_with("finished-")
+            && (doc.dir.try_exists()? || store.root().join(format!(".{}", doc.id)).try_exists()?))
+            || !fsio::list(&doc.dir)?.is_empty()
+        {
             return Err(StoreError::Invalid(format!(
                 "document directory {} already exists",
                 doc.id
@@ -507,7 +510,13 @@ impl DocumentDirectory {
             open_only: false,
             destination: None,
         };
-        Self::create(store, Name::File(file), id, init)
+        let dir = store.root().join(DOCUMENTS_DIR);
+        let made = Self::create(store, Name::File(file), id, init)?;
+        if made.id.starts_with("finished-") {
+            drill::point("generated-parent")?;
+            fsio::where_able(fsio::sync_dir(&dir))?;
+        }
+        Ok(made)
     }
 
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.
@@ -1654,6 +1663,7 @@ impl DocumentDirectory {
                 "an interrupted save is not settled yet",
             )));
         }
+        acknowledge_result(&self.root, &self.id)?;
         record(&self.root, &self.id);
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
@@ -1683,6 +1693,7 @@ impl DocumentDirectory {
             {
                 return Ok(());
             }
+            acknowledge_result(store.root(), id)?;
             next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
@@ -3077,4 +3088,13 @@ fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -
         target.write_all(&buffer[..read])?;
     }
     target.write_all(bytes)
+}
+
+// An old waiting receipt may still be on an unavailable volume. Keep its
+// adoption proof outside the document before removing the last manifest.
+fn acknowledge_result(root: &Path, id: &str) -> io::Result<()> {
+    if id.starts_with("finished-") {
+        fsio::write_private(&root.join(format!(".{id}")), b"")?;
+    }
+    Ok(())
 }

@@ -1,21 +1,24 @@
-use super::{CheckpointStore, DirCheckpoints, Identity, RECORD_FILE, Slot};
+use super::*;
 use crate::{
     jobs::{Output, Workspace},
-    store::{fsio, witness},
+    store::{Store, fsio, manifest, meanwhile},
 };
-use serde_json::Value;
-use std::{fs, io, path::Path, sync::Arc};
+use std::sync::Arc;
 
-const RESERVE: &str = ".evb-receipt-reserve";
-const WAITING: &str = ".evb-waiting.json";
+const PREPARED: &str = ".evb-prepared";
+pub(crate) const WAITING: &str = ".evb-waiting.json";
+pub type Entry = (PathBuf, io::Result<Value>);
 
-impl Slot {
-    pub(crate) fn waiting(dir: &Path) -> bool {
-        !matches!(fs::symlink_metadata(dir.join(WAITING)),Err(e) if e.kind()==io::ErrorKind::NotFound)
-    }
+const RESULTS: &str = "finished-v1";
 
-    pub(crate) fn for_result(profile: &Path, mut id: Identity, attempt: u64) -> io::Result<Self> {
-        let store = DirCheckpoints::new(&profile.join("finished-v1"));
+impl Workspace {
+    pub(in crate::jobs) fn prepare(
+        profile: &Path,
+        mut id: Identity,
+        attempt: u64,
+        action: &Value,
+    ) -> io::Result<Self> {
+        let store = Arc::new(DirCheckpoints::new(&profile.join(RESULTS)));
         let slot = match store.claim(&id, attempt)? {
             Some(slot) => slot,
             None => {
@@ -25,83 +28,137 @@ impl Slot {
                     .ok_or_else(|| io::Error::other("result slot busy"))?
             }
         };
-        fs::write(slot.dir.join(RESERVE), vec![0u8; 65536])?;
-        for dir in slot.dir.ancestors().take(4) {
+        let mut bytes = serde_json::to_vec(action)?;
+        bytes.resize(bytes.len().max(65536), b' ');
+        fsio::write_private(&slot.dir.join(PREPARED), &bytes)?;
+        for dir in slot.dir.ancestors().skip(1).take(3) {
             fsio::sync_dir(dir)?;
         }
-        Ok(slot)
+        Ok(Self::Checkpoint(store, slot))
     }
 }
 
-impl Output {
-    /// Only after the operation has validated its report and file. The old
-    /// checkpoint remains intact throughout finalization, including on ENOSPC.
-    pub fn validated(&self, action: Value) -> io::Result<()> {
-        let Some(Workspace::Checkpoint(_, slot)) = &self.holder else {
-            return Err(io::Error::other("no checkpoint"));
-        };
-        let file = fs::File::options().write(true).open(&self.path)?;
-        fsio::sync_file(&file)?;
-        let len = file.metadata()?.len();
-        let receipt = serde_json::json!({
-            "id":fsio::random_uuid(), "action":action,
-            "file":self.path.strip_prefix(&slot.dir).map_err(io::Error::other)?,
-            "content":witness::content_of_path(&self.path,len)?
-        });
-        for dir in self.path.ancestors().skip(1).take_while(|d| *d != slot.dir) {
-            fsio::sync_dir(dir)?;
+// Scan conversion publishes only a checked PDF as <engine key>/output.
+// Even a failed receipt rename must protect that file from the next claim.
+fn payload(dir: &Path) -> io::Result<PathBuf> {
+    for child in fs::read_dir(dir)? {
+        let entry = child?;
+        let file = entry.path().join("output");
+        if entry.file_type()?.is_dir() && file.try_exists()? && file.symlink_metadata()?.is_file() {
+            return Ok(PathBuf::from(entry.file_name()).join("output"));
         }
-        fs::remove_file(slot.dir.join(RESERVE))?;
-        fsio::write_private(&slot.dir.join(WAITING), &serde_json::to_vec(&receipt)?)
+    }
+    Err(io::ErrorKind::NotFound.into())
+}
+
+impl Slot {
+    pub(crate) fn waiting(dir: &Path) -> bool {
+        dir.join(WAITING).try_exists().unwrap_or(true)
+            || (dir.join(PREPARED).try_exists().unwrap_or(true)
+                && !matches!(payload(dir),Err(e) if e.kind()==io::ErrorKind::NotFound))
     }
 
-    /// Release the claim without settling an uncommitted result. Even if
-    /// writing the receipt failed, its resumable checkpoint still exists.
-    pub fn defer(mut self) {
-        drop(self.holder.take());
-    }
-
-    /// A committed adoption or explicit discard is the only authority to
-    /// retire a waiting result. Drop alone only releases its lock.
-    pub fn retire(&self) -> io::Result<()> {
-        let Some(Workspace::Checkpoint(_, slot)) = &self.holder else {
-            return Ok(());
+    pub(in crate::jobs) fn finish(&self, path: &Path) {
+        let prepared = self.dir.join(PREPARED);
+        if !prepared.try_exists().unwrap_or(true) {
+            self.prune(path);
+            return;
+        }
+        let finish = || {
+            fs::rename(prepared, self.dir.join(WAITING))?;
+            fsio::sync_dir(&self.dir)?;
+            fsio::sync_file(&fs::File::options().write(true).open(path)?)?;
+            fsio::sync_dir(path.parent().unwrap())
         };
-        for name in [RECORD_FILE, WAITING] {
-            fsio::remove_on_drive(&slot.dir.join(name))?;
-            fsio::sync_dir(&slot.dir)?;
+        if let Err(e) = finish() {
+            crate::app_log::error(&format!("scan handoff: {e}"));
+        }
+    }
+}
+
+fn read(dir: &Path) -> io::Result<Value> {
+    let file = if dir.join(WAITING).try_exists()? {
+        WAITING
+    } else {
+        PREPARED
+    };
+    let mut receipt: Value = serde_json::from_slice(&fs::read(dir.join(file))?)?;
+    let id = receipt["id"].as_str().unwrap_or_default();
+    if !id.starts_with("finished-") || !manifest::is_store_id(id) {
+        return Err(fsio::invalid("bad result id"));
+    }
+    receipt["file"] = payload(dir)?.to_string_lossy().as_ref().into();
+    Ok(receipt)
+}
+
+impl Output {
+    pub fn validated(&self, summary: Value) -> io::Result<()> {
+        let slot = match &self.holder {
+            Some(Workspace::Checkpoint(_, slot)) if Slot::waiting(&slot.dir) => slot,
+            _ => return Ok(()),
+        };
+        let mut receipt = read(&slot.dir)?;
+        receipt["summary"] = summary;
+        receipt["content"] =
+            witness::content_of_path(&self.path, self.path.metadata()?.len())?.into();
+        fsio::write_private(&slot.dir.join(WAITING), &serde_json::to_vec(&receipt)?)?;
+        slot.prune(&self.path);
+        Ok(())
+    }
+
+    pub fn retire(&self) -> io::Result<()> {
+        if let Some(Workspace::Checkpoint(_, slot)) = &self.holder {
+            retire(&slot.dir)?;
         }
         Ok(())
     }
 
-    /// Run on a worker. Never follow receipt paths outside this claim.
-    pub fn recover(profile: &Path) -> Vec<(Self, Value)> {
-        let store = Arc::new(DirCheckpoints::new(&profile.join("finished-v1")));
-        store.sweep(super::MAX_AGE);
-        let Ok(entries) = fs::read_dir(&store.root) else {
-            return Vec::new();
+    pub fn recover(profile: &Path, store: &Store) -> Vec<Entry> {
+        let slots = DirCheckpoints::new(&profile.join(RESULTS));
+        slots.sweep(super::MAX_AGE);
+        let Ok(entries) = fs::read_dir(&slots.root) else {
+            return vec![];
         };
         entries
             .flatten()
             .filter_map(|entry| {
                 let dir = entry.path();
-                entry.file_type().ok()?.is_dir().then_some(())?;
-                let owner = DirCheckpoints::lock(&dir, true).ok()??;
-                let receipt: Value =
-                    serde_json::from_slice(&fs::read(dir.join(WAITING)).ok()?).ok()?;
-                let relative = Path::new(receipt["file"].as_str()?);
-                let path = crate::jobs::scratch::result_path(&dir, relative)?;
-                if !witness::holds(&path, receipt["content"].as_str()?).ok()? {
+                if !entry.file_type().is_ok_and(|t| t.is_dir()) || !Slot::waiting(&dir) {
                     return None;
                 }
-                let slot = Slot {
-                    dir,
-                    resumed: false,
-                    owner: Some(owner),
-                };
-                let holder = Some(Workspace::Checkpoint(store.clone(), slot));
-                Some((Self { path, holder }, receipt))
+                let receipt = read(&dir).and_then(|r| {
+                    let id = r["id"].as_str().unwrap();
+                    let docs = store.root().join(manifest::DOCUMENTS_DIR);
+                    let doc = docs.join(id);
+                    if !store.root().join(format!(".{id}")).try_exists()? {
+                        if !doc.try_exists()? {
+                            return Ok(Some(r));
+                        }
+                        let m = meanwhile::read_manifest(&doc)?;
+                        if let Some(rev) = m.current
+                            && doc.join(rev.file).metadata()?.len() != rev.length
+                        {
+                            return Err(fsio::invalid("incomplete result"));
+                        }
+                        fsio::sync_dir(&docs)?;
+                    }
+                    if let Some(_owner) = DirCheckpoints::lock(&dir, true)?
+                        && read(&dir)?["id"] == id
+                    {
+                        retire(&dir)?;
+                    }
+                    Ok(None)
+                });
+                receipt.transpose().map(|result| (dir, result))
             })
             .collect()
     }
+}
+
+fn retire(dir: &Path) -> io::Result<()> {
+    for file in [RECORD_FILE, PREPARED, WAITING] {
+        fsio::remove_on_drive(&dir.join(file))?;
+        fsio::sync_dir(dir)?;
+    }
+    Ok(())
 }

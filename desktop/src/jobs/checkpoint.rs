@@ -7,7 +7,7 @@
 //! `CheckpointStore` is the seam for M12: the store can back it later with
 //! its own records. `DirCheckpoints` keeps the BASE layout, one directory
 //! per key under `engine-checkpoints`.
-mod waiting;
+pub(crate) mod waiting;
 use super::scratch::{OWNER_FILE, clear, lock_owner, private_dir, release};
 use crate::store::witness;
 use serde::{Deserialize, Serialize};
@@ -172,10 +172,6 @@ struct Seen {
 }
 
 impl Seen {
-    fn now(dir: &Path, age: Duration) -> Self {
-        Self::now_at(dir, age, Instant::now())
-    }
-
     fn now_at(dir: &Path, age: Duration, since: Instant) -> Self {
         Self {
             touched: DirCheckpoints::touched(dir),
@@ -220,7 +216,6 @@ impl DirCheckpoints {
     /// When a slot was last used by the clock of that moment.
     fn touched(dir: &Path) -> Option<SystemTime> {
         fs::metadata(dir.join(RECORD_FILE))
-            .or_else(|_| fs::metadata(dir))
             .and_then(|metadata| metadata.modified())
             .ok()
     }
@@ -338,7 +333,7 @@ impl CheckpointStore for DirCheckpoints {
                 .open(slot.dir.join(RECORD_FILE))
                 .and_then(|file| file.set_modified(SystemTime::now()));
             let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
-            let seen = Seen::now(&slot.dir, Duration::ZERO);
+            let seen = Seen::now_at(&slot.dir, Duration::ZERO, Instant::now());
             known.slots.insert(slot.dir.clone(), seen);
             return;
         }

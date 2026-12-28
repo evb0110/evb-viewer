@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 
 impl PilotEdit {
     /// A new unsaved document holding a copy of `bytes`, in this document's store.
+    #[cfg(test)]
     pub fn generated(&self, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
-        let store = self
-            .document
-            .store
-            .clone()
-            .ok_or_else(|| Error::new("store", "There is no document store"))?;
-        Self::generated_in(&store, name, bytes)
+        Self::generated_in(self.document.store()?, name, bytes)
+    }
+
+    pub fn adopt_scan(&self, name: PathBuf, bytes: &Path, id: String) -> Result<PilotEdit, Error> {
+        Self::generated_as(self.document.store()?, name, bytes, Some(id))
     }
 }

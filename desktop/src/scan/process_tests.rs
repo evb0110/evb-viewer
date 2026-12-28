@@ -1459,7 +1459,10 @@ fn finished_scan_restarts_once() {
             &jobs::app().unwrap(),
             1,
             job::Cleanup {
-                profile: Some(profile),
+                profile: Some((
+                    profile.clone(),
+                    serde_json::json!({"id":"finished-test","name":name,"revision":"one"}),
+                )),
                 basis: &basis,
                 output_edits: None,
                 options: &options,
@@ -1485,9 +1488,12 @@ fn finished_scan_restarts_once() {
         if case == "parent" {
             testing::on("generated-parent", full);
         }
-        let made = source.generated(name, &out.path);
+        let made = source.adopt_scan(name, &out.path, "finished-test".into());
         match case.as_str() {
             "full" | "parent" => assert!(made.is_err()),
+            "discarded" => {
+                made.unwrap().retire(true).unwrap();
+            }
             "fallback" | "commit" => {
                 made.unwrap();
             }
@@ -1496,7 +1502,7 @@ fn finished_scan_restarts_once() {
         process::exit(77);
     }
     let mut errors = Vec::new();
-    for case in ["full", "commit", "fallback", "parent"] {
+    for case in ["full", "commit", "fallback", "parent", "discarded"] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let child = process::Command::new(env::current_exe().unwrap())
@@ -1530,8 +1536,16 @@ fn finished_scan_restarts_once() {
                     .unwrap();
             }
         }
-        let mut results = Output::recover(&profile);
-        let expected = usize::from(case == "full" || case == "parent");
+        if case == "parent" {
+            assert!(
+                fs::read_dir(&slots)
+                    .unwrap()
+                    .flatten()
+                    .any(|s| s.path().join(jobs::checkpoint::waiting::WAITING).exists())
+            );
+        }
+        let mut results = Output::recover(&profile, &store);
+        let expected = usize::from(case == "full");
         if results.len() != expected {
             errors.push(format!(
                 "{case}: {} offered, expected {expected}",
@@ -1540,18 +1554,28 @@ fn finished_scan_restarts_once() {
             continue;
         }
         if case == "full" {
-            let (output, _) = results.pop().unwrap();
+            let (dir, receipt) = results.pop().unwrap();
+            let receipt = receipt.unwrap();
+            assert!(receipt["summary"].is_null());
+            let path = dir.join(receipt["file"].as_str().unwrap());
+            assert_eq!(crate::engine::read_page_sizes(&path).unwrap().page_count, 1);
             assert_eq!(
-                fs::read(&output.path).unwrap(),
+                fs::read(&path).unwrap(),
                 fs::read(root.join("expected")).unwrap()
             );
-            let made =
-                PilotEdit::generated_in(&store, root.join("cleaned.pdf"), &output.path).unwrap();
+            let made = PilotEdit::generated_as(
+                &store,
+                root.join("cleaned.pdf"),
+                &path,
+                Some(receipt["id"].as_str().unwrap().into()),
+            )
+            .unwrap();
             assert_eq!(
                 fs::read(made.working().unwrap().path.clone()).unwrap(),
                 fs::read(root.join("expected")).unwrap()
             );
-            output.retire().unwrap();
+            assert!(Output::recover(&profile, &store).is_empty());
+            assert_eq!(store.document_ids().unwrap().len(), 1);
         }
     }
     assert!(errors.is_empty(), "{errors:?}");

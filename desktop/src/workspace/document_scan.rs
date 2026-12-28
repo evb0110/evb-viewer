@@ -302,11 +302,14 @@ impl SharedDocument {
         let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
             let progress = tx.clone();
+            let id = format!("finished-{}",crate::store::fsio::random_uuid());
+            let action=json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
+                "generation":generation,"copyOf":basis.copy_of});
             let cleaned = job::convert(
                 &supervisor,
                 owner,
                 job::Cleanup {
-                    profile: profile.clone(),
+                    profile: profile.map(|root|(root,action)),
                     basis: &basis,
                     output_edits: Some(&output_edits),
                     options: &options,
@@ -321,32 +324,16 @@ impl SharedDocument {
             drop(lease);
             let result = match cleaned {
                 Ok(cleaned) if !stop.stopped() => {
-                    let action = json!({"kind":"scan-convert", "name":name,
-                        "summary":cleaned.summary, "revision":basis.file_revision,
-                        "generation":generation, "copyOf":basis.copy_of});
-                    let record = |status: std::io::Result<()>| {
-                        if let Err(error) = status {
-                            crate::app_log::error(&format!("scan result receipt: {error}"));
-                        }
-                    };
-                    if profile.is_some() {
-                        record(cleaned.output.validated(action));
+                    if let Err(error) = cleaned.output.validated(json!(cleaned.summary)) {
+                        crate::app_log::error(&format!("scan result receipt: {error}"));
                     }
-                    let made = edits.generated(name.clone(), &cleaned.output.path);
-                    if profile.is_some() {
-                        if made.is_ok() {
-                            record(cleaned.output.retire());
-                        } else {
-                            cleaned.output.defer();
-                        }
-                    }
-                    made.map(|made| (made, cleaned.summary, name))
-                        .map_err(|error| {
-                            crate::app_log::error(&format!(
-                                "cannot store scan cleanup output: {error}"
-                            ));
-                            RunEnd::Failed(store_failure_key(&error), None)
-                        })
+                    edits.adopt_scan(name.clone(),&cleaned.output.path,id).map(|made|{
+                        if let Err(error)=cleaned.output.retire(){crate::app_log::error(&format!("scan result retirement: {error}"));}
+                        (made,cleaned.summary,name)
+                    }).map_err(|error|{
+                        crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));
+                        RunEnd::Failed(store_failure_key(&error),None)
+                    })
                 }
                 Ok(_) | Err(None) => Err(RunEnd::Stopped),
                 Err(Some(error)) => {

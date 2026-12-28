@@ -1323,7 +1323,10 @@ fn finished_run(fixture: &Fixture, profile: &Path) -> Output {
     let supervisor = fixture.supervisor(1);
     let (tx, rx) = mpsc::channel();
     let mut job = spec(1, json!({"output":true}), true);
-    job.storage = Storage::Result(profile.to_owned());
+    job.storage = Storage::Result(
+        profile.to_owned(),
+        json!({"id":format!("finished-{}",crate::store::fsio::random_uuid()),"basis":"revision-1"}),
+    );
     supervisor.submit(job, tx).unwrap();
     let Report::Completed {
         output: Some(output),
@@ -1384,23 +1387,17 @@ fn crash_recovery_distinguishes_finalizing_and_waiting() {
         assert!(path.exists());
         // An older supervisor only knows its original two scratch namespaces.
         fixture.supervisor(1).sweep();
-        let mut recovered = Output::recover(&profile);
-        assert_eq!(recovered.len(), usize::from(validated));
-        if let Some((output, receipt)) = recovered.pop() {
-            assert_eq!(receipt["action"]["basis"], "revision-1");
-            assert_eq!(output.path, path);
-            assert_eq!(fs::read(&path).unwrap(), b"pages 1");
-            assert!(Output::recover(&profile).is_empty());
-            output.retire().unwrap();
-            drop(output);
-            cleanup_done();
-            assert!(!path.exists());
-        } else {
-            let output = finished_run(&fixture, &profile);
-            assert_eq!(output.path, path);
-            drop(output);
-            cleanup_done();
-        }
+        let store = crate::store::Store::open(&profile.join("store")).unwrap();
+        let mut entries = Output::recover(&profile, &store);
+        assert_eq!(entries.len(), 1);
+        let (dir, entry) = entries.pop().unwrap();
+        let receipt = entry.unwrap();
+        assert_eq!(receipt["basis"], "revision-1");
+        assert_eq!(receipt["content"].is_string(), validated);
+        assert_eq!(dir.join(receipt["file"].as_str().unwrap()), path);
+        assert_eq!(fs::read(&path).unwrap(), b"pages 1");
+        assert_eq!(dir.join("done-0").exists(), !validated);
+        assert_eq!(Output::recover(&profile, &store).len(), 1);
     }
 }
 
@@ -1420,22 +1417,21 @@ fn identical_results_survive_sweep_and_retire_independently() {
     second.validated(json!({"basis":"b"})).unwrap();
     drop(second);
     cleanup_done();
-    let mut results = Output::recover(profile);
-    assert_eq!(results.len(), 2);
-    assert_ne!(results[0].1["id"], results[1].1["id"]);
-    let (discarded, _) = results.pop().unwrap();
-    let gone = discarded.path.clone();
-    discarded.retire().unwrap();
-    drop(discarded);
-    let held = results[0].0.path.clone();
-    drop(results);
-    cleanup_done();
-    assert!(!gone.exists());
-    assert!(held.exists());
-    fs::write(&held, b"pages 2").unwrap();
-    assert!(Output::recover(profile).is_empty());
-    assert!(held.exists());
-    fs::write(&held, b"pages 1").unwrap();
-    assert_eq!(Output::recover(profile).len(), 1);
-    cleanup_done();
+    let documents = crate::store::Store::open(&profile.join("store")).unwrap();
+    let mut entries = Output::recover(profile, &documents);
+    assert_eq!(entries.len(), 2);
+    let (first, receipt) = entries.pop().unwrap();
+    let (second, other) = entries.pop().unwrap();
+    let receipt = receipt.unwrap();
+    assert_ne!(receipt["id"], other.unwrap()["id"]);
+    let path = first.join("job/output");
+    fs::write(&path, b"pages 2").unwrap();
+    assert!(!crate::store::witness::holds(&path, receipt["content"].as_str().unwrap()).unwrap());
+    assert_eq!(Output::recover(profile, &documents).len(), 2);
+    fs::write(first.join(checkpoint::waiting::WAITING), b"{").unwrap();
+    fs::remove_file(second.join("job/output")).unwrap();
+    let damaged = Output::recover(profile, &documents);
+    assert_eq!(damaged.len(), 2);
+    assert!(damaged.iter().all(|(_, result)| result.is_err()));
+    assert_eq!(store.sweep(Duration::ZERO), 0);
 }

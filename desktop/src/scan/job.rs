@@ -1152,7 +1152,7 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
 /// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
 /// (every page when none).
 pub struct Cleanup<'a> {
-    pub profile: Option<PathBuf>,
+    pub profile: Option<(PathBuf, Value)>,
     pub basis: &'a Basis,
     pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
     pub options: &'a Options,
@@ -1207,7 +1207,9 @@ pub fn convert(
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
-            storage: profile.map_or(jobs::Storage::Resume, jobs::Storage::Result),
+            storage: profile.map_or(jobs::Storage::Resume, |(root, action)| {
+                jobs::Storage::Result(root, action)
+            }),
         },
         stop,
         progress,
