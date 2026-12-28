@@ -5260,7 +5260,12 @@ mod tests {
                 cx.run_until_parked();
                 assert_eq!(cx.read(|cx| view.read(cx).page), 1);
             } else {
-                assert!(cx.debug_bounds("navigate-back").is_none());
+                // Forward is possible now, so both buttons stay and Back is only disabled.
+                cx.update(|window, cx| {
+                    let back = Action::Reader(Command::NavigateBack);
+                    let focus = view.read(cx).focus_state(window, cx);
+                    assert!(!back.state(focus).enabled);
+                });
             }
         }
         let _ = std::fs::remove_dir_all(dir);
