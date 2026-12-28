@@ -316,8 +316,7 @@ fn replacing_foreign_ocr_on_a_numbered_scan_keeps_the_folio_box() {
             "pages": [{"pageNumber": 1, "languages": ["eng"]}],
             "supersessionPolicy": policy,
             "visibility": {"1": {"paintedText": true, "hiddenText": true, "imageCoverage": 1.0}},
-            "texts": {"1": "Invoice INV-204B 7"},
-            "textBoxes": {"1": [folio]},
+            "texts": {"1": "Invoice INV-204B 7"}, "textBoxes": {"1": [folio]},
         })).unwrap());
         let replace = policy == Policy::ReplaceAll;
         assert_eq!(selected.pages.len(), usize::from(replace));
