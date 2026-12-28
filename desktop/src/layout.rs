@@ -1578,25 +1578,14 @@ impl Geometry {
         }
     }
 
-    /// The page the indicator shows: the previous page while it is wholly
-    /// visible, else the most visible qualifying page (R1).
+    /// Free scrolling uses the larger of page and viewport coverage. Equal scores
+    /// keep reading order. The viewport owns explicit jump destinations.
     pub fn page_indicator(&self, scroll: Scroll, previous: usize) -> usize {
         let left = scroll.left;
         let top = scroll.top + self.physical_scroll_origin;
         let right = left + self.viewport_width;
         let bottom = top + self.viewport_height;
-        if let Some(rect) = previous
-            .checked_sub(1)
-            .and_then(|index| self.page_rects.get(index))
-            && rect.width > 0.0
-            && rect.height > 0.0
-            && rect.left >= left
-            && rect.left + rect.width <= right
-            && rect.top >= top
-            && rect.top + rect.height <= bottom
-        {
-            return previous;
-        }
+        let viewport_area = self.viewport_width * self.viewport_height;
         let mut page = previous;
         let mut fraction = -1.0;
         for row in &self.rows[self.first_row_reaching(top)..] {
@@ -1607,13 +1596,11 @@ impl Geometry {
                 let rect = self.page_rects[candidate - 1];
                 let width = (right.min(rect.left + rect.width) - left.max(rect.left)).max(0.0);
                 let height = (bottom.min(rect.top + rect.height) - top.max(rect.top)).max(0.0);
-                if width <= 0.0
-                    || rect.height <= 0.0
-                    || height < rect.height.min(self.viewport_height) / 4.0
-                {
+                if width <= 0.0 || height <= 0.0 {
                     continue;
                 }
-                let visible = (width * height) / (rect.width * rect.height);
+                let area = (rect.width * rect.height).min(viewport_area);
+                let visible = (width * height / area * 1_000_000.).round();
                 if visible > fraction {
                     page = candidate;
                     fraction = visible;
@@ -2525,8 +2512,8 @@ mod tests {
         assert_eq!(rows(50.0, 70.0).0, 1, "a partial tie picks page 1");
         assert_eq!(
             rows(0.0, 100.0).0,
-            2,
-            "a wholly visible current page is retained"
+            1,
+            "a whole spread follows reading order after scrolling"
         );
         assert_eq!(rows(150.0, 160.0).1.range, None, "no visible page");
     }
