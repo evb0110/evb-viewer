@@ -6,6 +6,40 @@ use crate::engine::edge_band::measured_rail_mask;
 use crate::mode_select::{BLANK_EDGE_BAND_FRACTION, BLANK_EDGE_DIFFERENCE};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
 
+/// A line overlaps [left, right] if it has started by right and has
+/// not ended before left. Prefix totals count a wide line just once.
+fn crease_columns<'a>(
+    width: usize,
+    maximum_height: usize,
+    lines: impl Iterator<Item = &'a Component>,
+) -> impl Fn(&Component) -> bool {
+    #[derive(Clone, Copy, Default)]
+    struct Totals {
+        height: usize,
+        tall: usize,
+    }
+    let mut starts = vec![Totals::default(); width + 1];
+    let mut ends = vec![Totals::default(); width + 1];
+    for line in lines {
+        let height = line.bottom - line.top + 1;
+        for total in [&mut starts[line.left], &mut ends[line.right + 1]] {
+            total.height += height;
+            total.tall += usize::from(height >= maximum_height / 2);
+        }
+    }
+    for totals in [&mut starts, &mut ends] {
+        for i in 1..=width {
+            totals[i].height += totals[i - 1].height;
+            totals[i].tall += totals[i - 1].tall;
+        }
+    }
+    move |piece| {
+        let started = starts[piece.right];
+        let ended = ends[piece.left];
+        started.height - ended.height > maximum_height && started.tall > ended.tall
+    }
+}
+
 /// A scanner rail explains its strip only. A connected remainder must
 /// still be considered even when the entire component hugs the edge.
 fn without_rails(ink: &BinaryImage) -> ComponentMap {
@@ -101,24 +135,15 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
         }
         4 * luminance_sum >= 3 * usize::from(paper) * area
     };
-    let lines = candidates
-        .iter()
-        .filter(|component| is_line(component))
-        .collect::<Vec<_>>();
-    let column_line_heights = |component: &Component| {
-        lines
-            .iter()
-            .filter(|other| other.left <= component.right && component.left <= other.right)
-            .map(|other| other.bottom - other.top + 1)
-            .collect::<Vec<_>>()
-    };
-    let is_crease_fragment = |component: &Component| {
-        is_line(component) && is_faint(component) && {
-            let heights = column_line_heights(component);
-            heights.iter().sum::<usize>() > maximum_height
-                && heights.iter().any(|&height| height >= maximum_height / 2)
-        }
-    };
+    let creases = std::cell::LazyCell::new(|| {
+        crease_columns(
+            image.width(),
+            maximum_height,
+            candidates.iter().copied().filter(|c| is_line(c)),
+        )
+    });
+    let is_crease_fragment =
+        |component: &Component| is_line(component) && is_faint(component) && creases(component);
 
     // Preserve larger standalone marks and short aligned text. Isolated
     // sensor noise still lacks their scale or neighbouring baseline.
@@ -370,21 +395,18 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         }
         count == 0 || 4 * lum >= 3 * usize::from(paper) * count
     };
-    let vertical_lines: Vec<&Component> = components
-        .components()
-        .iter()
-        .filter(|component| is_vertical_line(component))
-        .collect();
-    let is_crease_fragment = |component: &Component| {
-        is_vertical_line(component) && box_is_faint(component) && {
-            let heights: Vec<usize> = vertical_lines
+    let creases = std::cell::LazyCell::new(|| {
+        crease_columns(
+            image.width(),
+            maximum_height,
+            components
+                .components()
                 .iter()
-                .filter(|other| other.left <= component.right && component.left <= other.right)
-                .map(|other| other.bottom - other.top + 1)
-                .collect();
-            heights.iter().sum::<usize>() > maximum_height
-                && heights.iter().any(|&h| h >= maximum_height / 2)
-        }
+                .filter(|c| is_vertical_line(c)),
+        )
+    });
+    let is_crease_fragment = |component: &Component| {
+        is_vertical_line(component) && box_is_faint(component) && creases(component)
     };
 
     components.components().iter().any(|component| {
