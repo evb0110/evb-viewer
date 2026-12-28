@@ -4168,6 +4168,10 @@ fn scan_neighbours_follow_filtered_strip_and_withdraw_on_choice(cx: &mut TestApp
             let original = std::mem::replace(&mut v.ledger, constrained);
             assert!(v.scan_neighbours(cx).is_empty());
             v.ledger = original;
+            v.last_input = std::time::Instant::now();
+            v.plan_scan_thumbnails(cx);
+            assert!(plan(v).is_empty(), "no neighbours during fast steps");
+            v.backdate_last_input_for_test(std::time::Duration::from_millis(151));
             v.plan_scan_thumbnails(cx);
             assert_eq!(plan(v), [3, 6]);
             let records = v.scan_preview_records(cx).unwrap();

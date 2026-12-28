@@ -1062,6 +1062,13 @@ impl Viewer {
     /// Cancels in-progress scan workspace gestures and clears preview hit targets
     /// when the underlying document or shown page changes.
     pub(super) fn scan_drop_gestures(&mut self) {
+        self.last_input = std::time::Instant::now();
+        if let Some(doc) = &self.document
+            && !doc.tiles.base_plan().is_empty()
+        {
+            // Stop optional work now, retaining ready images until the new stage paints.
+            doc.session.plan(&self.planned, None);
+        }
         self.scan.drag = None;
         self.scan.cutter_drag = None;
         self.scan.zone_drag = None;

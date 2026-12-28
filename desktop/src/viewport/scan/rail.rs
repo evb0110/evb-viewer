@@ -661,7 +661,11 @@ impl Viewer {
     pub(super) fn plan_scan_thumbnails(&mut self, cx: &mut Context<Self>) {
         let visible = self.scan.rail.wanted_visible.clone();
         let overscan = self.scan.rail.wanted_overscan.clone();
-        let bases = self.scan_neighbours(cx);
+        let mut bases = self.scan_neighbours(cx);
+        if !bases.is_empty() && self.scan_page_settling() {
+            bases.clear();
+            self.retry_base_after_idle(cx);
+        }
         let changed = visible != self.planned;
         if changed {
             self.generation += 1;

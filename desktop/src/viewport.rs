@@ -4803,6 +4803,10 @@ impl Viewer {
         }
     }
 
+    fn scan_page_settling(&self) -> bool {
+        self.scan_open() && self.last_input.elapsed() < Duration::from_millis(150)
+    }
+
     fn send_requests(&mut self, cx: &mut Context<Self>) {
         let asks = self.engine_asks(cx);
         if self.retry_delayed() || asks.pages == 0 {
@@ -4933,6 +4937,7 @@ impl Viewer {
         if failed.is_none()
             && asks.speculative
             && !started_text
+            && !self.scan_page_settling()
             && self.zoom_settles.is_none()
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
@@ -5023,7 +5028,11 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 if let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) {
                     doc.base_retry_task = None;
-                    viewer.send_requests(cx);
+                    if viewer.scan_open() {
+                        cx.notify();
+                    } else {
+                        viewer.send_requests(cx);
+                    }
                 }
             });
         }));

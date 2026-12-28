@@ -3928,6 +3928,54 @@ mod loading_original_tests {
     }
 
     #[gpui::test]
+    fn choosing_a_prepared_neighbour_paints_the_same_image(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-ready-turn", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let prepared = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let sheet = viewer.document.as_ref().unwrap().pages[0];
+                viewer.document.as_mut().unwrap().pages = vec![sheet; 2];
+                viewer.toggle_scan(window, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let key = crate::tiles::TileKey {
+                    document: doc.id,
+                    revision: doc.revision.clone(),
+                    appearance: doc.appearance_on(2),
+                    page: 2,
+                    rotation: sheet.rotation % 360,
+                    scale: 1600,
+                    raster: (1600, 2000),
+                    rect: [0, 0, 1600, 2000],
+                };
+                let tiles = &mut doc.tiles;
+                tiles.plan_with_bases(
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![key.clone()],
+                    &mut viewer.ledger,
+                );
+                assert_eq!(tiles.next_base_request(42), Some(key.clone()));
+                let _ = tiles.delivered(42, true, &mut viewer.ledger);
+                let image = image_of(image::RgbaImage::new(1600, 2000), 0);
+                tiles.uploaded(&key, image.clone(), &mut viewer.ledger);
+                viewer.scan_select_page(2, Default::default(), cx);
+                image
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                assert_last_frame_not_stretched(viewer, "prepared"),
+                Some(Arc::as_ptr(&prepared) as usize)
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn pending_page_turn_paints_only_the_selected_original_or_paper(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-turn-frame", cx);
         cx.simulate_resize(size(px(1280.), px(800.)));
