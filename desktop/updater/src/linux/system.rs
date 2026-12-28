@@ -820,7 +820,7 @@ mod tests {
 
         let journal = tempfile::tempdir().unwrap();
         fs::write(journal.path().join("tmp.i"), "").unwrap();
-        let system = System {
+        let mut system = System {
             package: "evb-test-interrupted",
             log: journal.path().join(LOG_FILE),
             journal: journal.path().to_owned(),
@@ -837,7 +837,13 @@ mod tests {
         assert_eq!(super::super::apt_problem(&reason), Problem::Dependencies);
         assert!(pending.exists());
         assert!(!system.log.exists());
-        assert!(!interrupted(&journal.path().join("missing")));
+        system.journal = journal.path().join("missing");
+        system.check().unwrap();
+        // A regular file gives ENOTDIR even when tests run as root.
+        system.journal = pending;
+        let reason = system.check().unwrap_err();
+        assert_eq!(super::super::apt_problem(&reason), Problem::Dependencies);
+        assert!(!system.log.exists());
     }
 
     #[test]

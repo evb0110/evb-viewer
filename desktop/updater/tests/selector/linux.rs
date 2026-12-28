@@ -282,6 +282,9 @@ fn an_installed_release_is_never_replaced_by_the_same_or_an_older_one() {
     for installed in [NEW, "0.1.631~nightly.20261221.1", "0.1.631"] {
         let dpkg = Dpkg::new();
         *dpkg.installed.borrow_mut() = Some(complete(installed));
+        let short = [request(TAG, BYTES.len() + 1), BYTES.to_vec()].concat();
+        let replies = serve_with(&release, &dpkg, &short);
+        assert_eq!(refusal(&replies).0, Problem::Unverified);
         // Installed by hand while the app ran: a restart is all that is left.
         assert_eq!(
             serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
