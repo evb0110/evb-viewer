@@ -456,7 +456,7 @@ impl Divider {
         ink: &LocalInk,
         sw: usize,
         sh: usize,
-        pixel: impl Fn(usize, usize) -> u8,
+        pixel: impl Fn(usize, usize) -> [u8; 3],
     ) {
         let (w, h) = (ink.ink.width(), ink.ink.height());
         let mut widths = vec![0; h];
@@ -468,7 +468,16 @@ impl Divider {
             };
             let left = a.saturating_sub(4) * sw / w;
             let right = ((b + 4).min(w) * sw).div_ceil(w);
-            let line: Vec<_> = (left..right).map(|x| pixel(x, y)).collect();
+            // A printed stroke can lose its chroma when the grid averages a cell.
+            let proposed = a * sw / w..(b * sw).div_ceil(w);
+            let mut chromatic = false;
+            let line: Vec<_> = (left..right)
+                .map(|x| {
+                    let rgb @ [r, g, b] = pixel(x, y);
+                    chromatic |= proposed.contains(&x) && is_raw_chromatic(rgb);
+                    r.min(g).min(b)
+                })
+                .collect();
             let mid = (a + b) * sw / (2 * w) - left;
             let mut l = mid;
             let mut r = mid;
@@ -488,7 +497,8 @@ impl Divider {
                 })
                 .min()
                 .unwrap_or(paper as u8);
-            let clean = l > 0
+            let clean = !chromatic
+                && l > 0
                 && r < line.len()
                 && line[mid] < 128
                 && line[l - 1].min(line[r]).saturating_add(12) >= floor

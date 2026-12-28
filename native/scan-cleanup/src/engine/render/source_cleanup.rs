@@ -208,12 +208,11 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
     if verified && reduced {
         trial.check_source(&ink, full_width, full_height, |x, y| {
             let Some(rgb) = input.raw_color else {
-                return raw_source.get(x, y);
+                return [raw_source.get(x, y); 3];
             };
             let pos = Point::new(x as f64, y as f64);
             let p = inverse_rotate_point(pos, rgb.width(), rgb.height(), options.rotation);
-            let [r, g, b] = rgb.get(p.x as usize, p.y as usize);
-            r.min(g).min(b)
+            rgb.get(p.x as usize, p.y as usize)
         });
     }
     let corridor = document_prior
