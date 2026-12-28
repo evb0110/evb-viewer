@@ -622,17 +622,26 @@ mod tests {
         for stable in 0..2 {
             for (i, path) in paths.iter().enumerate() {
                 app(path, Identity::Stable.bundle_id(), "native");
-                fs::write(path.join("Contents/MacOS").join(HELPER_EXECUTABLE), "helper").unwrap();
+                fs::write(
+                    path.join("Contents/MacOS").join(HELPER_EXECUTABLE),
+                    "helper",
+                )
+                .unwrap();
                 let plist = path.join("Contents/Info.plist");
                 let version = if i == stable {
                     "0.2.1"
                 } else {
                     "0.2.3-nightly.20261229.1"
                 };
-                let xml = fs::read_to_string(&plist).unwrap().replace("0.1.700", version);
+                let xml = fs::read_to_string(&plist)
+                    .unwrap()
+                    .replace("0.1.700", version);
                 fs::write(&plist, xml).unwrap();
             }
-            let candidates = [Some(paths[1 - stable].as_path()), Some(paths[stable].as_path())];
+            let candidates = [
+                Some(paths[1 - stable].as_path()),
+                Some(paths[stable].as_path()),
+            ];
             assert_eq!(
                 ready_made_in(&candidates, &offered).unwrap().app,
                 paths[stable],
@@ -642,7 +651,8 @@ mod tests {
                 root.path().join("Next.app"),
                 paths[1 - stable].clone(),
                 Some(paths[stable].clone()),
-            ).unwrap();
+            )
+            .unwrap();
             assert_eq!(place.ready_made(&offered).unwrap().app, paths[stable]);
         }
     }
