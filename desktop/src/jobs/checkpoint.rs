@@ -198,10 +198,13 @@ impl DirCheckpoints {
         // A lock on that old file gives no claim to the new directory.
         let held = witness::stat(&owner)?;
         let current = witness::path_stat(&dir.join(OWNER_FILE))?;
-        Ok(current
-            .is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino))
-            .then_some(owner)
-            .filter(|_| waiting || !Slot::waiting(dir)))
+        let ours = current.is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino));
+        if ours && (waiting || !Slot::waiting(dir)) {
+            return Ok(Some(owner));
+        }
+        // Closing alone can leave the slot locked a moment, and the next look skips a finished result.
+        release(owner);
+        Ok(None)
     }
 
     /// Discard the contents and unlink the owner while still holding it.

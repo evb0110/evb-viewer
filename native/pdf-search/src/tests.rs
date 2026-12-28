@@ -2418,6 +2418,16 @@ fn printed_arabic_forms_match_in_both_directions_with_original_spans() {
 }
 
 #[test]
+fn a_decomposed_accent_in_a_regex_finds_composed_text() {
+    let mut index = build_index(1, &[(1, "Café naïve")]);
+    let mut request = options("cafe\u{301}\\s+nai\u{308}ve");
+    request.use_regex = true;
+    let hits = search_index(&mut index, &request).unwrap().results;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].excerpt.matched_text, "Café naïve");
+}
+
+#[test]
 fn printed_regex_syntax_is_never_ligature_folded() {
     let mut index = build_index(1, &[(1, "f i fi ﬁ")]);
     for query in ["[ﬁ]", "ﬁ+"] {

@@ -2054,8 +2054,9 @@ impl Matcher {
         whole_word: bool,
         use_regex: bool,
     ) -> Result<Self, NativeError> {
+        // The index holds composed text. Ligatures stay as typed in a pattern, where they are syntax.
         let query = if use_regex {
-            query.to_owned()
+            query.nfc().collect()
         } else {
             normalize_search_fragment(query)
         };
