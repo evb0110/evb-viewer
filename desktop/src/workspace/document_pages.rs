@@ -1448,8 +1448,9 @@ mod draft_receipts {
         use std::{sync::mpsc, time::Duration};
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
+        let original = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         let change = |text: &str, cx: &mut TestAppContext| {
-            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            let mut note = original.clone();
             note.text = text.into();
             cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", Some(note), cx)));
         };
