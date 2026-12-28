@@ -438,10 +438,13 @@ again, in one line.
 - **Complete set on a pull request:** add the `full-ci` label, then push,
   reopen or mark the pull request ready (a label alone starts no run). For one
   run without a label: `gh workflow run ci.yml --ref <branch>`.
-- **`gates_ok` and releases:** a pull request's `gates_ok` is not a release
-  verdict. The gate fails when any other event runs less than the complete set,
-  and the release scripts read only `push` runs on `main`
-  (`wait-for-exact-sha-ci.mjs`).
+- **Release CI** requires a green `ci.yml` push on `main` for Nightly and Next.
+  Stable also accepts a successful `workflow_dispatch` run on any branch in
+  this repository at the exact candidate SHA, with a successful `gates_ok`.
+  A writer can run `gh workflow run ci.yml --ref <branch>` before merging.
+  Dispatch selects every lane, so one run also satisfies the desktop-focus
+  full CI gate. The SHA must still be an ancestor of `origin/main` at release.
+  Pull request runs and pushes to other branches never qualify.
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
