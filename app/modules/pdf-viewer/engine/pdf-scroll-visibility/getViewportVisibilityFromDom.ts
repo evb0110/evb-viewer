@@ -262,7 +262,12 @@ function collectVisiblePageMetrics(container: HTMLElement): IVisiblePageMetrics 
     };
 }
 
-export function getViewportVisibilityFromDom(container: HTMLElement, totalPages: number): IViewportVisibilityResult {
+export function getViewportVisibilityFromDom(
+    container: HTMLElement,
+    totalPages: number,
+    metrics: IPdfPageLayoutMetrics | null = null,
+    physicalScrollOrigin = 0,
+): IViewportVisibilityResult {
     return measureDevPerf(
         'pdf:scroll-visibility',
         () => {
@@ -274,7 +279,14 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
             }
 
             const visible = collectVisiblePageMetrics(container);
-            if (atDocumentEnd(container.scrollTop, container.clientHeight, container.scrollHeight)) {
+            // During a segment rebase the mounted pages can be empty. Let layout supply the range.
+            const height =
+                metrics?.base.totalPages === totalPages
+                    ? getLayoutContentHeight(metrics)
+                    : physicalScrollOrigin === 0
+                      ? container.scrollHeight
+                      : Infinity;
+            if (visible.range && atDocumentEnd(container.scrollTop + physicalScrollOrigin, container.clientHeight, height)) {
                 visible.mostVisiblePage = requirePageNumber(totalPages);
             }
             return {
@@ -320,7 +332,7 @@ export function getViewportVisibility(
             return layoutVisibility;
         }
     }
-    const domVisibility = getViewportVisibilityFromDom(container, totalPages);
+    const domVisibility = getViewportVisibilityFromDom(container, totalPages, metrics, physicalScrollOrigin);
     return domVisibility.range || domVisibility.mostVisiblePage !== null
         ? domVisibility
         : (getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin, options) ?? domVisibility);

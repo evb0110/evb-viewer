@@ -19,6 +19,32 @@ function createPageElement(options: { height: number; left: number; page: number
 }
 
 describe('getViewportVisibilityFromDom', () => {
+    it('distinguishes a mounted segment end from the logical document end', () => {
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: Array.from({ length: 10 }, () => ({ width: 200, height: 100 })),
+            totalPages: 10,
+            viewMode: 'single',
+            scale: 1,
+            gap: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
+        });
+        const container = createElementShim({
+            clientHeight: 200,
+            clientWidth: 200,
+            scrollHeight: 400,
+            scrollTop: 200,
+            scrollLeft: 0,
+            querySelectorAll: () => [createPageElement({ height: 100, width: 200, top: 200, left: 0, page: 5 })],
+        });
+        expect(getViewportVisibility(container, 10, layout, 200).mostVisiblePage).toBe(5);
+        const empty = createElementShim({ ...container, querySelectorAll: () => [] });
+        expect(getViewportVisibility(empty, 10, layout, 600)).toEqual({
+            range: { start: 9, end: 10 },
+            mostVisiblePage: 10,
+        });
+    });
+
     it('uses horizontal overlap when choosing the most visible page', () => {
         const pages = [
             createPageElement({
