@@ -194,6 +194,10 @@ impl DirCheckpoints {
         let Some(owner) = lock_owner(dir)? else {
             return Ok(None);
         };
+        Self::checked_owner(dir, waiting, owner)
+    }
+
+    fn checked_owner(dir: &Path, waiting: bool, owner: File) -> io::Result<Option<File>> {
         // The previous job can unlink an owner between our open and lock.
         // A lock on that old file gives no claim to the new directory.
         let held = witness::stat(&owner)?;
