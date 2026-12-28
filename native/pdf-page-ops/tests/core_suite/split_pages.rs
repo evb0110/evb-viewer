@@ -3205,6 +3205,28 @@ fn write_review_large_source(input: &Path) {
 }
 
 #[test]
+fn split_pages_rewrites_a_large_form_when_the_field_page_is_left_out() {
+    let input = path("large-form-source", "pdf");
+    let output = path("large-form-subset", "pdf");
+    let instructions = path("large-form-plan", "json");
+    write_review_large_source(&input);
+    write(&instructions, r#"{"pages":[{"sourcePageIndex":1,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
+    run_split_pages(&input, &output, &instructions);
+    assert!(output.metadata().unwrap().len() < input.metadata().unwrap().len());
+    let pdf = Document::load(&output).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    assert!(!pdf.trailer.has(b"Prev"));
+    assert!(!pdf.objects.values().any(|o| o.as_dict().is_ok_and(|d| d
+        .get(b"V")
+        .and_then(Object::as_str)
+        .ok()
+        == Some(b"value"))));
+    for file in [input, output, instructions] {
+        remove_file(file).unwrap();
+    }
+}
+
+#[test]
 fn split_pages_assembly_trailer_policy_is_identical_across_the_size_boundary() {
     for large in [false, true] {
         for stamp in [false, true] {

@@ -1754,6 +1754,15 @@ mod tests {
             failure(&no_output, &options),
             "scanCleanup.runDisabled.allBlank"
         );
+        for reason in ["from XFA", "linked elsewhere"] {
+            let error =
+                crate::engine::Error::new("failed", format!("Cannot omit form answers {reason}"));
+            assert_eq!(
+                failure(&error, &options),
+                "scanCleanup.errors.omittedAnswers"
+            );
+            assert_eq!(failure_detail(&error), None);
+        }
         let other = crate::engine::Error::new("failed", "Other engine failure");
         assert_eq!(
             failure(&other, &options),
