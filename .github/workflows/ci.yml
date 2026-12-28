@@ -1163,7 +1163,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
 
     steps:
-      - name: Checkout
+      - &desktop_checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1189,7 +1190,8 @@ jobs:
             /scripts/lib/cli-error.mjs
           sparse-checkout-cone-mode: false
 
-      - name: Check preinstalled Node for desktop scripts
+      - &desktop_node
+        name: Check preinstalled Node for desktop scripts
         id: node_check
         working-directory: .
         run: |
@@ -1200,7 +1202,8 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Node for the native locale export
+      - &desktop_install_node
+        name: Install Node for the native locale export
         if: ${{ steps.node_check.outputs.ready != 'true' }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1222,10 +1225,12 @@ jobs:
             Write-Host "::warning::Windows Defender tuning skipped: $_"
           }
 
-      - name: Install the desktop toolchain
+      - &desktop_toolchain
+        name: Install the desktop toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Enable fast linker (lld)
+      - &desktop_linker
+        name: Enable fast linker (lld)
         if: ${{ runner.os == 'Linux' || runner.os == 'Windows' }}
         run: |
           if [ "${RUNNER_OS:-}" = "Linux" ]; then
@@ -1249,7 +1254,8 @@ jobs:
           target: ${{ matrix.target }}
           profile: debug
 
-      - name: Resolve locked dependencies offline
+      - &desktop_fetch
+        name: Resolve locked dependencies offline
         if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
@@ -1343,7 +1349,7 @@ jobs:
       - name: Find the test program for round trip and engine tests
         if: ${{ !cancelled() && matrix.mode == 'full' }}
         id: test_program
-        run: |
+        run: &desktop_test_program |
           program="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
           mkdir -p "$RUNNER_TEMP/test-program"
@@ -1351,16 +1357,6 @@ jobs:
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             cp "$program" "$RUNNER_TEMP/test-program/desktop-tests.exe"
           fi
-
-      - name: Share the test program with the engine tests
-        if: ${{ !cancelled() && needs.changed_areas.outputs.complete_set == 'true' && steps.test_program.outcome == 'success' && runner.os == 'Windows' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: desktop-test-program-${{ runner.os }}
-          path: ${{ runner.temp }}/test-program/desktop-tests
-          compression-level: 1
-          if-no-files-found: error
-          retention-days: 1
 
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'clippy' || (matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc') }}
@@ -2012,12 +2008,41 @@ jobs:
 
   # The app's page, combine and protected-file tests against the real evb-engine.
   # They need the engine beside the test program, so `cargo test` ignores them.
-  # The program comes from desktop_native; the engine from the job of this run
-  # that built it, or else from the cache of the last one that did.
+  # Build only the Windows harness here. Waiting for the full desktop matrix
+  # would serialize both engine suites behind the slowest OS and its round trip.
+  desktop_engine_windows_build:
+    name: Build Windows desktop engine test program
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: changed_areas
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash, working-directory: desktop } }
+    env: { TARGET: x86_64-pc-windows-msvc, CARGO_PROFILE_DEV_DEBUG: '0' }
+    steps:
+      - *desktop_checkout
+      - *desktop_node
+      - *desktop_install_node
+      - *desktop_toolchain
+      - *desktop_linker
+      - id: desktop_cache
+        uses: ./.github/actions/setup-desktop-cargo-cache
+        with: { cache-name: desktop-check, target: x86_64-pc-windows-msvc, profile: debug }
+      - *desktop_fetch
+      - name: Compile the engine test program
+        run: *desktop_test_program
+      - name: Share the test program with the engine tests
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-program-${{ runner.os }}
+          path: ${{ runner.temp }}/test-program/desktop-tests
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
   desktop_engine_tests:
     name: Desktop Engine Tests (${{ matrix.platform }})
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
-    needs: [changed_areas, desktop_native, desktop_native_linux_build, build_native_linux, windows_atomic_pdf_replacement]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_engine_windows_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: [changed_areas, desktop_engine_windows_build, desktop_native_linux_build, build_native_linux, windows_atomic_pdf_replacement]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

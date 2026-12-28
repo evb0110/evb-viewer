@@ -291,7 +291,10 @@ export const CI_LANES = [
 
     {
         id: 'desktop_engine_tests',
-        workflows: [{ file: 'ci.yml', jobId: 'desktop_engine_tests' }],
+        workflows: [
+            { file: 'ci.yml', jobId: 'desktop_engine_tests' },
+            { file: 'ci.yml', jobId: 'desktop_engine_windows_build' },
+        ],
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: [...DESKTOP_NATIVE_INPUTS, 'native/**'],
         platform: 'linux-x64',
