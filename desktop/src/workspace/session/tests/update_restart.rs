@@ -2461,7 +2461,7 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
 
 #[gpui::test]
 fn moving_a_tab_refocuses_its_composing_bookmark_title(cx: &mut gpui::TestAppContext) {
-    use gpui::EntityInputHandler as _;
+    use gpui::{EntityInputHandler as _, Focusable as _};
     let profile = Profile::new("moving-composing-bookmark");
     let writes = cx.update(|cx| {
         let (options, writes) = profile.app(cx);
