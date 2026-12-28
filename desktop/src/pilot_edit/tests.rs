@@ -2567,7 +2567,7 @@ fn save_as_refuses_an_engine_result_after_the_original_returns_with_another_time
     store::fsio::NO_CLONE.set(false);
     testing::clear();
     assert_ne!(engine::file_revision(&source).unwrap(), revision);
-    assert_eq!(std::fs::read(source).unwrap(), original);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
     assert!(
         result.is_err() && edits.dirty() && !target.exists(),
         "{result:?}"
