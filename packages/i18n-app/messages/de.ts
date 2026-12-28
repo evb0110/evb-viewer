@@ -2492,6 +2492,7 @@ export default {
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
         visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
         keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
+        fieldDetached: 'Einige Formularfelder können nicht mehr bearbeitet werden.',
         importDisabled: 'Der Formulardatenimport wurde deaktiviert.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',
