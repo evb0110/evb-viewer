@@ -16,7 +16,7 @@ use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
     batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
     bounded_io::deserialize_json_slice,
-    job::Host,
+    job::{is_io_failure, Host},
     page_error, NativeError, NativeErrorCode, NativeErrorEnvelope,
 };
 use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
@@ -202,6 +202,7 @@ pub fn analyze<R: Send>(
                                         weight,
                                     })
                                 }
+                                Err(error) if is_io_failure(error.as_ref()) => Err(error),
                                 Err(_) if alternate => Ok(BatchStep::Ready(ReadyItem {
                                     job,
                                     metadata: None,
@@ -217,6 +218,9 @@ pub fn analyze<R: Send>(
                         let page = pages[work.page_index];
                         let input = match pixels(work.input) {
                             Ok(input) => input,
+                            Err(error) if is_io_failure(error.as_ref()) => {
+                                return Err(NativeError::new(NativeErrorCode::Io, error.to_string()));
+                            }
                             Err(_) if work.alternate => {
                                 return Ok(WorkedItem {
                                     job: work.job,
