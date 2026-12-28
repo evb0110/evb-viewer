@@ -3834,6 +3834,44 @@ fn late_inventory_keeps_a_failed_edit_while_ocr_waits_for_the_window() {
 }
 
 #[test]
+fn ocr_rechecks_stop_and_revision_before_writing_after_the_window_replies() {
+    for stop in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _store, edits) = with_stored_note(root.path(), Copy::Background);
+        let revision = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = root.path().join("recognized.pdf");
+        std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let stopped = std::cell::Cell::new(false);
+        let result = edits.apply_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            || {
+                if stop {
+                    stopped.set(true);
+                } else {
+                    edits
+                        .adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
+                            false
+                        })
+                        .unwrap();
+                }
+                store::drill::testing::on("meanwhile", || panic!("stale handover wrote drafts"));
+                Some(DuringSave::new(edits.clone()))
+            },
+            None,
+            &|| stopped.get(),
+        );
+        store::drill::testing::clear();
+        assert_eq!(
+            result.unwrap_err().code,
+            if stop { "cancelled" } else { "revision" }
+        );
+    }
+}
+
+#[test]
 fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("document.pdf");

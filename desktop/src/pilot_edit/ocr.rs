@@ -183,17 +183,31 @@ impl PilotEdit {
                 _ => error,
             },
         )?;
-        let document = slot.as_mut().unwrap();
-        let state = document.state();
+        let before = slot.as_ref().unwrap().state();
         // The run can have read the destination before its private copy became revision 1.
-        let expected = state.current.as_ref().map(|current| current.id);
+        let expected = before.current.as_ref().map(|current| current.id);
         if expected.unwrap_or(1) != basis.revision() {
             return Err(changed());
         }
         if stopped() {
             return Err(Error::new("cancelled", "OCR stopped before adoption"));
         }
+        // A late annotation inventory can need this same directory to preserve a
+        // draft it could not replay. Never wait for the window under its lock.
+        drop(slot);
         let during = handover().ok_or_else(|| Error::new("cancelled", "Document closed"))?;
+        let mut slot = self.document.hold();
+        let document = slot.as_mut().ok_or_else(changed)?;
+        let state = document.state();
+        if state.id != before.id
+            || state.byte_revision != before.byte_revision
+            || state.current != before.current
+        {
+            return Err(changed());
+        }
+        if stopped() {
+            return Err(Error::new("cancelled", "OCR stopped before adoption"));
+        }
         let next = document.snapshot().next;
         let (files, _) = document.begin_meanwhile();
         during.begin(files.clone(), document.id(), basis.revision());

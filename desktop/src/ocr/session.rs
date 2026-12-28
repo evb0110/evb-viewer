@@ -238,10 +238,14 @@ impl Session {
         self.estimate = Estimate::default();
     }
 
+    pub fn owns(&self, run: &Arc<Run>) -> bool {
+        self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run))
+    }
+
     /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
     pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
         let _ = run.outcome.set(outcome.clone());
-        if !self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run)) {
+        if !self.owns(run) {
             return;
         }
         self.unseen = true;
