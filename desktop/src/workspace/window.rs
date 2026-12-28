@@ -171,6 +171,7 @@ pub fn seeds(
             let key = directory.and_then(|directory| notices.get(directory).copied());
             let unsaved = key == Some(session::DRIVE_SILENT);
             let restoring = path.as_deref().is_some_and(crate::store::lease::restoring);
+            let arrives = restoring || path.as_deref().is_some_and(reach::is_arriving);
             let is_silent = document.is_none()
                 && path
                     .as_deref()
@@ -195,11 +196,7 @@ pub fn seeds(
                     silent: is_silent.then(|| Silent {
                         unsaved,
                         asking: false,
-                        arrives: restoring
-                            || tab
-                                .source_ref
-                                .as_deref()
-                                .is_some_and(|path| reach::is_arriving(path.as_ref())),
+                        arrives,
                     }),
                     ..TabSeed::default()
                 },

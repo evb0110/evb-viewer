@@ -1024,11 +1024,9 @@ fn recover_root(
                         .filter(|f| f.before.is_some() && f.staged.is_some())
                         .map(|f| f.target.as_path()),
                 );
-                let path = files
-                    .first()
-                    .map_or_else(|| folder.clone(), |f| f.target.clone());
+                let path = files.first().map_or(&folder, |f| &f.target);
                 groups
-                    .entry(path.parent().unwrap_or(&path).to_owned())
+                    .entry(path.parent().unwrap_or(path).to_owned())
                     .or_default()
                     .push(Pending {
                         store: store.to_owned(),
@@ -1059,13 +1057,8 @@ pub(crate) fn settle(records: Vec<Pending>) -> Recovered {
         let told = folder.join(TOLD).is_file();
         let kept = recovered.kept.len();
         let unfinished = recovered.unfinished.len();
-        match recover_one(
-            record.store,
-            &folder,
-            record.plan,
-            &mut recovered,
-            &mut silent,
-        ) {
+        let plan = record.plan;
+        match recover_one(record.store, &folder, plan, &mut recovered, &mut silent) {
             Ok(()) => {
                 recovered.is_wait_over |= told
                     && matches!(folder.try_exists(), Ok(false))
