@@ -56,22 +56,32 @@ pub(super) fn volume_flags(file: &File) -> io::Result<u32> {
     Ok(flags)
 }
 
-pub(super) fn private(file: File) -> io::Result<Option<(File, bool)>> {
+pub(super) fn private(
+    file: File,
+    flags: fn(&File) -> io::Result<u32>,
+) -> io::Result<Option<(File, bool)>> {
     let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || volume_flags(&file)? & FILE_PERSISTENT_ACLS == 0
-    {
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(None);
+    }
+    if flags(&file)? & FILE_PERSISTENT_ACLS == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
     }
     let mut buffer = [0; 32];
     let me = user(&mut buffer)?;
     let (mut owner, mut acl, mut sd) = (null_mut(), null_mut(), null_mut());
     let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    // This handle has no ACCESS_SYSTEM_SECURITY. Make Windows deny one real query.
+    #[cfg(test)]
+    let info = if crate::store::drill::point("mcp-token-query").is_err() {
+        info | SACL_SECURITY_INFORMATION
+    } else {
+        info
+    };
     // SAFETY: Windows returns owner and ACL within sd. Inspect only standard allow
     // ACEs as ACCESS_ALLOWED_ACE and finish all SID comparisons before freeing sd.
     unsafe {
-        if GetSecurityInfo(
+        let status = GetSecurityInfo(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             info,
@@ -80,36 +90,43 @@ pub(super) fn private(file: File) -> io::Result<Option<(File, bool)>> {
             &mut acl,
             null_mut(),
             &mut sd,
-        ) != 0
-        {
-            return Ok(None);
+        );
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
         }
         let trusted = |sid| {
             EqualSid(sid, me) != 0
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
         };
-        let private = !owner.is_null()
-            && trusted(owner)
-            && !acl.is_null()
-            && (0..(*acl).AceCount).all(|i| {
+        let result = (|| {
+            let mut control = 0;
+            if GetSecurityDescriptorControl(sd, &mut control, &mut 0) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if owner.is_null() || !trusted(owner) || acl.is_null() {
+                return Ok(None);
+            }
+            for i in 0..(*acl).AceCount {
                 let mut entry = null_mut();
                 if GetAce(acl, i.into(), &mut entry) == 0 {
-                    return false;
+                    return Err(io::Error::last_os_error());
                 }
                 match u32::from((*entry.cast::<ACE_HEADER>()).AceType) {
-                    ACCESS_DENIED_ACE_TYPE => true,
+                    ACCESS_DENIED_ACE_TYPE => continue,
                     ACCESS_ALLOWED_ACE_TYPE => {
                         let sid = (&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
-                        trusted(sid) || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
+                        if !trusted(sid) && IsWellKnownSid(sid, WinCreatorOwnerRightsSid) == 0 {
+                            return Ok(None);
+                        }
                     }
-                    _ => false,
+                    _ => return Ok(None),
                 }
-            });
-        let mut control = 0;
-        let known = GetSecurityDescriptorControl(sd, &mut control, &mut 0) != 0;
+            }
+            Ok(Some((file, control & SE_DACL_PROTECTED != 0)))
+        })();
         LocalFree(sd);
-        Ok((private && known).then_some((file, control & SE_DACL_PROTECTED != 0)))
+        result
     }
 }
 
@@ -131,6 +148,11 @@ pub(super) fn create(path: &Path, flags: fn(&File) -> io::Result<u32>) -> io::Re
         let sid = CStr::from_ptr(text.cast()).to_string_lossy();
         let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)\0");
         LocalFree(text.cast());
+        #[cfg(test)]
+        let sddl = match super::windows_tests::CREATED_DACL.take() {
+            Some(dacl) => sddl.replacen("D:P", dacl, 1),
+            None => sddl,
+        };
         if ConvertStringSecurityDescriptorToSecurityDescriptorA(
             sddl.as_ptr(),
             SDDL_REVISION_1,
@@ -150,8 +172,9 @@ pub(super) fn create(path: &Path, flags: fn(&File) -> io::Result<u32>) -> io::Re
         LocalFree(attrs.lpSecurityDescriptor);
         result?
     };
-    if flags(&file)? & FILE_PERSISTENT_ACLS == 0 {
-        return Err(io::ErrorKind::Unsupported.into());
+    // A volume may accept the descriptor without retaining it. Check before writing.
+    match private(file, flags)? {
+        Some((file, true)) => Ok(file),
+        _ => Err(io::ErrorKind::PermissionDenied.into()),
     }
-    Ok(file)
 }

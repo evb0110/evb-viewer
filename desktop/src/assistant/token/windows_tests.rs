@@ -1,5 +1,7 @@
 use super::*;
-use std::{os::windows::fs::OpenOptionsExt, process::Command};
+use crate::assistant::{http::Cancel, server, workspace::double::Fake};
+use crate::store::drill::testing as hooks;
+use std::{os::windows::fs::OpenOptionsExt, process::Command, sync::Arc, time::Duration};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 // Use synthetic files, with well-known SIDs independent of the Windows language.
@@ -38,19 +40,23 @@ fn check_private(path: &Path) {
     );
 }
 
-#[test]
-fn inherited_private_token_is_protected_once_without_changing_its_value() {
-    let profile = tempfile::tempdir().unwrap();
-    let path = path(profile.path());
-    fs::create_dir(path.parent().unwrap()).unwrap();
+fn private_parent(path: &Path) {
+    fs::create_dir(path).unwrap();
     powershell(
-        path.parent().unwrap(),
+        path,
         r#"
         $acl = Get-Acl -LiteralPath $path
         $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$user)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", [System.Security.AccessControl.AccessControlSections]::Access)
         Set-Acl -LiteralPath $path -AclObject $acl
     "#,
     );
+}
+
+#[test]
+fn inherited_private_token_is_protected_once_without_changing_its_value() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = path(profile.path());
+    private_parent(path.parent().unwrap());
     let first = generate().unwrap();
     fs::write(&path, &first).unwrap();
     powershell(
@@ -99,12 +105,66 @@ fn a_volume_without_persistent_acls_is_refused_before_writing() {
     assert_eq!(fs::metadata(path).unwrap().len(), 0);
 }
 
+thread_local! {
+    // Stand in for a filesystem that changes the requested permissions at creation.
+    pub(super) static CREATED_DACL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn a_shared_or_unprotected_new_file_never_receives_key_bytes() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path().join(DIRECTORY);
+    private_parent(&dir);
+    for (name, dacl) in [("shared", "D:P(A;;FR;;;WD)"), ("inheriting", "D:")] {
+        let file = dir.join(name);
+        CREATED_DACL.set(Some(dacl));
+        let result = write_new(&file, &generate().unwrap());
+        assert_eq!(fs::metadata(&file).unwrap().len(), 0, "{name}");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+fn start(profile: &Path) -> io::Result<server::Running> {
+    server::start_external(
+        &Cancel::default(),
+        profile,
+        0,
+        Duration::ZERO,
+        None,
+        Arc::new(Fake::new(Vec::new())),
+    )
+}
+
+#[test]
+fn a_failed_security_query_refuses_start_and_retry_reuses_the_original_key() {
+    let profile = tempfile::tempdir().unwrap();
+    let file = path(profile.path());
+    let token = ensure(profile.path()).unwrap();
+    // A replacement with even the same value would add a newline.
+    fs::write(&file, token.as_bytes()).unwrap();
+    let mut fail = true;
+    hooks::on("mcp-token-query", move || {
+        if std::mem::take(&mut fail) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    });
+    let result = start(profile.path());
+    hooks::clear();
+    let Err(error) = result else {
+        panic!("server started after a failed access list query")
+    };
+    assert!(
+        error
+            .get_ref()
+            .is_some_and(|e| e.is::<windows::TokenStorage>())
+    );
+    assert_eq!(fs::read(file).unwrap(), token.as_bytes());
+    assert_eq!(start(profile.path()).unwrap().token, Some(token));
+}
+
 #[test]
 fn a_published_file_that_loses_privacy_cannot_start_the_server() {
-    use crate::assistant::{http::Cancel, server, workspace::double::Fake};
-    use crate::store::drill::testing as hooks;
-    use std::{sync::Arc, time::Duration};
-
     let profile = tempfile::tempdir().unwrap();
     let path = path(profile.path());
     let mut published = false;
@@ -121,14 +181,7 @@ fn a_published_file_that_loses_privacy_cannot_start_the_server() {
         );
         Ok(())
     });
-    let result = server::start_external(
-        &Cancel::default(),
-        profile.path(),
-        0,
-        Duration::ZERO,
-        None,
-        Arc::new(Fake::new(Vec::new())),
-    );
+    let result = start(profile.path());
     hooks::clear();
     let Err(error) = result else {
         panic!("server admitted a published file readable by Users")

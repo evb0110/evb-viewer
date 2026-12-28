@@ -1,6 +1,6 @@
 //! The external server's persistent bearer token, `agent-mcp/bearer-token` in
 //! the profile, as `localMcpTokenStore.ts` keeps it: 64 lowercase hex digits
-//! in a private regular file. Rotate an unverified token before serving.
+//! in a private regular file. Rotate a shared or malformed token before serving.
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
@@ -105,27 +105,27 @@ fn open_private(path: &Path) -> io::Result<Option<(File, bool)>> {
     ))
 }
 
-#[cfg(windows)]
-fn open_private(path: &Path) -> io::Result<Option<(File, bool)>> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-    // A directory writer can swap the entry, so verify the handle we actually read.
-    let mut opts = File::options();
-    opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = match crate::store::fsio::retry_windows(|| opts.open(path)) {
-        Err(e) if e.raw_os_error() == Some(5) => return Ok(None), // ERROR_ACCESS_DENIED
+fn read(path: &Path) -> io::Result<Found> {
+    #[cfg(unix)]
+    let opened = match open_private(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
         opened => opened?,
     };
-    windows::private(file)
-}
-
-fn read(path: &Path) -> io::Result<Found> {
-    let (file, protected) = match open_private(path) {
-        Ok(Some(file)) => file,
-        Err(e) if cfg!(windows) && e.raw_os_error() != Some(2) => return Err(e),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
-        Err(e) => return Err(e),
-        Ok(None) => return Ok(Found::Rotate),
+    #[cfg(windows)]
+    let opened = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        // A directory writer can swap the entry, so verify the handle we actually read.
+        let mut opts = File::options();
+        opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = match crate::store::fsio::retry_windows(|| opts.open(path)) {
+            Err(e) if e.raw_os_error() == Some(2) => return Ok(Found::Missing),
+            opened => opened?,
+        };
+        windows::private(file, windows::volume_flags)?
+    };
+    let Some((file, protected)) = opened else {
+        return Ok(Found::Rotate);
     };
     let mut text = String::new();
     match file.take(MAX_BYTES + 1).read_to_string(&mut text) {
