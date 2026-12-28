@@ -232,7 +232,6 @@ fn find(query: &SystemFontQuery) -> Option<SystemGlyph> {
         LazyLock::new(|| bounded(|| discover(folders(), 20_000)).unwrap_or_default());
     let paths = LazyLock::force(&PATHS);
     let key = style_key(query);
-
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     let Resolver {
         files,
@@ -421,6 +420,7 @@ fn scripts(query: &SystemFontQuery, name: &str, region: Option<Script>) -> [Scri
                     SimplifiedChinese
                 }
             }
+            '\u{10000}'.. if name.starts_with("wingdings") => Any,
             _ => Alphabetic,
         }),
     };
@@ -588,6 +588,8 @@ mod tests {
             (b"TimesNewRomanPS-BoldMT", 'Б', None, "times.ttf"),
             (b"Unknown-Serif", 'Б', None, "times.ttf"),
             (b"Unknown", 'Б', None, "arial.ttf"),
+            (b"Wingdings-Regular", '\u{1F5F9}', None, "arialuni.ttf"),
+            (b"Wingdings-Regular", '\u{2751}', None, "arial.ttf"),
             (b"CourierNew", 'Б', None, "cour.ttf"),
         ] {
             let query = query(name, character, collection);
