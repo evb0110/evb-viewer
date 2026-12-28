@@ -151,6 +151,9 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         checking_requested: false,
         waiting_expanded: false,
         stashed_drafts: Vec::new(),
+        timer_task: None,
+        timer_rendered: false,
+        timer_key: None,
     };
     cx.global_mut::<Assistant>()
         .panels
@@ -242,6 +245,9 @@ pub(super) fn set_open(
                 panel.expanded_image = None;
                 panel.pending_send = None;
                 panel.checking_requested = false;
+                panel.timer_task = None;
+                panel.timer_rendered = false;
+                panel.timer_key = None;
             }
             (panel.field.clone(), panel.popover.clone())
         })
@@ -545,12 +551,14 @@ fn mount_with_state(
     let has_messages = conversation.is_some_and(|c| {
         !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
     });
+    let conversation_key = key.as_ref().map(|(k, _)| k.clone());
     let conversation_status = conversation.map(|c| c.status.clone());
-    let queued_items: Vec<(usize, String, usize)> = conversation
+    let active_turn = conversation.and_then(|c| c.active_turn());
+    let queued_items: Vec<(u64, String, usize)> = conversation
         .map(|c| {
             c.queued_entries()
                 .into_iter()
-                .map(|(index, text, images)| (index, text.to_owned(), images))
+                .map(|(submission_id, text, images)| (submission_id, text.to_owned(), images))
                 .collect()
         })
         .unwrap_or_default();
@@ -635,6 +643,8 @@ fn mount_with_state(
     let composer_el = composer::render_composer(
         &owner,
         target,
+        conversation_key,
+        active_turn,
         has_document,
         waiting_on_check,
         conversation_status.as_ref(),

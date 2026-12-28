@@ -597,14 +597,23 @@ pub(super) fn step_image_preview(owner: &DocumentTab, step: isize, cx: &mut App)
     cx.refresh_windows();
 }
 
-pub(super) fn stop(target: &Target, cx: &mut App) {
+pub(super) fn stop(target: &Target, bound_key: &Key, bound_turn: Option<u64>, cx: &mut App) {
+    let Some((current_key, _)) = key_of(target, cx) else {
+        return;
+    };
+    if current_key != *bound_key {
+        return;
+    }
+    let stopped = cx
+        .global_mut::<Assistant>()
+        .chats
+        .as_mut()
+        .is_some_and(|chats| chats.stop_turn(bound_key, bound_turn));
+    if !stopped {
+        return;
+    }
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
         panel.pending_send = None;
-    }
-    if let Some((key, _)) = key_of(target, cx)
-        && let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
-    {
-        chats.stop(&key);
     }
     runtime::trace(cx);
     cx.refresh_windows();
@@ -633,14 +642,19 @@ fn apply_outgoing_to_composer(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Outgoing> {
-    let (field, existing_text, existing_images) =
+    let (field, existing_text, existing_images, composing) =
         cx.global::<Assistant>().panels.get(owner).map(|p| {
+            let f = p.field.read(cx);
             (
                 p.field.clone(),
-                p.field.read(cx).text().to_owned(),
+                f.text().to_owned(),
                 p.images.len(),
+                f.is_composing(),
             )
         })?;
+    if composing {
+        return Some(outgoing);
+    }
     let merged_text = match (
         existing_text.trim().is_empty(),
         outgoing.shown.trim().is_empty(),
@@ -649,10 +663,15 @@ fn apply_outgoing_to_composer(
         (false, true) => existing_text,
         (false, false) => format!("{existing_text}\n\n{}", outgoing.shown),
     };
-    let current_len = field.read(cx).text().len();
-    field.update(cx, |field, cx| {
-        field.replace_text_in_range(Some(0..current_len), &merged_text, window, cx);
-    });
+    if !outgoing.shown.trim().is_empty() {
+        let current_len = field.read(cx).text().len();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(Some(0..current_len), &merged_text, window, cx);
+        });
+        if field.read(cx).text() != merged_text {
+            return Some(outgoing);
+        }
+    }
     let room = attachments::MAX_IMAGES.saturating_sub(existing_images);
     let excess: Vec<_> = outgoing
         .images
@@ -676,28 +695,33 @@ fn apply_outgoing_to_composer(
     })
 }
 
-/// Cancels one waiting message: returns text and images directly to an empty
-/// composer, or parks them in `panel.stashed_drafts` without a confirmation
-/// dialog so newer typing is preserved and nothing is lost.
+/// Cancels one waiting message bound to its exact conversation and submission id:
+/// does nothing if the displayed conversation changed or that entry already started.
+/// Returns text and images directly to an empty composer, or parks them in
+/// `panel.stashed_drafts` without a confirmation dialog so newer typing is preserved.
 pub(super) fn cancel_waiting(
     target: &Target,
-    queue_index: usize,
+    bound_key: &Key,
+    submission_id: u64,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some((key, _)) = key_of(target, cx) else {
+    let Some((current_key, _)) = key_of(target, cx) else {
         return;
     };
+    if current_key != *bound_key {
+        return;
+    }
     let (outgoing, remaining) = {
         let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut() else {
             return;
         };
-        let Some(outgoing) = chats.cancel_queued(&key, queue_index) else {
+        let Some(outgoing) = chats.cancel_queued(bound_key, submission_id) else {
             return;
         };
         (
             outgoing,
-            chats.get(&key).map_or(0, |c| c.queued_entries().len()),
+            chats.get(bound_key).map_or(0, |c| c.queued_entries().len()),
         )
     };
     let empty = cx
@@ -731,19 +755,26 @@ pub(super) fn restore_stashed(
     cx: &mut App,
 ) {
     let Some(outgoing) = cx
-        .global_mut::<Assistant>()
+        .global::<Assistant>()
         .panels
-        .get_mut(owner)
-        .and_then(|p| (index < p.stashed_drafts.len()).then(|| p.stashed_drafts.remove(index)))
+        .get(owner)
+        .filter(|p| !p.field.read(cx).is_composing())
+        .and_then(|p| p.stashed_drafts.get(index).cloned())
     else {
         return;
     };
-    if let Some(leftover) = apply_outgoing_to_composer(owner, outgoing, window, cx)
-        && let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
+    let leftover = apply_outgoing_to_composer(owner, outgoing, window, cx);
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
+        && index < panel.stashed_drafts.len()
     {
-        panel
-            .stashed_drafts
-            .insert(index.min(panel.stashed_drafts.len()), leftover);
+        match leftover {
+            None => {
+                panel.stashed_drafts.remove(index);
+            }
+            Some(remaining) => {
+                panel.stashed_drafts[index] = remaining;
+            }
+        }
     }
     runtime::trace(cx);
     cx.refresh_windows();
@@ -816,14 +847,15 @@ fn strip_card(id: &'static str, bg: gpui::Hsla, theme: Theme) -> gpui::Stateful<
 }
 
 fn render_waiting_strip(
-    owner: &DocumentTab,
     target: Rc<Target>,
-    queued_items: Vec<(usize, String, usize)>,
+    conversation_key: Option<Key>,
+    queued_items: Vec<(u64, String, usize)>,
     expanded: bool,
     theme: Theme,
     bg: gpui::Hsla,
     cx: &App,
 ) -> Option<AnyElement> {
+    let bound_key = conversation_key?;
     if queued_items.is_empty() {
         return None;
     }
@@ -833,8 +865,9 @@ fn render_waiting_strip(
         .flex()
         .flex_col();
 
-    let row_item = |row_idx: usize, queue_index: usize, shown: String, images: usize| {
+    let row_item = |row_idx: usize, submission_id: u64, shown: String, images: usize| {
         let cancel_target = target.clone();
+        let cancel_key = bound_key.clone();
         let label = cancel_label.clone();
         div()
             .id(("assistant-waiting-row", row_idx))
@@ -869,11 +902,16 @@ fn render_waiting_strip(
             )
             .child(
                 strip_button(
-                    ("assistant-waiting-cancel", row_idx),
+                    SharedString::from(format!(
+                        "assistant-waiting-cancel-{}-{submission_id}",
+                        cancel_key.instance
+                    )),
                     format!("assistant-waiting-cancel-{row_idx}"),
                     label.clone(),
                     theme,
-                    move |window, cx| cancel_waiting(&cancel_target, queue_index, window, cx),
+                    move |window, cx| {
+                        cancel_waiting(&cancel_target, &cancel_key, submission_id, window, cx)
+                    },
                 )
                 .size(px(20.0))
                 .child(svg().path("ph:x").size(px(12.0)).text_color(theme.muted))
@@ -882,15 +920,15 @@ fn render_waiting_strip(
     };
 
     if count == 1 {
-        let (queue_index, shown, images) = queued_items.into_iter().next().unwrap();
-        strip = strip.child(row_item(0, queue_index, shown, images));
+        let (submission_id, shown, images) = queued_items.into_iter().next().unwrap();
+        strip = strip.child(row_item(0, submission_id, shown, images));
     } else {
         let count_text = cx
             .global::<Settings>()
             .active
             .strings
             .count("assistant.waitingCount", count);
-        let toggle_owner = owner.clone();
+        let toggle_owner = target.owner.clone();
         strip = strip.child(
             strip_button(
                 "assistant-waiting-toggle",
@@ -929,8 +967,8 @@ fn render_waiting_strip(
             )),
         );
         if expanded {
-            for (row_idx, (queue_index, shown, images)) in queued_items.into_iter().enumerate() {
-                strip = strip.child(row_item(row_idx, queue_index, shown, images));
+            for (row_idx, (submission_id, shown, images)) in queued_items.into_iter().enumerate() {
+                strip = strip.child(row_item(row_idx, submission_id, shown, images));
             }
         }
     }
@@ -1025,7 +1063,8 @@ fn render_stashed_strip(
 
 #[allow(clippy::too_many_arguments)]
 fn composer_round_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
+    selector: &'static str,
     icon: &'static str,
     label: String,
     disabled: bool,
@@ -1040,7 +1079,7 @@ fn composer_round_button(
     let key_act = act.clone();
     div()
         .id(id)
-        .debug_selector(move || id.to_owned())
+        .debug_selector(move || selector.to_owned())
         .role(A11y::Button)
         .aria_label(SharedString::from(label.clone()))
         .flex_none()
@@ -1195,6 +1234,8 @@ pub(super) fn provider_disabled_reason(
 pub(super) fn render_composer(
     owner: &DocumentTab,
     target: Rc<Target>,
+    conversation_key: Option<Key>,
+    active_turn: Option<u64>,
     has_document: bool,
     waiting_on_check: bool,
     status: Option<&Status>,
@@ -1204,7 +1245,7 @@ pub(super) fn render_composer(
     send_focus: FocusHandle,
     stop_focus: FocusHandle,
     pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)>,
-    queued_items: Vec<(usize, String, usize)>,
+    queued_items: Vec<(u64, String, usize)>,
     waiting_expanded: bool,
     stashed_previews: Vec<(String, usize)>,
     composer_error: Option<String>,
@@ -1259,7 +1300,7 @@ pub(super) fn render_composer(
     // Send and Stop keep fixed side-by-side slots during a turn so typing the
     // first letter never shifts Stop under the pointer.
     let send_disabled = send_disabled_reason.is_some();
-    let stop_disabled = !busy || stopping;
+    let stop_disabled = !busy || stopping || conversation_key.is_none();
     if (send_disabled && send_focus.is_focused(window))
         || (stop_disabled && stop_focus.is_focused(window))
     {
@@ -1281,6 +1322,7 @@ pub(super) fn render_composer(
     let send_target = target.clone();
     let send_button = composer_round_button(
         "assistant-send",
+        "assistant-send",
         "ph:arrow-up",
         send_label,
         send_disabled,
@@ -1292,18 +1334,31 @@ pub(super) fn render_composer(
         move |window, cx| send(&send_target, window, cx),
     );
     let stop_target = target.clone();
+    let stop_key = conversation_key.clone();
+    let stop_id = match (&stop_key, active_turn) {
+        (Some(key), Some(turn)) => {
+            SharedString::from(format!("assistant-stop-{}-{turn}", key.instance))
+        }
+        (Some(key), None) => SharedString::from(format!("assistant-stop-{}-start", key.instance)),
+        (None, _) => SharedString::from("assistant-stop"),
+    };
     let stop_button = busy.then(|| {
         composer_round_button(
+            stop_id,
             "assistant-stop",
             "ph:stop",
             stop_label,
-            stopping,
+            stop_disabled,
             stop_focus,
             theme.elevated,
             Some(theme.strong_border),
             theme.text,
             theme,
-            move |_, cx| stop(&stop_target, cx),
+            move |_, cx| {
+                if let Some(bound_key) = stop_key.as_ref() {
+                    stop(&stop_target, bound_key, active_turn, cx);
+                }
+            },
         )
     });
 
@@ -1539,8 +1594,8 @@ pub(super) fn render_composer(
         );
 
     let waiting_strip = render_waiting_strip(
-        owner,
         target,
+        conversation_key,
         queued_items,
         waiting_expanded,
         theme,

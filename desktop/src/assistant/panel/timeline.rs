@@ -19,8 +19,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role as A11y, ScrollEvent, ScrollHandle, SharedString, Task, Window, div, point, prelude::*,
-    px, relative, rgba, svg,
+    Role as A11y, ScrollEvent, ScrollHandle, SharedString, Window, div, point, prelude::*, px,
+    relative, rgba, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -251,8 +251,6 @@ struct TimelineState {
     announcement: Option<(usize, SharedString)>,
     scroll_follow: ScrollFollowState,
     page_link_cache: HashMap<(usize, usize), CachedPageBlock>,
-    busy: bool,
-    timer_task: Option<Task<()>>,
     /// Throttled active-turn phase `(turn, label_key, shown_since)` so rapid tool
     /// transitions never flash faster than ~1 s and model waits keep the last phase.
     active_phase: Option<(u64, &'static str, std::time::Instant)>,
@@ -411,6 +409,7 @@ pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) ->
     working
 }
 
+#[cfg(test)]
 pub(super) fn working_status_text(status: &Status, elapsed_secs: u64, strings: &Strings) -> String {
     if matches!(status, Status::Stopping) {
         return strings.text("assistant.stopping").to_owned();
@@ -619,41 +618,66 @@ fn active_turn_status_parts(
     if matches!(status, Status::Stopping) {
         return (strings.text("assistant.stopping").to_owned(), None);
     }
-    if let Some(phase) = phase_key {
-        return (
-            strings.text(phase).to_owned(),
-            Some(format!("{elapsed_secs}s")),
-        );
-    }
-    (working_status_text(status, elapsed_secs, strings), None)
+    let label = strings
+        .text(phase_key.unwrap_or("assistant.working"))
+        .to_owned();
+    (label, Some(format!("{elapsed_secs}s")))
 }
 
-fn sync_timeline_timer(timeline_state: &Entity<TimelineState>, busy: bool, cx: &mut App) {
-    let needs_start = timeline_state.update(cx, |state, _| {
-        state.busy = busy;
-        if !busy {
-            state.timer_task = None;
-            false
-        } else {
-            state.timer_task.is_none()
-        }
-    });
+fn sync_timeline_timer(
+    owner: &DocumentTab,
+    conversation_key: Option<&Key>,
+    busy: bool,
+    cx: &mut App,
+) {
+    let needs_start = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .is_some_and(|panel| {
+            let active = busy && panel.open;
+            panel.timer_rendered = active;
+            panel.timer_key = active.then(|| conversation_key.cloned()).flatten();
+            if !active {
+                panel.timer_task = None;
+                false
+            } else {
+                panel.timer_task.is_none()
+            }
+        });
     if needs_start {
-        let weak = timeline_state.downgrade();
+        let timer_owner = owner.clone();
         let task = cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let keep = cx.update(|cx| {
-                    let Some(entity) = weak.upgrade() else {
-                        return false;
-                    };
-                    let keep = entity.read(cx).busy;
+                    let keep = cx.try_global::<Assistant>().is_some_and(|assistant| {
+                        let Some(panel) = assistant.panels.get(&timer_owner) else {
+                            return false;
+                        };
+                        let conv_busy = panel.timer_key.as_ref().is_some_and(|key| {
+                            assistant
+                                .chats
+                                .as_ref()
+                                .and_then(|c| c.get(key))
+                                .is_some_and(Conversation::busy)
+                        });
+                        panel.open && panel.timer_rendered && conv_busy
+                    });
+                    if cx.has_global::<Assistant>()
+                        && let Some(panel) =
+                            cx.global_mut::<Assistant>().panels.get_mut(&timer_owner)
+                    {
+                        if keep {
+                            panel.timer_rendered = false;
+                        } else {
+                            panel.timer_rendered = false;
+                            panel.timer_key = None;
+                            panel.timer_task = None;
+                        }
+                    }
                     if keep {
                         cx.refresh_windows();
-                    } else {
-                        entity.update(cx, |state, _| {
-                            state.timer_task = None;
-                        });
                     }
                     keep
                 });
@@ -662,9 +686,9 @@ fn sync_timeline_timer(timeline_state: &Entity<TimelineState>, busy: bool, cx: &
                 }
             }
         });
-        timeline_state.update(cx, |state, _| {
-            state.timer_task = Some(task);
-        });
+        if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+            panel.timer_task = Some(task);
+        }
     }
 }
 
@@ -712,7 +736,7 @@ pub(super) fn render_timeline(
         }
     };
 
-    sync_timeline_timer(&timeline_state, busy, cx);
+    sync_timeline_timer(owner, conversation_key, busy, cx);
     let page_links = resolve_page_links(target.as_ref(), cx);
     let max_scroll_top = f32::from(scroll.max_offset().y).max(0.0);
     let should_scroll_to_bottom = timeline_state.update(cx, |state, cx| {
@@ -3002,5 +3026,185 @@ mod tests {
         });
         assert!(visual.debug_bounds("assistant-status").is_none());
         assert!(visual.debug_bounds("assistant-work-group-1").is_some());
+    }
+
+    #[gpui::test]
+    fn active_status_and_disclosure_omit_seconds_from_a11y_and_timer_stops_when_idle_or_hidden(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::assistant::{
+            chat::{WorkItemKind, WorkItemStatus},
+            providers::Driver,
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::assistant::runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let owner = DocumentTab {
+            tab: "busy-a11y-timer".into(),
+            document: Some(11),
+        };
+        let (key, _chat_dir) = cx.update(|cx| {
+            super::super::ensure(&owner, cx);
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .open = true;
+            let mut prompt = test_message(Role::User, "Summarize page 1.", None);
+            prompt.turn = Some(9);
+            install_test_chat(&owner, vec![prompt], Vec::new(), cx)
+        });
+        cx.update(|cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            chat.set_active_turn_for_test(Some(9));
+            chat.turn_started_at = Some(std::time::Instant::now() - Duration::from_secs(42));
+        });
+
+        let handle = cx.open_window(size(px(360.), px(420.)), |_, _| TimelineHarness {
+            owner: owner.clone(),
+            key: key.clone(),
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+
+        // 1. With no tools yet: accessible status must omit the changing "42s" seconds.
+        visual.update(|window, _| {
+            let status_labels: Vec<String> = crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|n| n["aria"]["role"] == "Status")
+                .filter_map(|n| n["aria"]["label"].as_str().map(str::to_owned))
+                .collect();
+            assert!(
+                !status_labels.is_empty(),
+                "expected Status node in a11y tree"
+            );
+            for label in &status_labels {
+                assert!(
+                    !label.contains("42s"),
+                    "accessible status must omit changing seconds, got: {label:?}"
+                );
+            }
+        });
+
+        // 2. With a tool item: disclosure button accessible name must also omit "42s".
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.work_items.push(WorkItem {
+                id: 1,
+                turn: 9,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_read_action".into()),
+                action: Some("document.read_pages".into()),
+                target: None,
+                dry_run: false,
+                call: None,
+                detail: None,
+                text: String::new(),
+            });
+            window.draw(cx).clear(cx);
+        });
+        visual.update(|window, _| {
+            let button_labels: Vec<String> = crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|n| n["aria"]["role"] == "Button")
+                .filter_map(|n| n["aria"]["label"].as_str().map(str::to_owned))
+                .collect();
+            let reading = button_labels
+                .iter()
+                .find(|l| l.contains("Reading pages"))
+                .expect("expected disclosure button labeled Reading pages");
+            assert!(
+                !reading.contains("42s"),
+                "disclosure accessible label must omit changing seconds, got: {reading:?}"
+            );
+        });
+
+        // 3. Timer is active while running and visible, stops when nothing runs,
+        //    and stops when the panel is hidden.
+        let has_timer = |visual: &mut VisualTestContext| {
+            visual.update(|_, cx| cx.global::<Assistant>().panels[&owner].timer_task.is_some())
+        };
+        assert!(has_timer(&mut visual), "timer must run while busy and open");
+
+        // Nothing runs -> timer stops.
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Idle;
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            !has_timer(&mut visual),
+            "timer must stop when nothing is running"
+        );
+
+        // Start busy again -> timer runs.
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            window.draw(cx).clear(cx);
+        });
+        assert!(has_timer(&mut visual), "timer must resume when busy again");
+
+        // Panel is hidden (closed while turn still busy; render_timeline stops running):
+        // advancing the clock must stop the timer instead of ticking forever.
+        visual.update(|_, cx| {
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .open = false;
+        });
+        visual.executor().advance_clock(Duration::from_secs(2));
+        visual.run_until_parked();
+        assert!(
+            !has_timer(&mut visual),
+            "timer must stop once the panel is hidden"
+        );
+
+        // Reopen while still busy -> timer resumes, and set_open(false) stops it immediately.
+        visual.update(|window, cx| {
+            super::super::set_open(&owner, None, true, window, cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            has_timer(&mut visual),
+            "timer resumes when reopened while busy"
+        );
+        visual.update(|window, cx| {
+            super::super::set_open(&owner, None, false, window, cx);
+        });
+        assert!(
+            !has_timer(&mut visual),
+            "set_open(false) must stop the timer immediately"
+        );
     }
 }

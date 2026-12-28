@@ -99,6 +99,12 @@ pub struct Panel {
     pub waiting_expanded: bool,
     /// Cancelled waiting messages kept reachable when the composer already held a draft.
     pub stashed_drafts: Vec<super::chat::Outgoing>,
+    /// 1-second elapsed-time redraw timer while this panel is open and showing a busy turn.
+    pub timer_task: Option<gpui::Task<()>>,
+    /// True once `render_timeline` drew this panel since the last timer tick.
+    pub timer_rendered: bool,
+    /// Conversation key tracked by `timer_task`.
+    pub timer_key: Option<super::chat::Key>,
 }
 
 /// An instance's reported models: read once, when the user first opens its
@@ -776,6 +782,9 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
             panel.open = false;
             panel.pending_send = None;
             panel.checking_requested = false;
+            panel.timer_task = None;
+            panel.timer_rendered = false;
+            panel.timer_key = None;
         }
     }
 }

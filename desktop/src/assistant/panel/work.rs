@@ -10,6 +10,7 @@ use crate::{
     },
     shell::{
         catalog::Strings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{mono_font, tokens},
@@ -214,20 +215,30 @@ pub(super) fn active_phase_key(items: &[&WorkItem]) -> Option<&'static str> {
         .find(|i| i.kind != WorkItemKind::Reasoning)
         .or_else(|| items.last())?;
     if let Some(id) = item.action.as_deref() {
-        if let Some(sub) = id.strip_prefix("bookmarks.") {
-            return Some(if item.dry_run || matches!(sub, "read" | "preview_tree") {
-                "assistant.work.phaseMatchingContents"
-            } else {
-                "assistant.work.phaseAddingBookmarks"
+        if let Some(sub) = id
+            .strip_prefix("bookmarks.")
+            .or_else(|| id.strip_prefix("toc."))
+        {
+            return Some(match sub {
+                "read" | "preview_tree" => "assistant.work.phaseMatchingContents",
+                "add" | "add_batch" | "apply_plan" | "set_tree" if !item.dry_run => {
+                    "assistant.work.phaseAddingBookmarks"
+                }
+                _ if item.dry_run => "assistant.work.previewActive",
+                _ => "assistant.work.actionActive",
             });
         }
-        if id.starts_with("toc.") {
-            return Some("assistant.work.phaseMatchingContents");
+        if let Some(sub) = id
+            .strip_prefix("page_labels.")
+            .or_else(|| id.strip_prefix("page_numbering."))
+        {
+            return Some(match sub {
+                "read" | "preview" => "assistant.work.phaseCheckingPageNumbers",
+                _ if item.dry_run => "assistant.work.previewActive",
+                _ => "assistant.work.actionActive",
+            });
         }
-        if id.starts_with("page_labels.") {
-            return Some("assistant.work.phaseCheckingPageNumbers");
-        }
-        if matches!(id, "file.save" | "file.save_as" | "file.repair_save") {
+        if matches!(id, "file.save" | "file.save_as" | "file.repair_save") && !item.dry_run {
             return Some("assistant.work.phaseSaving");
         }
         if matches!(
@@ -567,10 +578,6 @@ pub(super) fn render_active_turn_work(
 ) -> AnyElement {
     let steps_label = (items.len() > 1).then(|| strings.count("assistant.work.steps", items.len()));
     let mut spoken = label.clone();
-    if let Some(elapsed) = &elapsed_label {
-        spoken.push(' ');
-        spoken.push_str(elapsed);
-    }
     if let Some(steps) = &steps_label {
         spoken.push(' ');
         spoken.push_str(steps);
@@ -580,8 +587,7 @@ pub(super) fn render_active_turn_work(
         return div()
             .id("assistant-status")
             .debug_selector(|| "assistant-status".to_owned())
-            .role(Role::Status)
-            .aria_label(SharedString::from(spoken))
+            .message(Voice::Status, spoken)
             .flex()
             .items_center()
             .w_full()
@@ -616,6 +622,7 @@ pub(super) fn render_active_turn_work(
     } else {
         WorkState::Running.icon()
     };
+    let live_status = label.clone();
     let trigger = WorkGroupTrigger {
         group_id,
         spoken: SharedString::from(spoken),
@@ -634,12 +641,23 @@ pub(super) fn render_active_turn_work(
     let mut group = div()
         .id("assistant-status")
         .debug_selector(|| "assistant-status".to_owned())
-        .role(Role::Status)
+        .relative()
         .flex()
         .flex_col()
         .w_full()
         .min_w_0()
         .pb(px(tokens::SPACE_3XL))
+        .child(
+            div()
+                .id("assistant-status-live")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(1.))
+                .overflow_hidden()
+                .opacity(0.)
+                .message(Voice::Status, live_status),
+        )
         .child(trigger);
     if open {
         group = group.child(render_work_entries(
@@ -1546,6 +1564,99 @@ mod tests {
                 work_entry_colors(WorkState::Failed, WorkState::Failed, true, theme),
                 (theme.error, theme.error)
             );
+        }
+    }
+
+    #[test]
+    fn active_phase_does_not_mislabel_bookmark_edits_or_page_label_writes() {
+        let make = |tool: &str, action: &str, dry_run: bool| WorkItem {
+            id: 1,
+            turn: 1,
+            before_message: 1,
+            kind: WorkItemKind::Tool,
+            status: WorkItemStatus::Streaming,
+            tool_name: Some(tool.into()),
+            action: Some(action.into()),
+            target: None,
+            dry_run,
+            call: None,
+            detail: None,
+            text: String::new(),
+        };
+
+        // Rename, delete, and style of bookmarks must NEVER say "Adding bookmarks".
+        for action in [
+            "bookmarks.update",
+            "bookmarks.delete",
+            "bookmarks.delete_batch",
+            "bookmarks.set_style",
+            "toc.update",
+            "toc.delete",
+            "toc.set_style",
+        ] {
+            let item = make("evb_run_action", action, false);
+            assert_eq!(
+                active_phase_key(&[&item]),
+                Some("assistant.work.actionActive"),
+                "{action} must use a general action phase, not Adding bookmarks"
+            );
+        }
+
+        // Writing or clearing page labels must NEVER say "Checking page numbers".
+        for action in [
+            "page_labels.apply_plan",
+            "page_labels.set_ranges",
+            "page_labels.apply_range",
+            "page_labels.set_labels",
+            "page_labels.clear",
+            "page_numbering.apply_plan",
+            "page_numbering.clear",
+        ] {
+            let item = make("evb_run_action", action, false);
+            assert_eq!(
+                active_phase_key(&[&item]),
+                Some("assistant.work.actionActive"),
+                "{action} must use a general action phase, not Checking page numbers"
+            );
+        }
+
+        // Dry-run destructive/edit actions use preview phase, not add/check.
+        let dry_del = make("evb_run_action", "bookmarks.delete", true);
+        assert_eq!(
+            active_phase_key(&[&dry_del]),
+            Some("assistant.work.previewActive")
+        );
+        let dry_clear = make("evb_run_action", "page_labels.clear", true);
+        assert_eq!(
+            active_phase_key(&[&dry_clear]),
+            Some("assistant.work.previewActive")
+        );
+
+        // Reads, previews, and actual bookmark additions keep their specific phases.
+        for (action, expected) in [
+            ("bookmarks.read", "assistant.work.phaseMatchingContents"),
+            (
+                "bookmarks.preview_tree",
+                "assistant.work.phaseMatchingContents",
+            ),
+            ("toc.read", "assistant.work.phaseMatchingContents"),
+            ("bookmarks.add", "assistant.work.phaseAddingBookmarks"),
+            ("bookmarks.add_batch", "assistant.work.phaseAddingBookmarks"),
+            (
+                "bookmarks.apply_plan",
+                "assistant.work.phaseAddingBookmarks",
+            ),
+            (
+                "page_labels.read",
+                "assistant.work.phaseCheckingPageNumbers",
+            ),
+            (
+                "page_labels.preview",
+                "assistant.work.phaseCheckingPageNumbers",
+            ),
+        ] {
+            let item = make("evb_run_action", action, false);
+            assert_eq!(active_phase_key(&[&item]), Some(expected), "{action}");
         }
     }
 }
