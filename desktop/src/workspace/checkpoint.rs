@@ -251,6 +251,37 @@ pub struct Stored {
     pub workspace: Workspace,
 }
 
+/// A validated Electron record can name directories before it has a window view.
+pub(crate) enum Record {
+    Window(Stored),
+    DirectoryOnly(BTreeMap<String, String>),
+}
+
+impl Record {
+    fn visible(self) -> Option<Stored> {
+        let Self::Window(stored) = self else { return None };
+        (stored.partial
+            || !stored.workspace.tabs.is_empty()
+            || !stored.directories.is_empty()
+            || stored.workspace.not_reopened.as_ref().is_some_and(|lost| !lost.is_empty()))
+        .then_some(stored)
+    }
+
+    pub(crate) fn directories(&self) -> &BTreeMap<String, String> {
+        match self {
+            Self::Window(stored) => &stored.directories,
+            Self::DirectoryOnly(directories) => directories,
+        }
+    }
+
+    pub(crate) fn sources(&self) -> Vec<PathBuf> {
+        match self {
+            Self::Window(stored) => stored.sources(),
+            Self::DirectoryOnly(_) => Vec::new(),
+        }
+    }
+}
+
 impl Stored {
     pub fn has_document(&self) -> bool {
         !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
@@ -278,19 +309,11 @@ impl Stored {
 
     /// Only a genuinely empty window is absent. A lost tab must leave evidence.
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
-        Ok(Self::record(bytes)?.filter(|s| {
-            s.partial
-                || !s.workspace.tabs.is_empty()
-                || !s.directories.is_empty()
-                || s.workspace
-                    .not_reopened
-                    .as_ref()
-                    .is_some_and(|lost| !lost.is_empty())
-        }))
+        Self::record(bytes).map(Record::visible)
     }
 
     /// Store inspection must distinguish a valid empty record from a broken one.
-    pub(crate) fn record(bytes: &[u8]) -> Result<Option<Self>, String> {
+    pub(crate) fn record(bytes: &[u8]) -> Result<Record, String> {
         let mut value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
@@ -310,7 +333,7 @@ impl Stored {
         // The Electron app names a document's directory before it first writes the window's view.
         // Nothing is damaged then, and the document is offered by its directory.
         if invalid.is_empty() && value.get("layout").is_some_and(Value::is_null) {
-            return Ok(None);
+            return Ok(Record::DirectoryOnly(directories));
         }
         let graph = value
             .get_mut("layout")
@@ -364,7 +387,7 @@ impl Stored {
             }
         };
         partial |= !graph["nativePlacement"].is_null() && workspace.native_placement.is_none();
-        Ok(Some(Self {
+        Ok(Record::Window(Self {
             partial,
             directories,
             workspace,
@@ -377,10 +400,14 @@ pub type Found = (String, Result<Option<Stored>, String>);
 
 /// Every window's checkpoint in a store. A crashed write's temporary file is no checkpoint.
 pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
-    read_records(root, |_, _| {})
+    read_records(root, false, |_, _| {})
 }
 
-fn read_records(root: &Path, mut damaged: impl FnMut(&str, &[u8])) -> io::Result<Vec<Found>> {
+fn read_records(
+    root: &Path,
+    claiming: bool,
+    mut damaged: impl FnMut(&str, &[u8]),
+) -> io::Result<Vec<Found>> {
     let dir = root.join(WORKSPACES_DIR);
     let mut found = Vec::new();
     for name in fsio::list(&dir)? {
@@ -393,13 +420,17 @@ fn read_records(root: &Path, mut damaged: impl FnMut(&str, &[u8])) -> io::Result
         let read = fs::read(dir.join(&name))
             .map_err(|error| error.to_string())
             .and_then(|bytes| {
-                let stored = Stored::decode(&bytes)?;
-                if stored.as_ref().is_some_and(|s| s.partial) {
+                let record = Stored::record(&bytes)?;
+                if matches!(&record, Record::Window(s) if s.partial) {
                     damaged(window, &bytes);
                 }
-                Ok(stored)
+                Ok(record)
             });
-        found.push((window.to_owned(), read));
+        // There is no visible window to hand over. Keep the original evidence on disk.
+        if claiming && matches!(&read, Ok(Record::DirectoryOnly(_))) {
+            continue;
+        }
+        found.push((window.to_owned(), read.map(Record::visible)));
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
@@ -511,7 +542,7 @@ impl Checkpoints {
     pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
         let mut failed = Vec::new();
-        let mut found = read_records(root, |owner, bytes| {
+        let mut found = read_records(root, true, |owner, bytes| {
             if left_out::keep_window(root, owner, bytes).is_err() {
                 failed.push(owner.to_owned());
             }
