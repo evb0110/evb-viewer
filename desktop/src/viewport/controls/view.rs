@@ -6332,9 +6332,10 @@ mod tests {
             offer("0.2.1", cx);
         });
         let (_first, first) = cx.add_window_view(|_, _| Surface);
+        let first = first.update(|window, _| window.window_handle());
         let (_second, second) = cx.add_window_view(|_, _| Surface);
         let old = second.update(|_, cx| Viewer::update_toast(false, cx).unwrap());
-        first.update(|_, cx| offer("0.2.2", cx));
+        second.update(|_, cx| first.update(cx, |_, _, cx| offer("0.2.2", cx)).unwrap());
         second.update(|window, cx| {
             (old.actions[0].on_click)(window, cx);
             assert!(test_support::performed(cx).is_empty());
@@ -7305,6 +7306,41 @@ mod tests {
                 cx,
             );
             view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Another window changes the offer before this one repaints.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.639".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                for key in ["enter", "shift-tab", "space", "escape"] {
+                    assert!(viewer.shell_key(
+                        &gpui::KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx
+                    ));
+                    if key == "shift-tab" {
+                        assert!(matches!(
+                            viewer.controls.dialog.as_ref().unwrap().panel,
+                            Panel::Updates { selected: Some(_) }
+                        ));
+                    }
+                }
+                assert!(!viewer.updates_dialog_open());
+                assert_eq!(
+                    test_support::performed(cx),
+                    [UpdateCommand::Cancel, UpdateCommand::Defer]
+                );
                 assert!(viewer.open_updates_dialog(window, cx));
             });
         });

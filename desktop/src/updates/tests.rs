@@ -2661,6 +2661,29 @@ fn an_installed_native_evb_viewer_is_only_started() {
 }
 
 #[test]
+fn a_newer_personal_successor_is_still_opened_in_its_own_folder() {
+    let mut moving = Moving::new(true);
+    let own = Arc::new(Computer {
+        root: moving.probe.root.path().join("own"),
+        profile: moving.computer.profile.clone(),
+        ..Computer::default()
+    });
+    own.put("0.2.1", Start::Works);
+    *moving.computer.others.lock().unwrap() = Some([Computer::at(&moving.probe), own.clone()]);
+    *moving.computer.obstacle.lock().unwrap() = Some(Blocked::new(
+        Problem::NeedsAdministrator,
+        "Permission denied",
+    ));
+    assert_eq!(moving.check(), Event::Available);
+    let job = moving.app.download_by(Way::ForMe, |_| {}).unwrap();
+    assert_eq!(moving.app.finish(job.run()), Event::Ready);
+    assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
+    assert_eq!(moving.install(), Event::Exit);
+    assert_eq!(own.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(moving.starts(), 0);
+}
+
+#[test]
 fn an_older_native_evb_viewer_is_replaced_before_it_starts() {
     let mut moving = Moving::new(true);
     moving.computer.put("0.1.699", Start::Works);
@@ -2693,15 +2716,18 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
         let job = moving.app.download(|_| {}).unwrap();
         assert_eq!(moving.app.finish(job.run()), Event::Ready);
         assert_eq!(moving.app.state(), &State::Ready(release("0.2.1")));
-        // This exact installed copy failed. Only offer the feed, do not
-        // replace the newer installed copy with the older offered one.
-        assert_eq!(moving.install(), Event::Available);
+        // Offering the older release here would only lead back to the broken copy.
+        assert_eq!(moving.install(), Event::Ready);
+        assert!(matches!(moving.app.way(), Way::CopyDidNotStart { .. }));
+        assert!(moving.app.release_page().unwrap().ends_with("0.2.1"));
         moving.stays();
         assert_eq!(
             moving.computer.native().unwrap().version,
             Some(release("0.2.1"))
         );
         assert!(!moving.downloaded());
+        moving.computer.put("0.2.1", Start::Works);
+        assert_eq!(moving.install(), Event::Exit);
     }
     // It arrives after Next has downloaded the older one.
     let mut moving = Moving::new(true);
