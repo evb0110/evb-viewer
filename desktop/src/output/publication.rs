@@ -17,6 +17,7 @@ use std::{
     time::Instant,
 };
 
+pub(super) const COPY_BLOCK: usize = 256 * 1024;
 const PLAN: &str = "plan.json";
 const COMMIT: &str = "committed";
 /// Why a record is not settled yet, as the reader was last told.
@@ -210,7 +211,7 @@ impl Destination {
             .iter()
             .map(|part| self.resolve(&part.suffix, &mut reserved))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut buffer = vec![0; 256 * 1024];
+        let mut buffer = vec![0; COPY_BLOCK];
         Self::install(
             store,
             targets,
@@ -410,6 +411,25 @@ fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {
     fsio::write_atomic(&folder.join(PLAN), &bytes)
 }
 
+pub(super) fn copy_blocks(
+    file: &mut File,
+    input: &mut File,
+    mut left: u64,
+    buffer: &mut [u8],
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    while left > 0 {
+        check()?;
+        let n = left.min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..n])?;
+        file.write_all(&buffer[..n])?;
+        left -= n as u64;
+        #[cfg(test)]
+        drill::point("export-block-written")?;
+    }
+    check()
+}
+
 impl Entry {
     fn reserve(target: Destination) -> io::Result<Self> {
         let temp = replace::sibling_temp(&target.path);
@@ -464,20 +484,11 @@ impl Entry {
     fn stage(
         &mut self,
         input: &mut File,
-        mut left: u64,
+        left: u64,
         buffer: &mut [u8],
         check: &dyn Fn() -> io::Result<()>,
     ) -> io::Result<()> {
-        self.write(|file| {
-            while left > 0 {
-                check()?;
-                let n = left.min(buffer.len() as u64) as usize;
-                input.read_exact(&mut buffer[..n])?;
-                file.write_all(&buffer[..n])?;
-                left -= n as u64;
-            }
-            Ok(())
-        })
+        self.write(|file| copy_blocks(file, input, left, buffer, check))
     }
 
     fn write(&mut self, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {

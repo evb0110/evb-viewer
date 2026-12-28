@@ -1487,15 +1487,16 @@ impl Viewer {
                             let dialog = self.controls.dialog.take();
                             self.confirm_pdf_copy(window, cx, move |v, accepted, w, cx| {
                                 v.controls.dialog = dialog;
-                                if v.pane_visible
-                                    && let Some(d) = &v.controls.dialog
-                                {
-                                    w.focus(&d.focus, cx);
-                                }
-                                v.refresh_pdf(false, cx);
                                 if accepted && revision == v.pdf_revision(cx) {
                                     let clicked = Some((layout, source));
                                     v.choose_layout(request, clicked, generation, w, cx)
+                                } else {
+                                    if v.pane_visible
+                                        && let Some(d) = &v.controls.dialog
+                                    {
+                                        w.focus(&d.focus, cx);
+                                    }
+                                    v.refresh_pdf(false, cx);
                                 }
                                 cx.notify();
                             });
