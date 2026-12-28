@@ -150,7 +150,7 @@ impl Entity {
     }
 
     fn uses_object_identity(&self) -> bool {
-        matches!(self.kind, Kind::Note | Kind::TextMarkup)
+        matches!(self.kind, Kind::Note | Kind::TextMarkup | Kind::TextBox)
     }
 
     pub(crate) fn same_note_object(&self, other: &Entity, file: RecoveryFile) -> bool {
@@ -164,7 +164,10 @@ impl Entity {
             && match file {
                 RecoveryFile::Proven => true,
                 RecoveryFile::Metadata => local(self) || local(other) || self.id() == other.id(),
-                RecoveryFile::Changed => !local(self) && self.id() == other.id(),
+                // A replacement can reuse both the name and the object number of a text box.
+                RecoveryFile::Changed => {
+                    self.kind != Kind::TextBox && !local(self) && self.id() == other.id()
+                }
             }
     }
 

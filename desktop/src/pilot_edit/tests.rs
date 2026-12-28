@@ -1222,6 +1222,32 @@ fn a_recovered_draft_does_not_patch_a_namesake_on_another_sheet() {
 }
 
 #[test]
+fn recovered_text_survives_a_replacement_reusing_the_label_name_and_object_number() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    Arc::get_mut(&mut edits.document).unwrap().recovery_file = RecoveryFile::Changed;
+    let mut original = NoteDraft::new(0, page(), [30., 50., 90., 80.], 12.)
+        .unwrap()
+        .annotation()
+        .clone();
+    original.identity.pdf_ref = Some("12 0 R".into());
+    original.fields["text"] = json!("Alpha");
+    let id = original.identity.id.clone();
+    let mut draft = NoteDraft::editing(&original).unwrap();
+    draft.text = "Alpha!".into();
+    draft.recovered = true;
+    original.fields["text"] = json!("Beta");
+    edits.import(vec![original], "replacement").unwrap();
+    edits.reconcile_recovered_note(&mut draft, page());
+    let mut label = draft.annotation().clone();
+    label.fields["text"] = json!(draft.text);
+    let request = kinds::text_box(&label, page()).unwrap();
+    assert!(request.get("annotationId").is_none());
+    assert_ne!(request["stableKey"], id);
+    assert_eq!(request["text"], "Alpha!");
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Beta");
+}
+
+#[test]
 fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b").unwrap();

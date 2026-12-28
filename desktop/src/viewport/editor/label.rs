@@ -154,9 +154,8 @@ impl Editor {
     }
 
     pub(in crate::viewport) fn selected_label(&self) -> Option<&NoteDraft> {
-        self.active()
-            .filter(|d| !d.note.sticky_note())
-            .map(|d| &d.note)
+        self.label_draft()
+            .filter(|d| self.selected() == Some(d.id()))
     }
 
     pub(in crate::viewport) fn editing_label(&self) -> Option<&str> {

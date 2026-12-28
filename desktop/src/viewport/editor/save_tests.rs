@@ -5656,3 +5656,35 @@ fn properties_follow_focus_between_a_sticky_and_inline_box(cx: &mut gpui::TestAp
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn finishing_a_background_label_keeps_the_sticky_as_the_inspector_target(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = focus_sticky_beside_label("background-label", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.finish_note(super::FinishNote::Share, window, cx);
+            assert!(v.editor.busy());
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            assert!(!v.editor.busy());
+            assert_eq!(v.note_draft(cx).unwrap().text, "Yellow");
+            assert!(v.pick_color("#ef4444", cx));
+            assert_eq!(v.current_color(cx), Some("#ef4444"));
+            assert_eq!(
+                v.editor
+                    .label_draft()
+                    .unwrap()
+                    .label_field("color")
+                    .unwrap(),
+                "#111827"
+            );
+        });
+    });
+    assert!(cx.debug_bounds("annotation-text-resize-hint").is_none());
+    let _ = fs::remove_dir_all(dir);
+}

@@ -170,8 +170,8 @@ impl PilotEdit {
                 patch.retain(|key, _| !PLACE.contains(&key.as_str()));
             }
             target
-        } else if edit.base.kind == Kind::Note {
-            self.recovered_sticky(&edit.base)
+        } else if matches!(edit.base.kind, Kind::Note | Kind::TextBox) {
+            self.recovered_editor_entity(&edit.base)
                 .map(|held| held.identity.id.clone())
         } else {
             self.get(&identity.id)

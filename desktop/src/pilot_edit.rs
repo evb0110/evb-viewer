@@ -2370,7 +2370,7 @@ impl PilotEdit {
         Ok(withdrawn)
     }
 
-    fn recovered_sticky(&self, base: &Entity) -> Option<&Entity> {
+    fn recovered_editor_entity(&self, base: &Entity) -> Option<&Entity> {
         self.live().find(|e| {
             e.same_note_object(base, self.document.recovery_file)
                 || (e.follows(base, None) && e.is_dirty() && e.identity.pdf_ref.is_none())
@@ -2382,17 +2382,14 @@ impl PilotEdit {
         if !draft.is_recovered() {
             return;
         }
-        if draft.base.kind == Kind::Note
-            && let Some(own) = self.recovered_sticky(&draft.base)
-        {
+        let standalone = matches!(draft.base.kind, Kind::Note | Kind::TextBox);
+        if standalone && let Some(own) = self.recovered_editor_entity(&draft.base) {
             Arc::make_mut(&mut draft.base).identity = own.identity.clone();
             draft.reconcile_with_file(own, page);
             return;
         }
         if let Some(current) = self.get(draft.id()) {
-            if draft.base.kind == Kind::Note
-                || (draft.base.kind == Kind::TextBox && !current.follows(&draft.base, None))
-            {
+            if standalone {
                 // Keep an orphaned draft as a new annotation, never as a patch to its namesake.
                 let base = Arc::make_mut(&mut draft.base);
                 base.identity.id = unique_name();

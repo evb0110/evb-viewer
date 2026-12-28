@@ -1606,12 +1606,21 @@ impl Viewer {
         let Some(edits) = doc.edits.as_ref() else {
             return;
         };
+        let label = self.editor.label_draft().is_some();
         let mut follow = |draft: &mut Draft| {
             if edits.ready()
                 && draft.note.is_recovered()
                 && let Some(&page) = doc.pages.get(draft.note.annotation().page_index as usize)
             {
+                let selected = self
+                    .editor
+                    .selected
+                    .iter_mut()
+                    .find(|id| id.as_str() == draft.note.id());
                 edits.reconcile_recovered_note(&mut draft.note, page);
+                if let Some(id) = selected {
+                    draft.note.id().clone_into(id);
+                }
             }
             if edits.last_command_key() != draft.session_undo_key {
                 draft.session_undo_key = None;
@@ -1665,7 +1674,6 @@ impl Viewer {
                 _ => true,
             }
         };
-        let label = self.editor.label_draft().is_some();
         self.editor.cards.retain_mut(&mut follow);
         if self.editor.active.is_some() && self.editor.active().is_none() {
             self.editor.active = None;
@@ -2059,6 +2067,7 @@ impl Viewer {
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
                     } else {
+                        viewer.editor.active = Some(field_id);
                         viewer.cancel_note(window, cx);
                         if let Some(digest) = sticky {
                             viewer.record(json!({"event":"note-added","page":number,"kind":"note","draft":digest}));
@@ -2110,7 +2119,6 @@ impl Viewer {
                 if !viewer.editor.cards.iter().any(|d| d.id() == field_id) {
                     return;
                 }
-                viewer.editor.active = Some(field_id);
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 let result = result.and_then(|note| {
