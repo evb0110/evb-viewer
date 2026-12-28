@@ -2832,7 +2832,7 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
                     reason,
                     step: UpdateStep::Check,
                     occurred_at: local_time_now(),
-                    retry: None,
+                    retry: next.filter(|command| *command == Command::Install),
                 });
             }
             cx.refresh_windows();
@@ -3278,6 +3278,50 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use crate::shell::catalog::{LANGUAGES, Strings};
+
+    #[gpui::test]
+    fn native_nightly_must_survive_a_stable_restart_even_after_a_failed_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let ready = StateSummary::Ready {
+            version: "0.2.1".into(),
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            test_support::install_mock(ready.clone(), cx);
+            test_support::native_build(true, cx);
+            assert_eq!(nightly_choice(cx), Some(true));
+            std::fs::write(&file, b"concurrent edit").unwrap();
+            perform(Command::Install, cx);
+            assert!(!Command::Install.enabled(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(std::fs::read(&file).unwrap(), b"concurrent edit");
+            assert_eq!(cx.global::<Settings>().native_nightly(), None);
+            assert_eq!(test_support::summary(cx), ready);
+            assert!(test_support::performed(cx).is_empty());
+            assert!(matches!(
+                toast(cx).unwrap().kind,
+                UpdateToastKind::Error {
+                    retry: Some(Command::Install),
+                    ..
+                }
+            ));
+            std::fs::remove_file(&file).unwrap();
+            perform(Command::Install, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(test_support::performed(cx), [Command::Install]);
+            cx.set_global(Settings::load(Some(dir.path())));
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::native_build(false, cx);
+            assert_eq!(nightly_choice(cx), Some(true));
+        });
+    }
 
     #[gpui::test]
     fn usable_requires_both_a_page_and_the_activation_owner(cx: &mut gpui::TestAppContext) {

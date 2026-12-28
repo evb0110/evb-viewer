@@ -1094,19 +1094,26 @@ impl Updates {
                 let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
                 let stopped =
                     (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
-                if let Some((tag, _)) = &copy
-                    && !stopped
-                    && !passed_over.iter().any(|version| version == tag.version())
+                let local = copy.and_then(|(tag, app)| {
+                    let way = if stopped {
+                        Way::CopyDidNotStart {
+                            folder: app.parent()?.to_owned(),
+                        }
+                    } else if !passed_over.iter().any(|v| v == tag.version()) {
+                        Way::NewerCopy
+                    } else {
+                        return None;
+                    };
+                    Some((tag, way))
+                });
+                // A Nightly subscriber may already have a newer release on either feed.
+                if let Some((tag, Way::NewerCopy)) = &local
+                    && engine.native_nightly != Some(true)
                 {
                     return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy));
                 }
-                // Only a newer release goes before a copy that did not start.
-                let stopped = copy.filter(|_| stopped).and_then(|(tag, app)| {
-                    let folder = app.parent()?.to_owned();
-                    Some((tag, Way::CopyDidNotStart { folder }))
-                });
                 let instead = |selection: Result<&Selection, &Refusal>| {
-                    let (tag, way) = stopped.as_ref()?;
+                    let (tag, way) = local.as_ref()?;
                     match selection {
                         Ok(Selection::Available(newest)) if newest.tag > *tag => None,
                         Err(refusal) if Problem::from(refusal) != Problem::Network => None,

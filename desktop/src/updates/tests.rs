@@ -523,6 +523,15 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
         ],
         &[],
     );
+    // The opted-in Stable should see the newest feed even with an intervening personal copy.
+    let mut stable = viewer(&probe, &server, "0.1.629");
+    *probe.newer_copy.lock().unwrap() = Some("0.1.630");
+    stable.set_native_nightly(Some(true));
+    let check = stable.check().unwrap();
+    assert_eq!(stable.finish(check.run()), Event::Available);
+    assert!(matches!(stable.state(), State::Available(offer, _) if offer.tag == release(VERSION)));
+    drop(stable);
+    *probe.newer_copy.lock().unwrap() = None;
     let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
     ready(&mut app);
     assert_eq!(

@@ -64,7 +64,7 @@ pub struct Request {
     pub schema: u32,
     pub tag: String,
     pub cohort: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_nightly: Option<bool>,
     /// The proxy of the user's session. polkit starts the helper without it.
     pub proxy: Option<String>,
