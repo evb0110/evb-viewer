@@ -2320,3 +2320,75 @@ fn divider_native_strip_selectivity() {
     }
     assert!(clean >= 8, "only {clean}/10 clean bars accepted");
 }
+
+#[test]
+fn divider_native_edge_stems_keep_their_rows() {
+    for factor in [2, 3, 4] {
+        let (w, h) = (1200 * factor, 800 * factor);
+        let mut image = newspaper();
+        for y in 0..800 {
+            image.row_mut(y)[605..640].fill(255);
+        }
+        let mut source = sheet(w, h, |y, row| {
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = if image.get(x / factor, y / factor) == 0 {
+                    0
+                } else {
+                    245
+                };
+            }
+        });
+        let edge = 604 * factor;
+        let stems = [
+            (100, edge - 1, 1, 225),
+            (200, edge, 1, 225),
+            (300, edge, 1, 0),
+            (400, edge, factor, 0),
+            (500, edge - 1, 1, 0),
+        ];
+        for (y, x, n, tone) in stems {
+            for row in y * factor..(y + 8) * factor {
+                if y == 500 {
+                    source.set(edge - 2, row, 245);
+                }
+                source.row_mut(row)[x..x + n].fill(tone);
+            }
+        }
+        let mut split = observed_spread_at(w, h, (611 * factor) as f64, 0.9);
+        let out = super::resolve(
+            super::Input {
+                rotated: &image,
+                color: None,
+                layout_plane: &image,
+                threshold: Some(160),
+                raw_color: None,
+                raw_source: &source,
+                prepare_quality_raster: false,
+                effective_dpi: 150.,
+                calibration: super::PageCalibration::estimate(&image, 150., Default::default()),
+                scale_x: 1. / factor as f64,
+                full_width: w,
+                full_height: h,
+                options: &options(None, None),
+                document_prior: None,
+                manual_protected: None,
+            },
+            &mut split,
+        );
+
+        let mask = rasterize_ribbons(&out.geometry.unwrap().ribbons(), w, h);
+        assert!(mask.get(600 * factor, 50 * factor));
+        for (y, x, n, _) in stems {
+            for row in y * factor..(y + 8) * factor {
+                assert!(
+                    (x..x + n).all(|col| !mask.get(col, row)),
+                    "lost {factor}x stem {y}"
+                );
+                assert!(
+                    !mask.get(600 * factor, row),
+                    "uncertified {factor}x row {row} at {y}"
+                );
+            }
+        }
+    }
+}

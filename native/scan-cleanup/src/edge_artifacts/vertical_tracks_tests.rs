@@ -1576,3 +1576,20 @@ fn divider_excess_fragments_leave_ordinary_tracks_alone() {
         pieces.0.len()
     );
 }
+
+#[test]
+fn divider_final_rows_are_the_only_cut_authority() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(596, 0, 8, HEIGHT, 0);
+    sheet.fill(589, 400, 6, 11, 0);
+    sheet.fill(604, 405, 2, 1, 0);
+    let d = sheet.ownership(&[600.]).0.divider;
+    assert!(d.clear.contains(&(600, 300)));
+    assert_eq!(d.divider_rows[405].1, None);
+    for (x, y) in d.clear {
+        assert!(
+            d.divider_rows[y].1.is_some_and(|(l, r)| l <= x && x < r),
+            "{x},{y}"
+        );
+    }
+}
