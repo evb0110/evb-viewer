@@ -35,6 +35,38 @@ use gpui::{
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
+pub(super) enum RailKey {
+    Move(isize),
+    Extend(bool),
+    Toggle,
+    First,
+    Last,
+}
+
+pub(super) fn rail_key(key: &str, m: Modifiers) -> Option<RailKey> {
+    use RailKey::*;
+    if m.shift && !(m.control || m.platform || m.alt) {
+        return match key {
+            "up" | "left" => Some(Extend(false)),
+            "down" | "right" => Some(Extend(true)),
+            _ => None,
+        };
+    }
+    if m.modified() {
+        return None;
+    }
+    Some(match key {
+        "down" | "right" => Move(1),
+        "up" | "left" => Move(-1),
+        "pagedown" => Move(5),
+        "pageup" => Move(-5),
+        "home" => First,
+        "end" => Last,
+        "space" => Toggle,
+        _ => return None,
+    })
+}
+
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
 /// after a change of the bytes is the view's reopen, which carries it through the change's page map
