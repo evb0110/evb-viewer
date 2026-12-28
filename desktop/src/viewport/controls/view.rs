@@ -1813,7 +1813,25 @@ impl Viewer {
                         Action::ViewModeFacingFirstSingle,
                         cx,
                     )),
-            );
+            )
+            .when(!single, |panel| {
+                panel.child(
+                    div()
+                        .mt(px(4.0 * scale))
+                        .flex_none()
+                        .flex()
+                        .child(toggle_button(
+                            "zoom-right-to-left",
+                            "ph:book-open",
+                            None,
+                            text(cx, "zoom.rightToLeftPages"),
+                            text(cx, "zoom.rightToLeftPages"),
+                            self.right_to_left(),
+                            Action::RightToLeftPages,
+                            cx,
+                        )),
+                )
+            });
 
         let content = div()
             .id("zoom-popover")

@@ -900,6 +900,8 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    /// Explicit reading order for this view. Otherwise follow the file.
+    right_to_left: Option<bool>,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -1247,6 +1249,7 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            right_to_left: None,
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -2581,6 +2584,7 @@ impl Viewer {
             self.rotation,
             self.equalize_widths,
             self.view_mode,
+            self.right_to_left(),
             self.continuous,
             self.page,
             scale,
@@ -3292,6 +3296,21 @@ impl Viewer {
         }
         let centre = self.centre();
         self.relayout_around(centre, false, |viewer| viewer.view_mode = view_mode);
+    }
+
+    fn right_to_left(&self) -> bool {
+        self.right_to_left.unwrap_or_else(|| {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.reader.catalog.as_ref())
+                .is_some_and(|catalog| catalog.right_to_left)
+        })
+    }
+
+    fn set_right_to_left(&mut self, rtl: bool) {
+        self.relayout_around(self.centre(), false, |viewer| {
+            viewer.right_to_left = Some(rtl)
+        });
     }
 
     /// The next or previous row's first page.
@@ -4590,6 +4609,7 @@ impl Viewer {
                     self.rotation,
                     self.equalize_widths,
                     self.view_mode,
+                    self.right_to_left(),
                     target_page,
                     target_scale,
                     viewport,

@@ -461,6 +461,7 @@ export default {
         singlePage: 'Single Page',
         facingPages: 'Facing Pages',
         facingWithFirstSingle: 'Facing (First Page Single)',
+        rightToLeftPages: 'Right-to-Left Pages',
         continuousScroll: 'Continuous Scroll',
         handTool: 'Hand Tool',
         textSelect: 'Text Select',

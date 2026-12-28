@@ -1110,6 +1110,7 @@ export default {
         singlePage: 'Einzelseite',
         facingPages: 'Doppelseiten',
         facingWithFirstSingle: 'Doppelseiten (erste Seite einzeln)',
+        rightToLeftPages: 'Seiten von rechts nach links',
         continuousScroll: 'Fortlaufend scrollen',
         handTool: 'Hand-Werkzeug',
         textSelect: 'Textauswahl',
