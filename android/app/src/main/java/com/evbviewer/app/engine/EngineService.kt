@@ -46,6 +46,7 @@ class EngineService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        notifications.cancel(NOTIFICATION)
         jobs.recover()
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.engine_channel), NotificationManager.IMPORTANCE_LOW)
@@ -169,8 +170,8 @@ class EngineService : Service() {
                         if (state.optString("id") == id) {
                             when (state.optString("phase")) {
                                 "complete" -> postAlert(if (state.getString("kind") == "scan-detect")
-                                    R.string.engine_review else R.string.engine_finished)
-                                "failed" -> postAlert(R.string.engine_failed)
+                                    R.string.engine_review else R.string.engine_finished, resultId = id)
+                                "failed" -> postAlert(R.string.engine_failed, resultId = id)
                             }
                         }
                         changed()
@@ -196,6 +197,7 @@ class EngineService : Service() {
         generation = 0
         if (wake.isHeld) wake.release()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        notifications.cancel(NOTIFICATION)
         if (!keepStarted) stopSelf()
     }
 
@@ -216,8 +218,7 @@ class EngineService : Service() {
         power.removeThermalStatusListener(thermal)
         unregisterReceiver(changes)
         current?.let { jobs.pause(it, "interrupted") }
-        generation = 0
-        if (wake.isHeld) wake.release()
+        stop(keepStarted = true)
         super.onDestroy()
     }
 
@@ -225,7 +226,7 @@ class EngineService : Service() {
         // A cooperative cancellation can outlive this Service instance.
         private val worker = Executors.newSingleThreadExecutor()
         private const val CHANNEL = "evb-engine"
-        private const val NOTIFICATION = 7401
+        internal const val NOTIFICATION = 7401
         private const val CANCEL = "com.evbviewer.app.engine.CANCEL"
         internal const val CHANGED = "com.evbviewer.app.engine.CHANGED"
     }

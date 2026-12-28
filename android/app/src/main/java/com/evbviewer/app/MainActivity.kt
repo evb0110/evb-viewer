@@ -212,6 +212,16 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    override fun onStart() {
+        JobAlerts.started(this)
+        super.onStart()
+    }
+
+    override fun onStop() {
+        JobAlerts.stopped(this)
+        super.onStop()
+    }
+
     override fun onDestroy() {
         retired = true
         timer.removeCallbacks(timeout)

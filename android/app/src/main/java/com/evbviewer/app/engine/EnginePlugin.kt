@@ -10,7 +10,6 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.core.content.ContextCompat
-import com.evbviewer.app.ENGINE_ALERT
 import com.evbviewer.app.ENGINE_ROUTE
 import com.evbviewer.app.MainActivity
 import com.evbviewer.app.R
@@ -58,6 +57,9 @@ abstract class EnginePlugin : UpdaterPlugin() {
         super.handleOnStart()
         visible = true
         ContextCompat.registerReceiver(context, changes, IntentFilter(EngineService.CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        // A stale progress notification needs a fresh service to recover its journal.
+        if (context.getSystemService(NotificationManager::class.java)?.activeNotifications
+                ?.any { it.id == EngineService.NOTIFICATION } == true) connect {}
         bindPending()
         changed()
     }
@@ -162,7 +164,6 @@ abstract class EnginePlugin : UpdaterPlugin() {
     private fun start(call: PluginCall, id: String, remote: IEngine) = activity.runOnUiThread {
         val started = visible && !activity.isFinishing && !activity.isDestroyed && runCatching {
             host.offerNotifications()
-            context.getSystemService(NotificationManager::class.java)?.cancel(ENGINE_ALERT)
             context.startForegroundService(service.setIdentifier(id)) != null
         }.getOrDefault(false)
         if (!started && !worker.isShutdown) worker.execute {

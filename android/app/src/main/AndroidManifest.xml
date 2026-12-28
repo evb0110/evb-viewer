@@ -39,6 +39,7 @@
             android:name=".ota.UpdateService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <receiver android:name=".JobAlerts" android:exported="false" />
         <receiver android:name=".ota.CancelUpdate" android:exported="false" />
         <activity
             android:name=".MainActivity"
