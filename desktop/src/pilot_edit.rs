@@ -602,11 +602,8 @@ impl Slot {
         let renumbered = held && !witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
         let found = if self.recovery_file == RecoveryFile::Changed {
-            if held {
-                Some(baseline)
-            } else {
-                witness::path_fact(&path)?
-            }
+            // Even when size and time match, the old file id need not name the reopened PDF.
+            witness::path_fact(&path)?
         } else if differs && !by_content {
             None
         } else if held && !by_content && !renumbered {
