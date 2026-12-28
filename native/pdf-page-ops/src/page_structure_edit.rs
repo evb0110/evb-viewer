@@ -2318,7 +2318,15 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
                     doc.get_dictionary_mut(widget)?.set("AS", "Off");
                 }
             }
-            doc.get_dictionary_mut(id)?.remove(key);
+            let ancestors = std::iter::successors(
+                action_dictionary(doc, doc.get_dictionary(id)?, b"Parent"),
+                |p| action_dictionary(doc, p, b"Parent"),
+            );
+            if radio && key != b"RV" && ancestors.take(256).any(|p| p.has(key)) {
+                doc.get_dictionary_mut(id)?.set(key.to_vec(), "Off");
+            } else {
+                doc.get_dictionary_mut(id)?.remove(key);
+            }
         }
     }
     Ok(())
