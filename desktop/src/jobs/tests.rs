@@ -1174,6 +1174,43 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
 }
 
 #[test]
+fn one_conversion_samples_memory_only_for_capacity_and_budget() {
+    use crate::ledger::MEMORY_QUERIES;
+    // Isolate the host sample count from other tests and the runner's memory override.
+    const CHILD: &str = "EVB_TEST_CONVERSION_SAMPLES";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "jobs::tests::one_conversion_samples_memory_only_for_capacity_and_budget",
+            ])
+            .env_remove("EVB_MEMORY_MIB")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let fixture = Fixture::new("conversion-samples");
+    let supervisor = Supervisor::new_app(Config {
+        engine: fixture.engine.clone(),
+        root: fixture.root.clone(),
+        max_running: 1,
+        inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
+    });
+    let (tx, rx) = mpsc::channel();
+    let mut job = spec(1, json!({}), false);
+    job.job["kind"] = json!("scan-convert");
+    MEMORY_QUERIES.store(0, Ordering::Relaxed);
+    supervisor.submit(job, tx).unwrap();
+    assert!(matches!(ending(&rx).report, Report::Completed { .. }));
+    assert_eq!(supervisor.running(), 0);
+    let samples = MEMORY_QUERIES.load(Ordering::Relaxed);
+    assert!((1..=2).contains(&samples), "{samples} host memory queries");
+}
+
+#[test]
 fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

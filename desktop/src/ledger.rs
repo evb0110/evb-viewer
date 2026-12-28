@@ -212,7 +212,13 @@ pub fn host_available_memory() -> Option<u64> {
     query_available_memory_cached(false)
 }
 
+#[cfg(all(test, unix))]
+pub(crate) static MEMORY_QUERIES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn query_host_available_memory() -> Option<u64> {
+    #[cfg(all(test, unix))]
+    MEMORY_QUERIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
