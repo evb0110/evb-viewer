@@ -905,7 +905,7 @@ mod platform {
         if unsafe { StartDocW(printer.0, &info) } <= 0 {
             return Err(Error::new("printer", std::io::Error::last_os_error()));
         }
-        raster::draw(
+        let reduction = raster::draw(
             sheets,
             raster::resolution(&printer.paper()),
             engine::run_budget(1),
@@ -915,11 +915,15 @@ mod platform {
             },
             |png, size, dpi| printer.page(png, size, dpi),
         )
-        .and_then(|()| printer.finish())
+        .and_then(|reduction| printer.finish().map(|()| reduction))
         .inspect_err(|_| unsafe {
             AbortDoc(printer.0);
         })?;
-        Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
+        let mut receipt = json!({ "route": "gdi", "pages": sheets, "device": device });
+        if let Some(reduction) = reduction {
+            receipt["reducedResolution"] = json!(reduction);
+        }
+        Ok(receipt)
     }
 
     /// A `BITMAPINFO` with room for all greys.
@@ -1001,6 +1005,7 @@ mod platform {
                     rgbReserved: 0,
                 }),
             };
+            let dark_grey = bitmap.colors[1];
             unsafe {
                 if StartPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
@@ -1010,7 +1015,14 @@ mod platform {
                 for area in &areas {
                     let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
                     let bytes = page.cut(area);
-                    bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
+                    bitmap.header.biBitCount = area.ink as u16;
+                    // Both indexed formats use black at zero. Restore the
+                    // second grey after any one-bit strip on a mixed page.
+                    bitmap.colors[1] = if area.ink == raster::Ink::BlackAndWhite {
+                        bitmap.colors[255]
+                    } else {
+                        dark_grey
+                    };
                     bitmap.header.biWidth = across;
                     // Negative: rows run top-down, as the engine writes them.
                     bitmap.header.biHeight = -count;
