@@ -57,7 +57,7 @@ pub(in crate::viewport) struct CombineFile {
     pub is_image: bool,
     /// Sent by the file manager, in no useful order.
     sent: bool,
-    picked: Option<(u64, u64)>,
+    picked: Option<u64>,
 }
 
 /// A generated PDF ready to open.
@@ -587,24 +587,21 @@ impl Viewer {
     pub(crate) fn combine_pictures(
         &mut self,
         group: u64,
-        files: Vec<(u64, PathBuf)>,
+        files: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let Some(page) = self.controls.combine_page.as_mut() else {
             return;
         };
-        let before = page.files.len();
         let mut added = Vec::new();
-        for (id, path) in files {
+        for path in files {
             let row = page.append(path.clone(), None);
             added.push((row.id, path));
             row.is_image = true;
-            row.picked = Some((group, id));
+            row.picked = Some(group);
         }
-        let member = |file: &CombineFile| file.picked.is_some_and(|(g, _)| g == group);
-        if page.files[..before].iter().any(member) {
-            page.sort_rows(member, |a, b| a.picked.cmp(&b.picked));
-        }
+        let member = |file: &CombineFile| file.picked == Some(group);
+        page.sort_rows(member, |a, b| by_name(&a.path, &b.path));
         self.record(json!({"event": "combine-files", "skipped": 0}));
         cx.notify();
         self.read_combine_sizes(added, 0, cx);
