@@ -684,6 +684,29 @@ describe('release policy', () => {
         expect(signed.needs).toEqual(['gate', 'package_mac_stable']);
         expect(JSON.stringify([builders, signed])).not.toMatch(/CSC_LINK|APPLE_API_KEY|import-macos-codesign/u);
         expect(packer.steps[0]?.with?.ref).toBe('${{ github.sha }}');
+        expect(packer.steps.flatMap((step) => (step.uses ? [step.uses.split('@')[0]] : []))).toEqual([
+            'actions/checkout',
+            'actions/setup-node',
+            'pnpm/action-setup',
+            'actions/download-artifact',
+            'actions/download-artifact',
+            'actions/upload-artifact',
+        ]);
+        expect(packer.steps.find((step) => step.uses?.startsWith('actions/setup-node@'))?.with?.['package-manager-cache']).toBe(false);
+        expect(packer.steps.find((step) => step.uses?.startsWith('pnpm/action-setup@'))?.with).toEqual({
+            cache: false,
+            run_install: false,
+        });
+        const commands = packer.steps.flatMap((step) => (step.run ? [step.run.trim()] : []));
+        expect(commands).toContain('node scripts/ci-install-dependencies.mjs --frozen-lockfile --ignore-scripts');
+        expect(commands.join('\n')).not.toMatch(
+            /cargo|build-payload|build\.rs|git (?:checkout|switch)|--build-info|mac-release-parts\.mjs signed/u,
+        );
+        expect(packer.steps.find((step) => step.run?.includes('nativeDrill.ts'))?.env?.EVB_MAC_VERIFIED_PARTS).toBe('true');
+        expect(packer.steps.find((step) => step.run?.includes('mac-release-parts.mjs assemble'))?.env).toEqual({
+            MAC_APP_DIGEST: '${{ needs.build_mac_parts.outputs.app }}',
+            MAC_ENGINE_DIGEST: '${{ needs.build_mac_parts.outputs.engine }}',
+        });
         const assemble = packer.steps.findIndex((step) => step.run?.includes('mac-release-parts.mjs assemble'));
         expect(assemble).toBeGreaterThan(0);
         expect(packer.steps.findIndex((step) => step.run?.includes('import-macos-codesign'))).toBeGreaterThan(assemble);
