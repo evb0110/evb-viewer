@@ -307,7 +307,9 @@ impl Stored {
                 invalid.insert(tab.clone());
             }
         }
-        if value.get("layout").is_some_and(Value::is_null) && value["tabs"] == json!({}) {
+        // The Electron app names a document's directory before it first writes the window's view.
+        // Nothing is damaged then, and the document is offered by its directory.
+        if invalid.is_empty() && value.get("layout").is_some_and(Value::is_null) {
             return Ok(None);
         }
         let graph = value
@@ -1279,6 +1281,15 @@ mod tests {
         assert_eq!(Stored::decode(&window(1, &[]).encode()), Ok(None));
         value["layout"]["checkpoint"]["tabs"] = json!([]);
         assert!(decode(&value).is_err(), "pane still names missing tabs");
+    }
+
+    #[test]
+    fn a_window_that_never_wrote_its_view_is_not_damaged() {
+        let mut value = json!({"version":1, "tabs":{"a":{"directory":"draft"}}, "layout":null});
+        let decode = |v: &Value| Stored::decode(&serde_json::to_vec(v).unwrap());
+        assert_eq!(decode(&value), Ok(None));
+        value["tabs"]["b"] = json!({"directory":"../elsewhere"});
+        assert!(decode(&value).is_err());
     }
 
     #[test]
