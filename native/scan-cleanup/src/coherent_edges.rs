@@ -307,9 +307,6 @@ pub(crate) fn has_unexplained_source_mark(
         .saturating_add(4)
         .clamp(10, 28);
 
-    let inset_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
-    let inset_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
-
     let mut dark = BinaryImage::new(width, height);
     let mut dark_count = 0usize;
     for y in 0..height {
@@ -347,43 +344,11 @@ pub(crate) fn has_unexplained_source_mark(
         return false;
     }
 
-    // Cropping can use a probable rail. Losing a leaf requires the measured
-    // acquisition mask above or a strip physically attached to the frame.
-    // Subtract only its body so a touching numeral can still veto blankness.
-    let map = ComponentMap::from_binary(&dark);
+    // A source crop or split can put print on the frame. Only the measured
+    // acquisition pixels above may explain a dark strip on an otherwise
+    // empty leaf. A touching numeral must still veto blankness.
+    let components = ComponentMap::from_binary(&dark);
     let paper = crate::mode_select::grayscale_percentile(image, 0.7);
-    // On a wide black bed the outer tiles are themselves black. The local
-    // contrast map then starts partway into the bed. Check the original
-    // pixels all the way to the frame, never bridge a gap of paper.
-    let solid = |xs: std::ops::Range<usize>, mut ys: std::ops::Range<usize>| {
-        ys.all(|y| {
-            image.row(y)[xs.clone()]
-                .iter()
-                .all(|&v| paper.saturating_sub(v) >= contrast_floor)
-        })
-    };
-    let mut body = None;
-    for c in map.components() {
-        let cw = c.right + 1 - c.left;
-        let ch = c.bottom + 1 - c.top;
-        let horizontal = cw >= 4 * ch
-            && ((c.bottom < inset_y && solid(c.left..c.right + 1, 0..c.top))
-                || (c.top >= height - inset_y && solid(c.left..c.right + 1, c.bottom + 1..height)));
-        let vertical = ch >= 4 * cw
-            && ((c.right < inset_x && solid(0..c.left, c.top..c.bottom + 1))
-                || (c.left >= width - inset_x && solid(c.right + 1..width, c.top..c.bottom + 1)));
-        if horizontal || vertical {
-            crate::engine::edge_band::mark_rail_body(
-                &map,
-                c,
-                body.get_or_insert_with(|| BinaryImage::new(width, height)),
-            );
-        }
-    }
-    let components = match body {
-        Some(mask) => ComponentMap::from_binary(&dark.subtract(&mask)),
-        None => map,
-    };
     let maximum_height = (height / 5).max(1);
     let min_short_rule = (width / 36).max(24);
     let is_vertical_line = |component: &Component| {
@@ -470,8 +435,15 @@ mod tests {
                     gray.set(u, v, 0);
                 }
             }
+            let measured = scan_primitives::BinaryImage::from_fn_parallel(600, 600, |x, y| {
+                gray.get(x, y) == 0
+            });
             assert!(
-                !super::has_unexplained_source_mark(&gray, None),
+                super::has_unexplained_source_mark(&gray, None),
+                "uncertain rail {side}"
+            );
+            assert!(
+                !super::has_unexplained_source_mark(&gray, Some(&measured)),
                 "rail {side}"
             );
             for y in 300..314 {
@@ -483,7 +455,7 @@ mod tests {
                 }
             }
             assert!(
-                super::has_unexplained_source_mark(&gray, None),
+                super::has_unexplained_source_mark(&gray, Some(&measured)),
                 "digit {side}"
             );
             assert!(super::has_coherent_edge_structure(&gray), "contour {side}");

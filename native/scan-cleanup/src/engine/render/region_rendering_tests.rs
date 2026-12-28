@@ -883,6 +883,73 @@ fn spread_with_a_folio_leaf(folio_gray: Option<u8>) -> GrayImage {
 }
 
 #[test]
+fn cropped_rules_touching_any_leaf_boundary_keep_their_print() {
+    let options = CleanupOptions {
+        dpi: 150.,
+        layout: crate::LayoutMode::Single,
+        output_mode: OutputMode::Grayscale,
+        manual_skew_degrees: Some(0.),
+        skip_blank_pages: true,
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        ..CleanupOptions::default()
+    };
+    let mut counts = Vec::new();
+    let mut expected = Vec::new();
+    for length in [300, 600] {
+        let start = (600 - length) / 2;
+        for (x, y, w, h) in [
+            (start, 0, length, 10),
+            (start, 590, length, 10),
+            (0, start, 10, length),
+            (590, start, 10, length),
+        ] {
+            let mut source = GrayImage::new(640, 640, 255);
+            for row in y + 20..y + 20 + h {
+                source.row_mut(row)[x + 20..x + 20 + w].fill(0);
+            }
+            let cropped = crop_gray(&source, Rect::new(20., 20., 600., 600.));
+            let result = clean_page(&cropped, &options, 0).unwrap();
+            counts.push(result.outputs.first().map(|page| {
+                page.image
+                    .to_gray()
+                    .data()
+                    .iter()
+                    .filter(|&&v| v < 128)
+                    .count()
+            }));
+            expected.push(Some(length * 10));
+        }
+    }
+    let split = CleanupOptions {
+        layout: crate::LayoutMode::TwoPage,
+        manual_split_x: Some(crate::NormalizedSplit {
+            x: 0.5,
+            rotation: options.rotation,
+        }),
+        ..options
+    };
+    for x in [590, 600] {
+        let mut source = GrayImage::new(1200, 600, 255);
+        for row in 150..450 {
+            source.row_mut(row)[x..x + 10].fill(0);
+        }
+        let result = clean_page(&source, &split, 0).unwrap();
+        counts.push(result.outputs.first().map(|page| {
+            page.image
+                .to_gray()
+                .data()
+                .iter()
+                .filter(|&&v| v < 128)
+                .count()
+        }));
+        expected.push(Some(3000));
+    }
+    assert_eq!(counts, expected);
+}
+
+#[test]
 fn detached_rules_at_all_four_margins_keep_their_leaf() {
     let options = CleanupOptions {
         dpi: 150.,
