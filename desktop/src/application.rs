@@ -1318,7 +1318,10 @@ pub fn run(
             if prepared.is_err() || cx.update(|cx| cx.global::<startup::Checking>().quit) {
                 let message = cx.update(|cx| finish(prepared.as_ref().err(), cx));
                 if !message.is_empty() {
+                    #[cfg(target_os = "macos")]
                     startup::tell(&message);
+                    #[cfg(not(target_os = "macos"))]
+                    startup::show_notice(move || startup::tell(&message)).await;
                 }
                 cx.update(|cx| cx.quit());
                 return;

@@ -3089,14 +3089,27 @@ fn exit_before_session_names_the_settled_original_even_on_error() {
             Ok(())
         });
         assert_eq!(result.is_err(), fail);
-        let copy = &exports.kept[0].copy;
+        let copy = exports.kept[0].copy.clone();
         let message =
             startup::exit_message(&Default::default(), &exports, result.err().as_ref(), None);
         assert!(message.contains(&copy.display().to_string()), "{message}");
-        assert_eq!(fs::read(copy).unwrap(), b"old");
+        assert_eq!(fs::read(&copy).unwrap(), b"old");
         assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
+        // Committed shutdown drops the worker result before a session can tell the reader.
+        drop(exports);
         let mut again = Recovered::default();
         pair.run_exports(plenty, &mut again).unwrap();
-        assert!(again.kept.is_empty());
+        assert_eq!(again.kept.len(), 1);
+        assert_eq!(again.kept[0].copy, copy);
+        assert!(
+            again
+                .notices(&Default::default())
+                .iter()
+                .any(|text| message.contains(text))
+        );
+        again.told();
+        let mut after = Recovered::default();
+        pair.run_exports(plenty, &mut after).unwrap();
+        assert!(after.kept.is_empty());
     }
 }

@@ -128,7 +128,7 @@ fn initial_files_get_a_choice_and_accepted_quit_refuses_further_deliveries(
                 .values()
                 .any(|node| node["aria"]["label"] == question)
         );
-        answer(true, cx);
+        answer_quit(true, cx);
     });
     assert!(
         tx.unbounded_send(Activation::Open(vec!["later.pdf".into()]))

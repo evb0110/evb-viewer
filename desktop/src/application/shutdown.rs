@@ -687,10 +687,11 @@ pub fn install(cx: &mut App) -> oneshot::Sender<bool> {
         },
         |exit, finish_quit, until| process_exit(exit, finish_quit, until),
     );
+    let shared = owner.shared.clone();
     if OWNER.set(owner).is_err() {
         return oneshot::channel().0;
     }
-    let checked = listen(receiver, cx);
+    let checked = listen(receiver, shared, cx);
     #[cfg(unix)]
     if let Err(error) = signals::install() {
         stderr_line!("evb-viewer-next: cannot handle termination signals: {error}");
@@ -710,7 +711,11 @@ pub(super) fn prepared(done: oneshot::Sender<bool>, ok: bool, exiting: bool) -> 
     !exiting
 }
 
-fn listen(mut receiver: mpsc::UnboundedReceiver<Request>, cx: &mut App) -> oneshot::Sender<bool> {
+fn listen(
+    mut receiver: mpsc::UnboundedReceiver<Request>,
+    shared: Arc<Shared>,
+    cx: &mut App,
+) -> oneshot::Sender<bool> {
     let (done, ready) = oneshot::channel::<bool>();
     let ready = ready.shared();
     cx.spawn(async move |cx| {
@@ -718,7 +723,11 @@ fn listen(mut receiver: mpsc::UnboundedReceiver<Request>, cx: &mut App) -> onesh
             cx.update(|cx| match request {
                 Request::Preserve(done) if !cx.has_global::<session::Session>() => {
                     let ready = ready.clone();
-                    cx.spawn(async move |_| { let _ = done.send(ready.await.unwrap_or(false)); }).detach();
+                    let shared = shared.clone();
+                    cx.spawn(async move |_| {
+                        let ok = ready.await.unwrap_or(false);
+                        let _ = done.send(ok && !shared.system_started.load(Ordering::SeqCst));
+                    }).detach();
                 }
                 Request::Preserve(done) => {
                     let preserved = session::preserve(cx);
@@ -754,8 +763,9 @@ fn listen(mut receiver: mpsc::UnboundedReceiver<Request>, cx: &mut App) -> onesh
                     .detach();
                 }
                 Request::Unsaved(done) => {
-                    let preparing = !cx.has_global::<session::Session>();
-                    let reason = (preparing || session::unsaved(cx)).then(|| {
+                    let running = cx.has_global::<session::Session>();
+                    let preparing = !running && ready.clone().now_or_never().is_none();
+                    let reason = (preparing || (running && session::unsaved(cx))).then(|| {
                         let strings = &cx
                             .global::<crate::shell::settings::Settings>()
                             .active
@@ -1122,7 +1132,7 @@ mod tests {
             let (tx, rx) = mpsc::unbounded();
             let checked = app.update(|cx| {
                 cx.set_global(crate::shell::settings::Settings::load(None));
-                listen(rx, cx)
+                listen(rx, h.owner.shared.clone(), cx)
             });
             let (reason, why) = std_mpsc::channel();
             let (query, answer) = std_mpsc::channel();
@@ -1169,6 +1179,71 @@ mod tests {
                         .wait_preservation_settled(UNHURRIED.preservation),
                     Preservation::Written
                 );
+                h.exits.recv_timeout(UNHURRIED.system).unwrap();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn logoff_during_failure_notice_or_after_preparation_before_admission(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures::executor::block_on;
+        for failed in [true, false] {
+            let app = cx.new_app();
+            let mut h = harness_on(UNHURRIED, true);
+            let (tx, rx) = mpsc::unbounded();
+            let checked = app.update(|cx| {
+                cx.set_global(crate::shell::settings::Settings::load(None));
+                listen(rx, h.owner.shared.clone(), cx)
+            });
+            assert!(prepared(checked, !failed, false));
+            let (close, wait) = std_mpsc::channel();
+            let (shown, opened) = std_mpsc::channel();
+            let notice = failed.then(|| {
+                app.spawn(async move |_| {
+                    crate::application::startup::show_notice(move || {
+                        shown.send(()).unwrap();
+                        wait.recv().unwrap();
+                    })
+                    .await;
+                })
+            });
+            app.run_until_parked();
+            if failed {
+                opened.recv_timeout(UNHURRIED.system).unwrap();
+                let (reason, why) = std_mpsc::channel();
+                let (query, answer) = std_mpsc::channel();
+                tx.unbounded_send(Request::Unsaved(reason)).unwrap();
+                tx.unbounded_send(Request::Preserve(query)).unwrap();
+                app.run_until_parked();
+                let reason = why.try_recv().unwrap();
+                assert!(EndSession::default().query(
+                    false,
+                    || reason.clone(),
+                    |_| unreachable!(),
+                    || {},
+                    || {
+                        assert!(!answer.try_recv().unwrap());
+                        Preservation::Failed
+                    },
+                    || unreachable!()
+                ));
+                close.send(()).unwrap();
+                app.run_until_parked();
+                drop(notice);
+            } else {
+                h.owner.system_shutdown();
+                tx.unbounded_send(block_on(h.requests.next()).unwrap())
+                    .unwrap();
+                app.run_until_parked();
+                assert_eq!(
+                    h.owner
+                        .shared
+                        .wait_preservation_settled(UNHURRIED.preservation),
+                    Preservation::Failed
+                );
+                assert!(!app.read(|cx| cx.has_global::<session::Session>()));
                 h.exits.recv_timeout(UNHURRIED.system).unwrap();
             }
         }

@@ -562,6 +562,16 @@ pub(crate) fn exit_message(
     messages.join("\n\n")
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
+pub(super) async fn show_notice(show: impl FnOnce() + Send + 'static) {
+    let (done, closed) = oneshot::channel();
+    thread::spawn(move || {
+        show();
+        let _ = done.send(());
+    });
+    let _ = closed.await;
+}
+
 pub(crate) fn tell(message: &str) {
     stderr_line!("evb-viewer-next: {message}");
     dialog(crate::version::product_name(), message);
@@ -599,7 +609,7 @@ impl Checking {
     }
 }
 
-fn answer(quit: bool, cx: &mut App) {
+fn answer_quit(quit: bool, cx: &mut App) {
     let early = !cx.has_global::<crate::workspace::session::Session>();
     let check = cx.global_mut::<Checking>();
     if check.asking && quit {
@@ -632,7 +642,7 @@ pub(crate) fn hold_quit(cx: &mut App) -> bool {
             }
             cx.refresh_windows();
         } else {
-            answer(true, cx);
+            answer_quit(true, cx);
         }
     }
     true
@@ -653,7 +663,7 @@ pub(super) async fn show_progress(cx: &mut gpui::AsyncApp) {
         Err(error) => {
             stderr_line!("evb-viewer-next: cannot show startup progress: {error}");
             if cx.global::<Checking>().asking {
-                answer(false, cx);
+                answer_quit(false, cx);
             }
         }
     });
@@ -718,7 +728,7 @@ impl gpui::Render for CheckWindow {
         let on_quit = |_: &mut gpui::Window, cx: &mut App| {
             hold_quit(cx);
         };
-        let cancel = |_: &mut gpui::Window, cx: &mut App| answer(false, cx);
+        let cancel = |_: &mut gpui::Window, cx: &mut App| answer_quit(false, cx);
         let dialog = Dialog::new(&self.0, title).fullscreen(true);
         let dialog = if check.asking {
             let label = s.text("common.cancel").to_owned();
@@ -726,7 +736,7 @@ impl gpui::Render for CheckWindow {
                 .description(s.text("errors.runtime.quitWaitingDescription").to_owned())
                 .on_dismiss(label.clone(), cancel)
                 .button(Btn::secondary(label, cancel))
-                .button(Btn::danger(quit_text, |_, cx| answer(true, cx)))
+                .button(Btn::danger(quit_text, |_, cx| answer_quit(true, cx)))
         } else {
             let text = s.text(if check.quit {
                 "errors.runtime.stoppingStartup"
