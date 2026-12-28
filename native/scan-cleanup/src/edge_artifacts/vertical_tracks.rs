@@ -442,19 +442,54 @@ pub(crate) struct VerticalOwnership {
 pub(crate) struct Divider {
     pub(crate) divider_x: Option<f64>,
     pub(crate) core: std::ops::Range<usize>,
-    pub(crate) divider_detected: bool,
     divider_rows: Vec<RowInterval>,
-    line: (f64, f64, f64),
+    tilt: f64,
     retain_shoulders: bool,
     pub(crate) clear: Vec<(usize, usize)>,
 }
 
 impl Divider {
-    pub(crate) fn coverage(&self, x: f64) -> usize {
-        let (l, r, tilt) = self.line;
-        (0..self.divider_rows.len())
-            .filter(|&y| (l..r).contains(&(x - (tilt * y as f64 / 1000.).round())))
-            .count()
+    // Inspect each native scanline once. A connected mark on paper or a
+    // second dark run beyond a paper gap vetoes that row, not the sheet.
+    pub(crate) fn check_source(
+        &mut self,
+        ink: &LocalInk,
+        sw: usize,
+        sh: usize,
+        pixel: impl Fn(usize, usize) -> u8,
+    ) {
+        let (w, h) = (ink.ink.width(), ink.ink.height());
+        let mut last = vec![0; sw];
+        let mut refused = vec![false; h];
+        for y in 0..sh {
+            let row = y * h / sh;
+            let core = (self.core.start, self.core.end);
+            let (a, b) = self.divider_rows[row].1.unwrap_or(core);
+            let left = a.min(self.core.start).saturating_sub(4) * sw / w;
+            let right = ((b.max(self.core.end) + 4).min(w) * sw).div_ceil(w);
+            let threshold = ink.paper.at(a, row) - SEED_CONTRAST;
+            let (mut runs, mut length) = (0, 0);
+            for (x, previous) in last.iter_mut().enumerate().take(right).skip(left) {
+                let col = x * w / sw;
+                let dark = f64::from(pixel(x, y)) < threshold;
+                length = if dark { length + 1 } else { 0 };
+                runs += usize::from((a..b).contains(&col) && length == 2);
+                if dark
+                    && (length >= 2 || y > 0 && *previous == y)
+                    && (runs > 1 || (col + 1 < a || col > b) && !ink.ink.get(col, row))
+                {
+                    refused[row] = true;
+                    if row > 0 && *previous == y {
+                        refused[(y - 1) * h / sh] = true;
+                    }
+                }
+                *previous = if dark { y + 1 } else { 0 };
+            }
+        }
+        self.clear.retain(|&(_, y)| !refused[y]);
+        for (y, span) in &mut self.divider_rows {
+            *span = span.filter(|_| !refused[*y]);
+        }
     }
 
     pub(crate) fn beside_cut(
@@ -511,29 +546,21 @@ impl VerticalOwnership {
         width: usize,
         height: usize,
     ) {
-        let ordinary = std::mem::take(&mut self.ribbons);
-
-        let independent: Vec<_> = ordinary
-            .into_iter()
-            .filter(|r| {
-                let mut common = 0;
-                let mut separate = 0;
-                for y in 0..height {
-                    if let Some((a, b)) = ribbon_columns_at(r, y, width, height) {
-                        if pieces.iter().any(|p| {
-                            ribbon_columns_at(p, y, width, height)
-                                .is_some_and(|(l, r)| a < r && l < b)
-                        }) {
-                            common += 1;
-                        } else {
-                            separate += 1;
-                        }
-                    }
-                }
-                separate > common || common == height && retain
-            })
-            .collect();
-        self.select(independent.into_iter().chain(pieces));
+        let mut ordinary = std::mem::take(&mut self.ribbons);
+        ordinary.retain(|r| {
+            let mut total = 0;
+            let mut common = 0;
+            for (y, (a, b)) in (0..height)
+                .filter_map(|y| ribbon_columns_at(r, y, width, height).map(|span| (y, span)))
+            {
+                total += 1;
+                common += usize::from(pieces.iter().any(|p| {
+                    ribbon_columns_at(p, y, width, height).is_some_and(|(l, r)| a < r && l < b)
+                }));
+            }
+            2 * common < total || common == height && retain
+        });
+        self.select(ordinary.into_iter().chain(pieces));
     }
 
     /// Add cut-only support after the discard interval has been checked.
@@ -791,8 +818,11 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
 
 /// Vote with packed starts of consecutive black pixels. A connected letter
 /// adds possible lines on its own rows but cannot cancel a binding vote.
-fn core_line(search: &TrackSearch<'_>, k: usize, coverage: f64) -> Option<(usize, i32, usize)> {
+fn core_line(search: &TrackSearch<'_>, k: usize, coverage: f64) -> Option<(usize, i32)> {
     let (w, h) = (search.raw.width(), search.raw.height());
+    if h > 4096 || w > 8192 {
+        return None;
+    }
     let lo = w * 44 / 100;
     let hi = w - lo;
     let pad = h * 3 / 100 + 2;
@@ -833,7 +863,7 @@ fn core_line(search: &TrackSearch<'_>, k: usize, coverage: f64) -> Option<(usize
             break;
         }
     }
-    (best.0 as f64 >= coverage * h as f64).then_some((best.1, best.2, best.0))
+    (best.0 as f64 >= coverage * h as f64).then_some((best.1, best.2))
 }
 
 fn divider_core(
@@ -851,7 +881,7 @@ fn divider_core(
         return None;
     }
     let pixels = |n: f64| (n * search.dpi / 150.0).round().max(2.0) as usize;
-    let (axis, slope, votes) =
+    let (axis, slope) =
         core_line(search, pixels(3.0), 0.60).or_else(|| core_line(search, pixels(2.0), 0.85))?;
     let center = |y: usize| {
         axis.saturating_add_signed((slope as f64 * (y as f64 - h * 0.5) / 1000.0).round() as isize)
@@ -865,8 +895,7 @@ fn divider_core(
     let runs: Vec<_> = (0..height)
         .filter_map(|y| run_at(&search.ink.ink, y, center(y)))
         .collect();
-    let first = runs.first()?.y;
-    let last = runs.last()?.y;
+    let (first, last) = (runs.first()?.y, runs.last()?.y);
     let mut widths: Vec<_> = runs.iter().map(|r| r.width()).collect();
     let typical = *widths.select_nth_unstable(runs.len() / 2).1;
     if typical < pixels(4.0)
@@ -906,7 +935,6 @@ fn divider_core(
     if !((glyphs[0] >= 8 && (glyphs[1] >= 8 || plate[1])) || (glyphs[1] >= 8 && plate[0])) {
         return None;
     }
-    owner.divider_detected = true;
     let owned = OwnedTrack {
         track,
         flare: vec![],
@@ -977,48 +1005,39 @@ fn divider_core(
         {
             continue;
         }
-        let start = run.left.max(band.start);
-        let end = (run.right + 1).min(band.end);
-        if !contact
-            && (votes * 10 >= height * 9 && run.width() * 2 >= band.len()
-                || protection.rows[i].1.is_some())
-        {
-            for x in start..end {
-                if search.raw.get(x, y) < 128
+        let Some((lo, hi)) = protection.rows[i].1 else {
+            continue;
+        };
+        let start = run.left.max(band.start).max(lo);
+        let end = (run.right + 1).min(band.end).min(hi);
+        if !contact {
+            let dark = |&x: &usize| {
+                search.raw.get(x, y) < 128
                     && eligible(x, y)
                     && !search
                         .color
                         .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
-                {
-                    owner.clear.push((x, y));
-                }
-            }
+            };
+            owner
+                .clear
+                .extend((start..end).filter(dark).map(|x| (x, y)));
         }
-        let Some((lo, hi)) = protection.rows[i].1 else {
-            continue;
-        };
-        if protection.near_print[y]
-            && !(band.contains(&run.left)
-                && band.contains(&run.right)
-                && [run.left - 1, run.right + 1]
-                    .into_iter()
-                    .all(|x| search.raw.get(x, y) >= 224))
-        {
+        // Allow a one-cell stair step beside print, but only own the fitted core.
+        if protection.near_print[y] && (run.left + 1 < band.start || run.right > band.end) {
             continue;
         }
-        let (start, end) = if !contact && owner.retain_shoulders {
+        let (start, end) = if !contact && !protection.near_print[y] && owner.retain_shoulders {
             (
                 run.left.max(lo).max((a as usize).saturating_sub(1)),
                 (run.right + 1).min(hi).min(b as usize + 2),
             )
         } else {
-            (start.max(lo), end.min(hi))
+            (start, end)
         };
         if start < end {
             rows[y].1 = Some((start, end));
         }
     }
-    owner.divider_x = Some((l + r) * 0.5 + shift(height / 2));
     owner.core = core(height / 2);
     // Only blank paper can bridge a break. Recheck the decoded line
     // against the same row limits as on either side.
@@ -1036,8 +1055,7 @@ fn divider_core(
             })
         });
     }
-    // Straight rules embedded in aligned columns can support a seam, but
-    // the book layout alone does not authorize their removal.
+    // A straight rule embedded in aligned columns cannot prove a seam.
     let aligned = |r: &&RowRun| {
         let (a, b) = (r.left as isize, r.right as isize + 1);
         !clear_strip(&search.ink.ink, r.y, a - 3, a) && !clear_strip(&search.ink.ink, r.y, b, b + 3)
@@ -1047,9 +1065,11 @@ fn divider_core(
         .all(|r| r.left == runs[0].left || r.right == runs[0].right)
         && runs.iter().filter(aligned).count() * 3 > height
     {
-        rows.clear();
+        *owner = Divider::default();
+        return None;
     }
-    owner.line = (l, r, tilt);
+    owner.divider_x = Some((l + r) * 0.5 + shift(height / 2));
+    owner.tilt = tilt;
     owner.divider_rows = rows;
     Some(())
 }
@@ -1058,52 +1078,47 @@ fn fit_divider(owner: &Divider, width: usize, scale: &Scale) -> Vec<Vec<Knot>> {
     let rows = &owner.divider_rows;
     let height = rows.len();
     let w = width as f64;
-    let shift = |y: usize| owner.line.2 * y as f64 / 1000.;
+    let shift = |y: usize| owner.tilt * y as f64 / 1000.;
     let mut candidates = Vec::new();
     let mut pieces = split_ribbons(rows, &[], scale);
-    while let Some(mut piece) = pieces.pop() {
+    let mut examined = 0;
+    for _ in 0..64 {
+        pieces.sort_unstable_by_key(Vec::len);
+        let Some(mut piece) = pieces.pop() else { break };
+        examined += piece.len();
+        if examined > 32768 {
+            return vec![];
+        }
         if piece.len() < scale.px(MIN_RIBBON_PIECE_MM).max(2) {
             continue;
         }
-        // Each knot stays inside both neighbouring spans. Six knots leave
-        // space for eight full ordinary tracks in the 4096-byte record.
-        let last = piece.len() - 1;
-        let steps = last.min(5);
-        let at = |i: usize| i * last / steps;
-        let knots: Vec<_> = (0..=steps)
-            .map(|i| {
-                let y = piece[at(i)].0;
-                let (mut a, mut b) = (0.0_f64, w);
-                for &(row, left, right) in &piece[at(i.saturating_sub(1))..=at((i + 1).min(steps))]
-                {
-                    a = a.max(left as f64 - shift(row));
-                    b = b.min(right as f64 - shift(row));
-                }
-                Knot {
-                    y: quantize_row(y, height),
-                    left: ((a + shift(y)) * 65535. / w).ceil() as u16,
-                    right: ((b + shift(y)) * 65535. / w).floor() as u16,
-                }
-            })
-            .collect();
-        if knots.iter().any(|k| k.left >= k.right) {
-            pieces.push(piece.split_off(piece.len() / 2));
-            pieces.push(piece);
-            continue;
+        // Intersect the row limits in the tilted frame, then verify the decoded strip.
+        let (mut a, mut b) = (0.0_f64, w);
+        for &(row, left, right) in &piece {
+            a = a.max(left as f64 - shift(row));
+            b = b.min(right as f64 - shift(row));
         }
-        let failed = piece.iter().position(|&(y, left, right)| {
+        let knots = [piece[0].0, piece[piece.len() - 1].0].map(|y| Knot {
+            y: quantize_row(y, height),
+            left: ((a + shift(y)) * 65535. / w).ceil() as u16,
+            right: ((b + shift(y)) * 65535. / w).floor() as u16,
+        });
+        let failed = piece.iter().any(|&(y, left, right)| {
             !ribbon_columns_at(&knots, y, width, height)
                 .is_some_and(|(start, end)| left <= start && end <= right)
         });
-        if let Some(i) = failed {
-            pieces.push(piece.split_off(i + 1));
-            piece.pop();
+        if failed || knots.iter().any(|k| k.left >= k.right) {
+            pieces.push(piece.split_off(piece.len() / 2));
             pieces.push(piece);
         } else {
-            candidates.push(knots);
+            candidates.push(knots.to_vec());
         }
     }
+    if !pieces.is_empty() {
+        return vec![];
+    }
     candidates.sort_by_key(|r| std::cmp::Reverse(r[r.len() - 1].y - r[0].y));
+    candidates.truncate(MAX_OWNERSHIP_RIBBONS);
     candidates
 }
 

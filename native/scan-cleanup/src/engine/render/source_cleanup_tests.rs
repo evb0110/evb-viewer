@@ -1436,6 +1436,7 @@ fn run(
             color: None,
             layout_plane: image,
             threshold: Some(160),
+            raw_color: None,
             raw_source: image,
             prepare_quality_raster: false,
             effective_dpi: 150.,
@@ -1512,11 +1513,45 @@ fn divider_cut_and_contact_cases() {
             }
             image.row_mut(y)[a..b].fill(0);
         }
-        let (s, o) = if name == "interruption" {
-            trial(&image, 600.)
-        } else {
-            seeded(&image, book)
-        };
+        // A local spread with ample paper gets a safe ordinary repair.
+        if name != "interruption" {
+            let (s, o) = run(
+                &image,
+                observed_spread_at(1200, 800, 600., 0.9),
+                Auto,
+                book,
+                None,
+                None,
+            );
+            assert_eq!(
+                s.cutter_x,
+                Some(if name == "crossing" { 621. } else { 586. })
+            );
+            assert_eq!(
+                s.decision_basis,
+                crate::split::LayoutDecisionBasis::LocalEvidence
+            );
+            for y in 396..408 {
+                assert!((a..b).all(|x| !owns(&o, x, y)));
+                assert_eq!(owns(&o, 600, y), name == "gap");
+            }
+            assert_eq!(seeded(&image, book).0.cutter_x, None);
+            // Close the spare white corridors so the seam itself must be safe.
+            for y in (32..770).step_by(24) {
+                for k in y..y + 11 {
+                    image.row_mut(k)[570..590].fill(0);
+                    image.row_mut(k)[610..630].fill(0);
+                }
+            }
+        }
+        let (s, o) = run(
+            &image,
+            observed_spread_at(1200, 800, 600., 0.9),
+            Auto,
+            book,
+            None,
+            None,
+        );
         if name == "gap" {
             assert!((593.0..607.0).contains(&s.cutter_x.unwrap()));
             assert!(owns(&o, 600, 100));
@@ -1894,7 +1929,7 @@ fn assert_print_survives(print: &BinaryImage, page: &crate::engine::render::Page
 }
 
 #[test]
-fn divider_book_authorizes_only_a_cut() {
+fn divider_book_preserves_a_single_newspaper() {
     let mut image = newspaper();
     let book = spread_book(1200, 800);
     let mut weak = book;
@@ -1905,15 +1940,8 @@ fn divider_book_authorizes_only_a_cut() {
     let other = spread_book(1400, 900);
     for prior in [None, Some(weak), Some(other), Some(drift), Some(book)] {
         let (s, o) = seeded(&image, prior);
-        assert_eq!(s.cutter_x.is_some(), prior == Some(book));
-        if prior == Some(book) {
-            assert_eq!(
-                s.decision_basis,
-                crate::split::LayoutDecisionBasis::CohortReconciled
-            );
-        } else {
-            assert!(s.diagnostics.abstained);
-        }
+        assert_eq!(s.cutter_x, None, "{prior:?}");
+        assert_eq!(s.classification, SingleUncutPage);
         for y in 0..800 {
             assert!((596..604 + usize::from(y % 7 == 0)).all(|x| !owns(&o, x, y)));
         }
@@ -2108,4 +2136,187 @@ fn divider_twenty_piece_replay() {
             assert!(mask.get(1318, i * 110 + 50), "piece {i}");
         }
     }
+}
+
+#[test]
+fn divider_source_stroke_vetoes_reduced_ribbon() {
+    let mut image = newspaper();
+    for y in 0..800 {
+        image.row_mut(y)[605..640].fill(255);
+    }
+    let mut source = sheet(4800, 3200, |y, row| {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            *pixel = image.get(x / 4, y / 4);
+        }
+    });
+    for tone in [255, 170, 0] {
+        if tone != 255 {
+            source.row_mut(1601)[2350..2450].fill(tone);
+        }
+        let mut split = observed_spread_at(4800, 3200, 2444., 0.9);
+        let out = super::resolve(
+            super::Input {
+                rotated: &image,
+                color: None,
+                layout_plane: &image,
+                threshold: Some(160),
+                raw_color: None,
+                raw_source: &source,
+                prepare_quality_raster: false,
+                effective_dpi: 150.,
+                calibration: super::PageCalibration::estimate(&image, 150., Default::default()),
+                scale_x: 0.25,
+                full_width: 4800,
+                full_height: 3200,
+                options: &options(None, None),
+                document_prior: None,
+                manual_protected: None,
+            },
+            &mut split,
+        );
+        assert_eq!(split.cutter_x, Some(2444.));
+        assert_eq!(owns(&out, 600, 400), tone == 255, "source tone {tone}");
+    }
+}
+
+#[test]
+fn divider_rejected_rows_never_clear_a_cut() {
+    let mut image = spread_fixture(14, 0., false, false);
+    for y in 440..452 {
+        image.row_mut(y)[666..674].fill(0);
+    }
+    for (case, range) in [("stem", 659..660), ("rule", 641..677)] {
+        image.row_mut(700)[range].fill(0);
+        let owner = measured(&image, 659., false, None);
+        if case == "stem" {
+            assert!(owner.divider.clear.contains(&(659, 300)));
+        }
+        for y in [439, 440, 451, 452, 699, 700, 701] {
+            if case == "stem" && y >= 699 {
+                continue;
+            }
+            assert!(
+                !owner.divider.clear.contains(&(659, y)),
+                "unproved row {y} {case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn divider_native_strip_selectivity() {
+    use jpeg_encoder::{ColorType, Encoder};
+    use zune_jpeg::{
+        zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+        JpegDecoder,
+    };
+    let mut clean = 0;
+    let marks = [21, 399, 780];
+    for factor in [2, 3] {
+        let (w, h) = (1200 * factor, 800 * factor);
+        for case in ["uneven", "grain", "jpeg", "gray", "rgb"] {
+            let mut grid = newspaper();
+            for y in 0..800 {
+                grid.row_mut(y)[605..640].fill(255);
+            }
+            let mut seed = 7u32;
+            let mut source = sheet(w, h, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let black = grid.get(x / factor, y / factor) == 0
+                        || (x == 596 * factor - 1 && y % 3 == 1);
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let grain = if case == "grain" {
+                        (seed >> 27) as u8
+                    } else {
+                        0
+                    };
+                    *p = match (case, black) {
+                        ("uneven", true) => 0,
+                        ("uneven", false) => 255,
+                        ("gray", true) => 58,
+                        ("gray", false) => 232,
+                        (_, true) => 25 + grain,
+                        (_, false) => 245 - grain,
+                    };
+                }
+            });
+            if case == "jpeg" {
+                let mut encoded = Vec::new();
+                Encoder::new(&mut encoded, 85)
+                    .encode(source.data(), w as u16, h as u16, ColorType::Luma)
+                    .unwrap();
+                let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
+                let bytes = JpegDecoder::new_with_options(std::io::Cursor::new(encoded), opts)
+                    .decode()
+                    .unwrap();
+                source = GrayImage::from_vec(w, h, w, bytes).unwrap();
+            }
+            let image = source.downscale_to_fit(1200, 800);
+            let mut rgb = (case == "rgb").then(|| {
+                let mut c = scan_primitives::RgbImage::new(w, h, [245; 3]);
+                for y in 0..h {
+                    for x in 0..w {
+                        let p = source.get(x, y);
+                        c.set(x, y, [p, p, p - 1]);
+                    }
+                }
+                c
+            });
+            let color = rgb.as_ref().map(|c| c.resample_to_dimensions(1200, 800));
+            for stroke in [false, true] {
+                // Hold the measured grid fixed to isolate marks lost in reduction.
+                if stroke {
+                    for y in marks {
+                        for x in 589 * factor..611 * factor {
+                            if let Some(c) = rgb.as_mut() {
+                                c.set(x, y * factor + 1, [244, 244, 100]);
+                            } else {
+                                source.set(x, y * factor + 1, 170);
+                            }
+                        }
+                    }
+                }
+                let mut split = observed_spread_at(w, h, (611 * factor) as f64, 0.9);
+                let out = super::resolve(
+                    super::Input {
+                        rotated: &image,
+                        color: color.as_ref(),
+                        raw_color: rgb.as_ref(),
+                        layout_plane: &image,
+                        threshold: Some(160),
+                        raw_source: &source,
+                        prepare_quality_raster: false,
+                        effective_dpi: 150.,
+                        calibration: super::PageCalibration::estimate(
+                            &image,
+                            150.,
+                            Default::default(),
+                        ),
+                        scale_x: 1. / factor as f64,
+                        full_width: w,
+                        full_height: h,
+                        options: &options(None, None),
+                        document_prior: None,
+                        manual_protected: None,
+                    },
+                    &mut split,
+                );
+                assert_eq!(split.cutter_x, Some((611 * factor) as f64));
+                let mask = rasterize_ribbons(&out.geometry.unwrap().ribbons(), w, h);
+                let removed = marks.map(|y| mask.get(600 * factor, y * factor + 1));
+                eprintln!("selectivity {case} {factor} {stroke} {removed:?}");
+                if stroke {
+                    for y in marks {
+                        assert!(
+                            (589 * factor..611 * factor).all(|x| !mask.get(x, y * factor + 1)),
+                            "{case} {factor} stroke {y}"
+                        );
+                    }
+                } else if removed == [true; 3] {
+                    clean += 1;
+                }
+            }
+        }
+    }
+    assert!(clean >= 8, "only {clean}/10 clean bars accepted");
 }

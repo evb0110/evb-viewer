@@ -1560,3 +1560,19 @@ fn a_tilted_parallel_rail_survives_divider_adoption() {
         assert!(!mask.get(x + 5, y));
     }
 }
+
+#[test]
+fn divider_excess_fragments_leave_ordinary_tracks_alone() {
+    let d = Divider {
+        divider_rows: (0..HEIGHT)
+            .map(|y| (y, (y % 10 != 0).then_some((594, 606))))
+            .collect(),
+        ..Divider::default()
+    };
+    let pieces = d.beside_cut(600, &BinaryImage::new(WIDTH, HEIGHT), DPI, None);
+    assert!(
+        pieces.0.is_empty(),
+        "{} pieces after budget exhaustion",
+        pieces.0.len()
+    );
+}
