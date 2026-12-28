@@ -10504,6 +10504,83 @@ mod tests {
     }
 
     #[gpui::test]
+    fn facing_fractional_edges_plan_both_columns_at_the_same_zoom(cx: &mut gpui::TestAppContext) {
+        for rtl in [false, true] {
+            tab::tests::with_reader(cx, |v, _, cx| {
+                v.viewport = (500.25, 500.25);
+                v.scale_factor = 1.;
+                v.continuous = true;
+                v.view_mode = layout::ViewMode::Facing;
+                v.right_to_left = Some(rtl);
+                v.zoom = Zoom::Manual(1.);
+                v.jump(1);
+                v.clear_page_turn_hold();
+                let geometry = v.layout(v.viewport, 1.);
+                v.geometry = Some(geometry.clone());
+                let (left, right) = if rtl { (2, 1) } else { (1, 2) };
+                let l = geometry.page_rects[left - 1];
+                let r = geometry.page_rects[right - 1];
+                let viewport = v.viewport;
+                for (x, expected) in [
+                    (r.left - viewport.0 - 0.5, vec![left]),
+                    // A logical gap of 0.1 still rounds into the last device pixel.
+                    (r.left - viewport.0 - 0.1, vec![left, right]),
+                    // A logical sliver on the left rounds out of the pane.
+                    (l.left + l.width - 0.25, vec![right]),
+                    (r.left - viewport.0 - 0.5, vec![left]),
+                ] {
+                    v.scroll = Scroll {
+                        left: x,
+                        top: l.top,
+                        ..Scroll::default()
+                    };
+                    let placed = v.place(&geometry, 1.);
+                    let mut actual: Vec<_> = placed.iter().map(|p| p.page).collect();
+                    actual.sort_unstable();
+                    let mut expected = expected;
+                    expected.sort_unstable();
+                    assert_eq!(actual, expected, "rtl={rtl}, x={x}");
+                    assert!(v.plan(&placed, viewport, 1., false, false, cx));
+                    let mut planned: Vec<_> = v.planned.iter().map(|k| k.page as usize).collect();
+                    planned.sort_unstable();
+                    planned.dedup();
+                    assert_eq!(planned, expected);
+                }
+
+                // The vertical candidate range must also enclose a rounded edge.
+                let next = geometry.page_rects[left + 1];
+                v.scroll.left = next.left;
+                v.scroll.top = next.top - viewport.1 - 0.1;
+                assert!(v.place(&geometry, 1.).iter().any(|p| p.page == left + 2));
+                v.scroll.top -= 0.4;
+                assert!(!v.place(&geometry, 1.).iter().any(|p| p.page == left + 2));
+
+                // Undrawable pages still occupy their visible rectangle.
+                let size = crate::engine::DjvuPageSize {
+                    width: 1200,
+                    height: 1600,
+                    dpi: 150,
+                    rotation: 0,
+                };
+                let (mut djvu, _) = Djvu::new(crate::engine::DjvuDocument {
+                    epoch: 1,
+                    page_count: 2,
+                    doc_type: "bundled".into(),
+                    pages: vec![Some(size); 2],
+                })
+                .unwrap();
+                djvu.refuse(right as u32);
+                v.document.as_mut().unwrap().source = Source::Djvu(djvu);
+                v.scroll.left = r.left - viewport.0 - 0.1;
+                v.scroll.top = l.top;
+                let placed = v.place(&geometry, 1.);
+                let unavailable = placed.iter().find(|p| p.page == right).unwrap();
+                assert!(v.key(unavailable, [0, 0, 1, 1]).is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn a_zoom_command_keeps_the_old_picture_and_its_marks_until_the_new_one_is_whole(
         cx: &mut gpui::TestAppContext,
     ) {
