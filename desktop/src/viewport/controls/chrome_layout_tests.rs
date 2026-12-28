@@ -165,7 +165,8 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
     cx.simulate_mouse_down(at(0.), MouseButton::Left, Modifiers::none());
     let mut printed = Vec::new();
     for fraction in [0.12, 0.27, 0.53, 0.82, 1., 0.79, 0.48, 0.24, 0.] {
-        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
         // Don't mistake the previous frame's strip for this frame's. The toolbar can
         // be cached: in that case its most recently drawn label is still on screen.
         cx.update(|_, cx| {
@@ -178,7 +179,10 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
         let (expected, number, bounds) = cx.read(|cx| {
             let layouts = &cx.global::<TextLayouts>().0;
             let Some((number, shaped)) = layouts.get("scroll-number") else {
-                assert!(printed.is_empty() && fraction < 0.53, "no strip at {fraction}");
+                assert!(
+                    printed.is_empty() && fraction < 0.53,
+                    "no strip at {fraction}"
+                );
                 return (String::new(), String::new(), None);
             };
             let page = &layouts["page-label-text"].0;
