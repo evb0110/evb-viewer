@@ -465,6 +465,35 @@ fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn writer_exit_keeps_edits_without_suggesting_a_different_folder(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("writer-exited", cx);
+    view.update(cx, |viewer, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_refused(
+            crate::engine::Error::new("exited", "engine exited without a reply"),
+            cx,
+        );
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-t")
+            .unwrap();
+        assert!(viewer.unsaved(cx));
+        assert_eq!(
+            toast.title.as_ref(),
+            "Your changes could not be written into the PDF. They remain open here."
+        );
+        assert!(
+            !toast
+                .actions
+                .iter()
+                .any(|a| a.id.as_ref() == "save-refusal-as")
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     cx: &mut gpui::TestAppContext,
 ) {

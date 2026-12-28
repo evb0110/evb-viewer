@@ -1385,6 +1385,40 @@ pub(crate) fn is_blank_scan_candidate(
         && !has_significant_chroma(chroma_evidence(analysis, analysis_rgb, 0))
 }
 
+#[inline]
+pub(crate) fn accumulate_hist_4way(
+    slice: &[u8],
+    h0: &mut [u32; 256],
+    h1: &mut [u32; 256],
+    h2: &mut [u32; 256],
+    h3: &mut [u32; 256],
+) {
+    let chunks = slice.chunks_exact(8);
+    let remainder = chunks.remainder();
+    for chunk in chunks {
+        let i0 = chunk[0] as usize;
+        let i1 = chunk[1] as usize;
+        let i2 = chunk[2] as usize;
+        let i3 = chunk[3] as usize;
+        h0[i0] = h0[i0].wrapping_add(1);
+        h1[i1] = h1[i1].wrapping_add(1);
+        h2[i2] = h2[i2].wrapping_add(1);
+        h3[i3] = h3[i3].wrapping_add(1);
+        let i4 = chunk[4] as usize;
+        let i5 = chunk[5] as usize;
+        let i6 = chunk[6] as usize;
+        let i7 = chunk[7] as usize;
+        h0[i4] = h0[i4].wrapping_add(1);
+        h1[i5] = h1[i5].wrapping_add(1);
+        h2[i6] = h2[i6].wrapping_add(1);
+        h3[i7] = h3[i7].wrapping_add(1);
+    }
+    for &value in remainder {
+        let idx = value as usize;
+        h0[idx] = h0[idx].wrapping_add(1);
+    }
+}
+
 /// Evaluates `is_blank_luminance(luminance_evidence_region(image, region))` with
 /// an early exit on `robust_luminance_range` before scanning per-pixel edges.
 fn is_blank_luminance_region(
@@ -1397,30 +1431,7 @@ fn is_blank_luminance_region(
     let mut h3 = [0u32; 256];
     for y in top..bottom {
         let slice = &image.row(y)[left..right];
-        let chunks = slice.chunks_exact(8);
-        let remainder = chunks.remainder();
-        for chunk in chunks {
-            let i0 = chunk[0] as usize;
-            let i1 = chunk[1] as usize;
-            let i2 = chunk[2] as usize;
-            let i3 = chunk[3] as usize;
-            h0[i0] = h0[i0].wrapping_add(1);
-            h1[i1] = h1[i1].wrapping_add(1);
-            h2[i2] = h2[i2].wrapping_add(1);
-            h3[i3] = h3[i3].wrapping_add(1);
-            let i4 = chunk[4] as usize;
-            let i5 = chunk[5] as usize;
-            let i6 = chunk[6] as usize;
-            let i7 = chunk[7] as usize;
-            h0[i4] = h0[i4].wrapping_add(1);
-            h1[i5] = h1[i5].wrapping_add(1);
-            h2[i6] = h2[i6].wrapping_add(1);
-            h3[i7] = h3[i7].wrapping_add(1);
-        }
-        for &value in remainder {
-            let idx = value as usize;
-            h0[idx] = h0[idx].wrapping_add(1);
-        }
+        accumulate_hist_4way(slice, &mut h0, &mut h1, &mut h2, &mut h3);
     }
     let mut histogram = [0u64; 256];
     for i in 0..256 {
