@@ -19257,7 +19257,7 @@ fn finished_result_discard_removes_only_the_selected_scan(cx: &mut gpui::TestApp
     use crate::jobs::checkpoint::waiting::WAITING;
     use std::fs;
     let (root, handle, _visual) = window_of("finished-scan-actions", &["source.pdf"], cx);
-    let slots = root.join("finished-v1/engine-checkpoints");
+    let slots = root.join("finished-v1").join("engine-checkpoints");
     let slot = |key: &str| slots.join(key.repeat(64));
     for key in ["a", "b"] {
         let dir = slot(key);
@@ -19309,7 +19309,8 @@ fn committed_scans_have_one_owner_before_save_or_discard(cx: &mut gpui::TestAppC
     let bytes = crate::whiteboard::build_blank_pdf(1);
     for key in ["a", "b"] {
         let dir = root
-            .join("finished-v1/engine-checkpoints")
+            .join("finished-v1")
+            .join("engine-checkpoints")
             .join(key.repeat(64));
         fs::create_dir_all(dir.join("job")).unwrap();
         let file = dir.join("job/output");
@@ -19384,7 +19385,8 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
     let (root, handle, _visual) = window_of("retry-scan-receipt", &["source.pdf"], cx);
     let store = Store::open(&root.join("store")).unwrap();
     let dir = root
-        .join("finished-v1/engine-checkpoints")
+        .join("finished-v1")
+        .join("engine-checkpoints")
         .join("c".repeat(64));
     let file = dir.join("job/output");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -19510,7 +19512,8 @@ fn consumed_scan_without_a_payload_is_not_offered() {
     let store = Store::open(&root.path().join("store")).unwrap();
     let dir = root
         .path()
-        .join("finished-v1/engine-checkpoints")
+        .join("finished-v1")
+        .join("engine-checkpoints")
         .join("d".repeat(64));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(WAITING), br#"{"id":"finished-done"}"#).unwrap();
@@ -19529,7 +19532,8 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
     let (root, handle, _visual) = window_of(scratch, &["source.pdf"], cx);
     let store = Store::open(&root.join("store")).unwrap();
     let dir = root
-        .join("finished-v1/engine-checkpoints")
+        .join("finished-v1")
+        .join("engine-checkpoints")
         .join("a".repeat(64));
     let file = dir.join("job/output");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
