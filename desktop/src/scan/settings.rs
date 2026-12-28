@@ -1078,6 +1078,29 @@ mod tests {
     }
 
     #[test]
+    fn turn_restore_copied_half_uses_each_pages_automatic_fold() {
+        let mut options = Options::default();
+        options.edit_page(1, |p| {
+            p.box_seam = Some(0.60);
+            p.manual_content_boxes.left = Some(Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.05,
+                y_normalized: 0.1,
+                width_normalized: 0.2,
+                height_normalized: 0.8,
+            });
+        });
+        options.copy_page_to_scope(1, 2, &[], CopyScope::All);
+        options.edit_all_pages(|p| p.rotate_to(180));
+        for (number, fold) in [(1, 0.40), (2, 0.55)] {
+            options.edit_page(number, |p| p.measured_fold(fold));
+            let crop = options.page(number).manual_content_boxes.right.unwrap();
+            let x = fold + crop.x_normalized;
+            assert!((x - 0.75).abs() < 1e-12, "page {number} started at {x}");
+        }
+    }
+
+    #[test]
     fn copy_page_to_all_sets_page_override_defaults_and_changes_detection_signature() {
         let mut options = Options::default();
         options.edit_page(2, |page| {
