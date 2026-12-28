@@ -4394,3 +4394,38 @@ fn explicit_markup_creation_reports_a_new_object_beside_a_namesake() {
     assert_eq!(read_annotation_name(doc.get_dictionary(new).unwrap()).as_deref(), Some("M-1"));
     assert!(!doc.get_dictionary(existing).unwrap().has(b"Contents"));
 }
+
+#[test]
+fn shared_markup_edits_must_agree_on_text_and_pdf_geometry() {
+    for subtype in ["Underline", "StrikeOut", "Highlight"] {
+        for conflict in ["none", "text", "geometry"] {
+            let (mut doc, owner, other) = two_page_document();
+            let id = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => subtype, "P" => owner,
+                "Rect" => vec![20.into(),20.into(),100.into(),50.into()],
+                "QuadPoints" => vec![20.into(),50.into(),100.into(),50.into(),20.into(),20.into(),100.into(),20.into()],
+            });
+            for page in [owner, other] { set_annots(&mut doc, page, &[id]); }
+            let hints = (0..2).map(|page| {
+                let text = if page == 1 && conflict == "text" { "Different" } else { "Edited" };
+                let left = if page == 1 && conflict == "geometry" { 0.2 } else { 0.1 };
+                let rect = serde_json::json!({"left":left,"top":0.5,"width":0.4,"height":0.3});
+                serde_json::from_value(serde_json::json!({
+                    "subtype":subtype, "source":"editor", "pageIndex":page, "contents":text,
+                    "appAnnotationId":format!("local-{page}"), "annotationId":format_pdf_object_ref(id),
+                    "markerRect":rect, "markupGeometry":[rect], "color":"#00ff00"
+                })).unwrap()
+            }).collect();
+            let markup = MarkupMutation { hints };
+            if conflict == "none" {
+                let saved = recovery_save(doc, &NativeMutationsFile { markup: Some(markup), ..Default::default() }, false);
+                let mark = saved.get_dictionary(id).unwrap();
+                assert_eq!(mark.get(b"Contents").ok().and_then(pdf_string_to_text).as_deref(), Some("Edited"));
+                assert_eq!(canonical_markup_subtype(mark).as_deref(), Some(subtype));
+            } else {
+                let error = apply_markup_mutations(&mut doc, &markup, "D:20260831130000Z").unwrap_err();
+                assert!(error.to_string().contains("Conflicting edits to shared text markup"), "{error}");
+            }
+        }
+    }
+}
