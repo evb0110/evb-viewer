@@ -14,6 +14,8 @@ use std::{
 /// The user password of the protected fixtures: no store file, draft or log may ever hold it.
 const SENTINEL: &str = "Sentinel-Pw-7f3a";
 
+const MARK: [[f64; 8]; 1] = [[30., 130., 200., 130., 30., 100., 200., 100.]];
+
 fn root(name: &str) -> (PathBuf, Store) {
     let docs = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(name);
     fs::create_dir_all(&docs).unwrap();
@@ -40,26 +42,12 @@ fn plain(path: &Path, broken: bool) {
             content.len()
         ));
     }
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    super::page_process_tests::write_pdf(path, objects);
+    if broken {
+        let pdf = fs::read_to_string(path).unwrap();
+        let (body, _) = pdf.split_once("startxref\n").unwrap();
+        fs::write(path, format!("{body}startxref\n0\n%%EOF\n")).unwrap();
     }
-    let xref = pdf.len();
-    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
-    for offset in offsets {
-        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
-    }
-    let start = if broken { 0 } else { xref };
-    pdf.extend(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .bytes(),
-    );
-    fs::write(path, pdf).unwrap();
 }
 
 /// `qpdf --encrypt`: AES-256 with `user` (empty for restrictions alone) and an owner password.
@@ -190,13 +178,7 @@ fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_sto
         .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
         .unwrap();
     let pages = boxes(&copy);
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     let permit = Arc::new(());
     edits
         .clone()
@@ -305,13 +287,7 @@ fn a_direct_encrypt_dictionary_opens_displays_and_saves() {
     edits
         .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
         .unwrap();
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     edits.save(None, &revision, &pages).unwrap();
     assert!(!encrypted(&source));
     assert!(text(&source).contains("Page number 1"));
@@ -335,35 +311,137 @@ fn restrictions_alone_open_without_a_password_and_a_signed_original_needs_save_a
         "an unedited copy is not kept"
     );
 
-    // A signature field with a value: a plain Save would invalidate it.
     let signed = docs.join("signed-clear.pdf");
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
-        "<< /Length 0 >>\nstream\n\nendstream",
-        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>",
-        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
-         /ByteRange [0 10 20 30] /Contents <00112233> >>",
-    ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend(b"xref\n0 7\n0000000000 65535 f \n");
-    for offset in offsets {
-        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
-    }
-    pdf.extend(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
-    fs::write(&signed, pdf).unwrap();
+    signature_field(&signed, true);
     let source = docs.join("signed.pdf");
     encrypt(&signed, &source, SENTINEL);
     let edits = opened(PilotEdit::unlock(&source, &store, Some(&secret(SENTINEL))).unwrap());
     assert!(edits.needs_save_as(), "a signed original needs Save As");
-    edits.retire(true).unwrap();
+    check_signed_save(&source, edits, true);
+}
+
+pub(crate) fn signature_field(path: &Path, filled: bool) {
+    let value = if filled { "/V 6 0 R" } else { "" };
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R {value} >>"
+        ),
+    ];
+    if filled {
+        objects.push(
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+             /ByteRange [0 10 20 30] /Contents <00112233> >>"
+                .into(),
+        );
+    }
+    super::page_process_tests::write_pdf(path, objects);
+}
+
+fn marked(source: &Path, edits: &mut PilotEdit, delete: bool) -> (String, Arc<[PageBox]>) {
+    let input = edits
+        .working()
+        .map_or_else(|| source.to_owned(), |lease| lease.path.clone());
+    let revision = engine::file_revision(&input).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&input).unwrap(), &revision)
+        .unwrap();
+    let mut pages = boxes(&input);
+    if delete {
+        let op = super::PageOp::Delete { pages: vec![0] };
+        let ticket = edits.begin_pages(op, &revision, pages).unwrap();
+        edits.finish_pages(ticket.run()).unwrap();
+        let current = working(edits);
+        pages = boxes(&current);
+        assert_eq!(pages.len(), 1);
+        edits
+            .import(PilotEdit::read_annotations(&current).unwrap(), &revision)
+            .unwrap();
+    }
+    edits.highlight(0, pages[0], &MARK).unwrap();
+    (revision, pages)
+}
+
+fn assert_marked(path: &Path) {
+    use crate::history::annotations::Kind;
+    let notes = PilotEdit::read_annotations(path).unwrap();
+    assert!(notes.iter().any(|note| note.kind == Kind::TextMarkup));
+}
+
+fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
+    let original = fs::read(source).unwrap();
+    let (revision, pages) = marked(source, &mut edits, delete);
+    // Leave the first chooser unanswered, then retry, including a choice of the original.
+    for (target, code) in [
+        (None, "save-as"),
+        (None, "save-as"),
+        (Some(source), "signed-original"),
+    ] {
+        let result = edits.save(target, &revision, &pages);
+        assert_eq!(fs::read(source).unwrap(), original);
+        assert_eq!(result.unwrap_err().code, code);
+        assert!(edits.needs_save_as() && edits.dirty());
+    }
+    let copy = source.with_file_name("copy.pdf");
+    edits.save(Some(&copy), &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(boxes(&copy).len(), pages.len());
+    assert_marked(&copy);
+    assert_eq!(fs::read(source).unwrap(), original);
+    edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_preserves_signed_originals_even_after_deleting_the_signature_page() {
+    for (name, delete) in [("signed-mark", false), ("signed-delete", true)] {
+        let (docs, store) = root(name);
+        let source = docs.join("signed.pdf");
+        signature_field(&source, true);
+        check_signed_save(&source, PilotEdit::new(source.clone(), Some(store)), delete);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_accepts_an_empty_signature_field() {
+    let (docs, store) = root("unsigned-field");
+    let source = docs.join("empty.pdf");
+    signature_field(&source, false);
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    let (revision, pages) = marked(&source, &mut edits, false);
+    edits.save(None, &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+    assert_marked(&source);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_checks_a_large_signed_original() {
+    use std::io::{Seek, SeekFrom, Write};
+    let (docs, store) = root("large-signed");
+    let source = docs.join("large.pdf");
+    signature_field(&source, true);
+    // Put the cross-reference table beyond 512 MiB. The gap is PDF whitespace, a sparse hole.
+    let pdf = fs::read_to_string(&source).unwrap();
+    let (body, table) = pdf.split_once("xref\n").unwrap();
+    let (table, _) = table.split_once("startxref\n").unwrap();
+    let offset = 512 * 1024 * 1024;
+    let mut file = fs::File::create(&source).unwrap();
+    file.write_all(body.as_bytes()).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    write!(file, "xref\n{table}startxref\n{offset}\n%%EOF\n").unwrap();
+    drop(file);
+    let original = crate::preview_cache::hash_file(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    let (revision, pages) = marked(&source, &mut edits, false);
+    let result = edits.save(None, &revision, &pages);
+    assert_eq!(crate::preview_cache::hash_file(&source).unwrap(), original);
+    assert_eq!(result.unwrap_err().code, "save-as");
+    assert!(edits.dirty());
 }
 
 /// A file cut off in transfer has lost its second page: the original stays as it is, and the repaired
@@ -394,13 +472,7 @@ fn a_cut_off_pdf_opens_as_an_incomplete_copy_that_never_replaces_it() {
     edits
         .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
         .unwrap();
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     // A plain Save, Repair PDF and Save, and a Save As that names the original.
     for (save_as, repair, code) in [
         (None, false, "save-as"),
@@ -474,4 +546,145 @@ fn a_damaged_pdf_opens_as_its_repaired_copy_and_repair_and_save_publishes_a_vali
     );
     assert!(text(&source).contains("Page number 1"));
     edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_second_save_as_still_refuses_the_renamed_signed_original() {
+    for replaced in [false, true] {
+        let (docs, store) = root(&format!("renamed-signed-{replaced}"));
+        let source = docs.join("Book.pdf");
+        let moved = docs.join("Book-old.pdf");
+        signature_field(&source, true);
+        let original = fs::read(&source).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store));
+        let (revision, pages) = marked(&source, &mut edits, true);
+        fs::rename(&source, &moved).unwrap();
+        if replaced {
+            plain(&source, false);
+        }
+        let other = fs::read(&source).ok();
+        for _ in 0..2 {
+            let error = edits.save(Some(&moved), &revision, &pages).unwrap_err();
+            assert_eq!(error.code, "signed-original");
+            assert_eq!(fs::read(&moved).unwrap(), original);
+            assert_eq!(fs::read(&source).ok(), other);
+            assert!(edits.dirty());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn permissions_on_prepared_and_ordinary_saves() {
+    for (name, catalog, restricted, protected) in [
+        (
+            "rights",
+            "/Perms << /UR3 4 0 R >> /AcroForm << /Fields [] >>",
+            false,
+            false,
+        ),
+        ("prepared-rights", "/Perms << /UR3 4 0 R >>", true, true),
+        ("null-form", "/AcroForm null", true, false),
+        ("no-fields", "/AcroForm << >>", true, false),
+    ] {
+        let (docs, store) = root(name);
+        let clear = docs.join("clear.pdf");
+        super::page_process_tests::write_pdf(
+            &clear,
+            vec![
+                format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+                "<< /Type /Sig /ByteRange [0 10 20 30] /Contents <00112233> >>".into(),
+            ],
+        );
+        let source = docs.join("source.pdf");
+        let mut edits = if restricted {
+            encrypt(&clear, &source, "");
+            opened(PilotEdit::unlock(&source, &store, None).unwrap())
+        } else {
+            fs::rename(clear, &source).unwrap();
+            PilotEdit::new(source.clone(), Some(store))
+        };
+        assert_eq!(edits.needs_save_as(), protected, "{name}");
+        let original = fs::read(&source).unwrap();
+        let (revision, pages) = marked(&source, &mut edits, false);
+        let result = edits.save(None, &revision, &pages);
+        if protected {
+            assert_eq!(result.unwrap_err().code, "save-as");
+            assert_eq!(fs::read(&source).unwrap(), original);
+        } else {
+            result.unwrap();
+            assert_marked(&source);
+        }
+    }
+}
+
+fn signed_sample() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+         /ByteRange [0 10 20 30] /Contents <00112233> >>",
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(b"xref\n0 7\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    pdf
+}
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn extract_discloses_signatures_only_on_signed_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let strings = crate::shell::catalog::Strings::default();
+    for signed in [false, true] {
+        let path = root.join(format!("sample-{signed}.pdf"));
+        if signed {
+            fs::write(&path, signed_sample()).unwrap();
+        } else {
+            plain(&path, false);
+        }
+        let source = crate::output::Source {
+            originals: Vec::new(),
+            grant: crate::application::grant::Grant::acquire(path.clone()).unwrap(),
+            destination: path,
+            lease: None,
+            edits: None,
+            components: None,
+            total: if signed { 1 } else { 2 },
+            owner: 11,
+            store: crate::store::Store::open(&root.join("profile")).unwrap(),
+        };
+        let copy = source
+            .choose_copy(
+                std::time::SystemTime::now(),
+                root.join(format!("copy-{signed}.pdf")),
+                &strings,
+            )
+            .unwrap();
+        let written = source
+            .extract(
+                vec![0],
+                Default::default(),
+                copy,
+                &strings,
+                &crate::jobs::Stop::default(),
+            )
+            .unwrap();
+        assert_eq!(written.signature_warning, signed);
+    }
 }

@@ -1441,7 +1441,7 @@ Per"
             row_span: None,
             col_span: None,
         });
-        let table = ocr_page(&[right_cell, left_cell]);
+        let table = ocr_page(&[right_cell.clone(), left_cell.clone()]);
         let mut draft = Draft::new(&table);
         // Layout puts col 0 ("First 12") at paragraph 0 and col 1 ("Second 12") at paragraph 1.
         draft.edit(0, "First 14".into(), Choice::Auto);
@@ -1456,6 +1456,26 @@ Per"
                 ]
             })),
             "reordered table edits must use original stored indices sorted ascending"
+        );
+
+        // A bilingual ledger still starts on the left.
+        right_cell.text = "ספר 12".into();
+        let mixed = ocr_page(&[right_cell.clone(), left_cell.clone()]);
+        let mut draft = Draft::new(&mixed);
+        draft.edit(1, "ספר 14".into(), Choice::Auto);
+        assert_eq!(
+            correction(&mixed, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 1, "before": "12", "after": "14"}]}))
+        );
+
+        // The second logical value in Hebrew is the physically left one.
+        left_cell.text = "דף 12".into();
+        let table = ocr_page(&[right_cell, left_cell]);
+        let mut draft = Draft::new(&table);
+        draft.edit(1, "דף 14".into(), Choice::Auto);
+        assert_eq!(
+            correction(&table, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 3, "before": "12", "after": "14"}]}))
         );
 
         // BOM splitting one stored word into two review tokens: editing the split line is refused,

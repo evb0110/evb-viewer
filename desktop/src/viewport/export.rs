@@ -11,6 +11,7 @@ use crate::{
     output::{
         self,
         docx::{Outcome, Request},
+        text_lost_message,
     },
     pilot_edit::combine::{FileLoss, Lost},
     shell::{
@@ -173,6 +174,13 @@ impl Viewer {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
 
+    #[cfg(test)]
+    pub(super) fn start_docx_for_test(&mut self) -> Stop {
+        let stop = Stop::default();
+        self.export.running = Some((Running::Docx(stop.clone()), 1, 5));
+        stop
+    }
+
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
     }
@@ -192,7 +200,12 @@ impl Viewer {
 
     /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
     /// success toast (Success tone + Show in folder) rather than the editor error toast.
-    pub(super) fn extracted_pages_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn extracted_pages_saved(
+        &mut self,
+        path: PathBuf,
+        signature_warning: bool,
+        cx: &mut Context<Self>,
+    ) {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -213,7 +226,13 @@ impl Viewer {
         self.export.extracted = Some(seq);
         self.export.outcome = Some(ExportOutcome {
             seq,
-            description: None,
+            description: signature_warning.then(|| {
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("pageOps.rewrittenSignatures")
+                    .to_owned()
+            }),
             detail: None,
             line,
             warn: false,
@@ -701,30 +720,6 @@ impl Viewer {
     }
 }
 
-/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
-fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
-    const NAMED: usize = 20;
-    let mut listed = pages
-        .iter()
-        .take(NAMED)
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    if pages.len() > NAMED {
-        listed = fill(
-            strings.text("scanCleanup.sourceTextOmittedMorePages"),
-            &[
-                ("pages", listed),
-                ("remaining", (pages.len() - NAMED).to_string()),
-            ],
-        );
-    }
-    fill(
-        &strings.count("djvu.textLostPages", pages.len()),
-        &[("pages", listed)],
-    )
-}
-
 /// The same for documents made of several files: one line for each file that lost something.
 pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     let message = |loss: &FileLoss| match &loss.lost {
@@ -1094,7 +1089,6 @@ impl Viewer {
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
     fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
-        let view = self.document.as_ref()?;
         let shared = self.shared()?.read(cx);
         if shared.saving
             || shared.paging
@@ -1105,20 +1099,30 @@ impl Viewer {
         {
             return None;
         }
-        let (grant, lease) = view.revision_authority();
+        let source = self.copy_source(cx)?;
         if shared
             .lease()
             .as_ref()
             .map(|working| working.path.as_path())
-            != lease.as_ref().map(|held| held.path.as_path())
+            != source.lease.as_ref().map(|held| held.path.as_path())
         {
             return None;
         }
+        Some(source)
+    }
+
+    /// A finished Optimize candidate needs the protected names and identities even while
+    /// the view is catching up. Only a fresh snapshot requires the displayed revision.
+    pub(super) fn copy_source(&self, cx: &gpui::App) -> Option<output::Source> {
+        let view = self.document.as_ref()?;
+        let shared = self.shared()?.read(cx);
+        let (grant, lease) = view.revision_authority();
         let components = match &view.source {
             super::Source::Pdf(_) => None,
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
+            originals: shared.originals(),
             grant,
             destination: shared.destination(),
             lease,
@@ -1320,21 +1324,12 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
                         }
-                        if !text_lost.is_empty() {
-                            summary.push_str(" · ");
-                            summary.push_str(&text_lost_message(&text_lost, strings));
-                        }
-                        if let Some((requested, used, page_count)) = dpi_clamped {
-                            summary.push_str(" · ");
-                            summary.push_str(&fill(
-                                strings.text("export.loweredDpi"),
-                                &[
-                                    ("count", page_count.to_string()),
-                                    ("requested", requested.to_string()),
-                                    ("used", used.to_string()),
-                                ],
-                            ));
-                        }
+                        output::append_conversion_notes(
+                            &mut summary,
+                            &text_lost,
+                            dpi_clamped,
+                            strings,
+                        );
                         let split = format == output::Format::MultipageTiff && paths.len() > 1;
                         if split {
                             summary.push_str(" · ");

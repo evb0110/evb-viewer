@@ -651,7 +651,7 @@ impl DocumentDirectory {
             self.drafts_seen = self.check_drafts(&self.manifest)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending()
+        self.resolve_pending().map(drop)
     }
 
     fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
@@ -958,123 +958,149 @@ impl DocumentDirectory {
         } else {
             self.manifest.current.clone()
         };
-        // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
+        // Drafts first: a failure leaves no revision file, and a pre-commit failure removes the
+        // drafts file made by this attempt so retries do not accumulate orphans on a full disk.
         // A running Save gives all of it, or nothing.
         let has_all_unsaved_work = matches!(mutation.drafts, DraftsAfter::Replace(_));
+        let prev_drafts_seen = self.drafts_seen.clone();
+        let created_drafts =
+            matches!(&mutation.drafts, DraftsAfter::Replace(value) if !value.is_null());
         let drafts = self.write_drafts(mutation.drafts)?;
-        drill::point("s2-drafts-written")?;
-        let manifest = self.manifest.clone();
-        let id = manifest.next;
-        let is_imported = matches!(mutation.change, Change::Rewrite { imported: true, .. });
-        let parent_text_identity = manifest.current_text_identity();
-        let text_identity = match parent_text_identity {
-            Some(parent) if !is_imported && mutation.inherit_text_identity => parent,
-            _ => manifest::mint_text_identity(),
-        };
-        let extended = base
-            .clone()
-            .filter(|_| self.longer_than_current().is_empty());
-        let mut next_destination = manifest.destination.clone();
-        let revision = match (mutation.change, extended) {
-            (Change::Append(bytes), Some(extended)) => {
-                let path = self.dir.join(&extended.file);
-                let _write = gate::write()?;
-                let mut file = open_rw(&path)?;
-                file.seek(SeekFrom::Start(extended.length))?;
-                file.write_all(bytes)?;
-                drill::point("s2-appended")?;
-                fsio::sync_file(&file)?;
-                drop(file);
-                self.see_file(extended.file.clone());
-                Revision {
-                    text_identity: Some(text_identity),
-                    ocr_applied: extended.ocr_applied,
-                    ..Revision::new(id, extended.file, extended.length + bytes.len() as u64)
+        let own_drafts = created_drafts.then(|| drafts.clone()).flatten();
+        let prepared = (|| -> Result<(Revision, Manifest), StoreError> {
+            drill::point("s2-drafts-written")?;
+            let manifest = self.manifest.clone();
+            let id = manifest.next;
+            let is_imported = matches!(mutation.change, Change::Rewrite { imported: true, .. });
+            let parent_text_identity = manifest.current_text_identity();
+            let text_identity = match parent_text_identity {
+                Some(parent) if !is_imported && mutation.inherit_text_identity => parent,
+                _ => manifest::mint_text_identity(),
+            };
+            let extended = base
+                .clone()
+                .filter(|_| self.longer_than_current().is_empty());
+            let mut next_destination = manifest.destination.clone();
+            let revision = match (mutation.change, extended) {
+                (Change::Append(bytes), Some(extended)) => {
+                    let path = self.dir.join(&extended.file);
+                    let _write = gate::write()?;
+                    let mut file = open_rw(&path)?;
+                    file.seek(SeekFrom::Start(extended.length))?;
+                    file.write_all(bytes)?;
+                    drill::point("s2-appended")?;
+                    fsio::sync_file(&file)?;
+                    drop(file);
+                    self.see_file(extended.file.clone());
+                    Revision {
+                        text_identity: Some(text_identity),
+                        ocr_applied: extended.ocr_applied,
+                        ..Revision::new(id, extended.file, extended.length + bytes.len() as u64)
+                    }
                 }
-            }
-            (Change::Extend { ocr_applied }, Some(extended)) => {
-                let path = self.dir.join(&extended.file);
-                let file = open_rw(&path)?;
-                fsio::sync_file(&file)?;
-                self.see_file(extended.file.clone());
-                Revision {
-                    text_identity: Some(text_identity),
-                    ocr_applied: ocr_applied || extended.ocr_applied,
-                    ..Revision::new(id, extended.file, file.metadata()?.len())
+                (Change::Extend { ocr_applied }, Some(extended)) => {
+                    let path = self.dir.join(&extended.file);
+                    let file = open_rw(&path)?;
+                    fsio::sync_file(&file)?;
+                    self.see_file(extended.file.clone());
+                    Revision {
+                        text_identity: Some(text_identity),
+                        ocr_applied: ocr_applied || extended.ocr_applied,
+                        ..Revision::new(id, extended.file, file.metadata()?.len())
+                    }
                 }
-            }
-            (Change::Extend { .. }, None) => {
-                return Err(StoreError::Invalid(format!(
-                    "document {} cannot extend a file another revision extends",
-                    self.id
-                )));
-            }
-            (change, _) => {
-                let name = format!("r{id}.{}", manifest.ext);
-                let (created, open_only) = match change {
-                    Change::Rewrite {
-                        source,
-                        open_only,
-                        destination,
-                        ..
-                    } => {
-                        if is_imported && destination.is_some() {
-                            next_destination = destination;
-                        }
-                        (
-                            self.create_revision_file(&name, source, is_imported)?,
+                (Change::Extend { .. }, None) => {
+                    return Err(StoreError::Invalid(format!(
+                        "document {} cannot extend a file another revision extends",
+                        self.id
+                    )));
+                }
+                (change, _) => {
+                    let name = format!("r{id}.{}", manifest.ext);
+                    let (created, open_only) = match change {
+                        Change::Rewrite {
+                            source,
                             open_only,
-                        )
+                            destination,
+                            ..
+                        } => {
+                            if is_imported && destination.is_some() {
+                                next_destination = destination;
+                            }
+                            (
+                                self.create_revision_file(&name, source, is_imported)?,
+                                open_only,
+                            )
+                        }
+                        Change::Append(bytes) => {
+                            let base = base.expect("an append has a base revision");
+                            let from = self.dir.join(&base.file);
+                            let mut copy = |target: &mut File| {
+                                copy_then_append(&from, base.length, bytes, target)
+                            };
+                            (
+                                self.create_revision_file(&name, Source::Writer(&mut copy), false)?,
+                                false,
+                            )
+                        }
+                        Change::Extend { .. } => unreachable!("handled above"),
+                    };
+                    let can_mark_open_only = open_only
+                        && !is_imported
+                        && drafts.is_none()
+                        && manifest.has_no_user_edits();
+                    Revision {
+                        witness: created.witness,
+                        text_identity: Some(text_identity),
+                        open_only: can_mark_open_only,
+                        ..Revision::new(id, name, created.length)
                     }
-                    Change::Append(bytes) => {
-                        let base = base.expect("an append has a base revision");
-                        let from = self.dir.join(&base.file);
-                        let mut copy =
-                            |target: &mut File| copy_then_append(&from, base.length, bytes, target);
-                        (
-                            self.create_revision_file(&name, Source::Writer(&mut copy), false)?,
-                            false,
-                        )
-                    }
-                    Change::Extend { .. } => unreachable!("handled above"),
-                };
-                let can_mark_open_only =
-                    open_only && !is_imported && drafts.is_none() && manifest.has_no_user_edits();
-                Revision {
-                    witness: created.witness,
-                    text_identity: Some(text_identity),
-                    open_only: can_mark_open_only,
-                    ..Revision::new(id, name, created.length)
                 }
+            };
+            drill::point("s2-revision-written")?;
+            let history = if revision.witness.is_none() {
+                self.history_after(&manifest.history)
+            } else {
+                Vec::new()
+            };
+            let baseline = revision.witness.clone().or(manifest.baseline.clone());
+            let mut next = Manifest {
+                next: id + 1,
+                current: Some(revision.clone()),
+                history,
+                destination: next_destination,
+                baseline,
+                drafts: drafts.clone(),
+                ..manifest
+            };
+            if revision.witness.is_some() {
+                next.forget_opened();
+            }
+            self.replace_meanwhile(&mut next);
+            if has_all_unsaved_work {
+                self.replace_earlier_meanwhile(&mut next);
+            }
+            if let Some(pages) = removed_by_assistant {
+                next.note_removed_by_assistant(pages);
+            }
+            Ok((revision, next))
+        })();
+        let (revision, next) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some(name) = own_drafts {
+                    self.discard_copy(&name);
+                }
+                self.drafts_seen = prev_drafts_seen;
+                return Err(error);
             }
         };
-        drill::point("s2-revision-written")?;
-        let history = if revision.witness.is_none() {
-            self.history_after(&manifest.history)
-        } else {
-            Vec::new()
-        };
-        let baseline = revision.witness.clone().or(manifest.baseline.clone());
-        let mut next = Manifest {
-            next: id + 1,
-            current: Some(revision.clone()),
-            history,
-            destination: next_destination,
-            baseline,
-            drafts,
-            ..manifest
-        };
-        if revision.witness.is_some() {
-            next.forget_opened();
+        if let Err(error) = self.commit_change(next) {
+            if self.manifest.drafts != drafts {
+                self.drafts_seen = prev_drafts_seen;
+            }
+            return Err(error);
         }
-        self.replace_meanwhile(&mut next);
-        if has_all_unsaved_work {
-            self.replace_earlier_meanwhile(&mut next);
-        }
-        if let Some(pages) = removed_by_assistant {
-            next.note_removed_by_assistant(pages);
-        }
-        self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
 
@@ -1438,10 +1464,10 @@ impl DocumentDirectory {
     /// replace the file: a Save compares the bytes itself.
     pub fn judge_destination_to_show(
         &self,
-    ) -> io::Result<(publication::Destination, Option<String>)> {
+    ) -> io::Result<(publication::Destination, Option<String>, bool)> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
-            return Ok((publication::Destination::Missing, None));
+            return Ok((publication::Destination::Missing, None, false));
         };
         if self.is_away() {
             return Err(io::ErrorKind::TimedOut.into());
@@ -1452,7 +1478,7 @@ impl DocumentDirectory {
             && witness::proves_unchanged(&found, noted)
             && let Some(fact) = witness::approved_fact(&found)
         {
-            return Ok((publication::Destination::Same(fact.into()), None));
+            return Ok((publication::Destination::Same(fact.into()), None, false));
         }
         publication::judge_to_show(path, baseline, self.original().as_ref())
     }
@@ -1531,7 +1557,7 @@ impl DocumentDirectory {
     )]
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        let protected = signed::capture(path);
+        let protected = signed::capture_opened(path, self.manifest.baseline.as_deref());
         // On a volume without file ids it can equal a record that ended.
         if self.manifest.has_ended_protection(&protected) {
             let mut next = self.manifest.clone();
@@ -1753,7 +1779,12 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        self.resolve_pending()?;
+        if let Some(error) = self.resolve_pending()?
+            && save_as.is_none()
+            && let Some(pending) = self.manifest.pending_publish.clone()
+        {
+            return Err(StoreError::publication(error.into(), None, Some(pending)));
+        }
         let saved = self.manifest.destination.clone();
         let baseline = self.manifest.baseline.clone();
         let destination = save_as
@@ -2492,12 +2523,13 @@ impl DocumentDirectory {
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
-    fn resolve_pending(&mut self) -> Result<(), StoreError> {
+    /// A failed installation flush is reported on Save, but must not prevent opening the edits.
+    fn resolve_pending(&mut self) -> Result<Option<io::Error>, StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
         if pending.is_none() && unsettled.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let pending_witness = pending.as_ref().and_then(|pending| pending.witness.clone());
         let current_matches_pending = pending.is_some()
@@ -2539,6 +2571,8 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
+        let mut pending_sync_error = None;
+        let mut next = manifest.clone();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             if reach::is_known_silent(Path::new(&record.destination))
                 || publication::owed_files(record)
@@ -2564,6 +2598,20 @@ impl DocumentDirectory {
                 }
             };
             kept_originals.extend(settled.kept_originals);
+            if let Some(error) = settled.sync_error {
+                if is_pending {
+                    pending_sync_error = Some(error);
+                    // Save As may leave this record behind. Keep the verified bytes
+                    // with the original stage identity, without acknowledging the Save.
+                    if let (Some(proof), Some(old)) = (settled.witness, &mut next.pending_publish)
+                        && witness::content_fact(&proof).is_some()
+                        && witness::same(Some(&proof), record.witness.as_deref())
+                    {
+                        old.witness = Some(proof);
+                    }
+                }
+                return None;
+            }
             Some(settled.witness)
         };
         let mut left = Vec::new();
@@ -2584,7 +2632,6 @@ impl DocumentDirectory {
             && found.as_deref().and_then(witness::content_fact).is_some()
             && expected_source.is_some()
             && witness::same(found.as_deref(), expected_content().ok().as_deref());
-        let mut next = manifest.clone();
         if let (Some(pending), Some(found)) = (&pending, &found)
             && (direct || verified)
         {
@@ -2632,10 +2679,9 @@ impl DocumentDirectory {
             current.witness = None;
         }
         // A destination that could not be read keeps its record for later.
-        next.pending_publish = match settled {
-            Some(None) => pending,
-            _ => None,
-        };
+        if !matches!(settled, Some(None)) {
+            next.pending_publish = None;
+        }
         next.unsettled = (!left.is_empty()).then_some(left);
         // A Save As created the document's file, and the app ended before it could remove the record.
         let created = next
@@ -2652,7 +2698,7 @@ impl DocumentDirectory {
             signed::clear(&self.root, &self.id);
             self.protected = None;
         }
-        Ok(())
+        Ok(pending_sync_error)
     }
 
     fn longer_than_current(&self) -> Vec<Revision> {

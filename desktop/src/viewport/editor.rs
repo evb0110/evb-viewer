@@ -466,6 +466,7 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::SignedOriginal
                     | crate::engine::UserReason::ChangeUncertain
             )
         );
@@ -2130,9 +2131,8 @@ impl Viewer {
             "revision" => "errors.save.documentChanged",
             "io" => "errors.save.writeFailed",
             "publication" => "errors.save.publicationNotWritten",
-            "native-failure" | "protocol" | "save" | "free-text" | "shape" | "image" | "markup" => {
-                "errors.save.nativeFailure"
-            }
+            "native-failure" | "protocol" | "exited" | "save" | "free-text" | "shape" | "image"
+            | "markup" => "errors.save.nativeFailure",
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
             "name-taken" => "errors.save.nameTaken",
@@ -2782,6 +2782,11 @@ impl Viewer {
                     Err(error) => {
                         if repick {
                             viewer.pick_save_as(None, receipt.take(), cx);
+                            if error.user_reason.is_some() {
+                                viewer
+                                    .editor
+                                    .feedback_error("errors.save.chooseName", &error);
+                            }
                         } else {
                             viewer.show_save_failure(&error, failed, cx);
                         }
