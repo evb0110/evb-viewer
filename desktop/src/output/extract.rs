@@ -6,6 +6,7 @@ use super::{
 use crate::{
     engine::{self, Error},
     jobs::{Output, Stop},
+    pilot_edit::combine::{FileLoss, Lost, file_name, pdf_losses},
     shell::catalog::Strings,
 };
 use serde_json::json;
@@ -72,7 +73,7 @@ impl Source {
         for page in &mut pages {
             *page += 1;
         }
-        let ((output, report), signature_warning) = self
+        let ((output, losses), signature_warning) = self
             .snapshot(stop)
             .and_then(|snapshot| {
                 let warning = snapshot.signature_warning(stop)?;
@@ -100,10 +101,10 @@ impl Source {
                     failed(error)
                 }
             })?;
-        use crate::pilot_edit::combine::{FileLoss, file_name, pdf_losses};
         if let Some(file) = file_name(&written.path) {
-            written.losses = pdf_losses(&report["data"])
-                .map(|(_, lost)| FileLoss {
+            written.losses = losses
+                .into_iter()
+                .map(|lost| FileLoss {
                     file: file.clone(),
                     lost,
                 })
@@ -119,7 +120,7 @@ impl Source {
         pages: &[u32],
         options: ExtractOptions,
         stop: &Stop,
-    ) -> Result<(Output, serde_json::Value), Error> {
+    ) -> Result<(Output, Vec<Lost>), Error> {
         let stopped = || stop.stopped();
         let input = &snapshot.inputs[0];
         if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
@@ -145,6 +146,7 @@ impl Source {
                 "The new PDF did not reopen as expected",
             ));
         }
-        Ok((output, report))
+        let losses = pdf_losses(&report["data"]).map(|(_, lost)| lost).collect();
+        Ok((output, losses))
     }
 }

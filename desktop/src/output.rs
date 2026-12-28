@@ -137,6 +137,7 @@ use crate::{
     engine::{self, Error},
     jobs::{self, Output, Spec, Stop},
     ocr::session::fill,
+    pilot_edit::combine::Lost,
     shell::catalog::Strings,
 };
 use serde_json::{Value, json};
@@ -227,6 +228,7 @@ pub enum Chosen {
 
 #[derive(Default)]
 struct ConversionReport {
+    losses: Vec<Lost>,
     signature_warning: bool,
     text_lost: Vec<u32>,
     dpi_clamped: Option<(u32, u32, u32)>,
@@ -288,6 +290,7 @@ impl ConversionReport {
     ) -> Outcome {
         match result {
             Ok(paths) => Outcome::Saved {
+                losses: self.losses,
                 signature_warning: self.signature_warning,
                 paths,
                 text_lost: self.text_lost,
@@ -311,6 +314,7 @@ impl ConversionReport {
 
 pub enum Outcome {
     Saved {
+        losses: Vec<Lost>,
         signature_warning: bool,
         paths: Vec<PathBuf>,
         /// The pages of a converted DjVu whose text the PDF does not hold in full.

@@ -737,9 +737,8 @@ impl Viewer {
     }
 }
 
-/// The same for documents made of several files: one line for each file that lost something.
-pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
-    let message = |loss: &FileLoss| match &loss.lost {
+fn loss_message(loss: &Lost, strings: &Strings) -> String {
+    match loss {
         Lost::Text(pages) => text_lost_message(pages, strings),
         Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
         Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
@@ -754,11 +753,19 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
         Lost::Visibility => strings.text("pageOps.visibilityDisabled").to_owned(),
         Lost::Keystroke => strings.text("pageOps.keystrokeDisabled").to_owned(),
         Lost::Import => strings.text("pageOps.importDisabled").to_owned(),
-    };
+    }
+}
+
+/// The same for documents made of several files: one line for each file that lost something.
+pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     let mut lines = Vec::new();
     for group in losses.chunk_by(|a, b| a.file == b.file && a.lost != b.lost) {
         let file = &group[0].file;
-        let text = group.iter().map(message).collect::<Vec<_>>().join(" ");
+        let text = group
+            .iter()
+            .map(|loss| loss_message(&loss.lost, strings))
+            .collect::<Vec<_>>()
+            .join(" ");
         lines.push(if file.is_empty() {
             text
         } else {
@@ -1388,6 +1395,7 @@ impl Viewer {
                 let mut detail = None;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
+                        losses,
                         signature_warning,
                         paths,
                         text_lost,
@@ -1424,7 +1432,14 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
+                        for loss in &losses {
+                            summary.push_str(" · ");
+                            summary.push_str(&loss_message(loss, strings));
+                        }
+                        let warn = !losses.is_empty()
+                            || !text_lost.is_empty()
+                            || dpi_clamped.is_some()
+                            || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
