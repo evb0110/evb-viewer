@@ -15983,7 +15983,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
                 let (during, edits) = (ticket.during(), edits.clone());
                 move || {
                     let _ = during.update(edits.clone(), notes.clone());
-                    assert!(during.write());
+                    assert_eq!(during.write(), Some(true));
                 }
             };
             // Nothing after the point runs, as after a kill.
@@ -16046,7 +16046,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     let (during, typed) = (ticket.during(), edits.clone());
     testing::on("s3-copied", move || {
         let _ = during.update(typed.clone(), notes.clone());
-        assert!(during.write());
+        assert_eq!(during.write(), Some(true));
         std::panic::resume_unwind(Box::new(Forced))
     });
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));

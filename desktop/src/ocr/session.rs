@@ -51,6 +51,7 @@ pub struct Run {
     /// What applying its result changed.
     pub commit: Commit,
     handle: Handle,
+    pub(crate) adoption: OnceLock<crate::jobs::files::Cancel>,
     outcome: OnceLock<Outcome>,
 }
 
@@ -61,6 +62,7 @@ impl Run {
             pages,
             commit: Commit::default(),
             handle,
+            adoption: OnceLock::new(),
             outcome: OnceLock::new(),
         })
     }
@@ -207,6 +209,9 @@ impl Session {
             && let Some(run) = &self.run
         {
             run.handle.cancel();
+            if let Some(queued) = run.adoption.get() {
+                queued.cancel();
+            }
             self.stopping = true;
         }
     }
@@ -233,10 +238,14 @@ impl Session {
         self.estimate = Estimate::default();
     }
 
+    pub fn owns(&self, run: &Arc<Run>) -> bool {
+        self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run))
+    }
+
     /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
     pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
         let _ = run.outcome.set(outcome.clone());
-        if !self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run)) {
+        if !self.owns(run) {
             return;
         }
         self.unseen = true;
@@ -280,6 +289,10 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
         _ => return (String::new(), None),
     };
     match phase {
+        Phase::FinishPicture => (
+            strings.text("errors.annotation.finishPicture").to_owned(),
+            None,
+        ),
         Phase::Preparing => (strings.text("ocr.preparing").to_owned(), None),
         Phase::Models(None) => (strings.text("ocr.progressStage.modelPrep").to_owned(), None),
         Phase::Models(Some(download)) => {
