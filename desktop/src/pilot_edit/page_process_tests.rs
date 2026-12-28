@@ -604,7 +604,6 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn undo_keeps_every_pixel_of_a_deleted_picture() {
-    use crate::store::publication::Expected::Missing;
     let png = image::RgbaImage::from_fn(4000, 3000, |x, y| {
         image::Rgba([x as u8, y as u8, (x / 16) as u8, (y / 8) as u8])
     });
@@ -638,12 +637,13 @@ fn undo_keeps_every_pixel_of_a_deleted_picture() {
         doc.edits = PilotEdit::new(doc.source.clone(), Some(store));
         doc.edits.import(saved, &revision).unwrap();
         doc.edits.remove(&id).unwrap();
-        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
         let ticket = doc
             .edits
-            .begin_save_with_options(Some(&copy), Missing, &revision, pages.clone(), false, true)
+            .begin_save(None, &revision, pages.clone(), true)
             .unwrap();
         doc.edits.finish_save(ticket.run()).unwrap();
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        optimized_picture_copy(&mut doc, &revision, pages.clone(), &copy);
         let written = fs::read(&copy).unwrap();
         assert!(!written.windows(6).any(|bytes| bytes == b"/Image"));
         assert!(doc.edits.undo());
