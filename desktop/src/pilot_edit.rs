@@ -1711,6 +1711,21 @@ impl NoteDrafts {
         self.retain(|_, n| n.id() != note.id());
         self.0.push((tab, note));
     }
+    /// Replace a view's cards in restore order. As with insert, the last copy of an ID wins.
+    pub(crate) fn replace_tab(&mut self, tab: &str, mut notes: Vec<NoteDraft>) -> bool {
+        let mut ids = HashSet::with_capacity(notes.len());
+        notes.reverse();
+        notes.retain(|n| ids.insert(n.id().to_owned()));
+        let mut existing = 0;
+        self.retain(|owner, old| {
+            let replaced = ids.contains(old.id());
+            existing += usize::from(owner == tab && replaced);
+            owner != tab && !replaced
+        });
+        self.0
+            .extend(notes.into_iter().rev().map(|n| (tab.to_owned(), n)));
+        existing < ids.len()
+    }
     fn seat(&mut self, tab: String, note: NoteDraft) -> Option<NoteDraft> {
         if !note.sticky_note() && self.for_tab(&tab).any(|n| !n.sticky_note()) {
             return Some(note);
@@ -4175,7 +4190,13 @@ impl SaveTicket {
             if let Err(error) = removed {
                 log::warn!("Cannot remove what an earlier Save left: {error}");
             }
-            let admission = admit_save(directory, save_as.as_deref(), &save_as_expected);
+            // With working bytes, for_save keeps the slot. Admission in publish
+            // then precedes all source access, without a second drive probe.
+            let admission = if directory.snapshot().current.is_some() {
+                Ok(())
+            } else {
+                admit_save(directory, save_as.as_deref(), &save_as_expected)
+            };
             (directory.id().to_owned(), files, admission)
         });
         let (mut slot, proof) = match &ready {
