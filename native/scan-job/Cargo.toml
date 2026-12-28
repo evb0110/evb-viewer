@@ -15,7 +15,7 @@ bindings = ["dep:ts-rs"]
 evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-scan-cleanup = { version = "0.1.0", path = "../scan-cleanup" }
-evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops" }
+evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops", features = ["optimization"] }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
 evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "e20784fd8d46a5cb3160b3d49b88bcd1430456fb" }
 serde.workspace = true
