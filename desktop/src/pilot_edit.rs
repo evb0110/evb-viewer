@@ -1792,8 +1792,8 @@ impl PilotEdit {
     ) -> bool {
         use std::io::ErrorKind::{QuotaExceeded, StorageFull};
         let slot = &self.document;
-        let held = slot.hold();
-        let Some(dir) = held.as_ref().filter(|d| d.snapshot().current.is_none()) else {
+        let mut held = slot.hold();
+        let Some(dir) = held.as_mut().filter(|d| d.snapshot().current.is_none()) else {
             return false;
         };
         let manifest = dir.snapshot();
@@ -1806,16 +1806,18 @@ impl PilotEdit {
         let known = store::witness::content_fact(&baseline)
             .map(str::to_owned)
             .or_else(|| slot.opened_content(dir));
-        progress.description_only |= progress.owner.is_some() && known.is_none();
         let described = manifest.opened_pages().is_some();
         let copy = dir.copy_path();
-        drop(held);
         let owner = progress
             .owner
             .get_or_insert_with(|| (id.clone(), baseline.clone()));
-        if slot.changed_since_crash || owner.0 != id || owner.1 != baseline {
+        if slot.changed_since_crash || owner.0 != id || owner.1 != baseline || !progress.live() {
             return false;
         }
+        if !dir.take_first_copy() && known.is_none() {
+            return false;
+        }
+        drop(held);
         let mine = |dir: &DocumentDirectory| {
             dir.id() == id
                 && dir.snapshot().current.is_none()
@@ -1829,6 +1831,9 @@ impl PilotEdit {
                         .try_lock()
                         .map_or(true, |held| held.as_ref().is_some_and(mine))
             };
+            if !wanted() {
+                return false;
+            }
             let result = copy_version(
                 Path::new(&path),
                 &baseline,
@@ -1841,7 +1846,10 @@ impl PilotEdit {
                 Ok(attempt) => attempt,
                 Err(e)
                     if matches!(e.kind(), StorageFull | QuotaExceeded)
-                        && !copy.metadata().is_ok_and(|m| m.len() > 0) =>
+                        && copy.metadata().map_or_else(
+                            |e| e.kind() == std::io::ErrorKind::NotFound,
+                            |m| m.len() == 0,
+                        ) =>
                 {
                     CopyAttempt::NoRoom
                 }
@@ -1859,7 +1867,9 @@ impl PilotEdit {
                 stderr_line!("evb-viewer-next: cannot keep private copy: {error}");
                 progress.description_only = true;
             }
-            let _ = store::fsio::remove(&copy);
+            if store::fsio::remove(&copy).is_err() && attempt == CopyAttempt::NoRoom {
+                progress.description_only = true;
+            }
             if !progress.description_only {
                 match attempt {
                     CopyAttempt::NoRoom => (),
@@ -1885,21 +1895,28 @@ impl PilotEdit {
             }
         }
         let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
-            progress.description_only = true;
-            return progress.reads < 2;
+            return false;
         };
+        if !progress.live() {
+            return false;
+        }
         let recommit = progress.pending.is_some();
         let (pages, marks) = progress.pending.take().unwrap_or_else(|| {
             // The engine reads by name. A replacement must not describe the opened pages.
             let mut reader = Some(page);
             store::witness::read_once(&self.source, |file, length| {
-                let Some(pages) = reader
-                    .take()
-                    .and_then(|read| page_fingerprint(read, u32::MAX))
-                else {
+                let Some(pages) = reader.take().and_then(|read| {
+                    page_fingerprint(|i| progress.live().then(|| read(i)).flatten(), u32::MAX)
+                }) else {
                     return Ok(None);
                 };
+                if !progress.live() {
+                    return Ok(None);
+                }
                 let marks = page_marks(&self.source);
+                if !progress.live() {
+                    return Ok(None);
+                }
                 let matches = store::witness::content_of_file(file, length)? == *content;
                 Ok(matches.then_some((Some(pages), marks)))
             })
