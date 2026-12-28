@@ -7150,3 +7150,74 @@ fn comment_thread_reopens_with_both_replies_after_undoing_a_saved_deletion() {
     check_replies(&reopened[0]);
     doc.edits.retire(true).unwrap();
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn comment_thread_namesakes_survive_saved_deletion_and_a_drafted_undo() {
+    for cross in [false, true] {
+        for restart in [false, true] {
+            for identical in [false, true] {
+                let case = format!("markup-twins-{cross}-{restart}-{identical}");
+                let mut doc = check_pdf(&case, |path| {
+                    let (first, second, page) = if cross {
+                        ("5 0 R 6 0 R", "7 0 R 8 0 R", 4)
+                    } else {
+                        ("5 0 R 6 0 R 7 0 R 8 0 R", "", 3)
+                    };
+                    let other = if identical { "First" } else { "Other" };
+                    write_pdf(path, vec![
+                        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{first}] >>"),
+                        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{second}] >>"),
+                        "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (N) /Rect [30 120 180 140] /Contents (First) >>".into(),
+                        "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 5 0 R /Rect [30 120 50 140] /Contents (A) >>".into(),
+                        format!("<< /Type /Annot /Subtype /Highlight /P {page} 0 R /NM (N) /Rect [30 120 180 140] /Contents ({other}) >>"),
+                        format!("<< /Type /Annot /Subtype /Text /P {page} 0 R /IRT 7 0 R /Rect [30 120 50 140] /Contents (B) >>"),
+                    ]);
+                });
+                let pages = boxes(&doc);
+                doc.edits.remove("N").unwrap();
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                assert!(doc.edits.undo());
+                if restart {
+                    store_drafts(&doc);
+                    reopen_note_drafts(&mut doc, &pages);
+                    reread(&mut doc);
+                }
+                assert!(
+                    doc.edits.get("N").unwrap().identity.pdf_ref.is_none(),
+                    "{case}"
+                );
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                let bound = doc
+                    .edits
+                    .get("N")
+                    .unwrap()
+                    .identity
+                    .pdf_ref
+                    .clone()
+                    .unwrap();
+                assert_ne!(bound, "7 0 R");
+                let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+                assert_eq!(saved.len(), 2, "{case}");
+                for (id, reply) in [(bound.as_str(), "A"), ("7 0 R", "B")] {
+                    let mark = saved
+                        .iter()
+                        .find(|e| e.identity.pdf_ref.as_deref() == Some(id))
+                        .unwrap();
+                    assert_eq!(mark.fields["replies"][0]["contents"], reply, "{case}");
+                }
+                reread(&mut doc);
+                doc.edits.remove("N").unwrap();
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+                assert_eq!(saved.len(), 1);
+                assert_eq!(saved[0].fields["replies"][0]["contents"], "B");
+                doc.edits.retire(true).unwrap();
+            }
+        }
+    }
+}

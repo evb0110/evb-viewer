@@ -1973,3 +1973,74 @@ fn comment_thread_popup_rich_text_follows_its_parent_on_edit_and_restore() {
         }
     }
 }
+
+#[test]
+fn comment_thread_indirect_subtypes_and_an_identical_survivor_restore_separately() {
+    for append in [false, true] {
+        let (mut doc, page, first) = create_test_markup_pdf("Highlight");
+        let subtype = doc.add_object(Object::Name(b"Highlight".to_vec()));
+        let reply_type = doc.add_object(Object::Name(b"Text".to_vec()));
+        let mark = doc.get_dictionary_mut(first).unwrap();
+        mark.set("NM", Object::string_literal("N"));
+        mark.set("Subtype", subtype);
+        let mut twin = mark.clone();
+        twin.set("Subtype", Object::Name(b"Highlight".to_vec()));
+        let second = doc.add_object(twin);
+        let mut ids = Vec::new();
+        for (root, answer) in [(first, "A"), (second, "B")] {
+            let reply = doc.add_object(dictionary! {
+                "Subtype" => reply_type, "IRT" => root, "Contents" => Object::string_literal(answer),
+                "Rect" => vec![10.into(),10.into(),20.into(),20.into()],
+            });
+            ids.extend([root,reply]);
+        }
+        set_annots(&mut doc, page, &ids);
+        let parsed = collect_parsed_annotations(&doc, "").unwrap();
+        let PdfAnnotationParseEntry::Highlight(mark) = &parsed[0] else {panic!("{parsed:?}")};
+        let saved = recovery_save(doc, &NativeMutationsFile {deletes:vec![AnnotationDelete {
+            page_index:0, object_number:Some(first.0), generation_number:Some(first.1), stable_key:None, created_at:None,
+        }],..Default::default()}, append);
+        let hint = serde_json::from_value(serde_json::json!({
+            "subtype":"Highlight", "pageIndex":0, "appAnnotationId":"N", "source":"editor",
+            "markerRect":mark.quad_points[0], "markupGeometry":mark.quad_points,
+            "color":mark.color, "opacity":mark.opacity, "contents":mark.contents,
+            "recoveryData":mark.recovery_data.as_ref().unwrap(),
+        })).unwrap();
+        let restored = recovery_save(saved, &NativeMutationsFile {markup:Some(MarkupMutation {hints:vec![hint]}),..Default::default()}, append);
+        let parsed = collect_parsed_annotations(&restored, "").unwrap();
+        assert_eq!(parsed.len(),2);
+        for (entry, name, answer) in [(&parsed[0],"N","B"),(&parsed[1],"N-1","A")] {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else {panic!("{entry:?}")};
+            assert_eq!(mark.name,name);
+            assert_eq!(mark.replies[0].contents,answer);
+        }
+    }
+}
+
+#[test]
+fn comment_thread_unrecoverable_graphs_remain_readable_and_protected() {
+    for shared in [false,true] {
+        let (mut doc,page,first) = create_test_markup_pdf("Highlight");
+        let other = doc.add_object(doc.get_dictionary(first).unwrap().clone());
+        let popup = doc.add_object(dictionary! {"Subtype"=>"Popup","Parent"=>other});
+        let paint = doc.add_object(Stream::new(dictionary!{},vec![7; MAX_RECOVERY_BYTES * 3 / 5]));
+        let mut ids = Vec::new();
+        for root in [first,other] {
+            if shared { doc.get_dictionary_mut(root).unwrap().set("Popup",popup); }
+            let reply = doc.add_object(dictionary! {"Subtype"=>"Text","IRT"=>root,"Contents"=>Object::string_literal("answer"),
+                "Rect"=>vec![10.into(),10.into(),20.into(),20.into()],"AP"=>dictionary!{"N"=>paint}});
+            ids.extend([root,reply]);
+        }
+        set_annots(&mut doc,page,&ids);
+        let mut seen = 0;
+        let scan = scan_parsed_annotations(&doc,"",None,|entry| {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else {panic!("thread disappeared")};
+            assert_eq!(mark.replies[0].contents,"answer");
+            assert_eq!(mark.recovery_data.is_some(), !shared && seen == 0);
+            seen += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen,2);
+        assert_eq!(scan.locked_reply_parents.len(), if shared {2} else {1});
+    }
+}

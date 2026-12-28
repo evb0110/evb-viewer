@@ -5301,3 +5301,24 @@ fn comment_thread_reaches_the_writer_only_after_a_saved_deletion() {
     assert_eq!(restored.fields["replies"], markup["replies"]);
     assert_eq!(hint(restored)["recoveryData"], markup["recoveryData"]);
 }
+
+#[test]
+fn comment_thread_removal_uses_the_bound_markup_even_when_a_reply_has_its_name() {
+    let mut mark = entity(Kind::TextMarkup, 1, None, json!({}));
+    mark.identity.id = "N".into();
+    mark.identity.pdf_ref = Some("8 2 R".into());
+    let chunk = json!({"entries":[
+        {"name":"N", "pageIndex":1, "objectNumber":5, "generationNumber":0, "subtype":"Text"},
+        {"name":"N-1", "pageIndex":1, "objectNumber":8, "generationNumber":2, "subtype":"Highlight"}
+    ]});
+    let targets =
+        match_removals([Ok(chunk.to_string())].into_iter(), &[Removal::of(mark)]).unwrap();
+    assert_eq!(
+        targets,
+        [Target {
+            page_index: 1,
+            object_number: 8,
+            generation_number: 2
+        }]
+    );
+}
