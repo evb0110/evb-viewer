@@ -5629,7 +5629,7 @@ fn explicit_reopen_rechecks_a_second_write_during_comparison(cx: &mut gpui::Test
     let candidate = readers.inert_pdf_pages(path.clone(), vec![page; 2]);
     std::fs::write(&path, b"%PDF-1.6\n% final revision\n").unwrap();
     let _latest = readers.inert_pdf_pages(path, vec![page; 3]);
-    gpui::TestAppContext::update(&mut view, |cx| present(candidate, false, cx));
+    gpui::TestAppContext::update(&view, |cx| present(candidate, false, cx));
     view.run_until_parked();
     let count = handle
         .update(&mut view, |w, _, cx| {
@@ -5766,7 +5766,7 @@ fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpu
         })
         .unwrap();
     std::fs::write(&path, b"%PDF-1.4\n% another revision\n").unwrap();
-    gpui::TestAppContext::update(&mut view, |cx| {
+    gpui::TestAppContext::update(&view, |cx| {
         let page = crate::layout::PageBox {
             view_box: [0., 0., 612., 792.],
             rotation: 0,
