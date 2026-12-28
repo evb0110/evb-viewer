@@ -2,7 +2,11 @@ import type { ILatestReleaseResponse } from '@releaseSelection';
 
 export function useLandingRelease() {
     // Prerendered HTML is shared. Only the visitor may establish a rollout cohort.
-    return useAsyncData('latest-release-data', () => $fetch<ILatestReleaseResponse>('/api/releases/latest'), { server: false });
+    return useAsyncData(
+        'latest-release-data',
+        () => $fetch<ILatestReleaseResponse>('/api/releases/latest', { query: { view: 'downloads' } }),
+        { server: false },
+    );
 }
 
 export function useAndroidAvailability() {

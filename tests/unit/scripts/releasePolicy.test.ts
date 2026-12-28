@@ -921,6 +921,7 @@ ${publicationCheck?.run}`,
         for (const patch of [
             { DRY_RUN: 'true' },
             { PROMOTE_RUN: '42/1' },
+            { MAC_COMMON: 'v0.2.2' },
             { STABLE_DESKTOP: 'electron' },
             { INPUT_CANDIDATE_SHA: '' },
             { PAIRED_STABLE: 'true' },
@@ -937,6 +938,7 @@ ${publicationCheck?.run}`,
         for (const patch of [
             { DRY_RUN: 'false' },
             { STABLE_DESKTOP: 'electron' },
+            { MAC_COMMON: 'v0.2.2' },
             { INPUT_VERSION: '0.0.1000' },
             { INPUT_VERSION: '0.1.998' },
             { INPUT_VERSION: '0.1.999' },
@@ -964,6 +966,10 @@ ${publicationCheck?.run}`,
         expect(packages?.with?.name).toContain('${{ env.JOB_PREFIX }}${{ github.run_attempt }}');
         expect(nativeRelease.steps.find((step) => step.id === 'upload')?.with?.name).toContain('${{ env.EVB_RELEASE_VERSION }}');
         expect(outputs({})).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
+        expect(outputs({ MAC_COMMON: 'v1.2.3' })).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
+        expect(outputs({ MAC_COMMON: 'v1.2.3', DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe('refused');
+        expect(outputs({ MAC_COMMON: 'v1.2.3', STABLE_DESKTOP: 'electron' })).toBe('refused');
+        expect(outputs({ MAC_COMMON: 'latest' })).toBe('refused');
         expect(outputs({ DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe(
             'desktop=native complete=true tag=v1.2.4 version=1.2.4 drill=false',
         );
@@ -989,6 +995,29 @@ ${publicationCheck?.run}`,
         expect(JSON.stringify(nativeRelease)).not.toMatch(/MIRROR_|secrets\.|gh release|git\/refs/u);
 
         const ids = { mac_arm64: '10', win_x64: '11', win_arm64: '12', linux_x64: '13', linux_arm64: '14' };
+        expect(native.if).toContain("inputs.stable_mac_common == ''");
+        expect(nativeRelease.if).toContain(
+            "inputs.dry_run && needs.gate.outputs.drill == 'true' && needs.package_native.result == 'skipped'",
+        );
+        const selectLegs = (common: string, mac: string, matrix: Record<string, string>) => {
+            writeFileSync(output, '');
+            const result = spawnSync('bash', ['-ec', nativeRelease.steps.find((step) => step.id === 'select')?.run ?? ''], {
+                encoding: 'utf8',
+                env: {
+                    PATH: process.env.PATH ?? '',
+                    GITHUB_OUTPUT: output,
+                    EVB_STABLE_MAC_COMMON: common,
+                    MAC_ID: mac,
+                    MATRIX: JSON.stringify(matrix),
+                },
+            });
+            return result.status === 0 ? readFileSync(output, 'utf8').trim() : 'failed';
+        };
+        expect(selectLegs('v1.2.3', '10', {})).toBe('ids=10');
+        expect(selectLegs('v1.2.3', '', ids)).toBe('failed');
+        expect(selectLegs('', '10', {})).toBe('failed');
+        expect(selectLegs('', '10', ids)).toBe('ids=10,11,12,13,14');
+        expect(selectLegs('', '11', ids)).toBe('failed');
         const select = (desktop: string, electron: string, matrix = ids, nativeId = '') => {
             writeFileSync(output, '');
             const result = spawnSync('bash', ['-c', selected.steps[0]?.run ?? ''], {

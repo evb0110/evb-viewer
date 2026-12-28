@@ -444,6 +444,159 @@ describe('latest release endpoint policy', () => {
         expect(fetchGithub).toHaveBeenCalledTimes(1);
     });
 
+    describe('Mac-only Stable', () => {
+        const common = 'v2.0.0';
+        const mac = 'v2.0.3';
+        const windows = 'v2.0.2';
+        const linux = 'v2.0.1';
+        const record = (tag: string, files: string[]) => ({
+            ...release,
+            tag_name: tag,
+            assets: files.map((name) => ({ ...release.assets[0], name, digest: 'sha256:' + 'a'.repeat(64) })),
+        });
+        async function fixture(withdrawn = '', percent = '100') {
+            const github = vi
+                .fn()
+                .mockResolvedValue([
+                    record(mac, ['EVB-Viewer-2.0.3-arm64.dmg', 'evb-viewer-mac-only.json', 'latest-mac.yml', 'EVB-Viewer-2.0.3-arm64.zip']),
+                    record(windows, [
+                        'latest-win-x64.yml',
+                        'latest-win-arm64.yml',
+                        'EVB-Viewer-2.0.2-x64-setup.exe',
+                        'EVB-Viewer-2.0.2-arm64-setup.exe',
+                    ]),
+                    record(linux, ['EVB-Viewer-2.0.1-amd64.deb', 'EVB-Viewer-2.0.1-arm64.deb']),
+                    record(common, ['latest-mac.yml', 'latest-win-x64.yml', 'EVB-Viewer-2.0.0-amd64.deb']),
+                ]);
+            vi.stubGlobal('$fetch', github);
+            vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+            vi.stubGlobal('getCookie', () => '12345678-1234-4321-8321-123456789abc');
+            vi.stubGlobal('setCookie', vi.fn());
+            const handler = await channelHandler({
+                releaseStableTags: common,
+                releaseMacCanaryTag: mac,
+                releaseMacCanaryPercent: percent,
+                releaseWindowsTag: windows,
+                releaseLinuxTag: linux,
+                releaseCanaryPercent: '100',
+                releaseWithdrawnTags: withdrawn,
+            });
+            return {
+                github,
+                read(query: Record<string, string | string[]>) {
+                    vi.stubGlobal('getQuery', () => query);
+                    return handler(eventStub);
+                },
+            };
+        }
+
+        describe.each(['failure', 'hang'])('optional pin %s', (mode) => {
+            it.each(['legacy', 'macos', 'windows', 'linux', 'downloads'])('serves common Stable on a cold %s request', async (os) => {
+                const { read, github } = await fixture();
+                const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+                github
+                    .mockResolvedValueOnce([record(common, ['latest-mac.yml'])])
+                    .mockImplementation(() => (mode === 'hang' ? new Promise(() => {}) : Promise.reject(new Error('unavailable'))));
+                vi.useFakeTimers();
+                try {
+                    const query: Record<string, string> = os === 'legacy' ? {} : os === 'downloads' ? { view: os } : { os, arch: 'arm64' };
+                    const first = read(query);
+                    await vi.advanceTimersByTimeAsync(500);
+                    expect((await first).release.tag).toBe(common);
+                    if (os === 'legacy') {
+                        expect(github).toHaveBeenCalledTimes(1);
+                    } else {
+                        const expected =
+                            os === 'downloads' ? [mac, windows, linux] : [os === 'windows' ? windows : os === 'linux' ? linux : mac];
+                        expect(github.mock.calls.slice(1).map(([url]) => new URL(url).pathname.split('/').at(-1))).toEqual(expected);
+                        expect(warn).toHaveBeenCalledTimes(expected.length);
+                    }
+                } finally {
+                    vi.useRealTimers();
+                    warn.mockRestore();
+                }
+            });
+        });
+        it('skips withdrawn pins and unsupported architectures even when pins are outside the first page', async () => {
+            const { read, github } = await fixture(mac);
+            github.mockResolvedValueOnce([record(common, ['latest-mac.yml'])]).mockRejectedValue(new Error('unexpected pin'));
+            for (const query of [
+                { os: 'macos', arch: 'arm64' },
+                { os: 'macos', arch: 'x64' },
+                { os: 'windows', arch: 'ia32' },
+                { os: 'linux', arch: 'unknown' },
+            ]) {
+                expect((await read(query)).release.tag).toBe(common);
+            }
+            expect(github).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps old Macs and unrecognized targets on the common bridge', async () => {
+            const { read } = await fixture();
+            for (const query of [
+                {},
+                { os: 'macos' },
+                { os: 'macos', arch: 'unknown' },
+                { os: 'unknown', arch: 'arm64' },
+                { os: ['macos'], arch: 'arm64' },
+            ]) {
+                expect((await read(query)).release.tag).toBe(common);
+            }
+        });
+
+        it('retains each Windows and Linux pin with the matching updater files', async () => {
+            const { read, github } = await fixture();
+            for (const arch of ['x64', 'arm64']) {
+                const win = await read({ os: 'windows', arch });
+                expect(win.release.tag).toBe(windows);
+                expect(win.updateFiles.map(({ name }: { name: string }) => name)).toContain('latest-win-' + arch + '.yml');
+                const deb = await read({ os: 'linux', arch });
+                expect(deb.release.tag).toBe(linux);
+                expect(deb.updateFiles.map(({ name }: { name: string }) => name)).toContain(
+                    'EVB-Viewer-2.0.1-' + (arch === 'x64' ? 'amd64' : arch) + '.deb',
+                );
+            }
+            expect(github).toHaveBeenCalledTimes(1);
+        });
+
+        it('separates public downloads from automatic offers while rollout is paused', async () => {
+            const { read, github } = await fixture('', '0');
+            expect((await read({ os: 'macos', arch: 'arm64' })).release.tag).toBe(common);
+            const page = await read({ view: 'downloads' });
+            expect(page.release.tag).toBe(common);
+            expect(page.assets).toContainEqual(expect.objectContaining({ name: 'EVB-Viewer-2.0.3-arm64.dmg', releaseTag: mac }));
+            expect(github).toHaveBeenCalledTimes(1);
+        });
+
+        it.each(['missing', 'empty', 'bad digest'])('keeps Mac updates and downloads on common Stable for a %s DMG', async (fault) => {
+            const { read, github } = await fixture();
+            const image = 'EVB-Viewer-2.0.3-arm64.dmg';
+            const candidate = record(mac, ['evb-viewer-mac-only.json', 'latest-mac.yml', 'EVB-Viewer-2.0.3-arm64.zip']);
+            if (fault !== 'missing') {
+                candidate.assets.push({
+                    ...release.assets[0],
+                    name: image,
+                    size: fault === 'empty' ? 0 : 1024,
+                    digest: fault === 'bad digest' ? 'sha256:bad' : 'sha256:' + 'a'.repeat(64),
+                });
+            }
+            const fallback = 'EVB-Viewer-2.0.0-arm64.dmg';
+            github.mockResolvedValue([candidate, record(common, ['latest-mac.yml', fallback])]);
+            expect((await read({ os: 'macos', arch: 'arm64' })).release.tag).toBe(common);
+            expect((await read({ view: 'downloads' })).assets).toContainEqual(expect.objectContaining({ name: fallback }));
+        });
+
+        it('offers the Mac-only release solely to eligible Mac builds and honors withdrawal', async () => {
+            const query = { os: 'macos', arch: 'arm64' };
+            const { read } = await fixture();
+            expect((await read(query)).release.tag).toBe(mac);
+            expect((await read({ ...query, arch: 'x64' })).release.tag).toBe(common);
+            expect((await read({})).release.tag).toBe(common);
+            const withdrawn = await fixture(mac);
+            expect((await withdrawn.read(query)).release.tag).toBe(common);
+        });
+    });
+
     it('uses a small cached prefix for automatic rollout and refreshes the newest release', async () => {
         vi.useFakeTimers();
         try {

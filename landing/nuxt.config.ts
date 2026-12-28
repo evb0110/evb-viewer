@@ -130,6 +130,10 @@ export default defineNuxtConfig({
         releaseNightlyMirrorBaseUrl: process.env.NUXT_RELEASE_NIGHTLY_MIRROR_BASE_URL || DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
         releaseStableTags: process.env.NUXT_RELEASE_STABLE_TAGS || '',
         releaseWithdrawnTags: process.env.NUXT_RELEASE_WITHDRAWN_TAGS || '',
+        releaseMacCanaryPercent: process.env.NUXT_RELEASE_MAC_CANARY_PERCENT || '0',
+        releaseMacCanaryTag: process.env.NUXT_RELEASE_MAC_CANARY_TAG || '',
+        releaseWindowsTag: process.env.NUXT_RELEASE_WINDOWS_TAG || '',
+        releaseLinuxTag: process.env.NUXT_RELEASE_LINUX_TAG || '',
         releaseCanaryTag: process.env.NUXT_RELEASE_CANARY_TAG || '',
         releaseCanaryPercent: process.env.NUXT_RELEASE_CANARY_PERCENT || '0',
         public: {
