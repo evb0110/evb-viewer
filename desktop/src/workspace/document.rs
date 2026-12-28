@@ -138,6 +138,7 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
+    picture: Option<Original>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -204,6 +205,8 @@ pub struct SharedDocument {
     pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub scan_review: String,
+    pending_scan: Option<super::checkpoint::ScanCheckpoint>,
     pub(super) scan_run: Option<files::Cancel>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
@@ -328,6 +331,7 @@ impl SharedDocument {
             || DocumentProjection {
                 destination: path,
                 published_destination: true,
+                picture: None,
                 directory: None,
                 requires_save_as: false,
                 pages_missing: false,
@@ -352,6 +356,7 @@ impl SharedDocument {
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
+            picture: projection.picture,
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
@@ -398,6 +403,8 @@ impl SharedDocument {
             correction: None,
             correction_seq: 0,
             scan: Review::of_file(on_disk),
+            scan_review: super::model::new_id("review"),
+            pending_scan: None,
             scan_run: None,
             scan_progress: Default::default(),
             paging: false,
@@ -642,15 +649,18 @@ impl SharedDocument {
         if self.importing.is_some() {
             return;
         }
-        if self.edits.as_ref().is_none_or(PilotEdit::ready) {
-            self.refresh_previews(cx);
-            return;
-        }
-        if let Some(edits) = self.edits.clone() {
+        let ready = self.edits.as_ref().is_none_or(PilotEdit::ready);
+        if (!ready || self.pending_scan.is_some())
+            && let Some(edits) = self.edits.clone()
+        {
             files::run_detached(self.destination(), cx.background_executor(), move || {
                 edits.remember_content(CONTENT_AT_OPEN_BYTES);
                 edits.remember_sample(CONTENT_AT_OPEN_BYTES);
             });
+        }
+        if ready {
+            self.refresh_previews(cx);
+            return;
         }
         let (path, lease) = self.view_source();
         // The application wrote this page itself. Reading it back would only show a new
@@ -839,6 +849,7 @@ impl SharedDocument {
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
         }
+        self.picture = projection.picture;
         self.destination = projection.destination;
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
@@ -884,8 +895,16 @@ impl SharedDocument {
         self.view_source().0
     }
 
+    pub(crate) fn clean_picture(&self) -> Option<&Path> {
+        self.picture
+            .as_ref()
+            .map(|image| image.path.as_path())
+            .filter(|_| !self.published_destination && !self.unsaved())
+    }
+
     pub fn name(&self) -> String {
-        self.destination()
+        self.clean_picture()
+            .unwrap_or(&self.destination)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()

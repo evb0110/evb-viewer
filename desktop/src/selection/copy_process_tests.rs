@@ -44,6 +44,13 @@ for line in sys.stdin:
         p, g = req["payload"]["pageNumber"], req["generation"]
         with open("requests", "a") as log:
             print(p, file=log)
+        if case == "quote":
+            if p == 1:
+                reply("error", code="unavailable", message="no text", generation=g)
+            else:
+                reply("data", generation=g, data={"kind":"text", "content":{
+                    "items":[{"str":"words" if p == 2 else "  "}], "hasUncountedText":p == 2}})
+            continue
         if p == 2 and case == "hung":
             time.sleep(60)
         if p == 2 and case == "modified":
@@ -148,20 +155,23 @@ fn copy_uses_only_the_current_terminal_reply() {
             }
             "missing" => {
                 let result = result.unwrap();
-                assert_eq!((result.text.as_str(), result.failed_pages), ("1\n3", 1));
+                assert_eq!((result.text.as_str(), result.problems.count), ("1\n3", 1));
                 "open\n1\n2\n3\n"
             }
             "djvu" => {
                 let result = result.unwrap();
                 assert_eq!(
-                    (result.text.as_str(), result.failed_pages),
+                    (result.text.as_str(), result.problems.count),
                     ("line 1\nline 3", 1)
                 );
                 "open\n1\n2\n3\n"
             }
             "older" => {
                 let result = result.unwrap();
-                assert_eq!((result.text.as_str(), result.failed_pages), ("1\n2\n3", 0));
+                assert_eq!(
+                    (result.text.as_str(), result.problems.count),
+                    ("1\n2\n3", 0)
+                );
                 "open\n1\n2\n3\n"
             }
             _ => unreachable!(),
@@ -169,6 +179,19 @@ fn copy_uses_only_the_current_terminal_reply() {
         assert_eq!(fs::read_to_string("requests").unwrap(), requests);
         return;
     }
+    let whole = ["open", "stale", "modified", "missing", "older", "djvu"].map(|case| (case, None));
+    let chosen =
+        ["missing", "modified", "replaced", "hung", "hung-open"].map(|case| (case, Some("chosen")));
+    run_copy_cases(
+        "selection::copy::process_tests::copy_uses_only_the_current_terminal_reply",
+        whole.into_iter().chain(chosen),
+    );
+}
+
+pub(crate) fn run_copy_cases<'a>(
+    test: &str,
+    cases: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let runner = dir.path().join("copy-test");
     let exe = std::env::current_exe().unwrap();
@@ -176,16 +199,13 @@ fn copy_uses_only_the_current_terminal_reply() {
     let engine = dir.path().join("evb-engine");
     crate::test_exec::write_script(&engine, ENGINE);
     fs::write(dir.path().join("book.pdf"), b"%PDF-1.4\n").unwrap();
-    let whole = ["open", "stale", "modified", "missing", "older", "djvu"].map(|case| (case, None));
-    let chosen =
-        ["missing", "modified", "replaced", "hung", "hung-open"].map(|case| (case, Some("chosen")));
-    for (case, pages) in whole.into_iter().chain(chosen) {
+    for (case, pages) in cases {
         fs::write(dir.path().join("requests"), "").unwrap();
         let output = Command::new(&runner)
             .current_dir(dir.path())
             .args([
                 "--exact",
-                "selection::copy::process_tests::copy_uses_only_the_current_terminal_reply",
+                test,
                 // Lets the copy find the stand-in engine beside it.
                 "--include-ignored",
                 "--nocapture",
@@ -196,7 +216,8 @@ fn copy_uses_only_the_current_terminal_reply() {
             .unwrap();
         assert!(
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{case}: {}",
+            "{case}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     }

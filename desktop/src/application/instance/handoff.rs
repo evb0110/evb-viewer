@@ -2,7 +2,7 @@
 //! A probe never writes. Only a request for this usable Stable can arm a receipt.
 use super::*;
 use crate::{
-    application::{shutdown, submit_with, update},
+    application::{Origin, shutdown, submit_with, update},
     workspace::session,
 };
 use serde::{Deserialize, Serialize};
@@ -276,7 +276,7 @@ impl Action {
             return Ok(());
         };
         match inputs? {
-            Inputs::Open(paths) => submit_with(paths, None, false, None, true, cx)
+            Inputs::Open(paths) => submit_with(paths, None, false, None, Origin::External, cx)
                 .then_some(())
                 .ok_or(Refusal::Limit)?,
             Inputs::Combine(files) => {
