@@ -1,6 +1,6 @@
 use super::*;
 use crate::application::update::{
-    self, Command, StateSummary, StatusAction, StatusKind, UpdateToastKind, test_support,
+    self, Command, Origin, StateSummary, StatusAction, StatusKind, UpdateToastKind, test_support,
 };
 use evb_desktop::updates::Event;
 use evb_updater::{APP_VERSION, Refusal, ReleaseTag};
@@ -435,6 +435,47 @@ fn manual_check_for_updates_suppresses_toast_only_while_settings_updates_is_on_s
         assert!(visual.read(|cx| matches!(
             update::toast(cx).map(|t| t.kind),
             Some(UpdateToastKind::Error { .. })
+        )));
+        let _ = handle.update(&mut visual, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    // 4. With Settings Updates on screen, CopyKept and InstallFailed still show their notice.
+    for (event, origin, was_installing, expected_key) in [
+        (
+            Event::CopyKept(PathBuf::from("/tmp/EVB Viewer.app")),
+            Origin::Auto,
+            false,
+            "updates.copyKept",
+        ),
+        (
+            Event::InstallFailed("installer exited 2".into()),
+            Origin::Manual,
+            true,
+            "updates.installFailed",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, mut visual) =
+            open_settings_window(dir.path(), false, StateSummary::Idle, 3000., cx);
+        assert!(visual.cx.read(updates_settings_visible));
+
+        visual.cx.update(|cx| {
+            test_support::simulate_event(
+                event,
+                StateSummary::Idle,
+                origin,
+                false,
+                was_installing,
+                false,
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        assert_eq!(toast_count(handle, &mut visual), 1);
+        assert!(visual.read(|cx| matches!(
+            update::toast(cx).map(|t| t.kind),
+            Some(UpdateToastKind::Error { key, .. }) if key == expected_key
         )));
         let _ = handle.update(&mut visual, |_, window, _| window.remove_window());
         cx.run_until_parked();

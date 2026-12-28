@@ -491,9 +491,19 @@ impl Owner {
         });
     }
 
-    fn record_toast(&mut self, kind: UpdateToastKind, show: bool) {
+    fn record_toast(&mut self, kind: UpdateToastKind, settings_visible: bool) {
+        let hold_back = settings_visible
+            && (kind.is_offer()
+                || matches!(
+                    kind,
+                    UpdateToastKind::UpToDate(_)
+                        | UpdateToastKind::Error {
+                            step: UpdateStep::Check,
+                            ..
+                        }
+                ));
         self.set_toast(kind);
-        if !show {
+        if hold_back {
             self.toast = None;
         }
     }
@@ -3076,8 +3086,9 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             owner.last_error = None;
             owner.clear_toast();
             if !session::open_updates_dialog(cx) {
-                let show = !session::updates_settings_visible(cx);
-                cx.global_mut::<Owner>().record_toast(toast, show);
+                let settings_visible = session::updates_settings_visible(cx);
+                cx.global_mut::<Owner>()
+                    .record_toast(toast, settings_visible);
             }
         }
         EventResolution::ShowToast {
@@ -3089,11 +3100,11 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             if close_modal {
                 session::close_updates_dialog(cx);
             }
-            let show = !session::updates_settings_visible(cx);
+            let settings_visible = session::updates_settings_visible(cx);
             let owner = cx.global_mut::<Owner>();
             owner.download_failed = mark_download_failed;
             owner.last_up_to_date = mark_up_to_date;
-            owner.record_toast(toast, show);
+            owner.record_toast(toast, settings_visible);
         }
     }
     cx.refresh_windows();
