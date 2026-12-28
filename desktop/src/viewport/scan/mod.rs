@@ -974,17 +974,18 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
+    fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) -> bool {
         let Some(shared) = self.shared().cloned() else {
-            return;
+            return false;
         };
         self.scan_consume_auto_switch();
         let pages = self.pages().len() as u32;
-        shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
+        let edited = shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
             self.scan.compare_original_held = false;
         }
         cx.notify();
+        edited
     }
 
     fn scan_page_count(&self) -> u32 {

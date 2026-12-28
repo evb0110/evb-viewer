@@ -1777,14 +1777,18 @@ impl SharedDocument {
         }
     }
 
+    pub fn scan_verifying(&self) -> bool {
+        self.pending_scan.is_some()
+    }
+
     pub fn scan_verification_failed(&self) -> bool {
-        self.pending_scan.is_some() && self.scan.load_state == LoadState::Failed
+        self.scan_verifying() && self.scan.load_state == LoadState::Failed
     }
 
     /// Whether turns, cuts, crop boxes and zones wait for the saved choices: a saved turn may still
     /// arrive, and coordinates would not fit it.
     pub fn scan_geometry_held(&self, cx: &gpui::App) -> bool {
-        self.pending_scan.is_some() || (self.scan.loading() && session::profile(cx).is_some())
+        self.scan_verifying() || (self.scan.loading() && session::profile(cx).is_some())
     }
 
     /// One review edit, then detection for the new choices if they need it. Geometry does not change
@@ -1795,7 +1799,7 @@ impl SharedDocument {
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.pending_scan.is_some() || crate::application::update::sealed(cx) {
+        if self.scan_verifying() || crate::application::update::sealed(cx) {
             return false;
         }
         let held = self.scan_geometry_held(cx);
