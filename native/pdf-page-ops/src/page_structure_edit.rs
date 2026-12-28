@@ -2298,6 +2298,7 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
         let mut pending = kids.as_array()?.clone();
         let mut widgets = Vec::new();
         let mut used = false;
+        let mut unknown = false;
         while let Some(item) = pending.pop() {
             let child = doc.resolved(&item)?.as_dict()?;
             if child.has(key) {
@@ -2319,16 +2320,30 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
             {
                 continue;
             }
-            let normal = action_dictionary(doc, child, b"AP")
-                .and_then(|ap| action_dictionary(doc, ap, b"N"))
-                .ok_or("Cannot omit form answers with unknown radio options")?;
-            if normal.has(doc.resolved(value)?.as_name()?) {
+            let answer = doc.resolved(value)?.as_name()?;
+            // A widget awaiting appearance generation can still name its on-state.
+            // Off alone tells us nothing about the option it represents.
+            let matches = if let Some(normal) =
+                action_dictionary(doc, child, b"AP").and_then(|ap| action_dictionary(doc, ap, b"N"))
+            {
+                normal.has(answer)
+            } else if let Ok(state) = child.get_deref(b"AS", doc).and_then(Object::as_name) {
+                unknown |= state == b"Off";
+                state == answer
+            } else {
+                unknown = true;
+                false
+            };
+            if matches || answer == b"Off" {
                 used = true;
                 break;
             }
             widgets.push(item.as_reference()?);
         }
         if !used {
+            if unknown {
+                return Err("Cannot omit form answers with unknown radio options".into());
+            }
             if key == b"V" {
                 for widget in widgets {
                     doc.get_dictionary_mut(widget)?.set("AS", "Off");

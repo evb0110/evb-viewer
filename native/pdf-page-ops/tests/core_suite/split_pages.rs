@@ -3647,6 +3647,16 @@ fn r8_radio_exports_follow_pruned_and_duplicated_widgets() {
     for order in [&[0, 1, 0, 2][..], &[2, 0][..], &[2, 0, 1][..]] {
         let split = review_split(&mut source, order, false, false);
         r8_assert_radio_exports(&split, order);
+        let widget = split_page_annotations(&split, 1)[0].1.clone();
+        let field = widget
+            .get_deref(b"Parent", &split)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(
+            field.get(b"V").and_then(Object::as_name).ok(),
+            order.contains(&1).then_some(b"B".as_slice())
+        );
     }
     let input = path("r8-radio-input", "pdf");
     let primary = path("r8-radio-primary", "pdf");
