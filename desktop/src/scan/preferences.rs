@@ -1,5 +1,5 @@
-//! Document settings follow the SHA-256 of the file. Page edits live in a separate review
-//! inside the entry for coordinating pending writes. The checkpoint carries the actual pages.
+//! Document settings follow the SHA-256 of the file. Pending writes of one review share
+//! their page edits only in this process. Only the workspace checkpoint carries them across starts.
 //! Leave Electron's page choices intact. Move a damaged settings file aside before starting over.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
@@ -53,7 +53,14 @@ pub struct Saved {
     pending_order: Option<ReadingOrder>,
     other_settings: Unknown,
     other_blocks: Unknown,
+    reviews: Reviews,
 }
+
+// The old reader flags any additional key in a document entry as damage.
+// Keep the same limit as the file, and share the encoded payload across settings reads.
+type Reviews = BTreeMap<String, std::sync::Arc<RawValue>>;
+static REVIEWS: std::sync::Mutex<BTreeMap<PathBuf, Reviews>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// The file as written.
 #[derive(Serialize)]
@@ -232,6 +239,7 @@ fn decode(bytes: &[u8], record: Option<OrderRecord>) -> Option<Saved> {
         pending_order: None,
         other_settings,
         other_blocks,
+        reviews: Default::default(),
     })
 }
 
@@ -275,7 +283,16 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
         legacy_rtl: false,
     }));
     match decode(&bytes, record) {
-        Some(saved) => Ok(saved),
+        Some(mut saved) => {
+            if let Some(reviews) = REVIEWS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(profile)
+            {
+                saved.reviews.clone_from(reviews);
+            }
+            Ok(saved)
+        }
         None => {
             let _write = gate::write()?;
             std::fs::rename(
@@ -812,14 +829,20 @@ impl Saved {
             entry = serde_json::from_str(raw.get()).expect("validated document entry");
         }
         entry.remove("review");
+        let hash = sha256.to_ascii_lowercase();
+        self.reviews.remove(&hash);
         if !pages.is_empty() || !defaults.is_default() {
             let defaults = page_is_valid(defaults)
                 .then_some(defaults)
                 .cloned()
                 .unwrap_or_default();
-            entry.insert(
-                "review".into(),
-                json!({"id":review, "overrides":pages, "pageOverrideDefaults":defaults}),
+            self.reviews.insert(
+                hash.clone(),
+                serde_json::value::to_raw_value(
+                    &json!({"id":review, "overrides":pages, "pageOverrideDefaults":defaults}),
+                )
+                .expect("validated page choices")
+                .into(),
             );
         }
         entry.remove("marginsMm");
@@ -834,7 +857,7 @@ impl Saved {
         if options.output_mode != OutputMode::Auto {
             entry.insert("outputMode".into(), json!(options.output_mode));
         }
-        if entry.keys().any(|key| key != "lastUsedAtMs") {
+        if self.reviews.contains_key(&hash) || entry.keys().any(|key| key != "lastUsedAtMs") {
             // Later than every other entry even if the clock went back, so the times keep the order.
             let used = entries
                 .values()
@@ -857,6 +880,7 @@ impl Saved {
             }
             entries.insert(sha256.to_ascii_lowercase(), entry);
         }
+        self.reviews.retain(|key, _| entries.contains_key(key));
         let Ok(block) = serde_json::value::to_raw_value(&entries) else {
             return false;
         };
@@ -871,7 +895,13 @@ impl Saved {
         let (_, entry) = entries
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(sha256))?;
-        serde_json::from_str(entry.get()).ok()
+        let mut value: Value = serde_json::from_str(entry.get()).ok()?;
+        if let Some(review) = self.reviews.get(&sha256.to_ascii_lowercase()) {
+            value
+                .as_object_mut()?
+                .insert("review".into(), serde_json::from_str(review.get()).ok()?);
+        }
+        Some(value)
     }
 
     /// Whether the old app left choices for any document, so that hashing one can find something.
@@ -954,7 +984,15 @@ fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteEr
         },
         other: &saved.other_blocks,
     };
-    publish(profile, saved.pending_order, &file)
+    let result = publish(profile, saved.pending_order, &file);
+    // A failed directory sync still leaves the replacement visible to the next writer.
+    if !matches!(result, Err(fsio::AtomicWriteError::BeforeReplace(_))) {
+        REVIEWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(profile.to_owned(), saved.reviews);
+    }
+    result
 }
 
 /// Under WRITE, publish the legacy settings first so a failed import can retry.

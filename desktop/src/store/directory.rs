@@ -199,6 +199,7 @@ pub enum Name<'a> {
     Ext(&'a str),
     /// The file name the document is created under; its extension, or `bin`, names the revision files.
     File(&'a str),
+    Picture(&'a str, &'a crate::workspace::document::Original),
 }
 
 pub enum Init<'a> {
@@ -404,7 +405,9 @@ impl DocumentDirectory {
     ) -> Result<Self, StoreError> {
         let (ext, file_name) = match name {
             Name::Ext(ext) => (ext.to_string(), None),
-            Name::File(file) => (extension_of(file), Some(file.to_string())),
+            Name::File(file) | Name::Picture(file, _) => {
+                (extension_of(file), Some(file.to_string()))
+            }
         };
         if !manifest::is_ext(&ext) {
             return Err(StoreError::Invalid(format!(
@@ -417,7 +420,10 @@ impl DocumentDirectory {
                 "invalid document directory id: {id}"
             )));
         }
-        let base = Manifest::new(ext.clone(), file_name);
+        let mut base = Manifest::new(ext.clone(), file_name);
+        if let Name::Picture(_, original) = name {
+            base.set_picture(original);
+        }
         let mut doc = Self::blank(store, id, base.clone());
         doc.first_copy = true;
         if (doc.id.starts_with("finished-")
@@ -1956,6 +1962,16 @@ impl DocumentDirectory {
                 Err(error) if fsio::is_missing(&error) => Ok(()),
                 Err(error) => Err(error.into()),
             };
+        }
+        if let Some(image) = self.manifest.picture() {
+            match image.check(target, witness::path_fact(target)?.as_deref()) {
+                Some(false) => {}
+                Some(true) => return Err(StoreError::NameTaken),
+                None => return Err(StoreError::Refused(
+                    "Cannot check the original picture. Reconnect its drive or choose a new name."
+                        .into(),
+                )),
+            }
         }
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)

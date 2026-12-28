@@ -2,7 +2,7 @@ use super::*;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use evb_updater::macos::{
-    self, HandoffChannel, HandoffManifest, HelperHandle, Journal, MacVerifier, Placed, Recovery,
+    self, HandoffManifest, HelperHandle, Journal, MacVerifier, Placed, Recovery,
 };
 
 pub(super) struct Mac {
@@ -121,10 +121,11 @@ impl Installer for Mac {
     }
 
     /// Both copies share the profile, so the other one starts after the quit.
-    fn start(&self, app: &Path, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, app: &Path, tag: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
         let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
+        let tag = tag.clone();
         Ok(Box::new(move || {
-            macos::open_copy(&app, &running)
+            macos::open_copy(&app, &running, &tag)
                 .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
         }))
     }
@@ -219,18 +220,12 @@ impl Installer for Mac {
             .transpose()?
             .flatten();
         let target = self.own_copy.as_deref().unwrap_or(running);
-        let manifest = HandoffManifest {
-            schema: macos::HANDOFF_SCHEMA,
-            target: target.to_owned(),
-            version: stage.tag().version().to_owned(),
-            channel: match request.channel {
-                Channel::Stable => HandoffChannel::Stable,
-                Channel::Nightly => HandoffChannel::Nightly,
-            },
-            native_nightly: request.native_nightly,
-            cohort: request.cohort.map(str::to_owned),
-            app: self.own_copy.as_ref().map(|_| std::process::id()),
-        };
+        let manifest = HandoffManifest::new(
+            target.to_owned(),
+            stage.tag().version().to_owned(),
+            request,
+            self.own_copy.as_ref().map(|_| std::process::id()),
+        );
         macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)?;
         // The helper takes the selector lock and independently rechecks.
         drop(stage);

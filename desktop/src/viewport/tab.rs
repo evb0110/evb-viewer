@@ -36,7 +36,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, rc::Rc, time::Instant};
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
@@ -74,6 +74,7 @@ pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> 
 /// How a tab starts.
 #[derive(Default)]
 pub struct TabSeed {
+    pub(crate) picture_open: Option<Rc<session::PictureGroup>>,
     pub tab_id: Option<String>,
     /// A document an activation already opened.
     pub initial: Option<Result<Opened, Error>>,
@@ -550,6 +551,7 @@ impl Default for SashKey {
 
 #[derive(Default)]
 pub(super) struct Tab {
+    pub(super) picture_open: Option<Rc<session::PictureGroup>>,
     pub id: String,
     pub(super) viewer_id: Option<gpui::EntityId>,
     pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,
@@ -651,6 +653,89 @@ fn scroll_hint(scroll: gpui::ScrollHandle, color: gpui::Hsla) -> impl IntoElemen
 }
 
 impl Viewer {
+    fn join_picture(&mut self, group: Rc<session::PictureGroup>, cx: &mut Context<Self>) {
+        let tab = cx.weak_entity();
+        self.tab.picture_open = Some(group.clone());
+        group.tabs.borrow_mut().push(tab.clone());
+        if group.result.borrow().is_some() {
+            cx.defer(move |cx| {
+                let _ = tab.update(cx, |v, cx| v.picture_ready(&group, cx));
+            });
+        }
+    }
+
+    pub(super) fn restore_picture(&mut self, cx: &mut Context<Self>) {
+        if self.tab.picture_open.is_none() {
+            self.join_picture(Default::default(), cx);
+        }
+        let group = self.tab.picture_open.as_ref().unwrap();
+        group.work.borrow().get_or_init(|| {
+            group.result.take();
+            let weak = Rc::downgrade(group);
+            let restore: session::ImageRestore = Box::new(move |made, cx| {
+                let Some(group) = weak.upgrade() else {
+                    if let Ok((edits, _)) = made {
+                        session::discard_picture(edits, cx);
+                    }
+                    return;
+                };
+                let result = made
+                    .map(|(edits, name)| document::recovered(name, edits, Default::default(), cx));
+                if result.is_err() {
+                    group.work.borrow_mut().take();
+                }
+                group.result.replace(Some(result));
+                for tab in group.tabs.borrow().iter() {
+                    let _ = tab.update(cx, |v, cx| v.picture_ready(&group, cx));
+                }
+            });
+            session::convert_image(self.options.file.clone()?, None, false, Some(restore), cx)
+        });
+    }
+
+    fn picture_ready(&mut self, group: &Rc<session::PictureGroup>, cx: &mut Context<Self>) {
+        let pending = self.tab.picture_open.as_ref();
+        if !pending.is_some_and(|g| Rc::ptr_eq(g, group)) {
+            return;
+        }
+        let Some(result) = group.result.borrow().clone() else {
+            return;
+        };
+        match result {
+            Ok(owner) => {
+                self.tab.picture_open = None;
+                self.clear_error(cx);
+                let path = owner.read(cx).view_path();
+                self.tab.silent = None;
+                self.bind_owner(owner, cx);
+                if let Some(cold) = &mut self.tab.cold {
+                    cold.path = path;
+                } else {
+                    self.start_open(path, cx);
+                }
+            }
+            Err(error) => {
+                if let Some(cold) = self.tab.cold.take() {
+                    self.options.file = Some(cold.path);
+                    self.tab.pending_view = Some(cold.view);
+                }
+                self.status = Status::Empty;
+                if let Some(error) = error {
+                    let path = self.options.file.clone();
+                    self.open_error(
+                        crate::application::open_error_key(&error.code, path.as_deref()),
+                        path,
+                        cx,
+                    );
+                }
+                let view = self.tab.pending_view.take();
+                self.open_failed(cx);
+                self.tab.pending_view = view;
+                cx.notify();
+            }
+        }
+    }
+
     pub fn tab(
         options: super::Options,
         seed: TabSeed,
@@ -658,6 +743,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Self {
         let TabSeed {
+            picture_open,
             tab_id,
             initial,
             path,
@@ -680,11 +766,15 @@ impl Viewer {
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
+        if let Some(group) = picture_open {
+            viewer.join_picture(group, cx);
+        }
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
         };
-        if super::pool_tier(cx) == Tier::Constrained
+        if (cold_checkpoint.as_ref().is_some_and(|tab| tab.picture)
+            || super::pool_tier(cx) == Tier::Constrained)
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
         {
             viewer.tab.cold = Some(ColdTab {
@@ -1340,6 +1430,7 @@ impl Viewer {
             (None, None)
         };
         Some(TabSeed {
+            picture_open: self.tab.picture_open.clone(),
             tab_id: Some(self.tab.id.clone()),
             path,
             shared,
@@ -1471,6 +1562,17 @@ impl Viewer {
             state.scan_review = owner.read(cx).scan_checkpoint();
         } else if let Some(tab) = &self.tab.restoring {
             state.scan_review.clone_from(&tab.scan_review);
+        }
+        if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
+            state.picture = true;
+            state.source_ref = Some(path.to_string_lossy().into_owned());
+            state.file_name = Some(self.title(cx));
+            state.requires_save_as_on_first_save = None;
+        }
+        if self.tab.picture_open.is_some()
+            || self.tab.cold.is_some() && self.tab.restoring.as_ref().is_some_and(|tab| tab.picture)
+        {
+            state.picture = true;
         }
         state.holders = self.tab.holders;
         state.lost_directory = self
@@ -1644,7 +1746,10 @@ impl Viewer {
                 shared.adopt_grant(&grant);
                 if shared.views() == 0 {
                     let pending = self.tab.pending_view.as_ref().filter(|_| !replaced);
-                    shared.start_scan_review(pending.and_then(|v| v.scan_review.clone()));
+                    shared.start_scan_review(
+                        pending.and_then(|v| v.scan_review.clone()),
+                        &document.revision,
+                    );
                 }
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
@@ -1830,6 +1935,7 @@ impl Viewer {
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
+        self.refresh_pdf(false, cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             if generation != self.tab.generation
@@ -6305,21 +6411,26 @@ pub(super) mod tests {
             hash: {"lastUsedAtMs":1, "overrides":{"2":{"rotationDegrees":0,"layoutOverride":"auto",
                 "excluded":true, "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}}
         }}).to_string()).unwrap();
+        let readers = cx.read(|cx| cx.global::<session::Session>().readers.clone());
         for (view, expected) in [(upgraded, false), (resume, true), (fresh, false)] {
+            // A fresh reader opens its own file. A split-pane clone deliberately lacks that handle.
+            let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
             let tab = cx.update(|window, cx| {
                 let seed = TabSeed {
-                    initial: Some(Ok(viewer.read(cx).opened_clone().unwrap())),
+                    initial: Some(Ok(opened)),
                     path: Some(path.clone()),
                     view: Some(view),
                     ..Default::default()
                 };
-                let tab = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+                cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
                 tab.read(cx)
                     .shared()
                     .unwrap()
                     .clone()
-                    .update(cx, |d, cx| d.open_scan(6, cx));
-                tab
+                    .update(cx, |d, cx| d.open_scan(6, cx))
             });
             cx.run_until_parked();
             cx.update(|_, cx| {

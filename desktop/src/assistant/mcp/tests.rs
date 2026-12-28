@@ -368,6 +368,15 @@ fn malformed_requests_get_the_typescript_errors() {
         later["structuredContent"]["message"],
         "No active tab is available."
     );
+    // Refused/stopped action payloads carrying ok:false must set isError:true while keeping
+    // structuredContent; partial saves stay non-error so callers do not blindly repeat Save.
+    let refused = super::tool_result(json!({"ok": false, "error": "OCR is already running"}));
+    assert_eq!(refused["isError"], true);
+    assert_eq!(refused["structuredContent"]["ok"], false);
+    let partial = super::tool_result(
+        json!({"pendingChangesAfterSave": true, "recoveredChangesNotWritten": true}),
+    );
+    assert!(partial.get("isError").is_none());
 }
 
 #[test]

@@ -85,30 +85,52 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
         || witness::same_length(Some(own), Some(fact))
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Original {
+    #[serde(skip)]
+    pub protected_pdf: bool,
+    #[serde(rename = "rawPath")]
     pub path: PathBuf,
+    #[serde(rename = "versionFact")]
     pub version: Option<String>,
 }
 
 impl Original {
     pub fn matches(&self, path: &Path, fact: Option<&str>) -> bool {
-        fact.is_some_and(|fact| {
-            may_be_one_file(self.version.as_deref(), fact) || {
-                let (path, own) = (path.to_owned(), self.path.clone());
-                reach::within(&self.path, reach::BRIEF, move || {
-                    signed::is_same(&path, &signed::capture(&own))
-                })
-                .unwrap_or(true)
+        self.check(path, fact).unwrap_or(true)
+    }
+
+    pub fn check(&self, path: &Path, fact: Option<&str>) -> Option<bool> {
+        let Some(fact) = fact else { return Some(false) };
+        let version = self.version.as_deref();
+        let possible = may_be_one_file(version, fact);
+        let id = version.and_then(witness::file_id);
+        let same_id = id.is_some() && id == witness::file_id(fact);
+        if same_id || version.is_none() || (self.protected_pdf && possible) {
+            return Some(true);
+        }
+        let (path, own) = (path.to_owned(), self.clone());
+        let length = witness::size_and_mtime(fact);
+        reach::within(&self.path, reach::BRIEF, move || {
+            if signed::is_same(&path, &signed::capture(&own.path)) {
+                return Some(true);
             }
-        })
+            if possible {
+                let now = witness::path_fact(&own.path).ok()?;
+                witness::same(now.as_deref(), own.version.as_deref()).then_some(())?;
+                return witness::same_bytes(&own.path, &path, length?.0).ok();
+            }
+            Some(false)
+        })?
     }
 }
 
 impl SharedDocument {
     pub fn originals(&self) -> Vec<Original> {
-        let mut originals = Vec::new();
+        let mut originals: Vec<_> = self.picture.clone().into_iter().collect();
         if self.protected {
             originals.push(Original {
+                protected_pdf: true,
                 path: self.destination(),
                 version: self.version.clone(),
             });

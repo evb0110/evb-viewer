@@ -65,6 +65,8 @@ mod view;
 pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use protected::Saving;
 pub(super) use stop_ocr::AfterOcr;
+#[cfg(test)]
+pub(super) use view::capture_text;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
 const ANNOTATE_MENU: &[Action] = {
@@ -264,7 +266,7 @@ pub(super) enum FocusReturn {
 
 pub(super) struct Controls {
     dialog: Option<Dialog>,
-    hidden_optimize: Option<Dialog>,
+    parked: Parked,
     /// Container focus handle for `#reader-toolbar` (not a tab stop) so plain
     /// PageDown/PageUp/Home/End turn pages whenever any toolbar button has focus.
     pub(super) toolbar_focus: FocusHandle,
@@ -306,6 +308,7 @@ pub(super) struct Controls {
     after_ocr: Option<stop_ocr::AfterOcr>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
+    shown_update: Option<update::StateSummary>,
     /// Combine Files to PDF rendered as a page inside this tab.
     combine_page: Option<combine::CombinePage>,
     /// Task Manager rendered as a page inside this tab.
@@ -341,6 +344,11 @@ pub(super) struct TaskLabelWidths {
     pub(super) widths: [f32; 2],
 }
 
+#[derive(Default)]
+struct Parked {
+    optimize: Option<Dialog>,
+    pdf: Option<(u64, u64, Dialog)>,
+}
 impl Controls {
     /// Whether a close-confirmation dialog (which displays active job progress) is open.
     pub(super) fn confirming_close(&self) -> bool {
@@ -380,7 +388,7 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
-            hidden_optimize: None,
+            parked: Parked::default(),
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
@@ -401,6 +409,7 @@ impl Controls {
             closing: None,
             after_ocr: None,
             settings_page: None,
+            shown_update: None,
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
@@ -958,7 +967,7 @@ impl Viewer {
         };
     }
 
-    fn clear_error(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
         if self.controls.error.is_none() && self.retained_output() {
             cx.emit(super::TabEvent::CloseRequested);
             return;
@@ -1954,7 +1963,7 @@ impl Viewer {
     }
 
     pub(super) fn close_optimize(&mut self) {
-        self.controls.hidden_optimize = None;
+        self.controls.parked = Parked::default();
         if self
             .controls
             .dialog
@@ -1967,7 +1976,9 @@ impl Viewer {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
-            window.focus(&dialog.previous, cx);
+            if self.pane_visible {
+                window.focus(&dialog.previous, cx);
+            }
             match dialog.panel {
                 Panel::ConfirmClose { scope, .. } => {
                     crate::workspace::attention::cancel_for(
@@ -1980,7 +1991,10 @@ impl Viewer {
                         self.history(redo, cx);
                     }
                 }
-                Panel::PrintConfirm { .. } => self.print_cancelled(cx),
+                Panel::PrintConfirm { prepared, .. } => {
+                    self.finish_pdf(prepared.attempt, true, window, cx);
+                    self.print_cancelled(cx)
+                }
                 Panel::Updates { .. } if update::held(cx) => {
                     crate::workspace::attention::cancel_for(
                         window.window_handle().window_id(),
@@ -1994,7 +2008,7 @@ impl Viewer {
                 Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
                 Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
                 Panel::Optimize(ref optimize) if optimize.running() => {
-                    self.controls.hidden_optimize = Some(dialog);
+                    self.controls.parked.optimize = Some(dialog);
                 }
                 Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
@@ -2452,7 +2466,8 @@ impl Viewer {
         cx: &App,
     ) -> ui::MenuItem<Choice> {
         // With no page selected a crop is for the page it is drawn on, not for the current page.
-        let pages = if action == Action::Reader(Command::Crop) {
+        // Export also needs the explicit selection, since no checks means all pages.
+        let pages = if matches!(action, Action::Reader(Command::Crop) | Action::ExportPdf) {
             self.selected_page_targets()
         } else {
             pages
@@ -3037,7 +3052,7 @@ impl Viewer {
                 }
             }
             Reader(CaptureRegion) => self.arm_capture(window, cx),
-            Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
+            Reader(Print) | ExportPdf | ExportImages | ExportTiff | ConvertDjvu => {
                 self.open_output_on(action, pages, window, cx)
             }
             Reader(PrintCurrentPage) => self.start_print(
@@ -3414,6 +3429,10 @@ impl Viewer {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         if m.control || m.platform || m.alt {
+            return true;
+        }
+        if matches!(key, "enter" | "space") && self.controls.shown_update != update::offer_frame(cx)
+        {
             return true;
         }
         let presentation = update::dialog_presentation(cx);

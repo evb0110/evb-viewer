@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Gemengde uitvoer gebruiken',
             delete: 'Geselecteerde zone verwijderen',
             resizeHandle: 'Zone vanaf de {direction} groter of kleiner maken',
+            added: 'Zone toegevoegd. Verplaats deze met de pijltjestoetsen.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'linkerbovenhoek',
@@ -921,6 +922,7 @@ export default {
         copyMessageCopied: 'Gekopieerd',
         working: 'Bezig',
         toolPhaseFailed: 'Mislukt',
+        toolPhaseUnconfirmed: 'Niet bevestigd',
         turnRetry: 'Opnieuw proberen',
         changeModel: 'Model wijzigen',
         work: {
@@ -992,6 +994,7 @@ export default {
         openPdf: 'Bestand openen',
         save: 'Opslaan',
         saveAs: 'Opslaan als…',
+        saveAsPdf: 'Opslaan als PDF…',
         saveOptions: 'Opslagopties',
         print: 'Afdrukken',
         printCurrentPage: 'Huidige pagina afdrukken',
@@ -1573,6 +1576,9 @@ export default {
             compact: 'Compact',
             quarterResolution: 'Kwart resolutie',
             sourceDetailCompact: 'Compact met brondetails',
+            adaptiveSmall: 'Past de beeldkwaliteit per pagina aan voor een kleinere pdf.',
+            adaptiveText: 'Behoudt waar mogelijk doorzoekbare tekst en past afbeeldingen per pagina aan.',
+            jpegHint: 'Vaste pixelafmetingen met JPEG-compressie.',
             sourceDetailCompactDescription:
                 'Behoudt afbeeldingsdetails in een kleine PDF. De brontekst wordt weggelaten; voer na het exporteren OCR uit om de PDF doorzoekbaar te maken.',
             sourceDetailCompactSizeNote: 'De uiteindelijke grootte hangt af van het document.',
@@ -1607,6 +1613,22 @@ export default {
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
+        previewFailed: 'Het voorbeeld kon niet worden geladen.',
+        djvuNote: 'Bij de conversie kunnen tekst of bladwijzers verloren gaan.',
+        exportPdf: 'PDF exporteren…',
+        printLayout: 'Deze indeling afdrukken…',
+        ownSize: 'Oorspronkelijk formaat',
+        size: 'Paginaformaat',
+        editable: 'Bewerkbaar houden',
+        planFailed: 'Kan de PDF niet maken. De geselecteerde pagina’s konden niet worden voorbereid.',
+        missing: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Houd de PDF bewerkbaar of kies andere pagina’s.',
+        marks: 'Markeringen en velden',
+        printable: 'Afdrukbare weergaven',
+        composedNote:
+            'Niet-afdrukbare markeringen, opmerkingen en antwoorden, links, bladwijzers, bijlagen, interactieve velden en handtekeningen vervallen. Verborgen lagen kunnen blijven bestaan.',
+        sourcePages: 'Pagina’s {left} en {right}',
+        sheet: 'Vel {page} van {total}',
+        tryPreview: 'Opnieuw proberen',
         title: 'Afdrukken',
         dialogDescription:
             'Kies welke pagina’s en welke indeling worden afgedrukt voordat het systeemvenster voor afdrukken wordt geopend.',
@@ -2396,6 +2418,7 @@ export default {
             other: '{count} geselecteerde bladwijzers verwijderen',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Bladwijzers verplaatst',
         removed: 'Bladwijzer verwijderd',
         removedMany: plural({
             one: '{count} bladwijzer verwijderd',

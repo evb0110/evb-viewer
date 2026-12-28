@@ -255,6 +255,7 @@ struct Shown {
     /// None: the file the document was opened from.
     destination: Option<PathBuf>,
     published_destination: bool,
+    picture: Option<crate::workspace::document::Original>,
     directory: Option<String>,
     requires_save_as: bool,
     pages_missing: bool,
@@ -267,6 +268,7 @@ struct Shown {
 impl Shown {
     fn again(&self) -> Self {
         Self {
+            picture: self.picture.clone(),
             destination: self.destination.clone(),
             published_destination: self.published_destination,
             directory: self.directory.clone(),
@@ -280,6 +282,7 @@ impl Shown {
 
     fn projection(self, source: &Path) -> DocumentProjection {
         DocumentProjection {
+            picture: self.picture,
             destination: self.destination.unwrap_or_else(|| source.to_owned()),
             published_destination: self.published_destination,
             directory: self.directory,
@@ -415,6 +418,7 @@ impl Slot {
             return Shown {
                 destination: None,
                 published_destination: true,
+                picture: None,
                 directory: None,
                 requires_save_as: unplaced,
                 pages_missing: false,
@@ -426,6 +430,7 @@ impl Slot {
         let state = document.state();
         let published_destination = state.destination.is_some();
         Shown {
+            picture: document.snapshot().picture(),
             destination: state.destination.map(PathBuf::from),
             published_destination,
             directory: Some(state.id),
@@ -528,7 +533,7 @@ impl Slot {
         witness::holds_version(path, &fact).then_some(fact)
     }
 
-    fn scan_hash(&self, file: &mut File, revision: &str) -> Option<String> {
+    fn scan_hash(&self, file: &mut File, revision: &str, checkpoint: bool) -> Option<String> {
         let before = witness::approval_of_file(file).ok()?;
         if engine::handle_revision(file).ok()? != revision {
             return None;
@@ -541,12 +546,19 @@ impl Slot {
             proof.update(bytes);
         })
         .ok()?;
-        match self.check_opening(file, Some(&proof.finish()), None).ok()? {
-            Evidence::Same => (),
-            Evidence::Unknown if witness::approved_fact(&before) == self.fact.as_deref() => (),
+        let evidence = self.check_opening(file, Some(&proof.finish()), None).ok()?;
+        let after = witness::approval_of_file(file).ok()?;
+        if before != after {
+            return None;
+        }
+        match evidence {
+            Evidence::Same => {}
+            Evidence::Unknown if self.trusted(&after) => {}
+            Evidence::Unknown
+                if !checkpoint && witness::approved_fact(&after) == self.fact.as_deref() => {}
             _ => return None,
         }
-        (witness::approval_of_file(file).ok()? == before).then(|| witness::hex(&hash.finalize()))
+        Some(witness::hex(&hash.finalize()))
     }
 
     /// The destination and its fact, while it holds the version the edits were made on. Another program can
@@ -1107,6 +1119,7 @@ impl Shaped {
 pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
+    pub picture: Option<crate::workspace::document::Original>,
     pub directory: Option<String>,
     pub requires_save_as: bool,
     /// The bytes come from a damaged destination and may lack pages it still holds.
@@ -1964,15 +1977,27 @@ impl PilotEdit {
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
     /// put another one in its place. Reads the whole file: call it on a worker.
-    pub fn opened_sha256(&self) -> impl Fn(&str) -> Option<String> + Send + use<> {
+    pub fn opened_sha256(
+        &self,
+        checkpoint: bool,
+    ) -> impl Fn(&str) -> Option<String> + Send + use<> {
         let slot = self.document.clone();
-        move |revision| slot.scan_hash(&mut *slot.opened.as_ref()?.bytes().ok()?, revision)
+        move |revision| {
+            slot.scan_hash(
+                &mut *slot.opened.as_ref()?.bytes().ok()?,
+                revision,
+                checkpoint,
+            )
+        }
     }
 
     /// A separate cursor so the Save need not wait for Scan Cleanup.
-    pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
+    pub fn sha256_beside_save(
+        &self,
+        checkpoint: bool,
+    ) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
         let (path, slot) = (self.source.clone(), self.document.clone());
-        move |revision| slot.scan_hash(&mut File::open(path).ok()?, revision)
+        move |revision| slot.scan_hash(&mut File::open(path).ok()?, revision, checkpoint)
     }
 
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
@@ -3799,14 +3824,16 @@ impl PilotEdit {
                 "There are no pending edits to save",
             ));
         }
-        if save_as.is_none() && self.unplaced() {
+        let shown = self.document.shown();
+        if save_as.is_none()
+            && (self.unplaced() || (!shown.published_destination && shown.picture.is_some()))
+        {
             return Err(Error::new(
                 "save-as",
                 "Choose a new file name to save a copy.",
             ));
         }
-        let token = self.document.shown().token;
-        let pending = Arc::make_mut(&mut self.history).begin_save(Some(token));
+        let pending = Arc::make_mut(&mut self.history).begin_save(Some(shown.token));
         // The plan holds what the working bytes lack: deletions of saved objects and every live change.
         let (deleted, written): (Vec<Entity>, Vec<Entity>) = pending
             .plan

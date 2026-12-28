@@ -860,30 +860,35 @@ impl Review {
         if o.page_overrides.is_empty() && o.page_override_defaults.is_default() {
             return None;
         }
-        let cached = self.checkpoint.get_or_init(|| {
-            let mut pages = serde_json::json!({
-                "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
-            });
-            let remember = |value: &mut serde_json::Value, page: &PageOverride| {
-                if let Some(x) = page.box_seam {
-                    value["boxSeam"] = x.into();
-                }
-                if let Some(turns) = &page.turns
-                    && turns.spreads.iter().any(|s| *s != Default::default())
-                {
-                    value["parkedSpreads"] = serde_json::json!(turns.spreads);
-                }
-            };
-            remember(
-                &mut pages["pageOverrideDefaults"],
-                &o.page_override_defaults,
-            );
-            for (number, page) in &o.page_overrides {
-                remember(&mut pages["overrides"][number.to_string()], page);
-            }
-            pages.to_string()
+        Some(
+            self.checkpoint
+                .get_or_init(|| Self::encode_pages(o))
+                .clone(),
+        )
+    }
+
+    pub fn encode_pages(o: &Options) -> String {
+        let mut pages = serde_json::json!({
+            "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
         });
-        Some(cached.clone())
+        let remember = |value: &mut serde_json::Value, page: &PageOverride| {
+            if let Some(x) = page.box_seam {
+                value["boxSeam"] = x.into();
+            }
+            if let Some(turns) = &page.turns
+                && turns.spreads.iter().any(|s| *s != Default::default())
+            {
+                value["parkedSpreads"] = serde_json::json!(turns.spreads);
+            }
+        };
+        remember(
+            &mut pages["pageOverrideDefaults"],
+            &o.page_override_defaults,
+        );
+        for (number, page) in &o.page_overrides {
+            remember(&mut pages["overrides"][number.to_string()], page);
+        }
+        pages.to_string()
     }
 
     fn note_prefs_change(&mut self, before: &Options) {
