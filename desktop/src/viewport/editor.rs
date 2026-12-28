@@ -2130,9 +2130,8 @@ impl Viewer {
             "revision" => "errors.save.documentChanged",
             "io" => "errors.save.writeFailed",
             "publication" => "errors.save.publicationNotWritten",
-            "native-failure" | "protocol" | "save" | "free-text" | "shape" | "image" | "markup" => {
-                "errors.save.nativeFailure"
-            }
+            "native-failure" | "protocol" | "exited" | "save" | "free-text" | "shape" | "image"
+            | "markup" => "errors.save.nativeFailure",
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
             "name-taken" => "errors.save.nameTaken",

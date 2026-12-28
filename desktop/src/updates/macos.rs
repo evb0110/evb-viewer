@@ -26,7 +26,11 @@ fn previous(recovery: Recovery) -> Option<PreviousHandoff> {
         Recovery::Idle => None,
         Recovery::Resolved(outcome) => Some(PreviousHandoff::Mac(outcome)),
         // Never discard the backup or restage over an unresolved transaction.
-        Recovery::HelperRunning | Recovery::Pending { .. } => Some(PreviousHandoff::Finalizing),
+        Recovery::HelperRunning => Some(PreviousHandoff::Finalizing),
+        Recovery::Obstructed(detail) => Some(PreviousHandoff::Unsettled(detail)),
+        Recovery::Pending { .. } => Some(PreviousHandoff::Unsettled(
+            "the installed app could not be confirmed; the previous copy was kept".into(),
+        )),
     }
 }
 

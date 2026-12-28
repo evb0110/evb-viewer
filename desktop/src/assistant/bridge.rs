@@ -282,6 +282,9 @@ fn run(
     if let Some(guard) = &guard {
         guard.check(Some(&tab), &command)?;
     }
+    if turn.over() {
+        return Err("The turn has ended. Nothing was saved or changed.".into());
+    }
     if tab.reopening || (tab.saving && command.edits()) {
         return Ok(None);
     }
@@ -301,9 +304,6 @@ fn run(
         .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
     let active = view.active_tab.as_deref() == Some(id.as_str());
     if command.saves_over() {
-        if turn.over() {
-            return Err("The turn has ended. Nothing was saved.".into());
-        }
         let writes = tab.dirty || !matches!(command, Command::Save { .. });
         if writes && viewer.read(cx).ocr_reading(cx) {
             return Err(format!(

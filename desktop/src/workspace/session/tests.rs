@@ -482,6 +482,59 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     assert_eq!(eligible.get(), Some(true));
 }
 
+#[gpui::test]
+fn partial_restore_warns_and_keeps_the_unmapped_window(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    let root = tempfile::tempdir().unwrap();
+    let checkpoints = Checkpoints::new(Store::open(root.path()).unwrap());
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints.clone()),
+        });
+        for _ in 0..2 {
+            window::open(options.clone(), vec![Seed::blank()], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 2);
+
+    let restarted = cx.new_app();
+    let (sender, _writes) = mpsc::channel();
+    let options = restarted.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints.clone()),
+        });
+        options
+    });
+    let mut opened = false;
+    hooks::on("open-workspace-window", move || {
+        if std::mem::replace(&mut opened, true) {
+            return Err(std::io::Error::other("no more windows"));
+        }
+        Ok(())
+    });
+    restarted
+        .spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    restarted.run_until_parked();
+    hooks::clear();
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 2);
+    restarted.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let strings = &cx.global::<Settings>().active.strings;
+        let warning = strings.text("errors.workspace.sessionRestoreDescription");
+        assert_eq!(windows[0].read(cx).unwrap().notice_texts(), [warning]);
+    });
+}
+
 /// Starts again after a session whose one file has gone since. The rest must outlive the test.
 fn start_without_its_file(
     cx: &mut gpui::TestAppContext,
@@ -5582,6 +5635,7 @@ fn open_extracted(
     let path = root.join("chapter.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let written = crate::output::pdf_copy::Written {
+        signature_warning: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5689,6 +5743,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         std::fs::write(&staged, format!("%PDF-1.4\n% saved: {saved}\n")).unwrap();
         let length = std::fs::metadata(&staged).unwrap().len();
         let written = crate::output::pdf_copy::Written {
+            signature_warning: false,
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -5756,6 +5811,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let fact = crate::store::witness::path_fact;
     assert_eq!(fact(&same).unwrap(), fact(&path).unwrap());
     let written = crate::output::pdf_copy::Written {
+        signature_warning: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5810,6 +5866,7 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
             "the worker is held"
         );
         let written = is_written.then(|| Written {
+            signature_warning: false,
             path: root.join("pages.pdf"),
             content: String::new(),
         });
@@ -8874,6 +8931,49 @@ fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
     };
     extraction_started(job, "closed.pdf".into(), stop.clone(), cx);
     (job, stop)
+}
+
+#[gpui::test]
+fn quit_names_both_extractions_alongside_unsaved_changes(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let stops = cx.update(|cx| {
+        let options = test_session(cx);
+        let (_, seed) = seed_dirty_for_restart(root.path(), "edited.pdf", false, cx);
+        window::open(options, vec![seed], None, cx);
+        let (_, first) = extracts_from_closed(cx);
+        let second = Stop::default();
+        let job = close::Job {
+            document: 100,
+            kind: close::JobKind::Export,
+            run: second.run(),
+        };
+        extraction_started(job, "other.pdf".into(), second.clone(), cx);
+        [first, second]
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_accessibility_activation();
+    cx.update(quit);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        let body = nodes
+            .values()
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .find(|label| label.contains("edited.pdf") && label.contains("unsaved changes"))
+            .expect("the unsaved changes question");
+        assert!(
+            body.contains("closed.pdf") && body.contains("other.pdf"),
+            "{body}"
+        );
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!cx.read(is_quitting));
+    assert!(stops.iter().all(|stop| !stop.stopped()));
 }
 
 /// The tab the pages came from is closed: any other view asks, once, and names their document.
