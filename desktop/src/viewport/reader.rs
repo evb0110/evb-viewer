@@ -2480,6 +2480,36 @@ mod tests {
     }
 
     #[test]
+    fn withdrawing_tiles_and_thumbnails_leaves_the_same_clients_text_read() {
+        let mut queue = Queue::default();
+        let (text, rx) = interest(5);
+        let sender = text.sender.clone();
+        for preview in [false, true] {
+            queue.submit(
+                djvu_demand_for(if preview { 42 } else { 41 }, preview),
+                Interest {
+                    sender: sender.clone(),
+                    generation: 5,
+                    wanted: true,
+                },
+            );
+        }
+        queue.submit(
+            Demand {
+                key: None,
+                work: Work::DjvuText(serde_json::json!({"page":1})),
+                optional_base: false,
+            },
+            text,
+        );
+        queue.withdraw(&sender, Some(&[]));
+        assert_eq!(rx.try_recv().unwrap().kind, RequestKind::Tile);
+        assert_eq!(rx.try_recv().unwrap().kind, RequestKind::Tile);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(queue.next().unwrap().work.kind(), RequestKind::Text);
+    }
+
+    #[test]
     fn text_overtaking_preview_carries_text_kind_on_failure() {
         let mut queue = Queue::default();
         let (thumb_view, thumb_rx) = interest(5);

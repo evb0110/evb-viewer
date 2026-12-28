@@ -874,6 +874,36 @@ fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
     assert_eq!(models["favorites"]["one"], json!(["b", "c", "a"]));
 }
 
+#[test]
+fn import_and_takeover_carry_scan_order_without_displacing_target_choices() {
+    use crate::scan::{
+        preferences::{choose_order, load},
+        settings::ReadingOrder::{Auto, Ltr, Rtl},
+    };
+    for (source, target) in [
+        (Ltr, None),
+        (Rtl, Some(Auto)),
+        (Auto, Some(Rtl)),
+        (Rtl, Some(Ltr)),
+    ] {
+        for takeover in [false, true] {
+            let pair = Pair::new();
+            choose_order(&pair.next, source);
+            if let Some(order) = target {
+                choose_order(&pair.profile, order);
+            }
+            if takeover {
+                pair.run().unwrap();
+                assert_eq!(pair.records()[0]["left"], json!([]));
+            } else {
+                let _ = crate::stable_import::run_sync(&pair.next, &pair.profile);
+            }
+            let got = load(&pair.profile, 2.).unwrap().preferences.reading_order;
+            assert_eq!(got, target.unwrap_or(source));
+        }
+    }
+}
+
 /// The general choices of Next are the usual ones here, so only the documents have something.
 #[test]
 fn scan_choices_of_single_documents_move_with_the_newest_first() {

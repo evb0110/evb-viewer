@@ -929,8 +929,7 @@ pub struct Viewer {
     scale_factor: f32,
     /// Window origin of the page area, logical.
     origin: (f32, f32),
-    /// Monotonic tile request counter (high bit set so tile IDs never collide
-    /// with plan `generation` used by `document.text` and DjVu zone reads).
+    /// One ID per tile or text request, even within an unchanged plan.
     tile_request_id: u64,
     generation: u64,
     planned: Vec<TileKey>,
@@ -1152,6 +1151,8 @@ type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 struct HeldView {
     document_id: u64,
     page: usize,
+    zoom: Zoom,
+    zoom_scale: f64,
     geometry: Arc<Geometry>,
     scroll: Scroll,
     rotation: u16,
@@ -1746,16 +1747,30 @@ impl Viewer {
         if id != self.next_document {
             return;
         }
-        let Opened {
-            grant,
-            lease,
-            path,
-            revision,
-            pages,
-            reader,
-            source,
-            file,
-        } = match opened {
+        let opened = opened.and_then(|opened| {
+            let (session, replies) = opened.reader.subscribe();
+            // An inert reader has no engine thread or replies to pump.
+            #[cfg(test)]
+            if session.process_id() == reader::INERT_PID {
+                return Ok((opened, session, Task::ready(())));
+            }
+            let pump = self.pump(id, replies, cx)?;
+            Ok((opened, session, pump))
+        });
+        let (
+            Opened {
+                grant,
+                lease,
+                path,
+                revision,
+                pages,
+                reader,
+                source,
+                file,
+            },
+            session,
+            pump,
+        ) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 // M18: a protected or damaged PDF opens through its own working copy.
@@ -1789,17 +1804,6 @@ impl Viewer {
         };
         self.controls.recent_click = None;
         self.planned.clear();
-        let (session, replies) = reader.subscribe();
-        #[cfg(not(test))]
-        let pump = self.pump(id, replies, cx);
-        // An inert test reader has no engine thread. Keep its subscription on
-        // the deterministic GPUI test scheduler as well.
-        #[cfg(test)]
-        let pump = if session.process_id() == reader::INERT_PID {
-            Task::ready(())
-        } else {
-            self.pump(id, replies, cx)
-        };
         if crate::workspace::session::logging(cx) {
             crate::workspace::session::log(
                 json!({"event":"reader-attached", "tab":self.tab.id, "pid":session.process_id()}),
@@ -1958,9 +1962,9 @@ impl Viewer {
         id: u64,
         replies: std::sync::mpsc::Receiver<reader::Message>,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) -> Result<Task<()>, Error> {
         let (sender, mut receiver) = channel::unbounded();
-        let spawned = thread::Builder::new()
+        thread::Builder::new()
             .name("evb-view-pump".into())
             .spawn(move || {
                 for reader::Message {
@@ -1990,11 +1994,9 @@ impl Viewer {
                         break;
                     }
                 }
-            });
-        if spawned.is_err() {
-            return Task::ready(());
-        }
-        cx.spawn(async move |this, cx| {
+            })
+            .map_err(|error| Error::new("spawn", error))?;
+        Ok(cx.spawn(async move |this, cx| {
             while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
                     .update(cx, |viewer, cx| {
@@ -2005,7 +2007,7 @@ impl Viewer {
                     break;
                 }
             }
-        })
+        }))
     }
 
     fn reply(
@@ -2207,7 +2209,11 @@ impl Viewer {
                 if let Some(generation) = generation {
                     match kind {
                         reader::RequestKind::Text => {
-                            document.text.receive(generation, None);
+                            if error.code == "cancelled" {
+                                document.text.cancelled(generation);
+                            } else {
+                                document.text.receive(generation, None);
+                            }
                         }
                         reader::RequestKind::Tile => {
                             if let Some(key) = document.tiles.pending(generation) {
@@ -4903,16 +4909,18 @@ impl Viewer {
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
         let mut started_text = false;
+        let read_id = self.tile_request_id.wrapping_add(1);
         if failed.is_none()
             && asks.speculative
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
-            && let Some(query) = document.text.request(generation, self.page)
+            && let Some(query) = document.text.request(read_id, self.page)
         {
+            self.tile_request_id = read_id;
             let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
-                Source::Djvu(_) => document.session.read_djvu(generation, query),
+                Source::Pdf(_) => document.session.read_viewer_data(read_id, query),
+                Source::Djvu(_) => document.session.read_djvu(read_id, query),
             };
             if let Err(error) = sent {
                 failed = Some(error.to_string());
@@ -5531,6 +5539,8 @@ impl Viewer {
                 view: self.geometry.clone().map(|geometry| HeldView {
                     document_id: doc_id,
                     page: self.page,
+                    zoom: self.zoom,
+                    zoom_scale: self.scale(self.viewport),
                     geometry,
                     scroll: self.scroll,
                     rotation: self.rotation,
@@ -7350,6 +7360,85 @@ mod tests {
             control, pixels,
             "a second swap is the deliberately swapped control"
         );
+    }
+
+    #[gpui::test]
+    fn restarting_with_a_pending_text_read_allows_the_next_page(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let id = doc.id;
+            doc.text = Layer::default();
+            doc.text
+                .place((1..=2).map(|number| crate::selection::layer::Placement {
+                    number,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+            assert!(doc.text.request(41, 1).is_some());
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Err(Error::new("exited", "engine stopped")),
+                None,
+                cx,
+            );
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert!(text.request(42, 2).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn cancelled_text_can_be_read_again_only_while_wanted(cx: &mut gpui::TestAppContext) {
+        use crate::selection::layer::{Placement, TextStatus};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let id = doc.id;
+            doc.text = Layer::default();
+            doc.text.place(std::iter::once(Placement {
+                number: 1,
+                matrix: [1., 0., 0., -1., 0., 792.],
+                bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                view: [0., 0., 612., 792.],
+            }));
+            let query = doc.text.request(41, 1).unwrap();
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(41),
+                    error: Error::new("cancelled", "withdrawn"),
+                }),
+                None,
+                cx,
+            );
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert_eq!(text.status(1), TextStatus::Pending);
+            assert_eq!(text.request(42, 1), Some(query));
+            text.place(std::iter::empty());
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(42),
+                    error: Error::new("cancelled", "withdrawn"),
+                }),
+                None,
+                cx,
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .text
+                    .request(43, 1)
+                    .is_none()
+            );
+        });
     }
 
     /// A failed text read whose generation collides with a pending thumbnail

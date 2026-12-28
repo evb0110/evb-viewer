@@ -1,5 +1,4 @@
-//! The leaf's edge band: printed matter never sits in it, so text ink there is
-//! scanner shadow or rail, not page content.
+//! Scanner shadows, rail bodies and the print that may touch them.
 
 use crate::edge_artifacts::side_edge_rails;
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage, Rect};
@@ -138,14 +137,8 @@ fn snap_deskew_overshoot(page: Rect, width: usize, height: usize) -> Rect {
     Rect::new(left, top, right - left, bottom - top)
 }
 
-/// The pixels the edge pass removes from `binary` within `page` (the whole
-/// raster when `None`): each side-edge rail that carries no print inside the
-/// interior. A rail's own columns go: in each row, the columns from the
-/// raster-edge side as wide as the rail. Its other unowned pixels go too. Print
-/// the masks own, stuck to the rail beyond its columns, stays.
-///
-/// Returns `None` when no side-edge rail pixels are removable, letting callers
-/// keep their owned input without subtracting an all-zero mask.
+/// Only the measured body of a removable side rail. No ownership mask is
+/// required for a mark extending beyond that body to survive.
 pub(crate) fn rail_removal_optional(
     binary: &BinaryImage,
     page: Option<Rect>,
@@ -160,85 +153,78 @@ pub(crate) fn rail_removal_optional(
         return None;
     }
     let rails = ComponentMap::from_binary(&rail_mask);
-    if rails.components().is_empty() {
-        return None;
-    }
-    let mut body: Option<BinaryImage> = None;
-    let mut any_removable = false;
-    let removable: Vec<bool> = std::iter::once(false)
-        .chain(rails.components().iter().map(|component| {
-            let removable = !touches_interior_print(&rails, component, masks, width);
-            if removable {
-                any_removable = true;
-                mark_rail_body(
-                    &rails,
-                    component,
-                    body.get_or_insert_with(|| BinaryImage::new(width, height)),
-                );
-            }
-            removable
-        }))
-        .collect();
-    if !any_removable {
-        return None;
-    }
-    let body = body.expect("body is initialized when at least one rail is removable");
-    let [mask0, mask1, mask2] = masks;
-    Some(BinaryImage::from_fn_parallel(width, height, |x, y| {
-        let label = rails.label_at(x, y) as usize;
-        if label == 0 || !removable[label] {
-            return false;
+    let mut body = None;
+    for component in rails.components() {
+        if !touches_interior_print(&rails, component, masks, width) {
+            mark_rail_body(
+                &rails,
+                component,
+                body.get_or_insert_with(|| BinaryImage::new(width, height)),
+            );
         }
-        if body.get(x, y) {
-            return true;
-        }
-        !(mask0.is_some_and(|mask| mask.get(x, y))
-            || mask1.is_some_and(|mask| mask.get(x, y))
-            || mask2.is_some_and(|mask| mask.get(x, y)))
-    }))
+    }
+    body
 }
 
-/// The first and last column of `component` in row `y`.
-fn row_extent(
-    components: &ComponentMap,
-    component: &Component,
-    y: usize,
-) -> Option<(usize, usize)> {
-    let mut extent: Option<(usize, usize)> = None;
-    for x in component.left..=component.right {
-        if components.label_at(x, y) == component.label {
-            extent = Some((extent.map_or(x, |(first, _)| first), x));
+/// Candidate masks contain whole labels. Only their measured strips belong to the scanner.
+pub(crate) fn measured_rail_mask(
+    map: &ComponentMap,
+    sides: &BinaryImage,
+    ends: &BinaryImage,
+) -> Option<BinaryImage> {
+    let (w, h) = (sides.width(), sides.height());
+    let mut body = None;
+    for c in map.components() {
+        let Some(x) = (c.left..=c.right).find(|&x| map.label_at(x, c.top) == c.label) else {
+            continue;
+        };
+        if sides.get(x, c.top) || ends.get(x, c.top) {
+            mark_rail_body(map, c, body.get_or_insert_with(|| BinaryImage::new(w, h)));
         }
     }
-    extent
+    body
 }
 
-/// Marks `component`'s own columns in `removed`: in each row, the columns from
-/// the raster-edge side, as wide as the rail's 90th-percentile row span. A stub
-/// of print that meets the rail in a few rows is wider than the rail there and
-/// is left standing.
-fn mark_rail_body(components: &ComponentMap, component: &Component, removed: &mut BinaryImage) {
-    let width = removed.width();
-    let from_left = component.left <= width - 1 - component.right;
-    let rows: Vec<(usize, (usize, usize))> = (component.top..=component.bottom)
-        .filter_map(|y| row_extent(components, component, y).map(|extent| (y, extent)))
-        .collect();
-    let mut spans: Vec<usize> = rows
-        .iter()
-        .map(|(_, (first, last))| last + 1 - first)
-        .collect();
-    spans.sort_unstable();
-    let Some(&thickness) = spans.get(spans.len() * 9 / 10) else {
-        return;
+/// Measure across the rail, from its outer edge. A short bridge to print
+/// cannot widen the strip beyond the 90th percentile of its cross sections.
+pub(crate) fn mark_rail_body(map: &ComponentMap, c: &Component, body: &mut BinaryImage) {
+    let vertical = c.bottom - c.top >= c.right - c.left;
+    let (along, across, size) = if vertical {
+        (c.top..=c.bottom, c.left..=c.right, body.width())
+    } else {
+        (c.left..=c.right, c.top..=c.bottom, body.height())
     };
-    for (y, (first, last)) in rows {
-        let columns = if from_left {
+    let from_start = *across.start() <= size - 1 - *across.end();
+    let point = |i, j| if vertical { (j, i) } else { (i, j) };
+    let belongs = |i, j| {
+        let (x, y) = point(i, j);
+        map.label_at(x, y) == c.label
+    };
+    let rows: Vec<_> = along
+        .filter_map(|i| {
+            let mut run = across.clone().filter(|&j| belongs(i, j));
+            let first = run.next()?;
+            Some((i, first, run.next_back().unwrap_or(first)))
+        })
+        .collect();
+    let mut spans: Vec<_> = rows
+        .iter()
+        .map(|&(_, first, last)| last + 1 - first)
+        .collect();
+    if spans.is_empty() {
+        return;
+    }
+    let rank = spans.len() * 9 / 10;
+    let thickness = *spans.select_nth_unstable(rank).1;
+    for (i, first, last) in rows {
+        let range = if from_start {
             first..(first + thickness).min(last + 1)
         } else {
             (last + 1).saturating_sub(thickness).max(first)..last + 1
         };
-        for x in columns.filter(|&x| components.label_at(x, y) == component.label) {
-            removed.set(x, y, true);
+        for j in range.filter(|&j| belongs(i, j)) {
+            let (x, y) = point(i, j);
+            body.set(x, y, true);
         }
     }
 }
@@ -269,40 +255,21 @@ pub(crate) fn touches_interior_print(
 mod tests {
     use super::*;
 
-    fn rail_removal_reference(
-        binary: &BinaryImage,
-        page: Option<Rect>,
-        masks: [Option<&BinaryImage>; 3],
-    ) -> BinaryImage {
-        let (width, height) = (binary.width(), binary.height());
-        let page = page
-            .filter(|page| page.width > 0.0 && page.height > 0.0)
-            .map(|page| snap_deskew_overshoot(page, width, height));
-        let rails = ComponentMap::from_binary(&side_edge_rails(binary, page).0);
-        let owned = masks
-            .into_iter()
-            .flatten()
-            .fold(BinaryImage::new(width, height), |owned, mask| {
-                owned.or(mask)
-            });
-        let mut body = BinaryImage::new(width, height);
-        let removable: Vec<bool> = std::iter::once(false)
-            .chain(rails.components().iter().map(|component| {
-                let removable = !touches_interior_print(&rails, component, masks, width);
-                if removable {
-                    mark_rail_body(&rails, component, &mut body);
-                }
-                removable
-            }))
-            .collect();
-        BinaryImage::from_fn_parallel(width, height, |x, y| {
-            let label = rails.label_at(x, y) as usize;
-            label != 0 && removable[label] && (!owned.get(x, y) || body.get(x, y))
-        })
+    #[test]
+    fn unmasked_ink_connected_to_a_rail_stays_beyond_its_columns() {
+        let ink = BinaryImage::from_fn_parallel(600, 720, |x, y| {
+            x < 3
+                || (y == 300 && x < 14)
+                || ((6..14).contains(&x)
+                    && (300..314).contains(&y)
+                    && (!(8..12).contains(&x) || y >= 312))
+        });
+        let removed = rail_removal_optional(&ink, None, [None; 3]).unwrap();
+        assert_eq!(removed.count_black(), 3 * 720);
     }
 
     #[test]
-    fn rail_removal_optional_matches_reference_for_empty_and_masked_rails() {
+    fn rail_removal_respects_empty_input_and_picture_ownership() {
         let (w, h) = (200, 240);
         let empty = BinaryImage::new(w, h);
         assert!(rail_removal_optional(&empty, None, [None, None, None]).is_none());
@@ -334,17 +301,12 @@ mod tests {
         let masks = [None, Some(&text_mask), Some(&vicinity_mask)];
         let actual = rail_removal_optional(&with_rail, None, masks)
             .expect("removable left-edge rail should return Some");
-        let expected = rail_removal_reference(&with_rail, None, masks);
-        assert_eq!(actual, expected);
+        assert_eq!(actual, BinaryImage::from_fn_parallel(w, h, |x, _| x < 3));
 
         // Picture mask touching the rail vetoes removal -> None.
         let mut picture_mask = BinaryImage::new(w, h);
         picture_mask.set(1, 50, true);
         let blocked_masks = [Some(&picture_mask), Some(&text_mask), Some(&vicinity_mask)];
         assert!(rail_removal_optional(&with_rail, None, blocked_masks).is_none());
-        assert_eq!(
-            rail_removal_reference(&with_rail, None, blocked_masks).count_black(),
-            0
-        );
     }
 }

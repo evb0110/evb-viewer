@@ -1,8 +1,11 @@
 //! Phosphor 2.1.1 from the app icon set. See desktop/assets/phosphor/LICENSE.
+pub const SCAN_TEXT: &str = "evb:scan-text";
+
 pub fn svg(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "ph:folder" => include_bytes!("../../assets/phosphor/folder.svg"),
         "ph:folder-open" => include_bytes!("../../assets/phosphor/folder-open.svg"),
+        SCAN_TEXT => include_bytes!("../../assets/evb/scan-text.svg"),
         "ph:scan" => include_bytes!("../../assets/phosphor/scan.svg"),
         "evb:print-current-page" => include_bytes!("../../assets/evb/print-current-page.svg"),
         "evb:book-open-first-single" => {
