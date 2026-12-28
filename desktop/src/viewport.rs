@@ -1722,6 +1722,12 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        if self.tab.picture_open.is_some()
+            || (self.owner().is_none() && crate::pilot_edit::combine::is_image(&path))
+        {
+            self.restore_picture(cx);
+            return;
+        }
         #[cfg(test)]
         if SLOW_FILES.get() {
             cx.notify();
@@ -1738,7 +1744,15 @@ impl Viewer {
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            let grant = Grant::acquire(path)?;
+            if lease.is_none()
+                && grant
+                    .format
+                    .is_some_and(crate::pilot_edit::combine::image_format)
+            {
+                return Ok(None);
+            }
+            Opened::from_grant(grant, edits, readers, lease).map(Some)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1746,7 +1760,11 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
+                Some(result) => viewer.opened(id, result, cx),
+                None if id == viewer.next_document => viewer.restore_picture(cx),
+                None => {}
+            });
         })
         .detach();
         cx.notify();
@@ -2384,6 +2402,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();

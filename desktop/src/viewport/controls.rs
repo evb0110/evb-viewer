@@ -963,7 +963,7 @@ impl Viewer {
         };
     }
 
-    fn clear_error(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
         if self.controls.error.is_none() && self.retained_output() {
             cx.emit(super::TabEvent::CloseRequested);
             return;

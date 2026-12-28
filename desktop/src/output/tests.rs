@@ -583,6 +583,7 @@ fn protected_copy_refuses_the_moved_original_and_its_remaining_link() {
         let mut source = local_source(&root, working);
         source.destination = path.clone();
         source.originals.push(crate::workspace::document::Original {
+            protected_pdf: true,
             path: path.clone(),
             version: crate::store::witness::path_fact(&path).unwrap(),
         });
