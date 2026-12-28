@@ -58,6 +58,13 @@ pub struct CheckRequest<'a> {
 }
 
 impl CheckRequest<'_> {
+    /// Older helpers reject unknown fields. Only send an override when
+    /// following the running build would select a different feed.
+    pub fn handoff_nightly(&self) -> Option<bool> {
+        self.native_nightly
+            .filter(|&on| on != (self.running.channel() == Channel::Nightly))
+    }
+
     /// EVB Viewer with a dated version keeps its own identity, distinct from Next.
     fn follows_native_nightly(&self) -> bool {
         self.channel == Channel::Stable

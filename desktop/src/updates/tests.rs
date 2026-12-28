@@ -907,6 +907,28 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
 }
 
 #[test]
+fn personal_copy_replaced_while_persisting_inferred_nightly_needs_fresh_consent() {
+    let (probe, server) = (Probe::new(), Server::new());
+    let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
+    *probe.newer_copy.lock().unwrap() = Some("0.2.1");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Ready);
+    assert_eq!(app.state(), &State::Ready(release("0.2.1")));
+
+    // The UI still shows the original Ready while saving the inferred choice.
+    *probe.newer_copy.lock().unwrap() = Some("0.2.2");
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Ready);
+    assert_eq!(app.state(), &State::Ready(release("0.2.2")));
+    probe.uncharged();
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     let (probe, server) = (Probe::new(), feed());
     *probe.newer_copy.lock().unwrap() = Some(VERSION);

@@ -3525,7 +3525,7 @@ mod tests {
             cx.refresh_windows();
         });
         first.run_until_parked();
-        for (window, on) in [(first, true), (second, false)] {
+        for (window, on) in [(&mut *first, true), (&mut *second, false)] {
             let toggle = window.debug_bounds(id).unwrap();
             window.simulate_click(toggle.center(), gpui::Modifiers::default());
             window.run_until_parked();
@@ -3539,6 +3539,46 @@ mod tests {
             });
             window.run_until_parked();
         }
+
+        let shown = first.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.2".into(),
+                },
+                cx,
+            );
+            let shown = update::offer_frame(cx);
+            Settings::reload(cx);
+            assert_eq!(update::offer_frame(cx), shown);
+            shown
+        });
+        first.run_until_parked();
+        let restart = "settings-updates-install";
+        assert!(first.debug_bounds(restart).is_some());
+        assert!(second.debug_bounds(restart).is_some());
+        std::fs::write(
+            dir.path().join("settings.json"),
+            br#"{"version":2,"updateChannel":"nightly"}"#,
+        )
+        .unwrap();
+        first.update(|_, cx| Settings::reload(cx));
+        second.update(|_, cx| {
+            update::perform_shown(Command::Install, &shown, cx);
+            assert_eq!(update::nightly_choice(cx), Some(true));
+            assert_eq!(test_support::summary(cx), StateSummary::Checking);
+            assert_eq!(
+                test_support::performed(cx),
+                [
+                    Command::Check,
+                    Command::Check,
+                    Command::Defer,
+                    Command::Check
+                ]
+            );
+        });
+        first.run_until_parked();
+        assert!(first.debug_bounds(restart).is_none());
+        assert!(second.debug_bounds(restart).is_none());
     }
 
     #[gpui::test]
