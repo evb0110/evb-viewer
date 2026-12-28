@@ -28,26 +28,32 @@ pub(super) fn expand(path: &Path, shell: &ShellEnvironment) -> Result<PathBuf, B
     Ok(text.into())
 }
 
+fn resolve_dir(path: PathBuf, cwd: &Path) -> Result<PathBuf, Blocked> {
+    let joined = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    absolute(joined).map_err(|_| UNAVAILABLE)
+}
+
 pub(super) fn apply(
     instance: &Instance,
     shell: &ShellEnvironment,
+    cwd: &Path,
     env: &mut Vars,
 ) -> Result<(), Blocked> {
-    let key = match instance.driver {
-        Driver::Claude => "CLAUDE_CONFIG_DIR",
-        Driver::Codex => "CODEX_HOME",
-        Driver::Pi => "PI_CODING_AGENT_DIR",
-    };
+    let key = super::account::home_var(instance.driver);
     let configured = instance.home_path.as_deref();
     let home = if instance.driver == Driver::Codex
         && let Some(shadow) = &instance.shadow_home_path
     {
         let base = match configured {
-            Some(path) => expand(path, shell)?,
-            None => user_home(shell)?.join(".codex"),
+            Some(path) => resolve_dir(expand(path, shell)?, cwd)?,
+            None => resolve_dir(user_home(shell)?.join(".codex"), cwd)?,
         };
-        let shadow = absolute(expand(shadow, shell)?).map_err(|_| UNAVAILABLE)?;
-        ensure_shadow(&absolute(base).map_err(|_| UNAVAILABLE)?, &shadow)?;
+        let shadow = resolve_dir(expand(shadow, shell)?, cwd)?;
+        ensure_shadow(&base, &shadow)?;
         shadow
     } else {
         let variable = value(env, key).map(Path::new);
@@ -60,10 +66,10 @@ pub(super) fn apply(
         }
         // Setting even the default directory changes Claude's macOS Keychain
         // identity. Only pass it explicitly if the variable was already set.
-        let path = absolute(path).map_err(|_| UNAVAILABLE)?;
+        let path = resolve_dir(path, cwd)?;
         if instance.driver == Driver::Claude
             && variable.is_none()
-            && path == user_home(shell)?.join(".claude")
+            && path == resolve_dir(user_home(shell)?.join(".claude"), cwd)?
         {
             return Ok(());
         }

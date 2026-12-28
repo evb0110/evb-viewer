@@ -562,13 +562,18 @@ pub fn prepare(
     instance: &Instance,
     secrets: &Store,
     shell: &ShellEnvironment,
+    cwd: &Path,
 ) -> Result<Launch, Blocked> {
     if !instance.enabled {
         return Err(Blocked::Disabled);
     }
+    let mut configured_secrets = Vec::new();
     let arguments = if instance.launch_args_secret {
         match secrets.get(&instance.id, store::LAUNCH_ARGS, instance.launch_args_blob) {
-            Secret::Value(value) => value,
+            Secret::Value(value) => {
+                configured_secrets.push(value.clone());
+                value
+            }
             Secret::Unavailable(failure) => return Err(Blocked::Storage(failure.to_string())),
             Secret::NotConfigured | Secret::NeedsReauthorization | Secret::Revoked => {
                 return Err(Blocked::SecretArguments);
@@ -579,6 +584,15 @@ pub fn prepare(
     };
     let arguments =
         split_args(&arguments).ok_or(Blocked::Refused("dialogs.agentAssistant.unmatchedQuote"))?;
+    if instance.launch_args_secret {
+        for arg in &arguments {
+            if let Some((_, val)) = arg.split_once('=') {
+                configured_secrets.push(val.to_owned());
+            } else if !arg.starts_with('-') {
+                configured_secrets.push(arg.clone());
+            }
+        }
+    }
     let mut env = child_env(shell);
     for entry in &instance.environment {
         let value = if entry.secret {
@@ -587,7 +601,10 @@ pub fn prepare(
                 &store::env_field(&entry.name),
                 entry.legacy_blob,
             ) {
-                Secret::Value(value) => value,
+                Secret::Value(value) => {
+                    configured_secrets.push(value.clone());
+                    value
+                }
                 Secret::NotConfigured => continue,
                 Secret::NeedsReauthorization | Secret::Revoked => {
                     return Err(Blocked::Reauthorize(entry.name.clone()));
@@ -607,7 +624,13 @@ pub fn prepare(
         };
         set_env(&mut env, &key, value.into());
     }
-    home::apply(instance, shell, &mut env)?;
+    home::apply(instance, shell, cwd, &mut env)?;
+    if account::has_secret_home(instance)
+        && let Some(expanded) = value(&env, account::home_var(instance.driver))
+    {
+        configured_secrets.push(expanded.to_string_lossy().into_owned());
+    }
+    super::register_secrets(&configured_secrets);
     let mut instance = instance.clone();
     if let Some(path) = &instance.binary_path {
         instance.binary_path = Some(home::expand(path, shell)?);

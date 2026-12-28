@@ -2247,7 +2247,7 @@ mod tests {
         );
         let shell = crate::assistant::shell_environment::ShellEnvironment::new(Vec::new());
         assert_eq!(
-            crate::assistant::providers::prepare(work_loaded, &secrets, &shell)
+            crate::assistant::providers::prepare(work_loaded, &secrets, &shell, &next)
                 .err()
                 .expect("untransferred secret launch args must block launch"),
             crate::assistant::providers::Blocked::SecretArguments
@@ -2255,7 +2255,7 @@ mod tests {
         let mut env_only = work_loaded.clone();
         env_only.launch_args_secret = false;
         assert_eq!(
-            crate::assistant::providers::prepare(&env_only, &secrets, &shell)
+            crate::assistant::providers::prepare(&env_only, &secrets, &shell, &next)
                 .err()
                 .expect("untransferred env secret must block launch"),
             crate::assistant::providers::Blocked::Reauthorize("API_KEY".into())
@@ -2292,7 +2292,7 @@ mod tests {
             .expect("blank-secret-codex imported");
         assert!(!blank_inst.environment[0].legacy_blob);
         assert_ne!(
-            crate::assistant::providers::prepare(blank_inst, &secrets, &shell).err(),
+            crate::assistant::providers::prepare(blank_inst, &secrets, &shell, &blank_next).err(),
             Some(crate::assistant::providers::Blocked::Reauthorize(
                 "OPTIONAL_KEY".into()
             ))

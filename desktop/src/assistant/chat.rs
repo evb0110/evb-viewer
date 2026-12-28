@@ -477,6 +477,10 @@ pub struct Conversation {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     pub(crate) last_dispatched_window: Option<u64>,
+    #[cfg(test)]
+    pub(crate) last_dispatched_guard: Option<Guard>,
+    #[cfg(test)]
+    pub(crate) dispatch_count: usize,
 }
 
 impl Conversation {
@@ -641,6 +645,10 @@ impl Chats {
                 cancel: Arc::default(),
                 #[cfg(test)]
                 last_dispatched_window: None,
+                #[cfg(test)]
+                last_dispatched_guard: None,
+                #[cfg(test)]
+                dispatch_count: 0,
             })
     }
 
@@ -652,6 +660,7 @@ impl Chats {
         stale_window: u64,
         guard: Guard,
         text: &str,
+        images: Vec<String>,
     ) {
         let conversation = self.open(key, instance.driver);
         conversation.turn = Some(1);
@@ -662,7 +671,7 @@ impl Chats {
                 text: text.into(),
                 ..Outgoing::default()
             },
-            shown: vec![(text.into(), Vec::new())],
+            shown: vec![(text.into(), images)],
             instance,
             window: stale_window,
             guard,
@@ -796,6 +805,8 @@ impl Chats {
         #[cfg(test)]
         {
             conversation.last_dispatched_window = Some(window);
+            conversation.last_dispatched_guard = Some(guard.clone());
+            conversation.dispatch_count += 1;
         }
         scopes.bind(Binding {
             session: conversation.session_key.clone(),
@@ -908,17 +919,30 @@ impl Chats {
             return;
         };
         if let Some(queued) = conversation.queued.take() {
-            for (text, images) in queued.shown {
-                conversation.messages.push(Message {
-                    images,
-                    ..Message::says(Role::User, text)
-                });
-            }
-            conversation
-                .messages
-                .push(Message::notice(Notice::new("assistant.interrupted", &[])));
+            Self::push_unsent_queued(
+                conversation,
+                queued,
+                Notice::new("assistant.interrupted", &[]),
+            );
         }
         self.interrupt(key);
+    }
+
+    pub(super) fn refuse_queued(&mut self, key: &Key, queued: Queued, notice: Notice) {
+        let Some(conversation) = self.conversations.get_mut(key) else {
+            return;
+        };
+        Self::push_unsent_queued(conversation, queued, notice);
+    }
+
+    fn push_unsent_queued(conversation: &mut Conversation, queued: Queued, notice: Notice) {
+        for (text, images) in queued.shown {
+            conversation.messages.push(Message {
+                images,
+                ..Message::says(Role::User, text)
+            });
+        }
+        conversation.messages.push(Message::notice(notice));
     }
 
     fn interrupt(&mut self, key: &Key) {
@@ -1067,8 +1091,8 @@ impl Chats {
             return false;
         }
         if let Some(queued) = self.take_ready_queued(&key) {
-            let (window, guard) = (queued.window, queued.guard.clone());
-            self.dispatch_queued(&key, window, guard, queued);
+            let window = queued.window;
+            self.dispatch_queued(&key, window, queued);
         }
         true
     }
@@ -1080,12 +1104,12 @@ impl Chats {
             .flatten()
     }
 
-    pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, guard: Guard, queued: Queued) {
+    pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, queued: Queued) {
         self.dispatch_lines(
             key,
             queued.instance,
             window,
-            guard,
+            queued.guard,
             queued.outgoing,
             Some(queued.shown),
         );
@@ -1344,8 +1368,13 @@ fn start(
     events: UnboundedSender<Tagged>,
     children: &Children,
 ) -> Result<Box<dyn Session>, Notice> {
-    let launch = providers::prepare(instance, &environment.secrets, &environment.shell)
-        .map_err(|blocked| Notice::from_blocked(instance, &blocked))?;
+    let launch = providers::prepare(
+        instance,
+        &environment.secrets,
+        &environment.shell,
+        &environment.cwd,
+    )
+    .map_err(|blocked| Notice::from_blocked(instance, &blocked))?;
     let reported = |detail: String| {
         Notice::new(
             "dialogs.agentAssistant.providerReported",

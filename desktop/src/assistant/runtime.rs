@@ -53,7 +53,7 @@ pub struct DraftSnapshot(pub String, pub Vec<u64>);
 /// A send or preset waiting for provider choice (`instance: None`) or a hidden check (`Some(id)`).
 pub struct PendingSend {
     pub instance: Option<String>,
-    pub viewer: Entity<crate::viewport::Viewer>,
+    pub guard: super::workspace::Guard,
     pub window_id: u64,
     pub outgoing: super::chat::Outgoing,
     pub draft: Option<DraftSnapshot>,
@@ -517,13 +517,12 @@ fn install_inner(
                     return;
                 };
                 if let Some(queued) = queued {
-                    let live =
-                        live_target(&key.owner, Some((queued.window, queued.guard.clone())), cx);
+                    let live = live_window(&key.owner, queued.window, cx);
                     let strings = cx.global::<Settings>().active.strings.clone();
                     let a = cx.global_mut::<Assistant>();
                     match (live, a.chats.as_mut()) {
-                        (Some((window, guard)), Some(chats)) => {
-                            chats.dispatch_queued(&key, window, guard, queued);
+                        (Some(window), Some(chats)) => {
+                            chats.dispatch_queued(&key, window, queued);
                         }
                         (None, chats) => {
                             let notice =
@@ -531,8 +530,8 @@ fn install_inner(
                             if let Some(p) = a.panels.get_mut(&key.owner) {
                                 p.error = Some(notice.render(&strings));
                             }
-                            if let Some(c) = chats.and_then(|c| c.conversations.get_mut(&key)) {
-                                c.messages.push(chat::Message::notice(notice));
+                            if let Some(chats) = chats {
+                                chats.refuse_queued(&key, queued, notice);
                             }
                         }
                         _ => {}
@@ -1079,6 +1078,8 @@ pub fn shutdown(cx: &mut App) {
     assistant.probing.end();
     assistant.close_external();
     assistant.embedded.lock().unwrap().take();
+    #[cfg(not(test))]
+    super::clear_secrets();
 }
 
 /// The lanes' view of the conversations, on the workspace trace of Next
@@ -1762,40 +1763,32 @@ pub fn recheck_on_return(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Resolves the live `(window_id, Guard)` owning `owner` immediately before dispatch.
-pub(super) fn live_target(
-    owner: &DocumentTab,
-    fallback: Option<(u64, super::workspace::Guard)>,
-    cx: &App,
-) -> Option<(u64, super::workspace::Guard)> {
+/// Relocates the live window owning `owner` immediately before dispatch,
+/// without replacing the content guard captured at submission.
+pub(super) fn live_window(owner: &DocumentTab, fallback: u64, cx: &App) -> Option<u64> {
     let workspaces = crate::workspace::session::workspaces(cx);
     if workspaces.is_empty() {
-        return fallback.filter(|(w, _)| cx.windows().iter().any(|x| x.window_id().as_u64() == *w));
+        return cx
+            .windows()
+            .iter()
+            .any(|w| w.window_id().as_u64() == fallback)
+            .then_some(fallback);
     }
     let mut borrowed = false;
     for handle in workspaces {
         let wid = handle.window_id().as_u64();
         let Ok(ws) = handle.read(cx) else {
-            borrowed |= fallback.as_ref().is_some_and(|(w, _)| *w == wid);
+            borrowed |= fallback == wid;
             continue;
         };
         for (tab, _, _, viewer) in ws.agent_tabs().1 {
             let s = viewer.read(cx).agent_tab(cx);
             if *tab == owner.tab && s.instance == owner.document {
-                return s.path.as_ref().map(|_| {
-                    (
-                        wid,
-                        super::workspace::Guard {
-                            tab_id: tab.clone(),
-                            instance: s.instance,
-                            content: s.content,
-                        },
-                    )
-                });
+                return s.path.is_some().then_some(wid);
             }
         }
     }
-    borrowed.then_some(fallback).flatten()
+    borrowed.then_some(fallback)
 }
 
 /// The instance's models: what it reported, its custom models, less hidden ones.
@@ -1942,12 +1935,12 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             Some(error) => Catalog::Failed(super::sanitize(&error.to_string())),
             None => {
                 let _ = std::fs::create_dir_all(&cwd);
-                match providers::prepare(&instance, &store(&profile), &shell) {
+                match providers::prepare(&instance, &store(&profile), &shell, &cwd) {
                     Err(blocked) => Catalog::Blocked(blocked),
                     Ok(launch) => {
                         status.program = Some(launch.program.clone());
                         status.version = account::version(driver, &launch, &cwd, &children);
-                        status.home = account::home(driver, &launch);
+                        status.home = account::home(&instance, &launch);
                         match providers::probe(driver, launch, &cwd, &children) {
                             Ok(report) => {
                                 status.email = report.email;

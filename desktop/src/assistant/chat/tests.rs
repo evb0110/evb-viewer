@@ -1488,8 +1488,13 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         (Driver::Pi, vec!["openai/gpt-test", "local/tiny"]),
     ] {
         let env = &rig.chats.environment;
-        let launch =
-            providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
+        let launch = providers::prepare(
+            &instance(driver.id(), driver),
+            &env.secrets,
+            &env.shell,
+            rig.profile.path(),
+        )
+        .unwrap();
         let models = providers::probe(driver, launch, rig.profile.path(), &Default::default())
             .unwrap()
             .models;
@@ -1506,6 +1511,7 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
             &instance("claude", Driver::Claude),
             &rig.chats.environment.secrets,
             &rig.chats.environment.shell,
+            rig.profile.path(),
         )
         .unwrap(),
         rig.profile.path(),

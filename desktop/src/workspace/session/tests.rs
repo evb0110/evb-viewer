@@ -19834,7 +19834,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     codex.binary_path = Some(root.join("missing-codex-cli"));
     codex.customized = true;
 
-    let (owner, viewer1, guard1) = handle
+    let (owner, guard1, shared1) = handle
         .update(cx, |workspace, window, cx| {
             Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
             runtime::install_with(Some(root.clone()), true, Vec::new(), cx);
@@ -19844,6 +19844,12 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 .find(|(id, _, _, _)| id.as_str() == tabs[1])
                 .map(|(_, _, _, v)| v.clone())
                 .expect("tab[1] viewer");
+            let shared = viewer.read(cx).shared().cloned().expect("shared document");
+            shared.update(cx, |doc, _| {
+                if doc.edits.is_none() {
+                    doc.edits = Some(PilotEdit::new(doc.path.clone(), None));
+                }
+            });
             let state = viewer.read(cx).agent_tab(cx);
             let owner = DocumentTab {
                 tab: tabs[1].clone(),
@@ -19872,7 +19878,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 .unwrap()
                 .pending_send = Some(PendingSend {
                 instance: Some("test-codex".into()),
-                viewer: viewer.clone(),
+                guard: guard.clone(),
                 window_id: win1_id,
                 outgoing: Outgoing {
                     shown: "check moved tab".into(),
@@ -19881,9 +19887,20 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 },
                 draft: Some(DraftSnapshot("check moved tab".into(), Vec::new())),
             });
-            (owner, viewer, guard)
+            (owner, guard, shared)
         })
         .unwrap();
+
+    // Change the document's page order before moving the tab: content revision advances,
+    // but PendingSend and queued steers must keep the content guard captured at submission.
+    cx.update(|cx| {
+        shared1.update(cx, |doc, _| {
+            doc.edits.as_mut().unwrap().apply_pages_for_test(
+                crate::history::PageMap::reorder(&[1, 0]).unwrap(),
+                Vec::new(),
+            );
+        });
+    });
 
     // Move tabs[1] to a new Window 2, then close Window 1 so win1_id is dead.
     handle
@@ -19898,6 +19915,20 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         .expect("tab moved to second window");
     let win2_id = destination.window_id().as_u64();
     assert_ne!(win1_id, win2_id);
+    let live_content_after_reorder = destination
+        .update(cx, |w, _, cx| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(id, _, _, _)| id.as_str() == tabs[1])
+                .map(|(_, _, _, v)| v.read(cx).agent_tab(cx).content)
+                .expect("moved tab in Window 2")
+        })
+        .unwrap();
+    assert_ne!(
+        live_content_after_reorder, guard1.content,
+        "page reorder must advance the live content revision"
+    );
     handle
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
@@ -19916,7 +19947,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         checked: std::time::Instant::now(),
     };
 
-    // 1) PendingSend created in Window 1 must resolve and bind live Window 2.
+    // 1) PendingSend created in Window 1 must dispatch once to live Window 2 with the old guard.
     cx.update(|cx| {
         runtime::finish_probe(
             "test-codex",
@@ -19926,21 +19957,42 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         );
         let chats = runtime::chats(cx).expect("chats");
         let conv = chats.get(&key).expect("conversation created");
+        assert_eq!(conv.dispatch_count, 1, "PendingSend must dispatch once");
         assert_eq!(
             conv.last_dispatched_window,
             Some(win2_id),
             "PendingSend must rebind live Window 2 instead of closed Window 1"
         );
+        assert_eq!(
+            conv.last_dispatched_guard,
+            Some(guard1.clone()),
+            "PendingSend must preserve the content guard captured at submission"
+        );
     });
     cx.run_until_parked();
 
-    // 2) Queued steer carrying stale win1_id must resolve live Window 2 in apply_events.
+    // 2) Queued steer carrying stale win1_id and old guard after another page reorder:
+    //    sent once, to live Window 2, preserving the old content guard.
     cx.update(|cx| {
+        shared1.update(cx, |doc, _| {
+            doc.edits.as_mut().unwrap().apply_pages_for_test(
+                crate::history::PageMap::reorder(&[1, 0]).unwrap(),
+                Vec::new(),
+            );
+        });
         let chats = runtime::chats(cx).expect("chats");
-        chats
-            .open_for_test(&key, Driver::Codex)
-            .last_dispatched_window = None;
-        chats.queue_followup_for_test(&key, codex.clone(), win1_id, guard1.clone(), "steer");
+        let conv = chats.open_for_test(&key, Driver::Codex);
+        conv.last_dispatched_window = None;
+        conv.last_dispatched_guard = None;
+        conv.dispatch_count = 0;
+        chats.queue_followup_for_test(
+            &key,
+            codex.clone(),
+            win1_id,
+            guard1.clone(),
+            "steer",
+            Vec::new(),
+        );
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -19951,10 +20003,16 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             .unwrap()
             .get(&key)
             .unwrap();
+        assert_eq!(conv.dispatch_count, 1, "queued steer must dispatch once");
         assert_eq!(
             conv.last_dispatched_window,
             Some(win2_id),
             "queued steer must dispatch on live Window 2, not stale Window 1"
+        );
+        assert_eq!(
+            conv.last_dispatched_guard,
+            Some(guard1.clone()),
+            "queued steer must keep the old content guard, not adopt the reordered revision"
         );
     });
 
@@ -19973,7 +20031,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             panel.error = None;
             panel.pending_send = Some(PendingSend {
                 instance: Some("test-codex".into()),
-                viewer: viewer1.clone(),
+                guard: guard1.clone(),
                 window_id: win2_id,
                 outgoing: Outgoing {
                     shown: "keep my draft".into(),
@@ -19992,9 +20050,9 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         let assistant = cx.global_mut::<Assistant>();
         assistant.panels.insert(owner.clone(), saved_panel);
         let chats = assistant.chats.as_mut().unwrap();
-        chats
-            .open_for_test(&key, Driver::Codex)
-            .last_dispatched_window = None;
+        let conv = chats.open_for_test(&key, Driver::Codex);
+        conv.last_dispatched_window = None;
+        conv.dispatch_count = 0;
         runtime::finish_probe(
             "test-codex",
             ready_status.clone(),
@@ -20009,6 +20067,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             conv.last_dispatched_window, None,
             "closed tab must not dispatch PendingSend"
         );
+        assert_eq!(conv.dispatch_count, 0);
         let panel = &assistant.panels[&owner];
         assert_eq!(panel.field.read(cx).text(), "keep my draft");
         let err = panel
@@ -20021,15 +20080,23 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         );
     });
 
-    // 3b) Queued steer for the closed tab is refused with noDocumentTab notice and panel.error.
+    // 3b) Queued steer for the closed tab is refused with noDocumentTab notice,
+    //     preserving its user lines and attachment names in the transcript as Stop does.
     cx.update(|cx| {
         let assistant = cx.global_mut::<Assistant>();
         assistant.panels.get_mut(&owner).unwrap().error = None;
         let chats = assistant.chats.as_mut().unwrap();
-        chats
-            .open_for_test(&key, Driver::Codex)
-            .last_dispatched_window = None;
-        chats.queue_followup_for_test(&key, codex, win2_id, guard1, "steer after close");
+        let conv = chats.open_for_test(&key, Driver::Codex);
+        conv.last_dispatched_window = None;
+        conv.dispatch_count = 0;
+        chats.queue_followup_for_test(
+            &key,
+            codex,
+            win2_id,
+            guard1,
+            "steer after close",
+            vec!["shot.png".into()],
+        );
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -20039,17 +20106,22 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             conv.last_dispatched_window, None,
             "closed tab must not dispatch queued steer"
         );
+        assert_eq!(conv.dispatch_count, 0);
+        let len = conv.messages.len();
+        assert!(len >= 2, "expected preserved user line and notice");
+        let preserved = &conv.messages[len - 2];
+        assert_eq!(preserved.role, crate::assistant::chat::Role::User);
+        assert_eq!(preserved.text, "steer after close");
+        assert_eq!(preserved.images, vec!["shot.png".to_owned()]);
         assert!(
-            conv.messages.iter().any(|m| {
-                matches!(
-                    m.notice,
-                    Some(crate::assistant::chat::Notice::Localized {
-                        key: "dialogs.agentAssistant.noDocumentTab",
-                        ..
-                    })
-                )
-            }),
-            "queued steer for closed tab must record noDocumentTab notice"
+            matches!(
+                conv.messages[len - 1].notice,
+                Some(crate::assistant::chat::Notice::Localized {
+                    key: "dialogs.agentAssistant.noDocumentTab",
+                    ..
+                })
+            ),
+            "queued steer for closed tab must record noDocumentTab notice after user line"
         );
         assert!(
             assistant.panels[&owner]
