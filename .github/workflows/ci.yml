@@ -1352,9 +1352,6 @@ jobs:
           program="$RUNNER_TEMP/desktop-parts/program/desktop-tests"
           mkdir -p "$RUNNER_TEMP/test-program"
           cp "$program" "$RUNNER_TEMP/test-program/desktop-tests"
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then
-            cp "$program" "$RUNNER_TEMP/test-program/desktop-tests.exe"
-          fi
 
       - name: Share the test program with the engine tests
         if: ${{ !cancelled() && needs.changed_areas.outputs.complete_set == 'true' && steps.test_program.outcome == 'success' && runner.os == 'Windows' }}
@@ -1381,43 +1378,7 @@ jobs:
           target: ${{ matrix.target }}
           profile: debug
 
-      # The released Electron app and this one read each other's interrupted work.
-      # The harness needs the repository's own scripts and packages; the compiled test binary is reused as-is.
-      - name: Check out the release round trip
-        if: ${{ matrix.mode == 'full' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          clean: false
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Install the round trip's dependencies
-        if: ${{ matrix.mode == 'full' }}
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-
-      - name: Exchange unsaved work with the released Electron app
-        if: ${{ matrix.mode == 'full' }}
-        run: |
-          binary="$RUNNER_TEMP/test-program/desktop-tests"
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then
-            binary="$RUNNER_TEMP/test-program/desktop-tests.exe"
-          fi
-          cd ..
-          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
-
-          stage="$RUNNER_TEMP/desktop-parts"
-          mkdir -p "$stage/receipts"
-          jq -nc --slurpfile meta "$stage/plan/meta.json" --slurpfile rep .devkit/roundtrip/report.json \
-            '{lane:"roundtrip",mainSha256:$meta[0].mainSha256,scenarios:($rep[0].runs|length),failedCount:([$rep[0].runs[]|select(.status=="fail")]|length)}' > "$stage/receipts/roundtrip.json"
-
-      - name: Share the application tests and round trip receipt
+      - name: Share the application tests and their plan
         if: ${{ matrix.mode == 'full' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -1425,20 +1386,9 @@ jobs:
           path: |
             ${{ runner.temp }}/desktop-parts/program
             ${{ runner.temp }}/desktop-parts/plan
-            ${{ runner.temp }}/desktop-parts/receipts
           compression-level: 1
           if-no-files-found: error
           retention-days: 1
-
-      - name: Upload the round trip report
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: roundtrip-${{ env.TARGET }}
-          path: .devkit/roundtrip/report.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 3
 
   desktop_native_parts:
     name: Desktop Native Tests (${{ matrix.target }}, ${{ matrix.lane }})
@@ -1448,11 +1398,12 @@ jobs:
       fail-fast: false
       matrix:
         target: &part_targets [aarch64-apple-darwin, x86_64-pc-windows-msvc]
-        lane: [shard-1, shard-2, shard-3, shard-4, layout]
+        lane: [roundtrip, shard-1, shard-2, shard-3, shard-4, layout]
     runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && 'macos-15' || 'windows-2025' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.lane != 'roundtrip'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
@@ -1468,7 +1419,63 @@ jobs:
       - &download_parts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with: { name: 'desktop-parts-${{ matrix.target }}', path: '${{ runner.temp }}/parts' }
-      - shell: bash
+      # The released Electron app and this one read each other's interrupted work.
+      # The harness needs the repository's own scripts and packages; the compiled test binary is reused as-is.
+      - name: Check out the release round trip
+        if: matrix.lane == 'roundtrip'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Install the round trip's dependencies
+        if: matrix.lane == 'roundtrip'
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+
+      - name: Exchange unsaved work with the released Electron app
+        if: matrix.lane == 'roundtrip'
+        shell: bash
+        run: |
+          stage="$RUNNER_TEMP/parts"
+          binary="$stage/program/desktop-tests"
+          node --input-type=module -e '
+            import { sha256File } from "./scripts/ci/desktop-test-shards.mjs";
+            import { readFileSync } from "node:fs";
+            const [binary, meta] = process.argv.slice(1);
+            if (sha256File(binary) !== JSON.parse(readFileSync(meta, "utf8")).mainSha256) {
+              throw new Error("Round trip executable differs from the test plan");
+            }
+          ' "$binary" "$stage/plan/meta.json"
+          chmod +x "$binary"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$binary" "$binary.exe"
+            binary="$binary.exe"
+          fi
+          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
+
+          mkdir -p "$stage/receipts"
+          jq -nc --slurpfile meta "$stage/plan/meta.json" --slurpfile rep .devkit/roundtrip/report.json \
+            '{lane:"roundtrip",mainSha256:$meta[0].mainSha256,scenarios:($rep[0].runs|length),failedCount:([$rep[0].runs[]|select(.status=="fail")]|length)}' > "$stage/receipts/roundtrip.json"
+
+      - name: Upload the round trip report
+        if: failure() && matrix.lane == 'roundtrip'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: roundtrip-${{ matrix.target }}
+          path: .devkit/roundtrip/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - if: matrix.lane != 'roundtrip'
+        shell: bash
         run: |
           root="$RUNNER_TEMP/parts"
           node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$root/plan" desktop "$root/program/desktop-tests" "$root/receipts/${{ matrix.lane }}.json" "$(jq -jr .mainSha256 "$root/plan/meta.json")"
