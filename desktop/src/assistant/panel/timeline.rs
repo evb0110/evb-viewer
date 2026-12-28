@@ -12,6 +12,7 @@ use crate::{
     shell::{
         catalog::Strings,
         settings::Settings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{IconButton, tokens},
@@ -185,6 +186,8 @@ struct CachedPageBlock {
 #[derive(Default)]
 struct TimelineState {
     open_work_groups: HashSet<u64>,
+    last_answer: Option<usize>,
+    announcement: Option<(usize, SharedString)>,
     scroll_follow: ScrollFollowState,
     page_link_cache: HashMap<(usize, usize), CachedPageBlock>,
     busy: bool,
@@ -643,6 +646,24 @@ pub(super) fn render_timeline(
             conversation,
             page_links.as_ref().map(|links| &links.target),
         );
+        let answer = conversation.and_then(|c| c.completed_answer);
+        if state.scroll_follow.last_session_key != session_key || !window.is_a11y_active() {
+            state.announcement = None;
+        } else if answer != state.last_answer {
+            state.announcement = answer.and_then(|index| {
+                let message = conversation?.messages.get(index)?;
+                Some((
+                    index,
+                    format!(
+                        "{}: {}",
+                        strings.text("assistant.roleAssistant"),
+                        message.text
+                    )
+                    .into(),
+                ))
+            });
+        }
+        state.last_answer = answer;
         state.scroll_follow.sync_content(
             session_key.as_deref(),
             user_count,
@@ -1285,6 +1306,23 @@ fn render_timeline_contents(
             .flex()
             .flex_col()
             .child(viewport)
+            .children(
+                timeline_state
+                    .read(cx)
+                    .announcement
+                    .clone()
+                    .map(|(index, text)| {
+                        div()
+                            .id(("assistant-reply-status", index))
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size(px(1.))
+                            .overflow_hidden()
+                            .opacity(0.)
+                            .message(Voice::Status, text)
+                    }),
+            )
             .children(scroll_to_end_pill),
         scroll,
     )
@@ -2291,5 +2329,91 @@ mod tests {
             assert!(!viewer.update(cx, |v, cx| v.follow_page_reference(doc_key, 99, cx)));
             assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(6));
         });
+    }
+    #[gpui::test]
+    fn screen_reader_announces_only_completed_answers(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-spoken-answers".into(),
+            document: Some(11),
+        };
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(
+                &owner,
+                vec![
+                    test_message(Role::User, "Earlier question", None),
+                    test_message(Role::Assistant, "Earlier finalized history.", None),
+                ],
+                Vec::new(),
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let key_ref = key.clone();
+        let handle = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
+            owner: harness_owner,
+            key: key_ref,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        let draw_nodes = |visual: &mut VisualTestContext| {
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+            })
+        };
+
+        use crate::assistant::{chat::Tagged, providers::Event};
+        let spoken = |visual: &mut VisualTestContext| {
+            draw_nodes(visual)
+                .values()
+                .filter(|n| n["aria"]["role"] == "Status")
+                .filter_map(|n| n["aria"]["value"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let send = |visual: &mut VisualTestContext, event| {
+            visual.update(|_, cx| {
+                assert!(
+                    cx.global_mut::<Assistant>()
+                        .chats
+                        .as_mut()
+                        .unwrap()
+                        .apply(Tagged {
+                            key: key.clone(),
+                            generation: 0,
+                            event: Ok(event)
+                        })
+                );
+            });
+        };
+        assert!(!spoken(&mut visual).contains("Earlier finalized history."));
+        send(
+            &mut visual,
+            Event::Delta {
+                item_id: None,
+                text: "Partial answer".into(),
+            },
+        );
+        assert!(!spoken(&mut visual).contains("Partial answer"));
+        send(&mut visual, Event::Interrupted);
+        assert!(!spoken(&mut visual).contains("Partial answer"));
+        send(
+            &mut visual,
+            Event::Message {
+                item_id: Some("last".into()),
+                text: "Completed answer".into(),
+            },
+        );
+        assert!(!spoken(&mut visual).contains("Completed answer"));
+        send(&mut visual, Event::Done);
+        assert!(spoken(&mut visual).contains("Completed answer"));
     }
 }

@@ -189,12 +189,11 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
             crate::annotation_parse::canonical_indirect_id(document, *note_id).unwrap_or(*note_id);
         // Parsing lists a reply under its parent, never as a note of its own,
         // and keeps annotation groups foreign without note recovery.
-        if !matches!(
-            annotation_subtype_name(document, note)
-                .to_ascii_lowercase()
-                .as_str(),
-            "text" | "freetext"
-        ) || has_relationship.contains(&canonical_id)
+        let name = annotation_subtype_name(document, note);
+        let kind = parsed_annotation_subtype(&name);
+        let markup = is_supported_markup_subtype(kind) && replies.contains_key(&canonical_id);
+        if !(markup || matches!(kind, "Text" | "FreeText"))
+            || has_relationship.contains(&canonical_id)
             || group_primaries.contains(&canonical_id)
         {
             continue;
@@ -214,7 +213,15 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
             let Ok(member) = document.dictionary(member_id) else {
                 continue;
             };
-            for appearance_id in note_appearance_stream_refs(document, member) {
+            let mut paint = if markup && member_id == *note_id {
+                Vec::new()
+            } else {
+                note_appearance_stream_refs(document, member)
+            };
+            if let Ok(Object::Dictionary(popup)) = member.get(b"Popup") {
+                paint.extend(note_appearance_stream_refs(document, popup));
+            }
+            for appearance_id in paint {
                 let group = unread_appearance_streams(document, appearance_id);
                 let bytes = group
                     .iter()
