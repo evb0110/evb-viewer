@@ -6878,7 +6878,10 @@ fn recovered_same_name_notes_and_original_label_paint_cross_a_failed_save() {
         let reached = cut.err().and_then(|e| e.downcast::<&str>().ok());
         assert_eq!(reached.as_deref(), Some(&point));
         drop(doc);
-        assert!(fs::read(&source).unwrap() == published, "{point}: Save published too early");
+        assert!(
+            fs::read(&source).unwrap() == published,
+            "{point}: Save published too early"
+        );
 
         let store = Store::open(&root).unwrap();
         let directory = DocumentDirectory::open(&store, &id).unwrap();
@@ -6897,7 +6900,11 @@ fn recovered_same_name_notes_and_original_label_paint_cross_a_failed_save() {
             .map_or_else(|| source.clone(), |lease| lease.path.clone());
         let revision = engine::file_revision(&path).unwrap();
         edits
-            .import_with_pages(PilotEdit::read_annotations(&path).unwrap(), &revision, &pages)
+            .import_with_pages(
+                PilotEdit::read_annotations(&path).unwrap(),
+                &revision,
+                &pages,
+            )
             .unwrap();
         assert_eq!(edits.live().count(), 3, "{point}");
         edits.save(None, &revision, &pages).unwrap();
@@ -6926,7 +6933,10 @@ fn recovered_same_name_notes_and_original_label_paint_cross_a_failed_save() {
         assert_eq!(second.fields["replies"].as_array().unwrap().len(), 1);
         assert_eq!(second.fields["replies"][0]["contents"], "answer");
         assert_eq!(label.fields["text"], "中");
-        assert!(inline_label_ink(&source) == original, "{point}: original paint lost");
+        assert!(
+            inline_label_ink(&source) == original,
+            "{point}: original paint lost"
+        );
     }
 }
 
