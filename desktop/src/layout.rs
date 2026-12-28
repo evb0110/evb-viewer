@@ -1589,7 +1589,11 @@ impl Geometry {
             && self.content_height > self.viewport_height
             && bottom >= self.content_height - 0.5;
         let viewport_area = self.viewport_width * self.viewport_height;
-        let mut page = previous;
+        // With no leaf inside the pane the end still names the last page.
+        let mut page = match self.page_rects.len() {
+            last if at_end && last > 0 => last,
+            _ => previous,
+        };
         let mut fraction = -1.0;
         for row in &self.rows[self.first_row_reaching(top)..] {
             if row.rect.top > bottom {
