@@ -1767,7 +1767,13 @@ impl Viewer {
         }
     }
 
-    pub(super) fn target_focused_note(&mut self, window: &Window, cx: &gpui::App) -> bool {
+    pub(crate) fn composing_card(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        let cards = &self.editor.cards;
+        let draft = cards.iter().find(|d| d.field.read(cx).is_composing())?;
+        Some(draft.field.focus_handle(cx))
+    }
+
+    pub(crate) fn target_focused_note(&mut self, window: &Window, cx: &gpui::App) -> bool {
         let focused = |d: &&Draft| d.field.focus_handle(cx).is_focused(window);
         let Some(d) = self.editor.cards.iter().find(focused) else {
             return false;
@@ -2256,9 +2262,8 @@ impl Viewer {
             "revision" => "errors.save.documentChanged",
             "io" => "errors.save.writeFailed",
             "publication" => "errors.save.publicationNotWritten",
-            "native-failure" | "protocol" | "save" | "free-text" | "shape" | "image" | "markup" => {
-                "errors.save.nativeFailure"
-            }
+            "native-failure" | "protocol" | "exited" | "save" | "free-text" | "shape" | "image"
+            | "markup" => "errors.save.nativeFailure",
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
             "name-taken" => "errors.save.nameTaken",

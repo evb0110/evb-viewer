@@ -167,6 +167,9 @@ impl PilotEdit {
                 patch.retain(|key, _| !PLACE.contains(&key.as_str()));
             }
             target
+        } else if edit.base.kind == Kind::Note {
+            self.recovered_sticky(&edit.base)
+                .map(|held| held.identity.id.clone())
         } else {
             self.get(&identity.id)
                 .or_else(|| {

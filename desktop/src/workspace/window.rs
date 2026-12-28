@@ -334,6 +334,10 @@ fn open_window(
     let initial = Placement::initial(bounds, display_id, cx);
     let options = window_options(frame, display_id, bounds);
     let activate = !options.show;
+    #[cfg(test)]
+    if let Err(error) = crate::store::drill::point("open-workspace-window") {
+        return gpui::Task::ready(Err(error.into()));
+    }
     cx.open_window(options, move |window, cx| {
         // A quit can also come while the system makes the window.
         session::window_opens(cx);
@@ -4457,10 +4461,14 @@ impl WorkspaceWindow {
         {
             return crate::viewport::RestartState::Busy;
         }
+        self.tab_restart_state(cx)
+    }
+
+    pub(super) fn tab_restart_state(&self, cx: &App) -> crate::viewport::RestartState {
         self.tabs
             .values()
             .fold(crate::viewport::RestartState::Ready, |state, viewer| {
-                state.combine(viewer.read(cx).restart_state(cx))
+                state.max(viewer.read(cx).restart_state(cx))
             })
     }
 
@@ -4886,6 +4894,15 @@ impl WorkspaceWindow {
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
+        if let Some(focus) = viewer.read(cx).composing_card(cx) {
+            if self.model.active_tab().is_none_or(|id| id != tab) {
+                self.activate(tab, window, cx);
+            }
+            window.focus(&focus, cx);
+            viewer.update(cx, |v, cx| v.target_focused_note(window, cx));
+            self.notice("errors.annotation.finishNote", "", cx);
+            return;
+        }
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);

@@ -14,6 +14,8 @@ use std::{
 };
 
 pub struct Source {
+    /// A protected original may have moved since unlock. A missing version is inconclusive.
+    pub originals: Vec<crate::workspace::document::Original>,
     pub grant: Grant,
     pub destination: PathBuf,
     pub lease: Option<Arc<ReadLease>>,
@@ -24,6 +26,7 @@ pub struct Source {
     pub store: Store,
 }
 
+const PDF_INPUT: &str = "input.pdf";
 pub(super) struct Snapshot {
     _copy: OwnedScratch,
     _edited: Option<engine::Scratch>,
@@ -39,9 +42,30 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
     }
 }
 
+impl Snapshot {
+    /// Probe the same frozen PDF, before any unsaved edits rewrite its signature fields.
+    pub(super) fn signature_warning(&self, stop: &Stop) -> Result<bool, Error> {
+        let signed =
+            crate::pilot_edit::signed_or_inconclusive(&self._copy.path().join(PDF_INPUT), &|| {
+                stop.stopped()
+            });
+        if stop.stopped() {
+            return Err(Error::new("cancelled", "Job stopped"));
+        }
+        Ok(signed)
+    }
+}
+
 impl Source {
+    pub(super) fn approve(&self, path: &Path) -> io::Result<super::Destination> {
+        let target = super::Destination::select(path, &self.protected(), self.store.root())?;
+        target.check_originals(self)?;
+        Ok(target)
+    }
+
     pub(super) fn protected(&self) -> Vec<&Path> {
         let mut paths = vec![self.destination.as_path(), self.grant.path.as_path()];
+        paths.extend(self.originals.iter().map(|own| own.path.as_path()));
         if let Some(components) = &self.components {
             paths.extend(
                 components
@@ -70,7 +94,7 @@ impl Source {
         let main = scratch.path().join(if self.components.is_some() {
             "input.djvu"
         } else {
-            "input.pdf"
+            PDF_INPUT
         });
         fsio::copy_new_working(&self.grant.path, &main)?;
         self.grant.recheck()?;

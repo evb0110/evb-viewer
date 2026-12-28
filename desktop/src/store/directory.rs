@@ -1455,10 +1455,10 @@ impl DocumentDirectory {
     /// replace the file: a Save compares the bytes itself.
     pub fn judge_destination_to_show(
         &self,
-    ) -> io::Result<(publication::Destination, Option<String>)> {
+    ) -> io::Result<(publication::Destination, Option<String>, bool)> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
-            return Ok((publication::Destination::Missing, None));
+            return Ok((publication::Destination::Missing, None, false));
         };
         if self.is_away() {
             return Err(io::ErrorKind::TimedOut.into());
@@ -1469,7 +1469,7 @@ impl DocumentDirectory {
             && witness::proves_unchanged(&found, noted)
             && let Some(fact) = witness::approved_fact(&found)
         {
-            return Ok((publication::Destination::Same(fact.into()), None));
+            return Ok((publication::Destination::Same(fact.into()), None, false));
         }
         publication::judge_to_show(path, baseline, self.original().as_ref())
     }

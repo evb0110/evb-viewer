@@ -673,7 +673,7 @@ struct Frame {
     /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
-    refused: Vec<(u32, Bounds<Pixels>)>,
+    refused: Vec<(TileKey, Bounds<Pixels>)>,
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
@@ -3152,15 +3152,15 @@ impl Viewer {
         self.jump_landing = self.continuous.then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
-        if !self.continuous && self.page != previous {
-            self.publish_paged_turn(previous);
+        if self.page != previous {
+            self.publish_turn(previous);
         }
     }
 
-    /// Publishes a paged row change to the reader immediately at click time so
+    /// Publishes a page change to the reader immediately at click time so
     /// abandoned decodes cancel without waiting for the next paint frame, and
     /// stale replies cannot dispatch more tiles for the old row.
-    fn publish_paged_turn(&mut self, previous: usize) {
+    fn publish_turn(&mut self, previous: usize) {
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -3168,10 +3168,22 @@ impl Viewer {
         if total == 0 {
             return;
         }
-        let next = self.view_mode.row_bounds(self.page, total);
-        if self.view_mode.row_bounds(previous, total) == next {
-            return;
-        }
+        let next = if self.continuous {
+            // A continuous landing can still show part of the previous row.
+            let (Source::Pdf(_), Some(geometry)) = (&document.source, &self.geometry) else {
+                return;
+            };
+            let Some(range) = geometry.visibility(geometry.settled(self.scroll), 0.).range else {
+                return;
+            };
+            range
+        } else {
+            let row = self.view_mode.row_bounds(self.page, total);
+            if self.view_mode.row_bounds(previous, total) == row {
+                return;
+            }
+            row
+        };
         let keep = document
             .tiles
             .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
@@ -5342,7 +5354,7 @@ impl Viewer {
             let Some(summary) = summary else {
                 all_complete = false;
                 cannot_draw = true;
-                frame.refused.push((probe.page, page_bounds));
+                frame.refused.push((probe.clone(), page_bounds));
                 continue;
             };
             if count_rows {
@@ -6635,7 +6647,7 @@ impl Render for Viewer {
                             let refused = frame
                                 .refused
                                 .iter()
-                                .any(|(page, _)| *page as usize == viewer.page);
+                                .any(|(key, _)| key.page as usize == viewer.page);
                             let dropped = viewer.painted(keys, refused, window, cx);
                             if let Some(picture) = picture {
                                 viewer.observe_painted_page(
@@ -8588,6 +8600,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_retry_follows_the_visible_raster(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("page-retry", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let current = cx.read(|cx| view.read(cx).planned[0].clone());
+        for (old, shown, retry) in [
+            ("too-large", "process-lost", true),
+            ("process-lost", "too-large", false),
+        ] {
+            view.update(cx, |viewer, cx| {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                let mut other = current.clone();
+                other.scale = (f64::from_bits(current.scale) * 2.).to_bits();
+                tiles.refuse(other, Error::new(old, "earlier zoom"));
+                tiles.refuse(current.clone(), Error::new(shown, "current zoom"));
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let card = cx.debug_bounds("page-notice").unwrap();
+            cx.simulate_click(card.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("page-notice").is_none(), retry, "{shown}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8621,7 +8660,7 @@ mod tests {
                 let frame = viewer.prepare(bounds, 1.0, false, cx);
                 assert_eq!(next(viewer, 102), None, "one refusal covers the raster");
                 assert_eq!(frame.refused.len(), 1);
-                assert_eq!(frame.refused[0].0, 1);
+                assert_eq!(frame.refused[0].0.page, 1);
                 assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
             }
             viewer.jump(2);
@@ -13525,6 +13564,108 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    #[gpui::test]
+    fn xyz_with_null_left_keeps_the_narrow_landing_beside_a_wider_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::layer::{Destination, LinkTarget};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = |w, h| PageBox {
+                view_box: [0., 0., w, h],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages = vec![page(2600., 1200.), page(140., 100.), page(520., 1200.)];
+            doc.pages_generation += 1;
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(2.);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            viewer.scroll_by(1500., 0.);
+            viewer.prepare(area, 1., false, cx);
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let scroll = geometry.scroll_for_anchor(&Anchor::page_start(2), None);
+            let target = viewer
+                .visible_keys(&viewer.place_at(geometry, scroll, 1.), false)
+                .into_iter()
+                .find(|k| k.page == 2)
+                .unwrap();
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            tiles.plan_ahead(vec![], vec![target.clone()], &mut viewer.ledger);
+            assert_eq!(
+                tiles.next_ahead_request(1001, &viewer.ledger),
+                Some(target.clone())
+            );
+
+            let dest = Destination::bookmark(&json!({"kind":"XYZ","coordinates":[null,100.,null]}));
+            viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
+            let g = viewer.geometry.as_ref().unwrap();
+            assert_eq!(
+                g.visibility(g.settled(viewer.scroll), 0.).range,
+                Some((2, 3))
+            );
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            assert_eq!(
+                tiles.delivered(1001, true, &mut viewer.ledger),
+                Delivery::Ready(target)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn continuous_turn_withdraws_passed_work_before_layout_and_keeps_overlapping_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            let page = |height| PageBox {
+                view_box: [0., 0., 480., height],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            doc.pages = vec![page(1702.), page(250.), page(1702.)];
+            doc.pages_generation += 1;
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            let reader = doc.reader.clone();
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            assert_eq!(reader.queued_tiles(), vec![(1, false); 2]);
+
+            // A reply in the gap before paint must not refill the old plan.
+            viewer.turn(true);
+            viewer.send_requests(cx);
+            assert!(reader.queued_tiles().is_empty());
+            viewer.prepare(area, 1., false, cx);
+            let queued = reader.queued_tiles();
+            assert!(queued.contains(&(2, false)) && queued.contains(&(3, false)));
+
+            viewer.turn(true);
+            assert_eq!(reader.queued_tiles(), vec![(3, false)]);
+            // Reversing before paint lands on the short page with page 3 still visible.
+            viewer.turn(false);
+            assert_eq!(reader.queued_tiles(), vec![(3, false)]);
+            viewer.turn(false);
+            assert!(reader.queued_tiles().is_empty());
+        });
     }
 
     #[gpui::test]

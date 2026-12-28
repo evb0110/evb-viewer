@@ -575,25 +575,30 @@ enum Tool {
     TaskManager,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Higher priority blockers supply the reason shown across all windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RestartState {
     Ready,
     Reopening,
     Busy,
-}
-
-impl RestartState {
-    pub(crate) fn combine(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Busy, _) | (_, Self::Busy) => Self::Busy,
-            (Self::Reopening, _) | (_, Self::Reopening) => Self::Reopening,
-            (Self::Ready, Self::Ready) => Self::Ready,
-        }
-    }
+    Combine,
+    Assistant,
 }
 
 impl Viewer {
     pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
+        if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
+            return RestartState::Assistant;
+        }
+        if self.combine_busy()
+            || self
+                .controls
+                .combine_page
+                .as_ref()
+                .is_some_and(combine::CombinePage::has_files)
+        {
+            return RestartState::Combine;
+        }
         let busy = (!self.reopening() && matches!(self.status, Status::Opening))
             || self.controls.picker
             || self.controls.closing.is_some()
@@ -602,7 +607,6 @@ impl Viewer {
             || self.is_changing()
             || self.exporting()
             || self.converting()
-            || self.combine_running()
             || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying(cx)
@@ -1995,7 +1999,7 @@ impl Viewer {
                 }
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
-                Panel::Unprotected(_) => self.unprotected_cancelled(cx),
+                Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
                 Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);

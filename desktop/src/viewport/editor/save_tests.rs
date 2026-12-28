@@ -465,6 +465,35 @@ fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn writer_exit_keeps_edits_without_suggesting_a_different_folder(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("writer-exited", cx);
+    view.update(cx, |viewer, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_refused(
+            crate::engine::Error::new("exited", "engine exited without a reply"),
+            cx,
+        );
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-t")
+            .unwrap();
+        assert!(viewer.unsaved(cx));
+        assert_eq!(
+            toast.title.as_ref(),
+            "Your changes could not be written into the PDF. They remain open here."
+        );
+        assert!(
+            !toast
+                .actions
+                .iter()
+                .any(|a| a.id.as_ref() == "save-refusal-as")
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -5416,6 +5445,35 @@ fn composing_card_stays_with_its_view(cx: &mut gpui::TestAppContext) {
         assert!(b.read(cx).editor.cards.is_empty());
         assert!(a.read(cx).editor.cards.first().unwrap().field == field);
         assert!(field.read(cx).is_composing());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn transfer_seed_refuses_a_marked_second_card(cx: &mut gpui::TestAppContext) {
+    use gpui::{EntityInputHandler as _, Focusable as _};
+    let (dir, view, cx) = editable_tab("transfer-marked", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.edit_draft(sticky("first"), window, cx);
+            v.edit_draft(sticky("second"), window, cx);
+            let field = v.editor.cards[1].field.clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx)
+            });
+            assert!(v.snapshot(cx).is_none());
+            assert!(v.composing_card(cx).unwrap().is_focused(window));
+            assert!(field.focus_handle(cx).is_focused(window));
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "日本", window, cx)
+            });
+            assert!(!field.read(cx).is_composing());
+            let seed = v.snapshot(cx).unwrap();
+            assert_eq!(seed.notes.len(), 2);
+            assert_eq!(seed.notes[0].text, "first");
+            assert!(seed.notes[1].text.contains("日本"));
+            assert!(!seed.notes[1].text.contains("に"));
+        })
     });
     let _ = fs::remove_dir_all(dir);
 }

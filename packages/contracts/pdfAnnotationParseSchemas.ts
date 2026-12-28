@@ -219,6 +219,7 @@ const textBoxSchema = v.pipe(
 );
 const noteCommon = {
     kind: v.literal('note'),
+    generatedName: v.optional(v.literal(true)),
     pageIndex: pageIndexSchema,
     name: nonEmptyString('name'),
     author: nullableString('author'),

@@ -1077,7 +1077,7 @@ impl Viewer {
     ) {
         match written {
             Ok(written) => {
-                self.extracted_pages_saved(written.path.clone(), cx);
+                self.extracted_pages_saved(written.path.clone(), written.signature_warning, cx);
                 cx.emit(super::TabEvent::PagesExtracted(written));
             }
             Err(error) if error.code == "cancelled" => {
@@ -1516,10 +1516,27 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
             let saved = Written {
+                signature_warning: false,
                 path: std::env::temp_dir().join("extracted-p2.pdf"),
                 content: String::new(),
             };
-            viewer.finish_extract_pages(Ok(saved), cx);
+            viewer.finish_extract_pages(Ok(saved.clone()), cx);
+            let unsigned = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            assert!(
+                unsigned
+                    .iter()
+                    .find(|t| t.tone == ToastTone::Success)
+                    .unwrap()
+                    .description
+                    .is_none()
+            );
+            viewer.finish_extract_pages(
+                Ok(Written {
+                    signature_warning: true,
+                    ..saved
+                }),
+                cx,
+            );
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(
                 !toasts.iter().any(|t| t.tone == ToastTone::Error),
@@ -1533,6 +1550,15 @@ mod tests {
                 .iter()
                 .find(|t| t.tone == ToastTone::Success)
                 .expect("successful page extraction must emit a Success toast");
+            assert_eq!(
+                success.description.as_deref(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("pageOps.rewrittenSignatures")
+                )
+            );
             assert!(
                 success.title.contains("extracted-p2.pdf"),
                 "success toast must include extracted filename: {}",
