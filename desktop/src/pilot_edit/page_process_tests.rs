@@ -6265,3 +6265,201 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         assert!(error.message.contains(named), "{}", error.message);
     }
 }
+
+/// Use the same full annotation read as the workspace, including reply locks.
+fn read_thread(edits: &mut PilotEdit, source: &Path, page: PageBox) {
+    let (entities, locks, inventory, metadata) = super::kinds::read_inventory(
+        source,
+        1,
+        1,
+        &crate::jobs::Stop::default(),
+        super::MAX_ANNOTATION_RECORDS,
+    )
+    .unwrap();
+    edits.set_locked_reply_refs(locks);
+    edits
+        .import_with_pages(entities, &engine::file_revision(source).unwrap(), &[page])
+        .unwrap();
+    edits.import_metadata(metadata);
+    edits.set_inventory(inventory);
+}
+
+fn thread_pdf(source: &Path, replies: &str, extra: Option<&str>) {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R {replies}] >>"
+        ),
+        "<< /Length 0 >>\nstream\nendstream".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] /NM (A) /Contents (parent) >>".into(),
+    ];
+    if let Some(extra) = extra {
+        objects.push(extra.into());
+    }
+    write_pdf(source, objects);
+}
+
+fn add_sticky(edits: &mut PilotEdit, page: PageBox, x: f64, text: &str) {
+    let mut note = super::NoteDraft::sticky(0, page, [x, 400.], "#ffd400").unwrap();
+    note.text = text.into();
+    edits.accept_sticky(note).unwrap();
+}
+
+fn restart_with_thread(edits: PilotEdit, source: &Path, store: &Store, page: PageBox) -> PilotEdit {
+    let permit = Arc::new(());
+    let revision = engine::file_revision(source).unwrap();
+    let id = edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap()
+        .unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(store, &id).unwrap();
+    let (mut recovered, _) =
+        PilotEdit::recover(source.to_owned(), store, directory, "tab", |_| Some(page)).unwrap();
+    read_thread(&mut recovered, source, page);
+    recovered
+}
+
+const THREAD_PAGE: PageBox = PageBox {
+    view_box: [0., 0., 612., 792.],
+    rotation: 0,
+    user_unit: 1.,
+};
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn inline_reply_allows_saving_an_unrelated_undo_or_recovered_deletion() {
+    let inline =
+        "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /IRT 5 0 R /Contents (reply) >>";
+    for (recover, save_as) in [(false, false), (false, true), (true, false), (true, true)] {
+        let name = format!("inline-{recover}-{save_as}");
+        let source =
+            PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(format!("{name}.pdf"));
+        let store =
+            Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name))
+                .unwrap();
+        if recover {
+            thread_pdf(
+                &source,
+                &format!("{inline} 6 0 R"),
+                Some(
+                    "<< /Type /Annot /Subtype /Text /Rect [140 140 160 160] /NM (B) /Contents (B) >>",
+                ),
+            );
+        } else {
+            thread_pdf(&source, inline, None);
+        }
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        read_thread(&mut edits, &source, THREAD_PAGE);
+        if recover {
+            assert!(
+                edits
+                    .change_selection([("B", super::AnnotationEdit::Delete)])
+                    .unwrap()
+            );
+        } else {
+            add_sticky(&mut edits, THREAD_PAGE, 140., "B");
+            edits
+                .save(
+                    None,
+                    &engine::file_revision(&source).unwrap(),
+                    &[THREAD_PAGE],
+                )
+                .unwrap();
+            read_thread(&mut edits, &source, THREAD_PAGE);
+            assert!(edits.undo());
+        }
+        add_sticky(&mut edits, THREAD_PAGE, 240., "C");
+        if recover {
+            edits = restart_with_thread(edits, &source, &store, THREAD_PAGE);
+        }
+        let copy = source.with_extension("copy.pdf");
+        let dest = save_as.then_some(copy.as_path());
+        let original = fs::read(&source).unwrap();
+        edits
+            .save(
+                dest,
+                &engine::file_revision(&source).unwrap(),
+                &[THREAD_PAGE],
+            )
+            .unwrap();
+        assert!(!edits.dirty());
+        if save_as {
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+        let output = dest.unwrap_or(&source);
+        let (saved, locks, inventory) =
+            super::kinds::read_with_inventory(output, 1, &crate::jobs::Stop::default()).unwrap();
+        assert!(inventory.complete);
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|e| e.fields["contents"] == "C"));
+        let parent = saved
+            .iter()
+            .find(|e| e.fields["contents"] == "parent")
+            .unwrap();
+        assert!(locks.contains("5 0 R"));
+        assert_eq!(parent.identity.id, "A");
+        assert!(edits.check_delete("A").is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn locked_reply_recovery_keeps_the_thread_and_saves_the_new_note() {
+    for save_as in [false, true] {
+        let name = format!("locked-{save_as}");
+        let source =
+            PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(format!("{name}.pdf"));
+        let store =
+            Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name))
+                .unwrap();
+        thread_pdf(
+            &source,
+            "6 0 R",
+            Some(
+                "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /IRT 5 0 R /F 128 /NM (R) /Contents (locked reply) >>",
+            ),
+        );
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        // 0.2.0 imported these notes without the reply lock.
+        let revision = engine::file_revision(&source).unwrap();
+        edits
+            .import_with_pages(
+                PilotEdit::read_annotations(&source).unwrap(),
+                &revision,
+                &[THREAD_PAGE],
+            )
+            .unwrap();
+        assert!(
+            edits
+                .change_selection([("A", super::AnnotationEdit::Delete)])
+                .unwrap()
+        );
+        add_sticky(&mut edits, THREAD_PAGE, 240., "C");
+        let mut recovered = restart_with_thread(edits, &source, &store, THREAD_PAGE);
+        assert!(recovered.get("A").is_some());
+        assert!(recovered.check_delete("A").is_err());
+        assert!(recovered.removed().next().is_none());
+        // A second crash must not put the forbidden deletion back into the draft.
+        recovered = restart_with_thread(recovered, &source, &store, THREAD_PAGE);
+        let original = fs::read(&source).unwrap();
+        let copy = source.with_extension("copy.pdf");
+        let dest = save_as.then_some(copy.as_path());
+        recovered.save(dest, &revision, &[THREAD_PAGE]).unwrap();
+        assert!(!recovered.dirty());
+        if save_as {
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+        let output = dest.unwrap_or(&source);
+        let (saved, locks, _) =
+            super::kinds::read_with_inventory(output, 1, &crate::jobs::Stop::default()).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|e| e.fields["contents"] == "C"));
+        let parent = saved
+            .iter()
+            .find(|e| e.fields["contents"] == "parent")
+            .unwrap();
+        assert_eq!(parent.fields["replies"][0]["contents"], "locked reply");
+        assert!(locks.contains("5 0 R"));
+    }
+}

@@ -1253,6 +1253,7 @@ impl Render for ToastHost {
                                 "toast-action-{}-{}",
                                 id, action.id
                             )))
+                            .debug_selector(|| format!("toast-action-{}", action.id))
                             .role(Role::Button)
                             .keyboard_control(theme)
                             .cursor_default()
