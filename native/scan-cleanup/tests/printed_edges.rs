@@ -36,6 +36,7 @@ fn printed_heads_and_feet_survive_automatic_crop() {
     .unwrap();
     let mut table = String::new();
     let mut lost = 0;
+    let mut strips = 0;
     for kind in [
         "grey", "colour", "folio", "texture", "faint", "photo", "black", "strip", "noise", "dirty",
     ] {
@@ -122,40 +123,61 @@ fn printed_heads_and_feet_survive_automatic_crop() {
                     let mut samples = [0i64; 2];
                     let mut sum = [0i64; 2];
                     let mut visible = 0;
+                    let mut color_sum = [0i64; 2];
                     let mut inside = 0;
                     for b in 0..DEPTH {
                         let y = if foot { H - DEPTH + b } else { b };
                         for x in 0..W {
                             let p = map.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                            let i = usize::from(glyph(x, b, kind == "folio"));
                             let v = if p.x >= 0.0
                                 && p.y >= 0.0
                                 && p.x < page.image.width() as f64
                                 && p.y < page.image.height() as f64
                             {
                                 inside += 1;
+                                if let Some(rgb) = &page.color_image {
+                                    let [r, g, b] =
+                                        rgb.get(p.x as usize, p.y as usize).map(i64::from);
+                                    color_sum[i] += (77 * r + 150 * g + 29 * b + 128) >> 8;
+                                }
                                 page.image.get(p.x as usize, p.y as usize)
                             } else {
+                                color_sum[i] += 255;
                                 255
                             };
-                            let i = usize::from(glyph(x, b, kind == "folio"));
                             samples[i] += 1;
                             sum[i] += i64::from(v);
                             visible += usize::from(v < 230);
                         }
                     }
                     let contrast = sum[1] / samples[1] - sum[0] / samples[0];
+                    let rgb_contrast = if page.color_image.is_some() {
+                        color_sum[1] / samples[1] - color_sum[0] / samples[0]
+                    } else {
+                        contrast
+                    };
                     let extent = 100 * inside / (W * DEPTH);
                     let permille = 1000 * visible / (W * DEPTH);
-                    if matches!(kind, "grey" | "colour") && (contrast < 50 || extent < 90) {
+                    let sign = if kind == "faint" { -1 } else { 1 };
+                    if matches!(kind, "grey" | "colour" | "texture" | "faint" | "folio")
+                        && (contrast * sign < 50 || rgb_contrast * sign < 50 || extent < 90)
+                    {
                         lost += 1;
                     }
-                    table.push_str(&format!("\n{kind},{paper},{sigma},{foot},{output_mode:?},{extent},{permille},{contrast}"));
+                    if matches!(kind, "black" | "strip" | "dirty" | "noise")
+                        && visible * 100 > W * DEPTH
+                    {
+                        strips += 1;
+                    }
+                    table.push_str(&format!("\n{kind},{paper},{sigma},{foot},{output_mode:?},{extent},{permille},{contrast},{rgb_contrast}"));
                 }
             }
         }
     }
     assert_eq!(
-        lost, 0,
-        "kind,paper,sigma,foot,mode,inside_pct,dark_per_mille,contrast{table}"
+        (lost, strips),
+        (0, 0),
+        "kind,paper,sigma,foot,mode,inside_pct,dark_per_mille,contrast,rgb_contrast{table}"
     );
 }

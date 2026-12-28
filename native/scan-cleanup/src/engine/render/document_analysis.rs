@@ -1988,6 +1988,59 @@ fn domain_plane<'a, P: Clone>(
     })
 }
 
+// Only veto removal. A quiet strip says nothing about whether it is printed.
+fn printed_edges(image: &GrayImage, domains: &[Rect], dpi: f64) -> Option<Arc<BinaryImage>> {
+    let mm = |n: f64| (n * dpi / 25.4).round().max(1.) as usize;
+    let depth = mm(17.).min(image.height() / 3);
+    let mut mask = None;
+    for domain in domains {
+        let (l, r) = (domain.x as usize, domain.right() as usize);
+        if l >= r || depth <= 2 * mm(1.5) {
+            continue;
+        }
+        for bottom in [false, true] {
+            let y = |d: usize| if bottom { image.height() - 1 - d } else { d };
+            let row = |d| &image.row(y(d))[l..r];
+            let median = |d| {
+                let mut samples: Vec<_> = row(d).iter().copied().step_by(5).collect();
+                let mid = samples.len() / 2;
+                *samples.select_nth_unstable(mid).1
+            };
+            let base = median(0);
+            if median(depth).saturating_sub(base) < 20 {
+                continue;
+            }
+            let end = (1..depth)
+                .find(|&d| median(d).abs_diff(base) >= 20)
+                .unwrap_or(depth);
+            // Stay clear of the uneven transition to paper. Require aligned
+            // strokes so independent scratches cannot vote together.
+            let span = mm(0.6);
+            let inset = mm(1.5);
+            let printed = (inset..end.saturating_sub(inset + span)).any(|d| {
+                let (mut runs, mut width) = (0, 0);
+                for (x, &v) in row(d).iter().enumerate() {
+                    let aligned = (0..span).all(|i| {
+                        let w = row(d + i)[x];
+                        w.abs_diff(base) > 45 && (w > base) == (v > base)
+                    });
+                    width = if aligned { width + 1 } else { 0 };
+                    runs += usize::from(width == mm(0.25));
+                }
+                runs >= 3
+            });
+            if printed {
+                let band =
+                    mask.get_or_insert_with(|| BinaryImage::new(image.width(), image.height()));
+                for d in 0..end {
+                    band.set_row_range(y(d), l, r - 1);
+                }
+            }
+        }
+    }
+    mask.map(Arc::new)
+}
+
 /// Operator protection on the analysis grid: manual picture authority and
 /// each leaf's manual content box.
 fn manual_protected_mask(
@@ -2394,6 +2447,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         (scale_x, scale_y),
         (full_width, full_height),
     );
+    let bands = (!options.ocr_mode)
+        .then(|| printed_edges(&rotated, &domains, effective_dpi))
+        .flatten();
+    let page_manual_protected =
+        union_optional_masks(page_manual_protected.map(Arc::new).as_ref(), bands.as_ref());
     let acquisition_edge_mask = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
         .then(|| {
             let acq_domains: Vec<Rect> = leaf_regions
@@ -2404,7 +2462,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 let crop = (domain != page).then_some(domain);
                 let leaf_rotated = domain_plane(&rotated, crop, crop_gray);
                 let leaf_manual = page_manual_protected
-                    .as_ref()
+                    .as_deref()
                     .map(|mask| domain_plane(mask, crop, crop_binary));
                 let verdict = detect_acquisition_edge_bars(
                     &leaf_rotated,
@@ -2765,7 +2823,9 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let kept_strokes = paste_domains(&domains, size, &modes, |mode| mode.light_writing.as_ref())
         .or(printed_faint_strokes);
     let kept_strokes = union_optional_masks(kept_strokes.as_ref(), fold_print.as_ref());
+    let kept_strokes = union_optional_masks(kept_strokes.as_ref(), bands.as_ref());
     let faint_stroke_masks = [kept_strokes, rejected_strokes];
+    let output_picture = mode(|mode| mode.output_picture_mask.as_ref());
     let artifact = Arc::new(AnalysisArtifact {
         normalized,
         #[cfg(test)]
@@ -2777,7 +2837,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         full_height,
         calibration,
         canonical_routing_dpi: options.dpi,
-        picture_mask: mode(|mode| mode.output_picture_mask.as_ref()),
+        picture_mask: union_optional_masks(output_picture.as_ref(), bands.as_ref()),
         halftone_zone_mask: leaf(|leaf| leaf.continuous_tone_mask.as_ref()),
         spatial_tone_mask: leaf(|leaf| leaf.spatial_tone_mask.as_ref()),
         chroma_picture_mask: mode(|mode| mode.chroma_picture_mask.as_ref()),
