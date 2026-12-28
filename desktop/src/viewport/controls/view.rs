@@ -109,6 +109,30 @@ fn tabular_text_width(text: &str, scale: f32, window: &Window) -> f32 {
     )
 }
 
+/// A document can have a different short label on every sheet. Keep cold
+/// toolbar layout bounded, reserving the full slot if we cannot finish.
+fn printed_label_width(
+    labels: &crate::page_labels::PageLabels,
+    cap: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> f32 {
+    let mut width = 0.0_f32;
+    for (index, (label, page)) in labels.width_candidates().enumerate() {
+        if index == 64 {
+            return cap;
+        }
+        let label = label.trim();
+        if label.is_empty() || label == page.to_string() {
+            continue;
+        }
+        width = width.max(measure(label) + measure(&format!(" ({page})")));
+        if width >= cap {
+            return cap;
+        }
+    }
+    width
+}
+
 /// Reserved width of the zoom number button: fits the maximum zoom (`6400%` in
 /// the active locale) so `-` and `+` sit close and never move while zooming.
 fn zoom_field_width(strings: &crate::shell::catalog::Strings, scale: f32, window: &Window) -> f32 {
@@ -934,24 +958,12 @@ impl Viewer {
             {
                 *width
             } else {
-                let mut width = 0.0_f32;
-                for (label, page) in labels.width_candidates() {
-                    let label = label.trim();
-                    if label.is_empty() || label == page.to_string() {
-                        continue;
-                    }
-                    width = width.max(
-                        tabular_text_width(label, scale, window)
-                            + tabular_text_width(&format!(" ({page})"), scale, window),
-                    );
-                    if width >= cap_w {
-                        break;
-                    }
-                }
+                let width =
+                    printed_label_width(labels, cap_w, |s| tabular_text_width(s, scale, window));
                 *cache = Some((labels.clone(), scale, scale_factor_bits, width));
                 width
             };
-            widest.min(cap_w).max(ordinal_min_w).max(digit_w)
+            widest.max(ordinal_min_w).max(digit_w)
         } else {
             digit_w
         };
@@ -8764,6 +8776,61 @@ fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::Te
         })
     });
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+fn with_toolbar_labels(
+    name: &str,
+    count: usize,
+    ranges: &[crate::history::metadata::LabelRange],
+    check: impl FnOnce(&mut Viewer, &mut Window),
+) {
+    let mut app = gpui::TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, &mut app);
+    cx.update(|window, cx| {
+        view.update(cx, |v, _| {
+            let doc = v.document.as_mut().unwrap();
+            doc.pages = vec![doc.pages[0]; count];
+            doc.labels = crate::page_labels::PageLabels::from_ranges(ranges, count);
+            check(v, window);
+        });
+    });
+    app.quit();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn distinct_short_labels_bound_text_measurements_at_each_toolbar_scale() {
+    let ranges: Vec<_> = (1..=2000)
+        .map(|start_page| crate::history::metadata::LabelRange {
+            start_page,
+            prefix: (3000 + start_page).to_string(),
+            style: None,
+            start_number: 1,
+        })
+        .collect();
+    with_toolbar_labels("many-short-labels", 2000, &ranges, |v, window| {
+        for scale in [1., 1.5] {
+            let layout = ToolbarLayout::for_width(1920., scale);
+            let cap = tabular_text_width(&"0".repeat(MAX_PAGE_LABEL_CHARS), scale, window);
+            let mut shapes = 0;
+            let width = printed_label_width(&v.document.as_ref().unwrap().labels, cap, |text| {
+                shapes += 1;
+                tabular_text_width(text, scale, window)
+            });
+            assert!(shapes <= 128, "{shapes} calls at scale {scale}");
+            assert_eq!(width, cap);
+            v.jump(1);
+            let first = v.page_control_widths(layout, scale, window);
+            assert_eq!(first.4, cap);
+            v.jump(2000);
+            assert_eq!(v.page_control_widths(layout, scale, window), first);
+        }
+    });
 }
 
 #[cfg(test)]
