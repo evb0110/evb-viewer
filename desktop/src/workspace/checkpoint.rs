@@ -1221,14 +1221,19 @@ mod tests {
         let names: Vec<_> = (0..10).map(|i| format!("tab-{i}")).collect();
         let tabs: Vec<_> = names.iter().map(|id| (id.as_str(), None, None)).collect();
         let mut value: Value = serde_json::from_slice(&window(5, &tabs).encode()).unwrap();
-        value["layout"]["checkpoint"]["tabs"][4]["zoom"] = json!("bad");
+        let tab = &mut value["layout"]["checkpoint"]["tabs"][4];
+        tab["zoom"] = json!("bad");
+        tab["viewMode"] = json!(false);
+        tab["scanReview"] = json!(["digest", "choices"]);
         let saved = Stored::decode(&serde_json::to_vec(&value).unwrap())
             .unwrap()
             .unwrap();
+        assert!(saved.partial);
+        assert_eq!(saved.workspace.tabs[4].scan_review, Some(("digest".into(), "choices".into())));
         assert_eq!(saved.workspace.tabs.len(), 10);
         for (i, tab) in saved.workspace.tabs.iter().enumerate() {
             assert_eq!(tab.source_ref, Some(format!("/books/tab-{i}.pdf")));
-            assert_eq!(tab.current_page, (i != 4).then_some(3));
+            assert_eq!(tab.current_page, Some(3));
         }
     }
 
@@ -1238,8 +1243,11 @@ mod tests {
             serde_json::from_slice(&window(1, &[("a", None, None), ("b", None, None)]).encode())
                 .unwrap();
         let decode = |v: &Value| Stored::decode(&serde_json::to_vec(v).unwrap());
+        value["layout"]["checkpoint"]["notReopened"] = json!([{"fileName":"later.pdf"}]);
         value["layout"]["checkpoint"]["layout"] = json!("broken");
         let saved = decode(&value).unwrap().unwrap();
+        assert!(saved.partial);
+        assert_eq!(saved.workspace.not_reopened.unwrap()[0].file_name.as_deref(), Some("later.pdf"));
         assert_eq!(saved.workspace.panes.len(), 1);
         assert_eq!(saved.workspace.panes[0].tab_ids, ["a", "b"]);
         value["layout"]["checkpoint"]["tabs"] = json!([false, null]);
@@ -1247,6 +1255,28 @@ mod tests {
         assert_eq!(Stored::decode(&window(1, &[]).encode()), Ok(None));
         value["layout"]["checkpoint"]["tabs"] = json!([]);
         assert!(decode(&value).is_err(), "pane still names missing tabs");
+    }
+
+    #[test]
+    fn a_failed_evidence_flush_keeps_the_original_window() {
+        use crate::store::drill::testing;
+        let root = tempfile::tempdir().unwrap();
+        let checkpoints = Checkpoints::new(Store::open(root.path()).unwrap());
+        let stored = window(1, &[("good", None, None)]);
+        let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
+        value["tabs"]["missing"] = json!({"directory":"draft"});
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        testing::on("atomic-directory-sync", || Err(io::ErrorKind::Other.into()));
+        let claim = checkpoints.plan_claim();
+        testing::clear();
+        let claim = claim.unwrap();
+        assert_eq!(claim.documents(), 1);
+        assert!(claim.taken.is_empty());
+        assert_eq!(claim.unreadable, ["owner"]);
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]
@@ -1267,7 +1297,7 @@ mod tests {
         manifest.drafts = Some("drafts-1.json".into());
         fs::write(dir.join(MANIFEST_NAME), manifest::encode_bytes(&manifest)).unwrap();
         let claim = checkpoints.plan_claim().unwrap();
-        assert_eq!(claim.unreadable, ["owner"]);
+        assert!(claim.unreadable.is_empty());
         assert_eq!(claim.documents(), 2);
         assert_eq!(claim.windows[0].workspace.tabs[0].tab_id, "good");
         assert_eq!(
@@ -1280,16 +1310,21 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         checkpoints.write("replacement", &claim.windows[0]).unwrap();
-        checkpoints.preserve("owner").unwrap();
+
         checkpoints
             .hand_over("owner", &["replacement".into()])
             .unwrap();
         let saved = fs::read_dir(root.join("left-out"))
             .unwrap()
             .filter_map(Result::ok)
-            .find(|e| e.path().extension().is_some_and(|ext| ext == "corrupt"))
+            .find(|e| e.path().extension().is_some_and(|ext| ext == "json"))
             .unwrap();
         assert_eq!(fs::read(saved.path()).unwrap(), bytes);
+        let notice = crate::store::installed::left_out::untold(&root);
+        let strings = crate::shell::catalog::Strings::new(0);
+        assert!(notice.notices(&root, &strings)[0].contains(saved.path().to_str().unwrap()));
+        notice.told(&root).unwrap();
+        assert!(crate::store::installed::left_out::untold(&root).is_empty());
         assert_eq!(checkpoints.plan_claim().unwrap().documents(), 2);
         fs::remove_dir_all(root).unwrap();
     }

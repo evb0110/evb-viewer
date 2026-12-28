@@ -2113,6 +2113,7 @@ fn a_window_not_carried_over_is_named_once() {
 fn a_store_set_aside_never_returns_over_new_work() {
     for work in [
         "draft",
+        "partial",
         "revision",
         "unreadable",
         "unsaved",
@@ -2122,6 +2123,13 @@ fn a_store_set_aside_never_returns_over_new_work() {
         let (copy, before) = set_aside_store();
         let dir = copy.root.join("documents/plain");
         match work {
+            "partial" => {
+                let source = unchanged_document(&copy, "plain");
+                let file = showing(&copy, "two", Some(&source), Some("plain"));
+                let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                value["layout"]["checkpoint"]["tabs"][0]["zoom"] = json!("broken");
+                fs::write(file, value.to_string()).unwrap();
+            }
             "draft" => {
                 let source = unchanged_document(&copy, "plain");
                 showing(&copy, "two", Some(&source), Some("plain"));
