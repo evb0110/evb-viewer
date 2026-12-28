@@ -207,6 +207,14 @@ impl Case {
         )
         .unwrap();
         assert_eq!(HandoffManifest::load(&stage).unwrap(), manifest);
+        let mut legacy = manifest.clone();
+        legacy.native_nightly = None;
+        let json = serde_json::to_value(&legacy).unwrap();
+        assert!(json.get("native_nightly").is_none());
+        assert_eq!(
+            serde_json::from_value::<HandoffManifest>(json).unwrap(),
+            legacy
+        );
         Self {
             _root: root,
             stage,

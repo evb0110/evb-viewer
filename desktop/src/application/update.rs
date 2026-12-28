@@ -2716,7 +2716,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
 }
 
 fn check(origin: Origin, cx: &mut App) {
-    let nightly = nightly_choice(cx);
+    let nightly = nightly_choice(cx).and(cx.global::<Settings>().native_nightly());
     let skipped = cx.global::<Settings>().skipped_version().map(str::to_owned);
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
