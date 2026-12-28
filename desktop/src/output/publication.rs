@@ -70,10 +70,9 @@ impl Kept {
             return kept_notices::format_notice(notice, strings);
         }
         if self.exported {
-            let name = self.copy.file_name().unwrap_or_default();
             return crate::ocr::session::fill(
                 strings.text("errors.save.savedOtherKept"),
-                &[("fileName", name.to_string_lossy().into_owned())],
+                &[("fileName", self.copy.display().to_string())],
             );
         }
         crate::ocr::session::fill(
@@ -1097,6 +1096,12 @@ fn recover_root(
 }
 
 fn report(problems: &mut Vec<Problem>, folder: PathBuf, mut problem: Problem) {
+    if problem.hidden.is_empty()
+        && matches!(folder.join(PLAN).try_exists(), Ok(false))
+        && matches!(kept_notices::path(&folder).try_exists(), Ok(false))
+    {
+        return;
+    }
     problem.is_told |=
         fs::read(folder.join(TOLD)).is_ok_and(|told| told == problem.error.to_string().as_bytes());
     problem.record = Some(folder);
@@ -1118,10 +1123,32 @@ pub(crate) fn settle(records: Vec<Pending>, owner: impl Clone + Send + 'static) 
 }
 
 impl ExportReceipt {
+    pub(crate) fn same_receipts(&self, other: &Self) -> bool {
+        fn ids(receipt: &ExportReceipt) -> Option<BTreeSet<&str>> {
+            receipt.copies.iter().map(KeptOriginal::receipt_id).collect()
+        }
+        let ours = ids(self);
+        self.folder == other.folder
+            && self.batch == other.batch
+            && (self.batch.is_some() || !self.copies.is_empty())
+            && ours.is_some()
+            && ours == ids(other)
+    }
+
     pub fn acknowledge(&self) -> io::Result<()> {
         let folder = &self.folder;
-        let owner = File::open(folder.join(scratch::OWNER_FILE))?;
-        kept_notices::dismiss_export(folder, self.batch.as_deref(), &self.copies)?;
+        let owner_path = folder.join(scratch::OWNER_FILE);
+        let owner = match File::open(&owner_path) {
+            Err(error) if fsio::is_missing(&error) => return Ok(()),
+            result => result?,
+        };
+        let marked = kept_notices::dismiss_export(folder, self.batch.as_deref(), &self.copies);
+        if matches!(owner_path.try_exists(), Ok(false)) {
+            kept_notices::clear_export_dismissals(folder)?;
+            let _ = fs::remove_dir(folder);
+            return Ok(());
+        }
+        marked?;
         if owner.try_lock().is_err() {
             return Ok(());
         }
@@ -1138,10 +1165,12 @@ impl ExportReceipt {
 
 fn remove_record(folder: &Path, owner: File) -> io::Result<()> {
     fsio::remove_on_drive(&kept_notices::path(folder))?;
-    kept_notices::clear_export_dismissals(folder)?;
     scratch::release(owner);
-    fsio::remove_on_drive(&folder.join(scratch::OWNER_FILE))?;
-    fs::remove_dir(folder)
+    // Nothing of the export remains to recover. A late dismissal may still leave a marker.
+    let _ = fsio::remove_on_drive(&folder.join(scratch::OWNER_FILE));
+    let _ = kept_notices::clear_export_dismissals(folder);
+    let _ = fs::remove_dir(folder);
+    Ok(())
 }
 
 fn read_plan(folder: &Path) -> io::Result<Option<(File, Vec<Entry>)>> {

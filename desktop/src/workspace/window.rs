@@ -2078,13 +2078,13 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         for (text, export) in notices {
-            if let Some(shown) = self
-                .notices
-                .iter_mut()
-                .find(|existing| existing.text == text)
-            {
-                shown.exports.extend(export);
-            } else {
+            if !self.notices.iter().any(|shown| {
+                shown.text == text
+                    && match &export {
+                        Some(receipt) => shown.exports.iter().any(|r| r.same_receipts(receipt)),
+                        None => shown.exports.is_empty(),
+                    }
+            }) {
                 let id = self.next_notice_id;
                 self.next_notice_id += 1;
                 let notice = WindowNotice {

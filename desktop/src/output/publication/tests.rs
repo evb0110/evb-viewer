@@ -2961,7 +2961,14 @@ fn a_kept_export_names_the_full_path_and_dismissal_after_retirement_is_a_noop() 
     assert!(!folder.exists());
     receipt.acknowledge().unwrap();
     assert!(!folder.exists());
+    // A late callback wrote a marker just as the retired owner disappeared.
+    fs::create_dir(&folder).unwrap();
+    kept_notices::dismiss_export(&folder, receipt.batch.as_deref(), &receipt.copies).unwrap();
     assert!(recover([batch.store.as_path()]).problems.is_empty());
+    assert!(!folder.exists());
+    let mut problems = Vec::new();
+    report(&mut problems, folder, io::Error::from(io::ErrorKind::TimedOut).into());
+    assert!(problems.is_empty());
 }
 
 #[test]

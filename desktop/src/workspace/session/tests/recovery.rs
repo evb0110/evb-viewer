@@ -603,6 +603,9 @@ fn export_notices_deduplicate_only_the_same_receipt(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let options = test_session(cx);
         window::open(options, vec![], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
         workspaces(cx)[0]
             .update(cx, |workspace, _, cx| {
                 workspace.push_notices(

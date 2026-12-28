@@ -1465,8 +1465,8 @@ pub(crate) fn record_batch(folder: &Path, batch: &mut ExportBatch) -> io::Result
 fn dismissal_path(folder: &Path, receipt: &str) -> PathBuf {
     use sha2::{Digest as _, Sha256};
     folder.join(format!(
-        "{EXPORT_DISMISSED}{:x}",
-        Sha256::digest(receipt.as_bytes())
+        "{EXPORT_DISMISSED}{}",
+        witness::hex(&Sha256::digest(receipt.as_bytes()))
     ))
 }
 
