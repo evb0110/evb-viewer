@@ -52,9 +52,12 @@ impl Status {
 
     /// How to sign in: with the CLI and the account directory this instance uses.
     pub fn sign_in_message(&self, instance: &Instance, strings: &Strings) -> String {
-        let home = (!has_secret_home(instance))
-            .then_some(self.home.as_deref())
-            .flatten();
+        if has_secret_home(instance) {
+            return strings
+                .text("dialogs.agentAssistant.signInConfiguredFolder")
+                .to_owned();
+        }
+        let home = self.home.as_deref();
         let key = match (instance.driver, home.is_some()) {
             (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
             (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
@@ -392,9 +395,10 @@ mod tests {
             "sign-in hint must not disclose secret account folder, got: {message}"
         );
         assert!(
-            !message.contains("CODEX_HOME"),
-            "sign-in hint must fall back to non-home variant, got: {message}"
+            message.contains("account folder configured for this provider"),
+            "{message}"
         );
+        assert!(!message.contains("codex login"));
         // Explicitly configured non-secret home_path overrides the secret env var.
         instance.home_path = Some(PathBuf::from("/public/codex-home"));
         assert_eq!(

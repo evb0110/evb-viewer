@@ -1837,6 +1837,7 @@ export default {
             invalidExecutable: '{provider} was not recognized as a supported program. Check the executable in Settings.',
             claudeMissing: 'Claude Code was not found. Install Claude Code, or set the claude executable for this instance in Settings.',
             piMissing: 'Pi was not found. Install Pi, or set the pi executable for this instance in Settings.',
+            signInConfiguredFolder: 'Sign in using the account folder configured for this provider, then refresh the status.',
             codexSignIn: 'Codex CLI is not authenticated. Run `{command} login` and refresh status.',
             codexSignInHome: 'Codex CLI is not authenticated. Run `{command} login` with CODEX_HOME set to {home} and refresh status.',
             claudeSignIn: 'Claude Code is not authenticated. Run `{command} auth login` and refresh status.',
