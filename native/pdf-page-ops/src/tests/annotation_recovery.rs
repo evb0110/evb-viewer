@@ -1686,3 +1686,50 @@ fn saved_deletion_undo_restores_label_layer_but_not_a_stale_structure_index() {
         validate_text_box_recovery(&saved, &source, root, id).unwrap();
     }
 }
+
+#[test]
+fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
+    let (mut source, page) = create_test_document();
+    let group = source.add_object(dictionary! {"Type" => "OCG", "Name" => text_object("Labels")});
+    source.catalog_mut().unwrap().set(
+        "OCProperties",
+        dictionary! {
+            "OCGs" => vec![Object::Reference(group)], "D" => dictionary!{"BaseState" => "ON"}
+        },
+    );
+    let root = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "P" => page, "OC" => group,
+        "NM" => text_object("box"), "Contents" => text_object("Label"),
+        "Rect" => vec![10.into(),20.into(),90.into(),50.into()], "DA" => Object::string_literal("/Helv 12 Tf 0 g")
+    });
+    set_annots(&mut source, page, &[root]);
+    // The old record carried the group in the graph.
+    let old = capture_note_recovery(&source, (root, 0), &Default::default()).unwrap();
+    let plan = serde_json::json!({"pageIndex":0,"stableKey":"box","annotationId":format_pdf_object_ref(root),
+        "text":"Label","rect":[60,30,140,60],"rotation":0,"fontSize":12,"color":[0,0,0],"originalAppearance":{"recoveryData":old}});
+    let changes = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    for append in [false, true] {
+        let saved = recovery_save(source.clone(), &changes, append);
+        let groups = saved
+            .objects
+            .iter()
+            .filter_map(|(id, obj)| {
+                (obj.as_dict().ok()?.get(b"Type").ok()?.as_name().ok()? == b"OCG").then_some(*id)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(groups, [group]);
+        assert_eq!(
+            saved
+                .get_dictionary(root)
+                .unwrap()
+                .get(b"OC")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+            group
+        );
+    }
+}
