@@ -857,6 +857,7 @@ impl TaggedPlan {
         builder: &mut A11ySubtreeBuilder,
         selection: &mut Option<reading::Reading>,
         actions: &mut Vec<PageAction>,
+        runs: &mut Vec<reading::PublishedRun>,
         top_children: &mut Vec<accesskit::NodeId>,
         link_name: impl Fn(LinkKey) -> Option<String>,
         link_bounds: impl Fn(LinkKey) -> Option<accesskit::Rect>,
@@ -868,6 +869,7 @@ impl TaggedPlan {
             .map(|index| builder.synthetic_node_id((document, page_number, index)))
             .collect();
 
+        let mut emitted = vec![false; self.nodes.len()];
         for (index, planned) in self.nodes.iter().enumerate() {
             let id = ids[index];
             let visible_link = planned
@@ -948,12 +950,31 @@ impl TaggedPlan {
                 node.set_bounds(bounds);
             }
 
-            if builder.push_child(id, node)
-                && planned.role == Role::TextRun
-                && let Some(sel) = selection.as_mut()
+            emitted[index] = builder.push_child(id, node);
+        }
+
+        // Inline links may be allocated before the paragraph's preceding text.
+        // Map endpoints in the same order a reader walks the published tree.
+        let mut pending: Vec<_> = self.roots.iter().rev().copied().collect();
+        while let Some(index) = pending.pop() {
+            if !emitted[index] {
+                continue;
+            }
+            let planned = &self.nodes[index];
+            pending.extend(planned.children.iter().rev().copied());
+            if planned.role == Role::TextRun
                 && let Some(value) = planned.value.as_deref()
             {
-                sel.marked_spans(page_number, id, value, &planned.selection_spans);
+                let id = ids[index];
+                if let Some(sel) = selection.as_mut() {
+                    sel.marked_spans(page_number, id, value, &planned.selection_spans);
+                }
+                runs.push(reading::PublishedRun::from_marked(
+                    page_number,
+                    id,
+                    &planned.character_lengths,
+                    &planned.selection_spans,
+                ));
             }
         }
 

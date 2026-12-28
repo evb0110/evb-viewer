@@ -660,8 +660,6 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     // The store takes the real path of a linked folder, as a Mac's temporary folder is one.
     let dir = crate::store::testing::scratch("save-after-failed-save-as");
     let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
-    let original = crate::whiteboard::build_blank_pdf(4);
-    let edited = [original.as_slice(), EDIT].concat();
     let root = dir.join("store");
     let store = crate::store::Store::open(&root).unwrap();
     install(cx, None, Some(store.clone()));
@@ -674,6 +672,7 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     let interrupted: fn() -> io::Error = || io::Error::other(Forced);
     // The last one fails after the copy is in place: nobody can tell the reader whether it was written.
     for (case, folder, fault, copied) in [
+        ("signed", &dir, None, false),
         ("refused", &root, None, false),
         (
             "ordinary-retry",
@@ -686,7 +685,13 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     ] {
         let source = dir.join(format!("{case}.pdf"));
         let copy = folder.join(format!("{case}-copy.pdf"));
-        fs::write(&source, &original).unwrap();
+        if case == "signed" {
+            crate::pilot_edit::protected_process_tests::signature_field(&source, true);
+        } else {
+            fs::write(&source, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        }
+        let original = fs::read(&source).unwrap();
+        let edited = [original.as_slice(), EDIT].concat();
         let mut directory = DocumentDirectory::create(
             &store,
             Name::File("sample.pdf"),
@@ -697,6 +702,9 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         directory
             .mutate(None, Mutation::new(Change::Append(EDIT)))
             .unwrap();
+        if case == "signed" {
+            directory.protect_signed_original(&source).unwrap();
+        }
         drop(directory);
         let directory = DocumentDirectory::open(&store, case).unwrap();
         let (mut edits, notes) =
@@ -720,6 +728,27 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         cx.run_until_parked();
         let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
 
+        if case == "signed" {
+            for cancel in [true, false] {
+                cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+                cx.run_until_parked();
+                assert_eq!(fs::read(&source).unwrap(), original);
+                assert!(cx.did_prompt_for_new_path());
+                assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).requires_save_as));
+                cx.simulate_new_path_selection(|_| (!cancel).then(|| copy.clone()));
+                cx.run_until_parked();
+                assert_eq!(fs::read(&source).unwrap(), original);
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).shared().unwrap().read(cx).dirty()),
+                    cancel
+                );
+                assert_eq!(copy.exists(), !cancel);
+            }
+            assert_eq!(fs::read(&copy).unwrap(), edited);
+            let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+            cx.run_until_parked();
+            continue;
+        }
         if let Some((point, error)) = fault {
             hooks::on(point, move || Err(error()));
         }

@@ -1,8 +1,10 @@
 use std::{
-    fs::File,
     io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     num::NonZeroUsize,
 };
+
+#[cfg(test)]
+use std::fs::File;
 
 use tiff::{
     decoder::{ifd::Value as TiffIfdValue, ChunkType, Decoder, DecodingResult, Limits},
@@ -98,14 +100,18 @@ pub(crate) fn verify_tiff_ifd_chain<R: Read + Seek>(
     let mut seen = std::collections::HashSet::new();
     let mut frames = 0usize;
     while next_ifd != 0 {
-        if !seen.insert(next_ifd) {
-            return Err(format!("TIFF contains a cyclic IFD chain: {source_label}").into());
-        }
         frames += 1;
+        if !seen.insert(next_ifd) {
+            return Err(format!(
+                "{source_label}, frame {frames}: TIFF contains a cyclic IFD chain"
+            )
+            .into());
+        }
         if frames > max_tiff_frames {
-            return Err(
-                format!("TIFF frame count is capped at {max_tiff_frames}: {source_label}").into(),
-            );
+            return Err(format!(
+                "{source_label}, frame {frames}: TIFF frame count is capped at {max_tiff_frames}"
+            )
+            .into());
         }
         if next_ifd >= file_len || reader.seek(SeekFrom::Start(next_ifd)).is_err() {
             break;
@@ -235,52 +241,13 @@ pub(crate) fn visit_tiff_pdf_pages(
     max_tiff_frames: usize,
     on_page: impl FnMut(ImagePage) -> Result<()>,
 ) -> Result<usize> {
-    visit_tiff_pdf_pages_from_file(
+    visit_tiff_pdf_pages_from_reader(
         File::open(path)?,
-        &path.display().to_string(),
-        max_pixels,
-        default_dpi,
-        max_tiff_frames,
-        on_page,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn visit_tiff_pdf_pages_from_file(
-    file: File,
-    source_label: &str,
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-    max_tiff_frames: usize,
-    on_page: impl FnMut(ImagePage) -> Result<()>,
-) -> Result<usize> {
-    visit_tiff_pdf_pages_from_file_budgeted(
-        file,
-        source_label,
+        &path.to_string_lossy(),
         max_pixels,
         default_dpi,
         max_tiff_frames,
         None,
-        on_page,
-    )
-}
-
-pub(crate) fn visit_tiff_pdf_pages_from_file_budgeted(
-    file: File,
-    source_label: &str,
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-    max_tiff_frames: usize,
-    budget: Option<TiffBudget<'_, '_>>,
-    on_page: impl FnMut(ImagePage) -> Result<()>,
-) -> Result<usize> {
-    visit_tiff_pdf_pages_from_reader(
-        file,
-        source_label,
-        max_pixels,
-        default_dpi,
-        max_tiff_frames,
-        budget,
         on_page,
     )
 }
@@ -673,31 +640,39 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     mut on_page: impl FnMut(ImagePage) -> Result<()>,
 ) -> Result<usize> {
     verify_tiff_ifd_chain(&mut reader, source_label, max_tiff_frames)?;
-    let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))?;
+    let frame_error = |frame: usize, error: Box<dyn std::error::Error>| {
+        let detail = evb_native_support::NativeErrorEnvelope::from_error(error.as_ref());
+        crate::NativeError::new(
+            detail.code,
+            format!("{source_label}, frame {frame}: {}", detail.message),
+        )
+    };
+    let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))
+        .map_err(|err| frame_error(1, err.into()))?;
     let mut page_count = 0;
 
     loop {
-        if page_count >= max_tiff_frames {
-            return Err(format!(
-                "TIFF frame count is capped at {max_tiff_frames}: {}",
-                source_label,
-            )
-            .into());
+        let frame = page_count + 1;
+        let failed = |err| frame_error(frame, err);
+        if frame > max_tiff_frames {
+            return Err(
+                failed(format!("TIFF frame count is capped at {max_tiff_frames}").into()).into(),
+            );
         }
 
-        let (width, height) = decoder.dimensions()?;
+        let (width, height) = decoder.dimensions().map_err(|err| failed(err.into()))?;
         let orientation = read_tiff_orientation(&mut decoder);
         let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder, orientation).unwrap_or_else(|| {
             let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
             (dpi, dpi)
         });
-        let color_type = resolve_tiff_pdf_color_type(&mut decoder)?;
+        let color_type = resolve_tiff_pdf_color_type(&mut decoder).map_err(failed)?;
         assert_pixel_limit(width, height, frame_pixel_limit(color_type, max_pixels))
-            .map_err(|err| crate::too_large_error(format!("{source_label}: {err}")))?;
+            .map_err(failed)?;
         let is_planar = is_tiff_planar(&mut decoder);
         let associated_alpha =
             matches!(color_type, TiffColorType::GrayA(8) | TiffColorType::RGBA(8))
-                && read_tiff_associated_alpha(&mut decoder)?;
+                && read_tiff_associated_alpha(&mut decoder).map_err(failed)?;
         let profile_len = tiff_profile_len(&mut decoder);
         #[cfg(not(target_family = "wasm"))]
         let (mut standalone_reservation, page_base_bytes) = {
@@ -725,10 +700,11 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
         let profile = read_tiff_icc_profile(&mut decoder, profile_len, color_type);
         let page = if color_type == TiffColorType::Gray(1) {
             let image = orient_tiff_bilevel(
-                read_tiff_bilevel_frame(&mut decoder, width, height)?,
+                read_tiff_bilevel_frame(&mut decoder, width, height).map_err(failed)?,
                 orientation,
-            )?;
-            let mut page = bilevel_image_page(image, dpi_x, dpi_y)?;
+            )
+            .map_err(failed)?;
+            let mut page = bilevel_image_page(image, dpi_x, dpi_y).map_err(failed)?;
             page.icc_profile = profile;
             page
         } else {
@@ -736,23 +712,29 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
             // index instead of the per-plane index (image-rs/image-tiff#403), which
             // panics in `expand_chunk` on planes 1+ when `height % TileLength != 0`.
             if is_planar {
-                if let Some(tile_length) = decoder.find_tag_unsigned::<u32>(Tag::TileLength)? {
+                if let Some(tile_length) = decoder
+                    .find_tag_unsigned::<u32>(Tag::TileLength)
+                    .map_err(|err| failed(err.into()))?
+                {
                     if tile_length == 0 || height % tile_length != 0 {
-                        return Err(
+                        return Err(failed(
                             "Planar tiled TIFF frames with partial bottom tiles are not supported by tiff 0.11.3"
                                 .into(),
-                        );
+                        ).into());
                     }
                 }
             }
-            let source_channels = tiff_pdf_source_channels(color_type)?;
+            let source_channels = tiff_pdf_source_channels(color_type).map_err(failed)?;
             decoder =
-                configure_tiff_frame_limits(decoder, width, height, source_channels, is_planar)?;
+                configure_tiff_frame_limits(decoder, width, height, source_channels, is_planar)
+                    .map_err(failed)?;
             let mut decoded = DecodingResult::U8(Vec::new());
             // SAFETY(bounds): dimensions, pixel limit, sample type, planar tile edge case,
             // PipelineBudget reservation, and `configure_tiff_frame_limits` are all enforced above.
             #[allow(clippy::disallowed_methods)]
-            let layout = decoder.read_image_to_buffer(&mut decoded)?;
+            let layout = decoder
+                .read_image_to_buffer(&mut decoded)
+                .map_err(|err| failed(err.into()))?;
             build_tiff_pdf_page_from_layout(
                 width,
                 height,
@@ -766,7 +748,8 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                 layout.row_stride.map(NonZeroUsize::get),
                 layout.complete_len,
                 profile,
-            )?
+            )
+            .map_err(failed)?
         };
         #[cfg(not(target_family = "wasm"))]
         let page_payload_bytes = page.payload_bytes();
@@ -804,11 +787,9 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
         if !decoder.more_images() {
             break;
         }
-        decoder.next_image()?;
-    }
-
-    if page_count == 0 {
-        return Err(format!("No decodable TIFF pages found in {source_label}").into());
+        decoder
+            .next_image()
+            .map_err(|err| frame_error(page_count + 1, err.into()))?;
     }
 
     Ok(page_count)
