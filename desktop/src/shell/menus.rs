@@ -139,10 +139,15 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         );
         file_items.push(MenuItem::separator());
     }
-    if open {
+    if focus.pdf {
         file_items.push(
             MenuItem::action(label("print.exportPdf"), commands::ExportPdf)
                 .disabled(!enabled(Action::ExportPdf)),
+        );
+    } else if open {
+        file_items.push(
+            MenuItem::action(label("menu.convertToPdf"), commands::ConvertDjvu)
+                .disabled(!enabled(Action::ConvertDjvu)),
         );
     }
     if focus.pdf {

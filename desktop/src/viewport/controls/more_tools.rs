@@ -543,7 +543,14 @@ impl Viewer {
             }),
             plain(reader(Command::SaveAs), "toolbar.saveAs"),
         ]);
-        let pdf_export = set(vec![plain(Action::ExportPdf, "print.exportPdf")]);
+        let pdf_export = if focus.pdf {
+            set(vec![plain(Action::ExportPdf, "print.exportPdf")])
+        } else {
+            set(vec![icon(
+                plain(Action::ConvertDjvu, "menu.convertToPdf"),
+                "ph:arrows-clockwise",
+            )])
+        };
         let sidebar = set(vec![check(
             reader(Command::ToggleSidebar),
             if compact {
@@ -2119,7 +2126,7 @@ mod tests {
         cx.simulate_keystrokes("escape escape");
         cx.run_until_parked();
 
-        // 2. DjVu document: includes Export PDF…, File >, View >; omits Pages > and Edit >.
+        // 2. DjVu document: includes Convert to PDF..., File >, View >; omits Pages > and Edit >.
         let (dir_djvu, view_djvu, cx) =
             crate::viewport::tab::tests::uneditable_tab("more-tools-djvu", cx);
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -2145,7 +2152,7 @@ mod tests {
                 vec![
                     "Open File...",
                     "Combine Files to PDF...",
-                    "Export PDF…",
+                    "Convert to PDF...",
                     "File >",
                     "View >",
                 ],

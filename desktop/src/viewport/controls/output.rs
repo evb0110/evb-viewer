@@ -125,6 +125,7 @@ impl Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Docx,
+    ExportPdf,
     File(Format),
     Print(Print),
 }
@@ -254,7 +255,6 @@ type Preview = Result<
 pub(super) struct OutputDialog {
     selects: Vec<PdfSelect>,
     extras: (bool, bool),
-    djvu: bool,
     layout: crate::output::PdfLayout,
     sheet: u32,
     picture: Kept<PdfRequest, Preview>,
@@ -362,10 +362,7 @@ impl OutputDialog {
                 pages,
                 format: Format::Pdf,
                 conversion: self.conversion,
-                bookmarks: self.bookmarks
-                    && self.has_bookmarks
-                    && !self.layout.imposed()
-                    && !self.layout.marks,
+                bookmarks: false,
             },
         }
     }
@@ -386,7 +383,7 @@ impl OutputDialog {
 
     fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Close];
-        if self.djvu {
+        if matches!(self.target, Target::File(Format::Pdf)) {
             rows.extend([Row::Conversion, Row::AdvancedRaster]);
         }
         rows.extend([Row::All, Row::Current]);
@@ -395,10 +392,7 @@ impl OutputDialog {
         }
         rows.push(Row::Range);
         match self.target {
-            Target::File(Format::Pdf) => {
-                if self.djvu && !self.layout.imposed() && !self.layout.marks {
-                    rows.push(Row::Bookmarks)
-                }
+            Target::ExportPdf => {
                 rows.push(Row::Layout);
                 if self.layout.print.layout != ViewMode::Single {
                     rows.push(Row::Order)
@@ -407,7 +401,7 @@ impl OutputDialog {
                 if self.layout.paper != Paper::Original {
                     rows.push(Row::Orientation)
                 }
-                if !self.layout.imposed() && !self.djvu {
+                if !self.layout.imposed() {
                     rows.push(Row::Marks);
                     if !self.layout.marks {
                         if self.extras.0 {
@@ -423,6 +417,7 @@ impl OutputDialog {
                 }
                 rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
             }
+            Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
@@ -438,7 +433,8 @@ impl OutputDialog {
     fn title(&self) -> &'static str {
         match self.target {
             Target::Docx => "toolbar.exportDocx",
-            Target::File(Format::Pdf) => "print.exportPdf",
+            Target::ExportPdf => "print.exportPdf",
+            Target::File(Format::Pdf) => "djvu.convertDialog.title",
             Target::File(Format::MultipageTiff) => "dialogs.exportMultiPageTiff",
             Target::Print(_) => "print.title",
             Target::File(_) => "dialogs.exportImages",
@@ -500,8 +496,9 @@ impl OutputDialog {
             Row::Apply => s
                 .text(match self.target {
                     Target::Docx => "toolbar.exportDocx",
+                    Target::ExportPdf => "dialogs.savePdf",
                     Target::File(Format::MultipageTiff) => "export.exportTiffAction",
-                    Target::File(Format::Pdf) => "dialogs.savePdf",
+                    Target::File(Format::Pdf) => "common.convert",
                     Target::Print(_) => "print.action",
                     Target::File(_) => "export.exportImagesAction",
                 })
@@ -629,19 +626,27 @@ impl OutputDialog {
     }
 
     fn djvu_dpi_range(&self, cx: &App) -> Option<(u32, u32)> {
-        let metrics = self
+        if let Some(metrics) = self
             .djvu_info_ok()
             .and_then(|info| info.page_sizes.as_deref())
-            .or(self.fallback_page_metrics.as_deref())?;
-        let mut range = (u32::MAX, 0);
-        for page in self.pages(cx)? {
-            let dpi = metrics.get(page as usize - 1)?.dpi;
-            if dpi == 0 {
-                return None;
+            .or(self.fallback_page_metrics.as_deref())
+        {
+            let mut range = (u32::MAX, 0);
+            for page in self.pages(cx)? {
+                let dpi = metrics.get(page as usize - 1)?.dpi;
+                if dpi == 0 {
+                    return None;
+                }
+                range = (range.0.min(dpi), range.1.max(dpi));
             }
-            range = (range.0.min(dpi), range.1.max(dpi));
+            return (range.1 > 0).then_some(range);
         }
-        (range.1 > 0).then_some(range)
+        let dpi = self
+            .djvu_info_ok()
+            .map(|info| info.source_dpi)
+            .or(self.fallback_source_dpi)
+            .filter(|&dpi| dpi > 0)?;
+        Some((dpi, dpi))
     }
 
     fn djvu_source_estimate(&self, cx: &App) -> SourceEstimate {
@@ -730,7 +735,16 @@ impl Viewer {
             Action::Reader(Command::ExportDocx) => Target::Docx,
             Action::ExportTiff => Target::File(Format::MultipageTiff),
             Action::ExportImages => Target::File(Format::Png),
-            Action::ExportPdf | Action::ConvertDjvu => Target::File(Format::Pdf),
+            Action::ExportPdf => {
+                if matches!(
+                    self.document.as_ref().map(|doc| &doc.source),
+                    Some(super::Source::Djvu(_))
+                ) {
+                    return;
+                }
+                Target::ExportPdf
+            }
+            Action::ConvertDjvu => Target::File(Format::Pdf),
             _ => return,
         };
         let total = self.pages().len() as u32;
@@ -786,7 +800,7 @@ impl Viewer {
             viewer.refresh_pdf(false, cx);
             cx.notify()
         });
-        let scope = if selection.is_empty() {
+        let scope = if matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
             Row::All
         } else {
             Row::Selected
@@ -837,10 +851,8 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
-        let is_djvu = action == Action::ConvertDjvu
-            || (action == Action::ExportPdf && fallback_page_metrics.is_some());
         let dialog = OutputDialog {
-            selects: if target == Target::File(Format::Pdf) {
+            selects: if target == Target::ExportPdf {
                 [
                     Row::Layout,
                     Row::Order,
@@ -859,7 +871,6 @@ impl Viewer {
                 .as_ref()
                 .and_then(|doc| doc.document_extras())
                 .unwrap_or((true, true)),
-            djvu: is_djvu,
             layout: Default::default(),
             sheet: 1,
             picture: Kept::new(),
@@ -900,9 +911,9 @@ impl Viewer {
         {
             *selected = index;
         }
-        if is_djvu {
+        if target == Target::File(Format::Pdf) {
             self.start_djvu_info_load(cx);
-        } else {
+        } else if target == Target::ExportPdf {
             self.refresh_pdf(false, cx);
         }
     }
@@ -917,6 +928,28 @@ impl Viewer {
             }) => dialog.field.focus_handle(cx),
             _ => panic!("no output dialog is open"),
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::viewport) fn output_dialog_ids_for_test(&self) -> Option<Vec<String>> {
+        match &self.controls.dialog {
+            Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) => Some(dialog.ids()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::viewport) fn output_dialog_djvu_ready_for_test(&self) -> bool {
+        matches!(
+            &self.controls.dialog,
+            Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) if dialog.djvu_info.current().is_some_and(Result::is_ok)
+        )
     }
 
     fn set_image_format(&mut self, format: Format, cx: &mut Context<Self>) {
@@ -962,7 +995,7 @@ impl Viewer {
         let owner = self.shared()?.read(cx).key;
         let revision = self.pdf_revision(cx);
         let d = self.output_dialog_mut()?;
-        if d.target != Target::File(Format::Pdf) {
+        if d.target != Target::ExportPdf {
             return None;
         }
         if let Some(source) = print
@@ -1023,7 +1056,7 @@ impl Viewer {
         let Some(d) = self.output_dialog_mut() else {
             return;
         };
-        if d.target != Target::File(Format::Pdf) {
+        if d.target != Target::ExportPdf {
             return;
         }
         if d.frozen.0 != revision {
@@ -1199,7 +1232,6 @@ impl Viewer {
                 entity.update(cx, |viewer, cx| viewer.start_djvu_estimates_load(cx));
             });
         }
-        self.refresh_pdf(false, cx);
         mapped
     }
 
@@ -1332,7 +1364,6 @@ impl Viewer {
             dialog.conversion = preset;
             cx.notify();
         }
-        self.refresh_pdf(false, cx);
         if should_load_estimates {
             self.start_djvu_estimates_load(cx);
         }
@@ -1435,7 +1466,7 @@ impl Viewer {
                 Row::Previous => d.sheet = d.sheet.saturating_sub(1).max(1),
                 Row::Next => d.sheet = (d.sheet + 1).min(d.sheets()),
                 Row::Apply | Row::PrintLayout => {
-                    let is_djvu = d.djvu;
+                    let is_djvu = d.target == Target::File(Format::Pdf);
                     if is_djvu && !d.djvu_info.current().is_some_and(Result::is_ok) {
                         cx.notify();
                         return;
@@ -1448,15 +1479,16 @@ impl Viewer {
                         cx.notify();
                         return;
                     };
-                    let conversion = d.conversion;
+                    let conversion = if is_djvu && !d.djvu_preset_allowed(d.conversion, cx) {
+                        Conversion::CompactArchival
+                    } else {
+                        d.conversion
+                    };
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let generation = d.generation;
-                    if target == Target::File(Format::Pdf) {
+                    if target == Target::ExportPdf {
                         let key = d.request(revision, pages);
-                        if blocked
-                            || !d.accepts(&key)
-                            || (is_djvu && !d.djvu_preset_allowed(conversion, cx))
-                        {
+                        if blocked || !d.accepts(&key) {
                             self.refresh_pdf(false, cx);
                             return;
                         }
@@ -1520,6 +1552,7 @@ impl Viewer {
                         Target::Print(print) => {
                             self.start_print(print, pages, generation, window, cx)
                         }
+                        Target::ExportPdf => unreachable!(),
                     }
                     return;
                 }
@@ -1618,14 +1651,14 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let s = settings.active.strings.clone();
-        let title = if d.target == Target::File(Format::Pdf) {
+        let title = if d.target == Target::ExportPdf {
             s.text(d.title()).trim_end_matches(['…', '.']).to_owned()
         } else {
             s.text(d.title()).to_owned()
         };
         let print = matches!(d.target, Target::Print(_));
-        let pdf = d.target == Target::File(Format::Pdf);
-        let djvu = d.djvu;
+        let pdf = d.target == Target::ExportPdf;
+        let djvu = d.target == Target::File(Format::Pdf);
         let selected_pages = d.pages(cx);
         let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
         let conversion_allowed =
@@ -1934,7 +1967,7 @@ impl Viewer {
                     .border_color(theme.border)
             })
             .child(scope)
-            .child(range);
+            .when(!djvu || d.scope == Row::Range, |el| el.child(range));
         let mut scope = Some(scope);
         if !djvu {
             body = body.children(scope.take());
@@ -2114,8 +2147,7 @@ impl Viewer {
                 .child(div().pt(pad(tokens::SPACE_MD)).child(disclosure));
 
             let bm_label = s.text("djvu.convertDialog.preserveBookmarks").to_owned();
-            let bm_available =
-                !d.layout.imposed() && d.djvu_info_ok().is_some_and(|info| info.has_bookmarks);
+            let bm_available = d.djvu_info_ok().is_some_and(|info| info.has_bookmarks);
             let bm_checked = d.bookmarks && bm_available;
             let bm_entity = cx.entity();
             let bm_row = div()
@@ -2138,7 +2170,6 @@ impl Viewer {
                                     && out.has_bookmarks
                                 {
                                     out.bookmarks = checked;
-                                    viewer.refresh_pdf(false, cx);
                                     cx.notify();
                                 }
                             });
@@ -2291,9 +2322,6 @@ impl Viewer {
             if d.layout.imposed() || d.layout.marks {
                 body = body.child(note("print.composedNote"));
             }
-            if d.djvu {
-                body = body.child(note("print.djvuNote"));
-            }
             let narrow = window.viewport_size().width < pad(760.);
             let mut preview = div()
                 .flex()
@@ -2414,9 +2442,7 @@ impl Viewer {
             }
             div()
                 .flex_none()
-                .when(!narrow, |el| {
-                    el.min_h(pad(if d.djvu { 680. } else { 420. }))
-                })
+                .when(!narrow, |el| el.min_h(pad(420.)))
                 .flex()
                 .gap(pad(tokens::SPACE_12XL))
                 .when(narrow, |el| el.flex_col())
@@ -2835,7 +2861,7 @@ mod tests {
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-dpi", cx);
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                v.open_output(Action::ExportPdf, w, cx);
+                v.open_output(Action::ConvertDjvu, w, cx);
                 let d = v.output_dialog_mut().unwrap();
                 d.total = 2;
                 d.djvu_info.set_ready(
@@ -3832,8 +3858,8 @@ mod tests {
         assert!(body.contains(&full_quality.bottom_right()));
         assert!(body.contains(&adv_trigger.bottom_right()));
         assert!(
-            cx.debug_bounds("scope-range").is_some(),
-            "Export keeps the range field visible before selection"
+            cx.debug_bounds("scope-range").is_none(),
+            "DjVu Convert hides the range field until Range is selected"
         );
         cx.simulate_resize(size(px(1100.), px(1500.)));
         cx.run_until_parked();
@@ -3939,8 +3965,8 @@ mod tests {
         cx.simulate_resize(size(px(960.), px(460.)));
         cx.run_until_parked();
         let low_header = cx.debug_bounds("dialog-header").expect("low header");
-        let low_cancel = cx.debug_bounds("dialog-button-1").expect("low cancel");
-        let low_apply = cx.debug_bounds("dialog-button-2").expect("low apply");
+        let low_cancel = cx.debug_bounds("dialog-button-0").expect("low cancel");
+        let low_apply = cx.debug_bounds("dialog-button-1").expect("low apply");
         assert!(low_header.top() >= px(32.), "low window header top margin");
         assert!(
             low_cancel.bottom() <= px(460. - 12.),
@@ -3966,10 +3992,10 @@ mod tests {
             });
             cx.run_until_parked();
             let footer_cancel = cx
-                .debug_bounds("dialog-button-1")
+                .debug_bounds("dialog-button-0")
                 .expect("footer cancel visible on narrow 125%");
             let footer_apply = cx
-                .debug_bounds("dialog-button-2")
+                .debug_bounds("dialog-button-1")
                 .expect("footer convert visible on narrow 125%");
             assert!(
                 footer_cancel.bottom() <= px(640. - 12.),
