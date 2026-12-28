@@ -861,8 +861,9 @@ fn result_payload(value: &serde_json::Value) -> Option<serde_json::Value> {
     if let Some(text) = value.as_str().or_else(|| value["content"].as_str()) {
         return parse(text);
     }
-    value["content"]
-        .as_array()?
+    value
+        .as_array()
+        .or_else(|| value["content"].as_array())?
         .iter()
         .filter_map(|b| b["text"].as_str())
         .find_map(parse)

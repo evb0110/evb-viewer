@@ -723,3 +723,55 @@ fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
     assert!(!blocked_file.exists());
     assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
 }
+
+#[test]
+fn tool_done_event_classifies_refused_stopped_partial_and_unknown_across_shapes() {
+    use serde_json::json;
+    // Codex item/completed with status "completed" but structuredContent.ok == false -> Failed.
+    assert_eq!(
+        tool_done_event(
+            Some("c1"),
+            None,
+            Some("completed"),
+            &json!({"structuredContent": {"ok": false, "error": "already running"}})
+        ),
+        Event::ToolDone {
+            call: Some("c1".into()),
+            outcome: ToolOutcome::Failed,
+        }
+    );
+    // Claude tool_result array content with partial Save -> Unconfirmed.
+    assert_eq!(
+        tool_done_event(
+            Some("c2"),
+            Some(false),
+            None,
+            &json!([{"type": "text", "text": "{\"pendingChangesAfterSave\":true}"}])
+        ),
+        Event::ToolDone {
+            call: Some("c2".into()),
+            outcome: ToolOutcome::Unconfirmed,
+        }
+    );
+    // Claude tool_result array content with stopped OCR -> Interrupted.
+    assert_eq!(
+        tool_done_event(
+            Some("c3"),
+            Some(true),
+            None,
+            &json!([{"type": "text", "text": "{\"ok\":false,\"ocr\":{\"outcome\":\"cancelled\"}}"}])
+        ),
+        Event::ToolDone {
+            call: Some("c3".into()),
+            outcome: ToolOutcome::Interrupted,
+        }
+    );
+    // Unknown status and no is_error flag -> Unconfirmed (never inferred Completed).
+    assert_eq!(
+        tool_done_event(Some("c4"), None, None, &json!({})),
+        Event::ToolDone {
+            call: Some("c4".into()),
+            outcome: ToolOutcome::Unconfirmed,
+        }
+    );
+}
