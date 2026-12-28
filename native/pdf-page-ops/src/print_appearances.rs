@@ -1128,7 +1128,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
                 .filter(|_| matches!(inherited.ft.as_deref(), Some(b"Tx" | b"Ch")))
             {
                 if stored.is_some_and(|ap| ap.content.is_empty()) {
-                    if inherited.v.is_none() {
+                    if inherited.ft.as_deref() == Some(b"Tx") && inherited.v.is_none() {
                         continue;
                     }
                     annotation.remove(b"AP");
@@ -1150,8 +1150,14 @@ pub(crate) fn materialize_print_appearances_for_layout(
                     continue;
                 }
                 annotation = paint;
-                inherited =
-                    collect_inherited_widget_field(document, &annotation, widget_id, page_id);
+                // The slice projector only carries scalars. Keep a text stream
+                // for text_field_body's bounded decoder and password masking.
+                if !(inherited.ft.as_deref() == Some(b"Tx")
+                    && matches!(inherited.v, Some(Object::Stream(_))))
+                {
+                    inherited =
+                        collect_inherited_widget_field(document, &annotation, widget_id, page_id);
+                }
                 has_usable_ap = false;
             }
             field = Some(inherited);

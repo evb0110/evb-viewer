@@ -1137,7 +1137,7 @@ fn build_print_layout_with_spellings(
     let mut report = PrintLayoutReport::default();
     let mut omitted_in_pass1 = HashSet::new();
     let mut no_rotate_anchor_rects = HashMap::new();
-    use crate::pdf_source::{ObjectHeaders, TargetedLoader};
+    use crate::pdf_source::{ReadPolicy, TargetedLoader};
     use evb_pdf_reader::pdf_source::viewer::appearances::{
         build_untouched_appearance, WidgetPaint,
     };
@@ -1158,7 +1158,7 @@ fn build_print_layout_with_spellings(
             &mut no_rotate_anchor_rects,
             Some(&mut |widget| {
                 let Some((reader, index)) = source.get_or_init(|| {
-                    viewer_index(data, data.len() as u64, ObjectHeaders::Viewer).ok()
+                    viewer_index(data, data.len() as u64, ReadPolicy::Display).ok()
                 }) else {
                     return Ok(None);
                 };
@@ -1843,6 +1843,77 @@ mod tests {
                 0
             );
         }
+    }
+
+    fn sheet_with_empty_widget(mut field: Dictionary, value: Option<Stream>) -> Vec<u8> {
+        let mut doc = page_document(&[(letter(), 0)]);
+        let page = doc.get_pages()[&1];
+        let empty = doc.add_object(Stream::new(
+            dictionary! {
+                "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),200.into(),60.into()],
+            },
+            Vec::new(),
+        ));
+        if let Some(stream) = value {
+            field.set("V", doc.add_object(stream));
+        }
+        field.set("Subtype", "Widget");
+        field.set("F", 4);
+        field.set("Rect", vec![10.into(), 10.into(), 210.into(), 70.into()]);
+        field.set("AP", dictionary! { "N" => empty });
+        let id = doc.add_object(field);
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(id)]);
+        doc.catalog_mut().unwrap().set(
+            "AcroForm",
+            dictionary! {
+                "NeedAppearances" => true, "Fields" => vec![Object::Reference(id)],
+                "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+                "DR" => dictionary! { "Font" => dictionary! {
+                    "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+                } },
+            },
+        );
+        let report = build_print_layout(
+            &mut doc,
+            None,
+            PrintViewMode::Facing,
+            PrintOrientation::Auto,
+        )
+        .unwrap();
+        assert_eq!(report.omitted_annotation_count, 0);
+        doc.objects
+            .values()
+            .filter_map(|v| v.as_stream().ok())
+            .flat_map(|s| s.content.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn composed_sheets_choice_without_v_uses_index_or_default() {
+        for (key, value) in [
+            ("I", Object::Array(vec![1.into()])),
+            ("DV", Object::string_literal("B")),
+        ] {
+            let mut field = dictionary! {
+                "FT" => "Ch", "Ff" => 1 << 17,
+                "Opt" => vec![Object::string_literal("A"), Object::string_literal("B")],
+            };
+            field.set(key, value);
+            let paint = sheet_with_empty_widget(field, None);
+            assert!(String::from_utf8_lossy(&paint).contains("<42> Tj"), "{key}");
+        }
+    }
+
+    #[test]
+    fn composed_sheets_preserve_multiline_stream_answers() {
+        let paint = sheet_with_empty_widget(
+            dictionary! { "FT" => "Tx", "Ff" => 1 << 12 },
+            Some(Stream::new(Dictionary::new(), b"First\nSecond".to_vec())),
+        );
+        let text = String::from_utf8_lossy(&paint);
+        assert!(text.contains("<4669727374> Tj") && text.contains("<5365636F6E64> Tj"));
     }
 
     #[test]
