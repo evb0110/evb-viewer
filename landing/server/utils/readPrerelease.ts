@@ -9,10 +9,11 @@ interface IPrereleaseCatalog {
 
 const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
-// The first EVB Viewer Nightly is from 26 December 2026. GitHub lists releases from
-// new to old, give or take some hours, so none follows one published before this day.
+// The first EVB Viewer Nightly is from 26 December 2026. GitHub lists published releases
+// from new to old, give or take some hours, so a page that ends before this day is the last
+// with one. Drafts stand out of order, and an old release alone further up proves nothing.
 const NIGHTLY_LINE_START = Date.parse('2026-12-20T00:00:00Z');
-const publishedRelease = v.object({ published_at: v.string() });
+const publishedRelease = v.object({ draft: v.literal(false), published_at: v.string() });
 // Each loader keeps one stale answer and one in-flight request. A Mac check
 // must never evict the cached Next or full desktop response.
 const loaders = {
@@ -21,8 +22,8 @@ const loaders = {
     all: createReleaseCatalogLoader<IPrereleaseCatalog>(),
 } as const satisfies Readonly<Record<TPrereleaseTarget, ReturnType<typeof createReleaseCatalogLoader<IPrereleaseCatalog>>>>;
 
-function precedesNightlies(release: unknown) {
-    const parsed = v.safeParse(publishedRelease, release);
+function endsBeforeNightlies(releases: unknown[]) {
+    const parsed = v.safeParse(publishedRelease, releases.at(-1));
     return parsed.success && Date.parse(parsed.output.published_at) < NIGHTLY_LINE_START;
 }
 
@@ -77,8 +78,7 @@ export async function readPrerelease(event: Parameters<typeof getQuery>[0], targ
             }
             return releases;
         };
-        const isLast = (releases: unknown[]) =>
-            releases.length < CATALOG_PAGE_SIZE || (target !== 'next' && releases.some(precedesNightlies));
+        const isLast = (releases: unknown[]) => releases.length < CATALOG_PAGE_SIZE || (target !== 'next' && endsBeforeNightlies(releases));
         // A run of other products can fill the first page.
         const first = await page(1);
         if (isLast(first)) {
