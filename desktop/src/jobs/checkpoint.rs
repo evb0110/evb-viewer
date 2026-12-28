@@ -223,12 +223,17 @@ impl DirCheckpoints {
             .ok()
     }
 
+    // Rewriting a valid receipt could truncate it on a full disk or crash.
+    fn touch(dir: &Path, now: SystemTime) {
+        let record = File::options().write(true).open(dir.join(RECORD_FILE));
+        let _ = record.and_then(|record| record.set_modified(now));
+    }
+
     /// How old a slot last used at `touched` is by the clock. One from the
     /// future was used before the clock was set back, so its age starts now.
     fn age(dir: &Path, touched: SystemTime, now: SystemTime) -> Duration {
         now.duration_since(touched).unwrap_or_else(|_| {
-            let record = File::options().write(true).open(dir.join(RECORD_FILE));
-            let _ = record.and_then(|record| record.set_modified(now));
+            Self::touch(dir, now);
             Duration::ZERO
         })
     }
@@ -275,7 +280,7 @@ impl DirCheckpoints {
                 }
             }
             let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
-            // Read again: the age of one from the future was written anew.
+            // Read again: a future timestamp may have been adjusted.
             let found = Seen::now_at(&dir, if is_first { age } else { Duration::ZERO }, monotonic);
             let slot = match slots.remove(&dir) {
                 Some(slot) if slot.touched == found.touched => slot,
@@ -305,20 +310,23 @@ impl CheckpointStore for DirCheckpoints {
         let Some(owner) = Self::lock(&dir)? else {
             return Ok(None);
         };
-        let previous = fs::read(dir.join(RECORD_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
-        let resumed = previous.is_some_and(|record| record.identity == *identity);
-        if !resumed {
-            clear(&dir)?;
-        }
-        let record = Record {
-            identity: identity.clone(),
-            attempt,
+        let path = dir.join(RECORD_FILE);
+        let resumed = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Record>(&bytes)
+                .is_ok_and(|record| record.identity == *identity),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
         };
-        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-        // Written whole before the engine starts; it also refreshes the age.
-        fs::write(dir.join(RECORD_FILE), bytes)?;
+        if resumed {
+            Self::touch(&dir, SystemTime::now());
+        } else {
+            clear(&dir)?;
+            let record = Record {
+                identity: identity.clone(),
+                attempt,
+            };
+            fs::write(path, serde_json::to_vec(&record).map_err(io::Error::other)?)?;
+        }
         Ok(Some(Slot {
             dir,
             resumed,
@@ -328,10 +336,7 @@ impl CheckpointStore for DirCheckpoints {
 
     fn settle(&self, mut slot: Slot, keep: bool) {
         if keep {
-            // Touch the record so the sweep counts the age from now.
-            if let Ok(bytes) = fs::read(slot.dir.join(RECORD_FILE)) {
-                let _ = fs::write(slot.dir.join(RECORD_FILE), bytes);
-            }
+            Self::touch(&slot.dir, SystemTime::now());
             let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
             let seen = Seen::now(&slot.dir, Duration::ZERO);
             known.slots.insert(slot.dir.clone(), seen);
