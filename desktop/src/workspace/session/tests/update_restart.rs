@@ -2769,19 +2769,30 @@ fn scan_choices_survive_restart_and_a_second_crash(
     });
     settle(&writes, &profile.checkpoints, cx);
     cx.update(|cx| {
-        for doc in documents {
+        for doc in &documents {
             doc.update(cx, |d, cx| {
                 assert!(d.edit_scan(1, |o| o.edit_page(1, |p| p.excluded = true), cx))
             });
         }
     });
     settle(&writes, &profile.checkpoints, cx);
+    cx.read(|cx| {
+        let book = documents[1].read(cx);
+        let (digest, _) = book
+            .scan_checkpoint()
+            .expect("no checkpoint before restart");
+        assert_eq!(
+            digest,
+            crate::preview_cache::hash_file(&profile.root.join("book.pdf")).unwrap()
+        );
+    });
+    drop(documents);
     let ready = ask_restart(cx);
     settle(&writes, &profile.checkpoints, cx);
     assert_eq!(ready.get(), Some(true));
     cx.update(finish_update_restart);
     settle(&writes, &profile.checkpoints, cx);
-    for app in [next, later] {
+    for (stage, app) in [("update restart", next), ("second crash", later)] {
         let (writes, _open) = profile.reopen(app);
         let docs = app.update(|cx| {
             cx.global_mut::<Session>().profile = Some(profile.root.clone());
@@ -2800,7 +2811,11 @@ fn scan_choices_survive_restart_and_a_second_crash(
         app.read(|cx| {
             for doc in docs {
                 let doc = doc.read(cx);
-                assert!(doc.scan.options.page(1).excluded, "lost {}", doc.name());
+                assert!(
+                    doc.scan.options.page(1).excluded,
+                    "lost {} after {stage}",
+                    doc.name()
+                );
             }
         });
     }

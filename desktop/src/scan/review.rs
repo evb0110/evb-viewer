@@ -673,7 +673,9 @@ pub struct OnDisk {
     pub file: preferences::FileId,
     /// Known once it was needed.
     pub sha256: Option<String>,
-    /// The same, as a Save that may replace the file finds it out while it runs.
+    /// Only a proven opening or Save receipt can identify pages in a checkpoint.
+    pub checkpoint_sha256: Option<String>,
+    /// The settings digest, as a Save that may replace the file finds it out while it runs.
     pub before_save: Arc<std::sync::OnceLock<String>>,
     /// First choices for this generation, before a worker writes edits the review
     /// made while loading. Missing pages belong to Undo, never to the saved file.
@@ -683,11 +685,20 @@ pub struct OnDisk {
 }
 
 impl OnDisk {
+    pub fn known_hash(&self, checkpoint: bool) -> Option<&String> {
+        if checkpoint {
+            self.checkpoint_sha256.as_ref()
+        } else {
+            self.sha256.as_ref()
+        }
+    }
+
     pub fn new(generation: u64, file: preferences::FileId) -> Self {
         Self {
             generation,
             file,
             sha256: None,
+            checkpoint_sha256: None,
             before_save: Arc::default(),
             before_edits: Arc::default(),
             stored: StoredChoices::default(),

@@ -652,7 +652,9 @@ impl SharedDocument {
             return;
         }
         let ready = self.edits.as_ref().is_none_or(PilotEdit::ready);
-        if (!ready || self.pending_scan.is_some())
+        // A restored draft may already have annotations before its first scan review.
+        if self.opening_witness.is_none()
+            && (!ready || self.scan.on_disk.is_some())
             && let Some(edits) = self.edits.clone()
         {
             let (done, witness) = futures::channel::oneshot::channel();
