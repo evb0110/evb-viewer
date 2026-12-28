@@ -1153,6 +1153,7 @@ export default {
     annotations: {
         externalLink: 'Collegamento a {url}',
         internalLink: 'Collegamento a un altro punto di questo documento',
+        noClipboardImage: 'Gli appunti non contengono immagini supportate.',
         clipboardImageReadBlocked: 'Il browser ha bloccato la lettura degli appunti. Premi Ctrl+V (⌘V su Mac) per incollare l’immagine.',
         toolDefaults: 'Impostazioni dello strumento',
         selectedProperties: 'Proprietà delle annotazioni selezionate',
@@ -2475,6 +2476,7 @@ export default {
         scriptDisabled: 'Alcuni script del documento sono stati disattivati.',
         visibilityDisabled: 'Alcune azioni di visibilità dei campi sono state disattivate.',
         keystrokeDisabled: 'Alcuni filtri di immissione sono stati disattivati.',
+        fieldDetached: 'Alcuni campi del modulo non sono più modificabili.',
         importDisabled: 'L’importazione dei dati del modulo è stata disattivata.',
         deletePages: 'Elimina pagine',
         extractPages: 'Estrai in un nuovo PDF',

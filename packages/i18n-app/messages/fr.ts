@@ -1159,6 +1159,7 @@ export default {
     annotations: {
         externalLink: 'Lien vers {url}',
         internalLink: 'Lien vers un autre endroit de ce document',
+        noClipboardImage: 'Le presse-papiers ne contient aucune image prise en charge.',
         clipboardImageReadBlocked:
             'Le navigateur a bloqué la lecture du presse-papiers. Appuyez sur Ctrl+V (⌘V sur Mac) pour coller l’image.',
         toolDefaults: 'Paramètres de l’outil',
@@ -2483,6 +2484,7 @@ export default {
         scriptDisabled: 'Certains scripts du document ont été désactivés.',
         visibilityDisabled: 'Certaines actions de visibilité des champs ont été désactivées.',
         keystrokeDisabled: 'Certains filtres de saisie ont été désactivés.',
+        fieldDetached: 'Certains champs du formulaire ne sont plus modifiables.',
         importDisabled: 'L’importation de données de formulaire a été désactivée.',
         deletePages: 'Supprimer les pages',
         extractPages: 'Extraire vers un nouveau PDF',

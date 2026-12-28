@@ -1991,7 +1991,7 @@ impl Viewer {
                     if let Some(ui) = viewer.scan.controls_ui.as_mut() {
                         ui.synced_page_layout = Some(layout);
                     }
-                    viewer.scan_edit_scope(|p| p.layout_override = layout, cx);
+                    viewer.scan_edit_scope(|p| p.choose_layout(layout), cx);
                 },
             ));
             subs.push(cx.subscribe(
@@ -4027,9 +4027,10 @@ impl Viewer {
 
         // --- 2. Page Findings (ScanCleanupPageFindings) ---
         if !is_multi {
-            let current_findings = findings::page_findings(
+            let current_findings = findings::for_page(
+                options,
+                page,
                 current_record.as_ref(),
-                &page_override,
                 current_size.as_ref(),
             );
             if !current_findings.is_empty() {
@@ -4249,7 +4250,7 @@ impl Viewer {
                         true,
                         Some(Box::new(move |_, _, cx| {
                             viewer_layout_reset.update(cx, |viewer, cx| {
-                                viewer.scan_edit_scope(|p| p.layout_override = default_layout, cx);
+                                viewer.scan_edit_scope(|p| p.choose_layout(default_layout), cx);
                             });
                         })),
                         strings,
@@ -5380,10 +5381,10 @@ mod tests {
                 viewer.scan_edit(
                     |o| {
                         o.edit_page(1, |p| {
+                            p.rotate_to(90);
                             p.layout_override = PageLayout::KeepLeft;
                             p.margins_mm = Some(Margins::all(15.));
                             p.output_mode_override = Some(OutputMode::Bw);
-                            p.rotate_to(90);
                         })
                     },
                     cx,

@@ -1264,6 +1264,61 @@ fn normalized_ink_bbox(img: &image::RgbaImage) -> (f64, f64, f64, f64) {
     )
 }
 
+mod turned_export {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn turn_restore_exports_one_page_with_the_kept_ink() {
+        use crate::scan::settings::{PageLayout, Split};
+        let dir = tempfile::tempdir().unwrap();
+        let mut raster = synthetic_spread_raster(800, 560, 36, 40);
+        for row in raster.as_chunks_mut::<800>().0 {
+            row[400..].fill(255);
+        }
+        let basis = Basis {
+            input: dir.path().join("leaf.pdf"),
+            generation: 0,
+            file_revision: None,
+            copy_of: None,
+        };
+        std::fs::write(&basis.input, minimal_spread_pdf(&[(800, 560, &raster)])).unwrap();
+        let mut options = Options {
+            match_page_size: false,
+            ..Default::default()
+        };
+        options.edit_page(1, |p| {
+            p.layout_override = PageLayout::KeepLeft;
+            p.manual_split = Some(Split {
+                x_normalized: 0.5,
+                rotation_degrees: 0,
+            });
+            p.manual_content_boxes.left = Some(Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.04,
+                y_normalized: 0.07,
+                width_normalized: 0.42,
+                height_normalized: 0.86,
+            });
+            p.rotate_to(180);
+        });
+        let records = detect(&basis, &options);
+        let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+        let path = &cleaned.output.path;
+        assert_eq!(crate::engine::read_page_sizes(path).unwrap().page_count, 1);
+        let written = Basis {
+            input: path.clone(),
+            ..basis
+        };
+        let image = preview(&written, &whole_pages(), None, 1).original;
+        let dark = image.pixels().filter(|p| p[0] < 100).count();
+        assert!(
+            dark > image.pixels().len() / 20,
+            "the kept leaf has text across its width"
+        );
+    }
+}
+
 /// Verifies that `PreviewOutput::composed()` matches the actual written PDF pages produced by
 /// `scan-convert` when `matchPageSize` rescales a wider two-page spread onto a matched book canvas.
 #[test]

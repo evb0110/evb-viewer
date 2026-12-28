@@ -752,6 +752,72 @@ fn quit_ends_the_app_while_recovered_work_still_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn first_draft_receipt_checkpoints_both_windows_before_a_crash(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("Book.pdf");
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let (shared, tab) = cx.update(|cx| {
+        // Hold the first draft write until the edit's own checkpoint has drained.
+        let writer = cx.global_mut::<Session>().writer.take();
+        let first = disk.seed("Book.pdf", None, cx);
+        cx.global_mut::<Session>().writer = writer;
+        let shared = first.tab.shared.clone().unwrap();
+        let tab = first.tab.tab_id.clone().unwrap();
+        let mut second = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        second.tab.shared = Some(shared.clone());
+        for seed in [first, second] {
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+        (shared, tab)
+    });
+    disk.settle(cx);
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.set_note(&tab, Some(written("First edit")), cx)
+        });
+    });
+    disk.settle(cx);
+    let records = || {
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        assert_eq!(files.len(), 2);
+        files
+            .into_iter()
+            .map(|(_, record)| record.unwrap().unwrap())
+    };
+    assert!(records().all(|record| record.directories.is_empty()));
+    assert!(disk.store.document_ids().unwrap().is_empty());
+
+    let receipt = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.enable_draft_persistence_for_test();
+            doc.flush_drafts(cx)
+        })
+    });
+    disk.settle(cx);
+    assert!(receipt.now_or_never().unwrap().unwrap());
+    let ids = disk.store.document_ids().unwrap();
+    assert_eq!(ids.len(), 1);
+    for record in records() {
+        assert_eq!(record.workspace.tabs.len(), 1);
+        let id = &record.workspace.tabs[0].tab_id;
+        assert_eq!(record.directories.get(id), Some(&ids[0]));
+    }
+
+    drop(shared);
+    end(cx);
+    disk.restore(cx);
+    assert_eq!(
+        disk.shown(cx),
+        [
+            vec![("Book.pdf".to_owned(), None)],
+            vec![("Book.pdf".to_owned(), Some("First edit".to_owned()))],
+        ]
+    );
+    end(cx);
+}
+
 /// The drive goes silent after the document opened and before its first edit. The edit is stored without
 /// the drive, so nothing holds a Quit, and it comes back.
 #[gpui::test]
@@ -1082,12 +1148,29 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
         ticket
     });
     cx.run_until_parked();
+    let mut early = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(early.try_recv().unwrap(), None);
     cx.update(|cx| {
         shared.update(cx, |shared, cx| {
             shared.age_save_for_test();
+            shared.settle_flushes();
             cx.notify();
         });
     });
+    assert_eq!(early.try_recv().unwrap(), Some(false));
+
+    // Tab close and update restart stop before preservation. Quit and system
+    // end ask for a flush, which must answer without an outer deadline.
+    for scope in [
+        crate::workspace::close::Scope::Tab,
+        crate::workspace::close::Scope::UpdateRestart,
+    ] {
+        assert!(cx.read(|cx| viewer.read(cx).is_close_blocked(scope, false, cx)));
+    }
+    let mut stalled = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(stalled.try_recv().unwrap(), Some(false));
 
     let long_save_title = |cx: &mut TestAppContext| -> String {
         cx.update(|cx| {
@@ -1212,6 +1295,14 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     );
 
     drill::clear();
+    let mut retry = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        retry.try_recv().unwrap(),
+        Some(true),
+        "no edit or retry timer"
+    );
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
     drop(answer);
     save.join().unwrap();
     drop((shared, viewer));
@@ -2753,6 +2844,22 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!is_refused(cx), "the words are on the disk");
 
+    // Disk space returns before the window has received the failed write.
+    testing::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let mut retry = cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Retry unchanged"), cx);
+            assert_eq!(during.write(), Some(false));
+            testing::clear();
+            document.flush_drafts(cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(retry.try_recv().unwrap(), Some(true));
+    assert!(!is_refused(cx));
+
     // A write fails, but the reader has typed on, and those words arrive.
     testing::on("manifest-temp-written", || {
         Err(std::io::ErrorKind::StorageFull.into())
@@ -2760,7 +2867,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         shared.update(cx, |document, cx| {
             document.set_note(&tab, write("Typed on"), cx);
-            assert!(!during.write());
+            assert_eq!(during.write(), Some(false));
             testing::clear();
             document.set_note(&tab, write("And on"), cx);
         })

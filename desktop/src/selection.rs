@@ -38,7 +38,7 @@ pub fn text_query(page: u32) -> Value {
         "kind": "text", "pageNumber": page, "includeGlyphlessFonts": true,
         "options": {
             "includeMarkedContent": true, "disableNormalization": true,
-            "textBox": "view", "omitUnmappedText": true, "includeCharMetrics": true
+            "textBox": "visible", "omitUnmappedText": true, "includeCharMetrics": true
         }
     })
 }

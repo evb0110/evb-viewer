@@ -609,11 +609,8 @@ impl Slot {
         let renumbered = held && !witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
         let found = if self.recovery_file == RecoveryFile::Changed {
-            if held {
-                Some(baseline)
-            } else {
-                witness::path_fact(&path)?
-            }
+            // Even when size and time match, the old file id need not name the reopened PDF.
+            witness::path_fact(&path)?
         } else if differs && !by_content {
             None
         } else if held && !by_content && !renumbered {
@@ -755,7 +752,17 @@ impl Slot {
                 return Err(changed());
             }
             self.describe_opened(directory, proof)?;
-            let known = self.opened_content(directory);
+            let known = if self.recovery_file == RecoveryFile::Changed {
+                // The manifest still protects the pre-crash destination from overwrite.
+                // The edits were reconciled against the file opened at recovery.
+                let recovered = self.content.get().ok_or_else(changed)?;
+                if self.unchanged(&path).as_deref() != Some(before.fact()) {
+                    return Err(changed());
+                }
+                Some(recovered.clone())
+            } else {
+                self.opened_content(directory)
+            };
             return Ok(Base {
                 path,
                 kept: Kept::Destination(before, known),
@@ -1937,28 +1944,48 @@ impl PilotEdit {
         }
     }
 
+    /// On the opening worker, read the held bytes. A recent local change time
+    /// cannot prove the opening later, so even a large book needs a whole witness.
+    pub fn remember_opening(&self, limit: u64) {
+        let slot = &self.document;
+        if let Some(before) = &slot.approval
+            && let Some(opened) = &slot.opened
+            && let Ok(mut file) = opened.bytes()
+            && let Ok(meta) = file.metadata()
+        {
+            let sample = meta.len() > limit && !before.recent_local(&file);
+            self.remember(&mut file, sample);
+        }
+    }
+
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {
-        self.remember(limit, false);
+        if let Ok(mut file) = File::open(&self.source)
+            && file.metadata().is_ok_and(|m| m.len() <= limit)
+        {
+            self.remember(&mut file, false);
+        }
     }
 
+    #[cfg(test)]
     pub fn remember_sample(&self, limit: u64) {
-        self.remember(limit, true);
+        if let Ok(mut file) = File::open(&self.source)
+            && file.metadata().is_ok_and(|m| m.len() > limit)
+        {
+            self.remember(&mut file, true);
+        }
     }
 
-    fn remember(&self, limit: u64, sample: bool) {
+    fn remember(&self, file: &mut File, sample: bool) {
         let slot = &self.document;
         let Some(before) = &slot.approval else { return };
         let cell = if sample { &slot.sample } else { &slot.content };
         let read = if sample { sample_file } else { content };
-        if slot.fact.is_some()
-            && cell.get().is_none()
-            && let Ok(mut file) = File::open(&self.source)
-            && file.metadata().is_ok_and(|m| (m.len() > limit) == sample)
-            && before.admits(&file)
-            && let Ok(read) = read(&mut file)
-            && before.admits(&file)
+        if cell.get().is_none()
+            && before.admits(file)
+            && let Ok(read) = read(file)
+            && before.admits(file)
         {
             let _ = cell.set(read);
         }
@@ -2468,6 +2495,9 @@ impl PilotEdit {
             if recovered.unread {
                 keep_draft_copies(store, &directory)?;
             }
+        }
+        if edits.changed_since_crash() {
+            edits.remember_content(u64::MAX);
         }
         directory
             .finish_recovery()
@@ -4138,7 +4168,7 @@ impl SaveTicket {
                 Some(earlier) if during.write_anew() => earlier.remove(),
                 Some(_) => Ok(()),
                 None => {
-                    during.write();
+                    let _ = during.write();
                     Ok(())
                 }
             };
@@ -4599,8 +4629,11 @@ fn publish(
     let drafts = match &output {
         Some(_) => {
             let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok((drafts, outgrown)) => {
+            match during.settle(
+                during_save::Change::Save(Box::new(pending.clone()), bindings.clone()),
+                next,
+            ) {
+                Ok((drafts, outgrown, _)) => {
                     keep_outgrown(slot, document, &outgrown);
                     DraftsAfter::Replace(drafts)
                 }

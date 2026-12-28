@@ -1069,3 +1069,154 @@ fn an_actionable_link_cannot_write_another_copy_or_import_form_data() {
     });
     assert_eq!(lost, [0, 1].map(|input| DisabledAction {input, action: FormAction::Import}));
 }
+
+#[test]
+fn import_keeps_indirect_widgets_in_the_second_form() {
+    let first = form_document("first");
+    let mut pdf = Document::load_mem(&form_document("second")).unwrap();
+    let id = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap()
+        .get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+    for (key, name) in [("Subtype", "Widget"), ("FT", "Tx")] {
+        let value = pdf.add_object(Object::Name(name.as_bytes().to_vec()));
+        pdf.get_dictionary_mut(id).unwrap().set(key, value);
+    }
+    button_actions(&first, &saved(pdf), |out, _, other| {
+        let form = out.catalog().unwrap().get_deref(b"AcroForm", out).unwrap().as_dict().unwrap();
+        let fields = form.get_deref(b"Fields", out).unwrap().as_array().unwrap();
+        assert!(fields.contains(&other[0]));
+        assert_eq!(field_values(out), owned(&[("Answer", "first"), ("Answer+1", "second")]));
+    });
+}
+
+#[test]
+fn import_keeps_bookmarks_at_the_insertion_point() {
+    let book = |titles: [&str; 2]| {
+        let (mut pdf, _, one, two) = ws09_two_page_doc();
+        let root = pdf.new_object_id();
+        let first = pdf.new_object_id();
+        let last = pdf.new_object_id();
+        let dest = |page| vec![Object::Reference(page), Object::Name(b"Fit".to_vec())];
+        pdf.set_object(first, dictionary! {"Title"=>Object::string_literal(titles[0]),
+            "Parent"=>root, "Next"=>last, "Dest"=>dest(one)});
+        pdf.set_object(last, dictionary! {"Title"=>Object::string_literal(titles[1]),
+            "Parent"=>root, "Prev"=>first, "A"=>dictionary!{"S"=>"GoTo", "D"=>dest(two)}});
+        pdf.set_object(root, dictionary! {"Type"=>"Outlines", "First"=>first, "Last"=>last, "Count"=>2});
+        pdf.catalog_mut().unwrap().set("Outlines", root);
+        saved(pdf)
+    };
+    let primary = book(["A", "B"]);
+    let chapter = book(["C", "D"]);
+    let selected = extract_browser_pdf_pages(&chapter, &[2]).unwrap().data;
+    for (input, titles) in [(&chapter, vec!["C", "D"]), (&selected, vec!["D"])] {
+        for after in 0..=2 {
+            let bytes = insert_browser_pdf_pages(&primary, input, after).unwrap().data;
+            let out = Document::load_mem(&bytes).unwrap();
+            let root = out.catalog().unwrap().get_deref(b"Outlines", &out).unwrap().as_dict().unwrap();
+            let mut next = root.get(b"First").ok();
+            let mut expected = vec!["A", "B"];
+            expected.splice(after as usize..after as usize, titles.iter().copied());
+            for (title, page) in expected.into_iter().zip(out.get_pages().into_values()) {
+                let node = out.get_dictionary(next.unwrap().as_reference().unwrap()).unwrap();
+                assert_eq!(node.get(b"Title").unwrap().as_str().unwrap(), title.as_bytes());
+                let dest = node.get(b"Dest").unwrap_or_else(|_| node.get_deref(b"A", &out)
+                    .unwrap().as_dict().unwrap().get(b"D").unwrap());
+                assert_eq!(dest.as_array().unwrap()[0], Object::Reference(page));
+                next = node.get(b"Next").ok();
+            }
+            assert!(next.is_none());
+        }
+    }
+}
+
+#[test]
+fn import_keeps_a_loss_notice_for_a_widget_missing_from_its_parents_kids() {
+    let mut pdf = Document::load_mem(&form_document("orphan")).unwrap();
+    let id = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap()
+        .get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+    let parent = pdf.add_object(dictionary! {"FT"=>"Tx", "T"=>Object::string_literal("Group"),
+        "Kids"=>Vec::<Object>::new()});
+    pdf.get_dictionary_mut(id).unwrap().set("Parent", parent);
+    let first = saved(create_test_document().0);
+    let second = saved(pdf);
+    let sources = [&first, &second].map(|bytes| SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap());
+    for edit in [PageStructureEdit::Merge, PageStructureEdit::Insert { after_page: 0 }] {
+        let subset = edit_page_structure(edit, &sources).unwrap();
+        assert!(subset.disabled_actions.iter().any(|loss|
+            loss.input == 1 && serde_json::to_value(loss.action).unwrap() == "field"));
+    }
+}
+
+#[test]
+fn import_keeps_quiet_about_an_already_detached_widget() {
+    let mut pdf = Document::load_mem(&form_document("detached")).unwrap();
+    pdf.catalog_mut().unwrap().remove(b"AcroForm");
+    let first = saved(pdf);
+    let second = saved(create_test_document().0);
+    let sources = [&first, &second].map(|bytes| SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap());
+    for edit in [PageStructureEdit::Merge, PageStructureEdit::Insert { after_page: 1 }] {
+        let subset = edit_page_structure(edit, &sources).unwrap();
+        assert!(!subset.disabled_actions.iter().any(|loss| loss.action == FormAction::Field));
+    }
+}
+
+#[test]
+fn insert_outline_ignores_a_missing_colour_on_a_discarded_leaf() {
+    let (mut pdf, _) = create_outline_fixture();
+    let root = pdf.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+    let first = pdf.get_dictionary(root).unwrap().get(b"First").unwrap().as_reference().unwrap();
+    let unused = pdf.add_object(dictionary! {"Title"=>Object::string_literal("Unused"),
+        "Parent"=>root, "Next"=>first, "C"=>Object::Reference((9999,0))});
+    pdf.get_dictionary_mut(root).unwrap().set("First", unused);
+    pdf.get_dictionary_mut(first).unwrap().set("Prev", unused);
+    let out = insert_browser_pdf_pages(&saved(create_test_document().0), &saved(pdf), 1).unwrap();
+    let pdf = Document::load_mem(&out.data).unwrap();
+    let root = pdf.catalog().unwrap().get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
+    assert_eq!(root.get(b"First").unwrap(), root.get(b"Last").unwrap());
+    let kept = root.get_deref(b"First", &pdf).unwrap().as_dict().unwrap();
+    assert_eq!(lopdf::decode_text_string(kept.get(b"Title").unwrap()).unwrap(), "Parent");
+    assert!(kept.has(b"First"));
+}
+
+#[test]
+fn insert_outline_places_the_chapter_between_children_of_the_same_heading() {
+    let (mut pdf, catalog, a, b) = ws09_two_page_doc();
+    let root = pdf.new_object_id();
+    let book = pdf.new_object_id();
+    let first = pdf.new_object_id();
+    let last = pdf.new_object_id();
+    pdf.set_object(root, dictionary! {"Type"=>"Outlines", "First"=>book, "Last"=>book, "Count"=>3});
+    pdf.set_object(book, dictionary! {"Title"=>Object::string_literal("Book"), "Parent"=>root,
+        "First"=>first, "Last"=>last, "Count"=>2});
+    pdf.set_object(first, dictionary! {"Title"=>Object::string_literal("A"), "Parent"=>book,
+        "Next"=>last, "Dest"=>vec![a.into(), Object::Name(b"Fit".to_vec())]});
+    pdf.set_object(last, dictionary! {"Title"=>Object::string_literal("B"), "Parent"=>book,
+        "Prev"=>first, "Dest"=>vec![b.into(), Object::Name(b"Fit".to_vec())]});
+    pdf.get_dictionary_mut(catalog).unwrap().set("Outlines", root);
+    let check = |pdf: &Document, titles: &[&str], skip: usize| {
+        let out = insert_browser_pdf_pages(&saved(pdf.clone()), &saved(create_outline_fixture().0), 1).unwrap();
+        let pdf = Document::load_mem(&out.data).unwrap();
+        let root = pdf.catalog().unwrap().get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
+        assert_eq!(root.get(b"First").unwrap(), root.get(b"Last").unwrap());
+        let book = root.get_deref(b"First", &pdf).unwrap().as_dict().unwrap();
+        let mut next = book.get(b"First").ok();
+        for (title, page) in titles.iter().copied().zip(pdf.get_pages().into_values().skip(skip)) {
+            let item = pdf.get_dictionary(next.unwrap().as_reference().unwrap()).unwrap();
+            assert_eq!(item.get(b"Parent").unwrap(), root.get(b"First").unwrap());
+            assert_eq!(lopdf::decode_text_string(item.get(b"Title").unwrap()).unwrap(), title);
+            assert_eq!(item.get(b"Dest").unwrap().as_array().unwrap()[0], Object::Reference(page));
+            if title == "Parent" { assert!(item.has(b"First")); }
+            next = item.get(b"Next").ok();
+        }
+        assert!(next.is_none());
+    };
+    check(&pdf, &["A", "Parent", "B"], 0);
+
+    // The heading itself opens page one. Insert before its only child.
+    let heading = pdf.get_dictionary_mut(book).unwrap();
+    heading.set("Dest", vec![Object::Reference(a), Object::Name(b"Fit".to_vec())]);
+    heading.set("First", last);
+    heading.set("Count", 1);
+    pdf.get_dictionary_mut(last).unwrap().remove(b"Prev");
+    pdf.get_dictionary_mut(root).unwrap().set("Count", 2);
+    check(&pdf, &["Parent", "B"], 1);
+}

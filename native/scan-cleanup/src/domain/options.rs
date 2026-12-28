@@ -704,11 +704,25 @@ fn unit_scale() -> f64 {
 /// placement on a longer page is taken as a placeholder.
 const PLACEHOLDER_DPI: f64 = 72.0;
 const PLAUSIBLE_PAGE_LONG_SIDE_MM: f64 = 500.0;
+/// Preserve the physical dimensions of small, high-resolution book scans.
+const MAX_PLAUSIBLE_SCAN_DPI: f64 = 2400.0;
 /// The resolution a placeholder scan is taken at: the archival default, or
 /// the finer one when even that leaves the page longer than half a metre.
 const PLACEHOLDER_SCAN_DPI: [f64; 2] = [300.0, 600.0];
 
+/// Ratio between analysis units and PDF placement units. Very small boxes
+/// can describe thousands of real pixels at tens of thousands of DPI.
+pub fn scan_placement_scale(long_points: f64, source_dpi: f64) -> f64 {
+    placeholder_scan_dpi(source_dpi, long_points * 25.4 / 72.).map_or(1., |dpi| dpi / source_dpi)
+}
+
 fn placeholder_scan_dpi(source_dpi: f64, long_side_mm: f64) -> Option<f64> {
+    // Give an implausibly dense placement up to 1024 real samples along
+    // its long side at the 150 DPI analysis ceiling, without upsampling.
+    let inches = long_side_mm / 25.4;
+    if source_dpi > MAX_PLAUSIBLE_SCAN_DPI && inches * 150. < 1024. {
+        return Some((inches * source_dpi * 150. / 1024.).max(150.));
+    }
     if (source_dpi - PLACEHOLDER_DPI).abs() > 0.5 || long_side_mm <= PLAUSIBLE_PAGE_LONG_SIDE_MM {
         return None;
     }
@@ -1131,8 +1145,7 @@ impl CleanupOptions {
             return scale;
         }
         let source_dpi = self.source_dpi() / self.placement_scale;
-        let long_side_mm = width_points.max(height_points) / 72.0 * 25.4;
-        placeholder_scan_dpi(source_dpi, long_side_mm).map_or(1.0, |dpi| dpi / source_dpi)
+        scan_placement_scale(width_points.max(height_points), source_dpi)
     }
 
     /// These options measured at the scan's own resolution, for a page raster

@@ -190,19 +190,65 @@ describe('useViewNavigationHistory', () => {
         h.scope.stop();
     });
 
+    it.each([0, VIEW_NAVIGATION_HISTORY_SETTLE_MS])(
+        'returns to an internal link after %i ms despite the next page indicator',
+        async (delay) => {
+            const h = createHarness();
+            await nextTick();
+            h.simulateManualScroll(8, 0.25);
+            const link = anchorAt(8, 0.25);
+            const note = anchorAt(8, 0.95);
+            const request = createPageNavigationRequest(8, 'bookmark');
+            request.target = { kind: 'named-dest', destination: 'footnote' };
+            h.openSurface.navigate(request);
+            h.completeActiveTicket(8, note);
+            h.currentPage.value = 9;
+            await nextTick();
+            await vi.advanceTimersByTimeAsync(delay);
+            expect(h.history.canNavigateBack.value).toBe(true);
+            expect(h.history.goBack()).toBe(true);
+            expect(h.openSurface.navigationTicket.value?.request.target).toEqual({ kind: 'page', page: 8, anchor: link });
+            h.completeActiveTicket();
+            await nextTick();
+            expect(h.history.canNavigateForward.value).toBe(true);
+            expect(h.history.goForward()).toBe(true);
+            expect(h.openSurface.navigationTicket.value?.request.target).toEqual({ kind: 'page', page: 8, anchor: note });
+            h.scope.stop();
+        },
+    );
+
+    it('keeps consecutive links in one spread and skips a destination that did not move', async () => {
+        const h = createHarness({ viewMode: 'facing' });
+        await nextTick();
+        for (const y of [0.6, 0.9, 0.9]) {
+            h.openSurface.navigate(createPageNavigationRequest(1, 'bookmark'));
+            h.completeActiveTicket(1, anchorAt(1, y));
+            await nextTick();
+        }
+        await vi.advanceTimersByTimeAsync(VIEW_NAVIGATION_HISTORY_SETTLE_MS);
+        for (const y of [0.6, 0.3]) {
+            expect(h.history.goBack()).toBe(true);
+            expect(h.openSurface.navigationTicket.value?.request.target).toEqual({ kind: 'page', page: 1, anchor: anchorAt(1, y) });
+            h.completeActiveTicket();
+            await nextTick();
+        }
+        expect(h.history.canNavigateBack.value).toBe(false);
+        h.scope.stop();
+    });
+
     it('computes row distance accurately across single, facing, and facing-first-single modes', () => {
-        expect(shouldRecordNavigationJump(1, 3, 'far', 'single', 20)).toBe(false);
-        expect(shouldRecordNavigationJump(1, 4, 'far', 'single', 20)).toBe(true);
+        expect(shouldRecordNavigationJump(anchorAt(1), anchorAt(3), 'far', 'single', 20)).toBe(false);
+        expect(shouldRecordNavigationJump(anchorAt(1), anchorAt(4), 'far', 'single', 20)).toBe(true);
 
         // Facing: [1,2]=row 0, [3,4]=row 1, [5,6]=row 2, [7,8]=row 3.
-        expect(shouldRecordNavigationJump(1, 2, 'any', 'facing', 20)).toBe(false);
-        expect(shouldRecordNavigationJump(2, 6, 'far', 'facing', 20)).toBe(false);
-        expect(shouldRecordNavigationJump(2, 7, 'far', 'facing', 20)).toBe(true);
+        expect(shouldRecordNavigationJump(anchorAt(1), anchorAt(2), 'any', 'facing', 20)).toBe(true);
+        expect(shouldRecordNavigationJump(anchorAt(2), anchorAt(6), 'far', 'facing', 20)).toBe(false);
+        expect(shouldRecordNavigationJump(anchorAt(2), anchorAt(7), 'far', 'facing', 20)).toBe(true);
 
         // Facing-first-single: [1]=row 0, [2,3]=row 1, [4,5]=row 2, [6,7]=row 3.
-        expect(shouldRecordNavigationJump(2, 3, 'any', 'facing-first-single', 20)).toBe(false);
-        expect(shouldRecordNavigationJump(1, 5, 'far', 'facing-first-single', 20)).toBe(false);
-        expect(shouldRecordNavigationJump(1, 6, 'far', 'facing-first-single', 20)).toBe(true);
+        expect(shouldRecordNavigationJump(anchorAt(2), anchorAt(3), 'any', 'facing-first-single', 20)).toBe(true);
+        expect(shouldRecordNavigationJump(anchorAt(1), anchorAt(5), 'far', 'facing-first-single', 20)).toBe(false);
+        expect(shouldRecordNavigationJump(anchorAt(1), anchorAt(6), 'far', 'facing-first-single', 20)).toBe(true);
     });
 
     it('does not push an unreached destination onto Forward when Back interrupts a non-history jump', async () => {
@@ -231,7 +277,7 @@ describe('useViewNavigationHistory', () => {
             vi.advanceTimersByTime(VIEW_NAVIGATION_HISTORY_SETTLE_MS + 50);
             await nextTick();
         }
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 4]);
+        expect(h.state.value.back.map((entry) => entry.anchor.page)).toEqual([1, 4]);
 
         expect(h.history.goBack()).toBe(true);
         const backTicket = h.openSurface.navigationTicket.value!;
@@ -242,7 +288,7 @@ describe('useViewNavigationHistory', () => {
         await Promise.resolve();
         await nextTick();
 
-        expect(h.state.value.back.map((entry) => entry.page)).toEqual([1, 4]);
+        expect(h.state.value.back.map((entry) => entry.anchor.page)).toEqual([1, 4]);
         expect(h.state.value.forward).toEqual([]);
 
         // Next Back still goes to page 4 instead of skipping to page 1.
@@ -257,7 +303,7 @@ describe('useViewNavigationHistory', () => {
 
         h.state.value = Object.freeze({
             sessionKey: 'session-1',
-            back: Object.freeze([anchorAt(3, 0.5)]),
+            back: [{ anchor: anchorAt(3, 0.5), distance: 'any' as const }],
             forward: Object.freeze([]),
             rest: anchorAt(2, 0.5),
             minDistance: 'far',
@@ -285,7 +331,7 @@ describe('useViewNavigationHistory', () => {
             await nextTick();
         }
         expect(h.state.value.back).toHaveLength(MAX_VIEW_NAVIGATION_HISTORY_ENTRIES);
-        expect(h.state.value.back[0]?.page).toBe(10);
+        expect(h.state.value.back[0]?.anchor.page).toBe(10);
 
         h.documentSessionKey.value = 'session-2';
         await nextTick();
@@ -297,8 +343,8 @@ describe('useViewNavigationHistory', () => {
     it('remaps back, forward, and rest across page deletions and collapses adjacent duplicates', () => {
         const initial: IViewNavigationHistoryState = {
             sessionKey: 'session-1',
-            back: [anchorAt(1), anchorAt(3), anchorAt(5), anchorAt(6)],
-            forward: [anchorAt(4), anchorAt(8)],
+            back: [1, 3, 5, 6].map((page) => ({ anchor: anchorAt(page), distance: 'any' })),
+            forward: [4, 8].map((page) => ({ anchor: anchorAt(page), distance: 'any' })),
             rest: anchorAt(3),
             minDistance: 'any',
         };
@@ -316,8 +362,8 @@ describe('useViewNavigationHistory', () => {
             ],
         };
         const remapped = remapViewNavigationHistoryState(initial, delta);
-        expect(remapped.back.map((entry) => entry.page)).toEqual([1, 4]);
-        expect(remapped.forward.map((entry) => entry.page)).toEqual([3, 6]);
+        expect(remapped.back.map((entry) => entry.anchor.page)).toEqual([1, 4]);
+        expect(remapped.forward.map((entry) => entry.anchor.page)).toEqual([3, 6]);
         expect(remapped.rest).toBeNull();
         expect(remapped.minDistance).toBe('far');
     });

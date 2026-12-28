@@ -44,6 +44,7 @@ fn ordered(g: ColumnGutter, blocks: &[(&str, Rect, usize)]) -> Vec<String> {
                         LayerLine {
                             bbox,
                             words: vec![LayerWord {
+                                confidence: 95.,
                                 text: text.into(),
                                 bbox,
                                 direction: Direction::Ltr,
