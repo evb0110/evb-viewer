@@ -119,7 +119,7 @@ pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
     Ok(hex(&hash.finalize()))
 }
 
-fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
+pub(crate) fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
     super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
     read_next(file, &mut vec![0; READ_BYTES], 0, length, each)
