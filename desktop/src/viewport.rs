@@ -2297,7 +2297,10 @@ impl Viewer {
         let Some(document) = &self.document else {
             return true;
         };
-        if document.tiles.in_flight_len() == 0 || document.tiles.needs_plan() {
+        if document.tiles.in_flight_len() == 0
+            || document.tiles.needs_plan()
+            || document.tiles.can_retry_group(&self.ledger)
+        {
             return true;
         }
         let Some(key) = uploaded else {
@@ -4516,7 +4519,7 @@ impl Viewer {
             document.tiles.needs_plan()
                 || document.tiles.missing() > 0
                 || self.ledger.over_share()
-                || document.tiles.base_missing(&self.ledger)
+                || document.tiles.can_retry_group(&self.ledger)
                 || document.tiles.base_plan() != bases
         });
         if changed || retry || ahead != self.ahead || rail_overscan != self.rail_overscan {
@@ -4534,7 +4537,9 @@ impl Viewer {
                 );
                 let admitted = document.tiles.admitted_ahead();
                 if ready {
-                    wanted.extend(self.rail_overscan.iter().cloned());
+                    if !document.tiles.waiting_for_prediction() {
+                        wanted.extend(self.rail_overscan.iter().cloned());
+                    }
                     wanted.extend(admitted.iter().cloned());
                     wanted.extend(
                         document
@@ -4550,7 +4555,14 @@ impl Viewer {
                     Source::Djvu(_) => document.tiles.first_unmet(document.tiles.viewport_plan()),
                     Source::Pdf(_) => None,
                 };
-                document.session.plan_with_ahead(&wanted, unmet, admitted);
+                if document.tiles.prediction() {
+                    document.session.plan_with_ahead(&wanted, unmet, admitted);
+                } else {
+                    document.session.plan(&wanted, unmet);
+                }
+                if document.tiles.can_retry_group(&self.ledger) {
+                    cx.notify();
+                }
             }
         }
         true
@@ -4857,6 +4869,12 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        let prediction = document.tiles.prediction();
+        let withdrawn = prediction && !self.ledger.pool().single_view();
+        if withdrawn {
+            document.session.plan(&self.planned, None);
+            cx.notify();
+        }
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
         if document.tiles.needs_plan() || document.tiles.held_deferred() || document.text.reading()
@@ -4966,6 +4984,7 @@ impl Viewer {
         // Priority 3: one optional underlay unless the sharp lead takes precedence.
         // Do not queue speculative work behind the optional call.
         if failed.is_none()
+            && !withdrawn
             && asks.speculative
             && !started_text
             && self.zoom_settles.is_none()
@@ -5001,7 +5020,12 @@ impl Viewer {
                     break;
                 };
                 self.tile_request_id = next_id;
-                if let Err(error) = send_tile(document, key, next_id, reader::Priority::Ahead) {
+                let priority = if prediction {
+                    reader::Priority::Ahead
+                } else {
+                    reader::Priority::Visible
+                };
+                if let Err(error) = send_tile(document, key, next_id, priority) {
                     failed = Some(error);
                     break;
                 }
@@ -5017,7 +5041,10 @@ impl Viewer {
         {
             while document.tiles.rail_in_flight_len() < asks.thumbnails {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let next = if asks.rows_first || document.tiles.base_pending() {
+                let next = if asks.rows_first
+                    || document.tiles.base_pending()
+                    || document.tiles.waiting_for_prediction()
+                {
                     let visible = self.rail.wanted();
                     document
                         .tiles
@@ -9813,6 +9840,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_continuous_predictions_serialize_the_next_page(cx: &mut gpui::TestAppContext) {
+        for continuous in [false, true] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let area = tall_scan(viewer, 16 << 30);
+                viewer.continuous = continuous;
+                if !continuous {
+                    viewer.zoom = Zoom::FitHeight;
+                }
+                viewer.prepare(area, 2., false, cx);
+                deliver_tiles(viewer, &mut 1000);
+                let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text = Layer::default();
+                doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+                doc.session = doc.reader.subscribe().0;
+                viewer.send_requests(cx);
+                let reader = &viewer.document.as_ref().unwrap().reader;
+                assert!(reader.queued_tiles().len() > 1);
+                assert_eq!(reader.take_page(), Some(2));
+                assert_eq!(reader.take_page(), (!continuous).then_some(2));
+                if continuous {
+                    let _other = viewer.ledger.pool().join();
+                    viewer.send_requests(cx);
+                    assert!(
+                        viewer
+                            .document
+                            .as_ref()
+                            .unwrap()
+                            .reader
+                            .queued_tiles()
+                            .is_empty()
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
     fn a_second_visible_account_withdraws_pending_and_ready_predictions(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -9838,6 +9903,7 @@ mod tests {
                     2
                 );
                 let mut other = viewer.ledger.pool().join();
+                assert!(tiles.next_ahead_request(2002, &viewer.ledger).is_none());
                 viewer.prepare(area, 2., false, cx);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
                 assert!(tiles.image(&ready).is_none());

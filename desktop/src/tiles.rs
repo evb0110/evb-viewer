@@ -456,6 +456,8 @@ pub struct Tiles<I> {
     replan: bool,
     /// Read-ahead waited for retiring leases to finish draining.
     ahead_deferred: bool,
+    /// Smallest denied group, excluding visible GPU bytes that move into the ledger at paint.
+    blocked: Option<u64>,
     /// Held second-view zoom admission waited for real lease retirement.
     held_deferred: bool,
     /// Retired tiles waiting for a frame painted without them.
@@ -491,6 +493,7 @@ impl<I> Default for Tiles<I> {
             held: Default::default(),
             replan: false,
             ahead_deferred: false,
+            blocked: None,
             held_deferred: false,
             draining: Vec::new(),
             plan: Vec::new(),
@@ -700,6 +703,7 @@ impl<I> Tiles<I> {
     ) {
         self.replan = false;
         self.ahead_deferred = false;
+        self.blocked = None;
         // When a second account appears, withdraw only the previous sharp lead.
         // Ordinary rows still recover after pressure. A zoom target is not a guess.
         let mut withdrawn = Vec::new();
@@ -910,15 +914,7 @@ impl<I> Tiles<I> {
         // The visible tiles are required, including their still-unpainted GPU copies.
         // First shed ordinary retained work, then an optional base only if that is
         // still necessary for the actual visible share (not speculative headroom).
-        let visible_gpu: u64 = wanted
-            .iter()
-            .filter_map(|key| {
-                self.entries
-                    .get(key)
-                    .filter(|entry| entry.lease.gpu() == 0)
-                    .map(|_| key.bytes())
-            })
-            .sum();
+        let visible_gpu = self.pending_gpu(&wanted);
         if !self.base_plan.is_empty() || self.entries.values().any(|entry| entry.base) {
             self.shed(visible_gpu, &wanted, true, ledger);
             self.shed_bases_to_share(visible_gpu, &[], ledger);
@@ -958,6 +954,7 @@ impl<I> Tiles<I> {
                 }
             }
             if !Self::base_fits(needed, ledger) {
+                self.blocked = Some(self.blocked.unwrap_or(u64::MAX).min(needed - visible_gpu));
                 continue;
             }
             let Some(lease) = ledger.reserve(key.bytes()) else {
@@ -1000,7 +997,7 @@ impl<I> Tiles<I> {
                 new_rail.push((key, is_overscan));
             }
         }
-        let base_gpu = self.base_gpu_pending();
+        let base_gpu = self.pending_gpu(&self.base_plan);
         let reserve_rail = |bytes: u64, ledger: &mut Ledger| {
             if base_gpu > 0 && !Self::base_fits(bytes.saturating_add(base_gpu), ledger) {
                 None
@@ -1118,7 +1115,7 @@ impl<I> Tiles<I> {
     ) {
         let mut room = continuous_ahead_cap(view, ledger.policy());
         let mut selected = Vec::new();
-        let draining = self.draining_bytes();
+        let visible_gpu = gpu;
         let mut admit = |group: &[TileKey], base: bool| {
             let bytes = group.iter().map(TileKey::bytes).sum::<u64>();
             if bytes > room {
@@ -1137,7 +1134,7 @@ impl<I> Tiles<I> {
             }
             let need = gpu + extra + pending;
             if !Self::base_fits(need, ledger) {
-                self.ahead_deferred |= Self::fits_after(need, ledger, draining);
+                self.blocked = Some(self.blocked.unwrap_or(u64::MAX).min(need - visible_gpu));
                 return false;
             }
             room -= bytes;
@@ -1267,7 +1264,7 @@ impl<I> Tiles<I> {
                     .saturating_add(admitted_gpu)
                     .saturating_add(pending_gpu(self, group))
                     .saturating_add(missing_combined);
-                let needed_now = |t: &Self| base_need.saturating_add(t.base_gpu_pending());
+                let needed_now = |t: &Self| base_need.saturating_add(t.pending_gpu(&t.base_plan));
                 if is_primary && !Self::base_fits(needed_now(self), ledger) {
                     for &key in groups
                         .iter()
@@ -1747,9 +1744,8 @@ impl<I> Tiles<I> {
         }
     }
 
-    fn base_gpu_pending(&self) -> u64 {
-        self.base_plan
-            .iter()
+    fn pending_gpu(&self, keys: &[TileKey]) -> u64 {
+        keys.iter()
             .filter_map(|key| {
                 self.entries
                     .get(key)
@@ -1790,27 +1786,19 @@ impl<I> Tiles<I> {
             })
     }
 
-    pub fn base_missing(&self, ledger: &Ledger) -> bool {
-        if matches!(self.read_ahead, ReadAhead::Landing(_)) {
+    pub fn prediction(&self) -> bool {
+        matches!(self.read_ahead, ReadAhead::Landing(_))
+    }
+
+    pub fn waiting_for_prediction(&self) -> bool {
+        self.prediction() && self.first_unmet(&self.ahead).is_some()
+    }
+
+    pub fn can_retry_group(&self, ledger: &Ledger) -> bool {
+        let Some(need) = self.blocked else {
             return false;
-        }
-        let visible_gpu: u64 = self.plan[..self.viewport_plan_len]
-            .iter()
-            .filter_map(|key| {
-                self.entries
-                    .get(key)
-                    .filter(|entry| entry.lease.gpu() == 0)
-                    .map(|_| key.bytes())
-            })
-            .sum();
-        self.base_plan.iter().any(|key| {
-            !self.entries.contains_key(key)
-                && !self.base_failures.contains(key)
-                && Self::base_fits(
-                    visible_gpu.saturating_add(key.bytes().saturating_mul(2)),
-                    ledger,
-                )
-        })
+        };
+        Self::base_fits(self.pending_gpu(self.viewport_plan()) + need, ledger)
     }
 
     pub fn base_failed(&mut self, generation: u64, cancelled: bool, ledger: &mut Ledger) {
@@ -1838,7 +1826,10 @@ impl<I> Tiles<I> {
 
     /// The next offscreen read-ahead viewport tile request to send, if the policy allows one more in flight.
     pub fn next_ahead_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.in_flight.len() >= ledger.policy().in_flight || self.base_in_flight() {
+        if self.in_flight.len() >= ledger.policy().in_flight
+            || self.base_in_flight()
+            || (self.prediction() && !ledger.pool().single_view())
+        {
             return None;
         }
         let limit = if self.base_pending() {
@@ -1877,7 +1868,16 @@ impl<I> Tiles<I> {
         if self.rail_in_flight.len() >= ledger.policy().thumbnail_in_flight.max(1) {
             return None;
         }
+        self.start_thumbnail(generation, Some(priority))
+    }
+
+    fn start_thumbnail(
+        &mut self,
+        generation: u64,
+        priority: Option<&[TileKey]>,
+    ) -> Option<TileKey> {
         let key = priority
+            .unwrap_or(&self.rail_plan)
             .iter()
             .find(|key| {
                 self.entries
@@ -1909,21 +1909,7 @@ impl<I> Tiles<I> {
         if viewport_waiting {
             return None;
         }
-        let key = self
-            .rail_plan
-            .iter()
-            .find(|key| {
-                self.entries
-                    .get(*key)
-                    .is_some_and(|entry| entry.thumbnail && matches!(entry.state, State::Reserved))
-            })?
-            .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.rail_in_flight
-            .push_back((key.clone(), generation, Instant::now()));
-        self.counts.requests += 1;
-        self.counts.rail_requests += 1;
-        Some(key)
+        self.start_thumbnail(generation, None)
     }
 
     /// Expires thumbnail renders that exceeded `THUMBNAIL_TIMEOUT` (30 s, SB-T4).
@@ -2136,7 +2122,7 @@ impl<I> Tiles<I> {
             if let Some(lease) = slot.abandoned_lease {
                 self.counts.stale += u64::from(ok);
                 ledger.release(lease);
-                self.replan |= self.held_deferred;
+                self.replan |= self.held_deferred || self.can_retry_group(ledger);
                 if self.ahead_deferred
                     && self
                         .in_flight
@@ -2152,8 +2138,8 @@ impl<I> Tiles<I> {
             if !ok || !wanted {
                 self.counts.stale += u64::from(ok);
                 let _ = self.retire(&key, ledger);
-                self.replan |=
-                    self.held_deferred || (cancelled && wanted && self.ahead.contains(&key));
+                self.replan |= self.held_deferred
+                    || (cancelled && wanted && (slot.base || self.ahead.contains(&key)));
                 return Delivery::Stale;
             }
             self.counts.delivered += 1;
@@ -3436,6 +3422,7 @@ impl<I> Tiles<I> {
         self.damaged.clear();
         self.replan = false;
         self.ahead_deferred = false;
+        self.blocked = None;
         self.held_deferred = false;
         self.ahead.clear();
         self.base_plan.clear();
@@ -7179,7 +7166,7 @@ mod tests {
         assert_eq!(ledger.used(), charged - base.bytes());
         assert!(!tiles.refused(&sharp));
         assert!(!tiles.has_refusal_for_page(sharp.page));
-        assert!(!tiles.base_missing(&ledger));
+        assert!(!tiles.can_retry_group(&ledger));
         assert!(tiles.next_base_request(202).is_none());
         tiles.plan_with_bases(
             vec![sharp.clone()],
@@ -7239,7 +7226,7 @@ mod tests {
             "optional base cannot overcommit"
         );
         ledger.release(external);
-        assert!(tiles.base_missing(&ledger));
+        assert!(tiles.can_retry_group(&ledger));
         tiles.plan_with_bases(
             vec![sharp.clone()],
             vec![],
@@ -7461,7 +7448,7 @@ mod tests {
         assert!(tiles.discard_base_ready(&base, &mut ledger));
         assert_eq!(ledger.used(), charged - base.bytes());
         assert!(!tiles.has_refusal_for_page(sharp.page));
-        assert!(!tiles.base_missing(&ledger));
+        assert!(!tiles.can_retry_group(&ledger));
     }
 
     #[test]
@@ -8448,6 +8435,57 @@ mod tests {
         );
         tiles.close(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_late_thumbnail_frees_the_last_tile_of_a_blocked_landing() {
+        let bytes = key(1, 1, 1., 0).bytes();
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 24 * bytes,
+            gpu_bytes: 24 * bytes,
+            read_ahead: true,
+            read_ahead_pages: 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let thumb = key(1, 1, 0.25, 0);
+        tiles.plan_with_rail(vec![], vec![thumb.clone()], vec![], vec![], &mut ledger);
+        assert_eq!(tiles.next_rail_request(1, &ledger), Some(thumb));
+        let page = |p| (0..12).map(|i| key(1, p, 1., i * 512)).collect::<Vec<_>>();
+        tiles.set_read_ahead(ReadAhead::Landing(12));
+        tiles.plan_ahead(page(2), page(3), &mut ledger);
+        assert!(tiles.admitted_ahead().is_empty());
+        assert!(!tiles.can_retry_group(&ledger));
+        assert_eq!(tiles.delivered(1, true, &mut ledger), Delivery::Stale);
+        assert!(tiles.can_retry_group(&ledger));
+        tiles.plan_ahead(page(2), page(3), &mut ledger);
+        assert_eq!(tiles.admitted_ahead(), page(3));
+        assert!(!tiles.can_retry_group(&ledger));
+    }
+
+    #[test]
+    fn a_cancelled_landing_base_can_be_requested_again_without_moving() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let (sharp, base, _) = cold_partial_keys();
+        tiles.set_read_ahead(ReadAhead::Landing(0));
+        let plan = |tiles: &mut Tiles<u32>, ledger: &mut Ledger| {
+            tiles.plan_with_bases(
+                vec![sharp.clone()],
+                vec![],
+                vec![],
+                vec![],
+                vec![base.clone()],
+                ledger,
+            );
+        };
+        plan(&mut tiles, &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        tiles.base_failed(201, true, &mut ledger);
+        assert!(tiles.needs_plan());
+        plan(&mut tiles, &mut ledger);
+        assert_eq!(tiles.next_base_request(202), Some(base));
     }
 
     #[test]

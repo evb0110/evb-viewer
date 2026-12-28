@@ -329,6 +329,11 @@ impl Reader {
         guard.active.len() + guard.pending.len()
     }
 
+    #[cfg(test)]
+    pub(super) fn take_page(&self) -> Option<u32> {
+        self.queue.lock().unwrap().next()?.view_page()
+    }
+
     /// The pages of queued PDF tiles, and whether each is a preview.
     #[cfg(test)]
     pub(super) fn queued_tiles(&self) -> Vec<(u32, bool)> {
