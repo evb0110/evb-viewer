@@ -54,15 +54,37 @@ enum Data {
     Text { content: Option<Content> },
 }
 
+/// Reader evidence that some text on this page could not be recovered.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct TextFlags {
+    has_unmapped_text: bool,
+    has_unsupported_actual_text: bool,
+    has_uncounted_text: bool,
+    #[serde(rename = "unmappedGlyphs", deserialize_with = "has_glyphs")]
+    has_unmapped_glyphs: bool,
+}
+
+fn has_glyphs<'de, D: serde::Deserializer<'de>>(data: D) -> Result<bool, D::Error> {
+    Ok(Option::<u64>::deserialize(data)?.is_some_and(|n| n > 0))
+}
+
+impl TextFlags {
+    pub fn incomplete(&self) -> bool {
+        self.has_unmapped_text
+            || self.has_unsupported_actual_text
+            || self.has_uncounted_text
+            || self.has_unmapped_glyphs
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Content {
     items: Vec<Entry>,
     styles: HashMap<String, Style>,
-    #[serde(default)]
-    has_unmapped_text: bool,
-    #[serde(default)]
-    has_unsupported_actual_text: bool,
+    #[serde(flatten)]
+    flags: TextFlags,
 }
 
 #[derive(Deserialize)]
@@ -241,7 +263,7 @@ impl Inventory {
             stops: stops(&text),
             text,
             runs,
-            incomplete: content.has_unmapped_text || content.has_unsupported_actual_text,
+            incomplete: content.flags.incomplete(),
             marked,
             content: searchable,
             search: None,
@@ -553,6 +575,11 @@ impl Inventory {
 
     pub fn incomplete(&self) -> bool {
         self.incomplete
+    }
+
+    // The reader cannot locate an unmapped glyph within a page.
+    fn incomplete_for_copy(&self, selected: &str, multiple_pages: bool) -> bool {
+        self.incomplete && (multiple_pages || selected.len() == self.text.len())
     }
 
     /// Source item indices (including intervening marked content) and

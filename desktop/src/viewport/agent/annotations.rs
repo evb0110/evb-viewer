@@ -240,6 +240,16 @@ fn note_eligible(entity: &Entity) -> bool {
 }
 
 impl Viewer {
+    fn admit_note_update(&self, id: &str, cx: &gpui::App) -> Result<(), String> {
+        if self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).note_pending(id))
+        {
+            return Err("Finish editing this note before updating it.".into());
+        }
+        Ok(())
+    }
+
     fn agent_edits(&self) -> Result<&PilotEdit, String> {
         self.document
             .as_ref()
@@ -350,11 +360,10 @@ impl Viewer {
 
     /// The summary of one annotation, with its marked words if they are already read.
     fn agent_comment(&self, entity: &Entity) -> Value {
-        let id = entity.identity.id.as_str();
-        let words = self.words_of(&[id].into()).found;
         let mut comment = summary(entity, self.agent_edits().map_or(0, PilotEdit::bytes));
         if entity.kind == Kind::TextMarkup {
-            add_words(&mut comment, words.get(id).and_then(Option::as_ref));
+            let words = self.word_of(entity);
+            add_words(&mut comment, words.as_ref());
         }
         comment
     }
@@ -470,18 +479,23 @@ impl Viewer {
                 Ok(self.agent_list(reply, "annotations", cx))
             }
             "annotation.list_notes" => {
-                let open = self.editor.note_draft(cx);
+                let open: Vec<_> = self.editor.snapshots(cx).collect();
                 let edits = self.agent_edits()?;
                 let notes = edits
                     .live()
+                    .chain(
+                        open.iter()
+                            .filter(|d| edits.get(d.id()).is_none())
+                            .map(NoteDraft::annotation),
+                    )
                     .filter(|e| note_eligible(e))
                     .filter(|e| {
                         e.kind == Kind::Note
                             || !text_of(e).trim().is_empty()
-                            || open.as_ref().is_some_and(|d| d.id() == e.identity.id)
+                            || open.iter().any(|d| d.id() == e.identity.id)
                     })
                     .map(|e| {
-                        let draft = open.as_ref().filter(|d| d.id() == e.identity.id);
+                        let draft = open.iter().find(|d| d.id() == e.identity.id);
                         let mut note = summary(e, edits.bytes());
                         if let Some(draft) = draft {
                             note["text"] = draft.text.clone().into();
@@ -538,10 +552,12 @@ impl Viewer {
                 };
                 draft.text = text;
                 let id = entity.identity.id.clone();
+                self.admit_note_update(&id, cx)?;
                 if draft.sticky_note() {
                     self.agent_edit("annotation-note-updated", cx, |edits| {
                         edits.accept_sticky(draft)
                     })?;
+                    self.follow_note_draft(None, cx);
                     return done(json!({"updated": true, "comment": self.agent_summary(&id)}));
                 }
                 // A label's text needs its appearance shaped first, off the interface thread.
@@ -561,6 +577,7 @@ impl Viewer {
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
+                            viewer.admit_note_update(&id, cx)?;
                             let change =
                                 viewer.agent_edit("annotation-note-updated", cx, |edits| {
                                     let before = edits.content();

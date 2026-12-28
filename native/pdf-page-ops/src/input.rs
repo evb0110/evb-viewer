@@ -1769,6 +1769,9 @@ mod bounded_input_tests {
         let dense_highlight = NativeMutationsFile {
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
+                    written_name: Default::default(),
+                    recovery_data: None,
                     subtype: "Highlight".to_string(),
                     page_index: 0,
                     marker_rect: rect,
@@ -1817,6 +1820,9 @@ mod bounded_input_tests {
         let hostile_highlight = NativeMutationsFile {
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
+                    written_name: Default::default(),
+                    recovery_data: None,
                     subtype: "Highlight".to_string(),
                     page_index: 0,
                     marker_rect: rect,

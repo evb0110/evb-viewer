@@ -11,7 +11,11 @@ import {
     normalizePageMetrics,
 } from '@app/modules/document-viewer/public';
 import { describe, expect, it } from 'vitest';
-import { getViewportVisibilityFromLayout } from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
+import edges from '../../../../../desktop/tests/fixtures/page-indicator-edges.json';
+import {
+    getViewportVisibilityFromLayout,
+    getViewportVisibilityFromDom,
+} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 import type { TPdfViewMode } from '@contracts/shared';
 import type { IPdfViewportGeometry } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
@@ -97,7 +101,56 @@ function computePdfViewportGeometry(options: IComputePdfViewportGeometryOptions)
 }
 
 describe('pdfViewportGeometry', () => {
-    it('projects R1 retention, qualifying fractions and facing ties independently of the center anchor', () => {
+    it.each([...edges.map((edge) => ({ ...edge, facing: false })), { height: 100, top: 400, page: 10, facing: true }])(
+        'chooses page $page at scroll $top with height $height',
+        ({ height, top, page, facing }) => {
+            const pages = Array.from({ length: 10 }, () => ({ width: 180, height: 100 }));
+            const options = { gap: 0, viewMode: facing ? ('facing' as const) : ('single' as const) };
+            const geometry = computePdfViewportGeometry({
+                ...options,
+                revision: 1,
+                pages,
+                viewportWidth: 180,
+                viewportHeight: height,
+                zoom: 1,
+                padding: 0,
+            });
+            const layout = buildPageLayoutMetrics({
+                ...options,
+                pageMetrics: pages,
+                totalPages: 10,
+                scale: 1,
+                paddingTop: 0,
+                paddingBottom: 0,
+            });
+            const container = Object.assign(Object.create(null), {
+                clientWidth: 180,
+                clientHeight: height,
+                scrollWidth: facing ? 360 : 180,
+                scrollHeight: geometry.contentHeight,
+                scrollLeft: 0,
+                scrollTop: top,
+                querySelectorAll: () =>
+                    pages.map((_, i) => ({
+                        dataset: { page: String(i + 1) },
+                        classList: { contains: () => false },
+                        offsetTop: geometry.pageRects[i]!.top,
+                        offsetLeft: geometry.pageRects[i]!.left,
+                        offsetWidth: 180,
+                        offsetHeight: 100,
+                    })),
+            });
+            expect(resolvePageIndicatorFromScroll(geometry, { left: 0, top }, 9)).toBe(page);
+            if (facing) {
+                expect(getViewportVisibilityFromDom(container, 10).range).toEqual({ start: 9, end: 9 });
+                expect(getViewportVisibilityFromLayout(container, 10, layout)?.range).toEqual({ start: 9, end: 9 });
+            }
+            expect(getViewportVisibilityFromLayout(container, 10, layout)?.mostVisiblePage).toBe(page);
+            expect(getViewportVisibilityFromDom(container, 10).mostVisiblePage).toBe(page);
+        },
+    );
+
+    it('projects page and viewport coverage with reading-order ties independently of the center anchor', () => {
         const mixed = computePdfViewportGeometry({
             revision: 1,
             pages: [
@@ -218,7 +271,7 @@ describe('pdfViewportGeometry', () => {
                 },
                 2,
             ),
-        ).toBe(2);
+        ).toBe(1);
     });
 
     const pages = [

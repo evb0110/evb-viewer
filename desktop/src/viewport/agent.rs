@@ -226,7 +226,10 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let path = shared.map(|s| s.destination());
+        let path = shared.map(|s| {
+            s.clean_picture()
+                .map_or_else(|| s.destination(), |path| path.to_owned())
+        });
         AgentTab {
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
             djvu: document.map_or_else(
@@ -297,9 +300,9 @@ impl Viewer {
         );
         receipt.turn = turn.clone();
         self.commit_inline_editors(window, cx);
-        if self.finish_image(true, cx) {
-            self.save_with_receipt(Some(receipt), cx);
-        }
+        self.keep_note_open_then(window, cx, move |viewer, _, cx| {
+            viewer.save_with_receipt(Some(receipt), cx)
+        });
         wait
     }
 

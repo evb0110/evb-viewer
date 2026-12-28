@@ -723,3 +723,103 @@ fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
     assert!(!blocked_file.exists());
     assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
 }
+
+#[test]
+fn tool_done_event_classifies_refused_stopped_partial_and_unknown_across_shapes() {
+    use serde_json::json;
+    // Codex item/completed with status "completed" but structuredContent.ok == false -> Failed.
+    assert_eq!(
+        tool_done_event(
+            Some("c1"),
+            None,
+            Some("completed"),
+            &json!({"structuredContent": {"ok": false, "error": "already running"}})
+        ),
+        Event::ToolDone {
+            call: Some("c1".into()),
+            outcome: ToolOutcome::Failed,
+        }
+    );
+    // Claude tool_result array content with partial Save -> Unconfirmed.
+    assert_eq!(
+        tool_done_event(
+            Some("c2"),
+            Some(false),
+            None,
+            &json!([{"type": "text", "text": "{\"pendingChangesAfterSave\":true}"}])
+        ),
+        Event::ToolDone {
+            call: Some("c2".into()),
+            outcome: ToolOutcome::Unconfirmed,
+        }
+    );
+    // Claude tool_result array content with stopped OCR -> Interrupted.
+    assert_eq!(
+        tool_done_event(
+            Some("c3"),
+            Some(true),
+            None,
+            &json!([{"type": "text", "text": "{\"ok\":false,\"ocr\":{\"outcome\":\"cancelled\"}}"}])
+        ),
+        Event::ToolDone {
+            call: Some("c3".into()),
+            outcome: ToolOutcome::Interrupted,
+        }
+    );
+    // Unknown status and no is_error flag -> Unconfirmed (never inferred Completed).
+    assert_eq!(
+        tool_done_event(Some("c4"), None, None, &json!({})),
+        Event::ToolDone {
+            call: Some("c4".into()),
+            outcome: ToolOutcome::Unconfirmed,
+        }
+    );
+}
+
+#[test]
+fn only_allowlisted_whole_artifact_writes_produce_settlement_targets() {
+    use serde_json::json;
+    // Allowlisted whole-artifact writes carry their document/tab target.
+    assert_eq!(
+        action_target("file.save", &json!({"id": "file.save", "tabId": "t1"})),
+        Some("|t1".into())
+    );
+    assert_ne!(
+        action_target("file.save", &json!({"id": "file.save", "tabId": "t1"})),
+        action_target("file.save", &json!({"id": "file.save", "tabId": "t2"}))
+    );
+    assert_eq!(
+        action_target(
+            "bookmarks.apply_plan",
+            &json!({"id": "bookmarks.apply_plan", "windowId": 2, "tabId": "t1", "input": {"items": []}})
+        ),
+        Some("2|t1".into())
+    );
+
+    // Selection-, page-, or history-dependent writes and partial edits NEVER get a settlement target.
+    for action in [
+        "page_ops.delete_selected",
+        "page_ops.rotate_cw_selected",
+        "bookmarks.delete",
+        "annotation.delete",
+        "history.undo",
+        "ocr.start",
+        "page_labels.apply_plan",
+    ] {
+        assert_eq!(
+            action_target(action, &json!({"id": action, "tabId": "t1"})),
+            None,
+            "{action} must not produce a settlement target"
+        );
+    }
+
+    // Non-object args or conflicting outer/inner tabId cannot prove identity -> None.
+    assert_eq!(action_target("file.save", &json!(null)), None);
+    assert_eq!(
+        action_target(
+            "file.save",
+            &json!({"id": "file.save", "tabId": "t1", "input": {"tabId": "t2"}})
+        ),
+        None
+    );
+}

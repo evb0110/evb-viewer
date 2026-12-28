@@ -60,7 +60,7 @@ impl Disk {
         shared.update(cx, |shared, cx| shared.set_note(&tab, note.clone(), cx));
         seed.tab.tab_id = Some(tab);
         seed.tab.shared = Some(shared);
-        seed.tab.note = note;
+        seed.tab.notes = note.into_iter().collect();
         seed
     }
 
@@ -817,6 +817,7 @@ fn wait_until_kept_beside_save(
 fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
     use crate::workspace::{close::Scope, document::FailedSave};
     for (case, point, closing) in [
+        ("proof", "whole-read", None),
         ("early", "s2a-committed", None),
         ("late", "s3-copied", None),
         ("answered", "s3-copied", Some(Scope::Quit)),
@@ -830,6 +831,11 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let file = root.join("Book.pdf");
         let original = crate::whiteboard::build_blank_pdf(2);
         std::fs::write(&file, &original).unwrap();
+        if case == "proof" {
+            crate::store::fsio::NO_CLONE.set(true);
+            crate::store::ROOM.set(Some(false));
+            drill::on("whole-read", || Err(io::ErrorKind::Other.into()));
+        }
         let shared = cx.update(|cx| {
             let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
             let shared = seed.tab.shared.clone().unwrap();
@@ -838,6 +844,11 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
             shared
         });
         disk.settle(cx);
+        if case == "proof" {
+            drill::clear();
+            crate::store::ROOM.set(None);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
         let intent = FailedSave::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
@@ -853,6 +864,9 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let (hangs, hung) = mpsc::channel();
         let (answer, answered) = mpsc::channel::<()>();
         let save = std::thread::spawn(move || {
+            if case == "proof" {
+                drill::let_time_pass();
+            }
             drill::on(point, move || {
                 hangs.send(()).unwrap();
                 let _ = answered.recv();
@@ -884,6 +898,23 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         };
         assert!(!says(cx), "{case}");
         wait_until_kept_beside_save(&shared, case, cx);
+        if case == "proof" {
+            let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+            let dir = disk
+                .store
+                .root()
+                .join(crate::store::manifest::DOCUMENTS_DIR)
+                .join(id);
+            assert!(std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("drafts-meanwhile-")
+                    && std::fs::read_to_string(entry.path())
+                        .unwrap()
+                        .contains("During the Save")
+            }));
+        }
         assert!(!says(cx), "{case}");
         cx.update(|cx| shared.update(cx, |shared, _| shared.age_save_for_test()));
         assert!(says(cx), "{case}");
@@ -2984,7 +3015,7 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     // The reader chose not to keep the note: only the tabs are left to lose.
     let mut answers = Confirmations::default();
     answers.record(&close::Changes {
-        note: Some((tab, note)),
+        notes: vec![(tab, note)],
         ..Default::default()
     });
     let (title, _) = held_on_a_full_disk(answers, cx);
@@ -3244,5 +3275,203 @@ fn retry_drive_click(cx: &mut TestAppContext, linked: bool) {
     }
     end(cx);
     files.iter().for_each(|file| drills::next_start(file));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_restored_split_picture_converts_once_and_keeps_one_note_history(cx: &mut TestAppContext) {
+    restore_split_picture(false, cx);
+}
+
+#[gpui::test]
+fn linked_extensionless_picture_retries_once_for_both_panes(cx: &mut TestAppContext) {
+    restore_split_picture(true, cx);
+}
+
+fn restore_split_picture(retry: bool, cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let source = root.path().join(if retry { "photo" } else { "photo.jpg" });
+    image::RgbImage::new(16, 16)
+        .save_with_format(&source, image::ImageFormat::Jpeg)
+        .unwrap();
+    let converted = || {
+        let pdf = root.path().join("converted.pdf");
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        PilotEdit::viewed_picture(&disk.store, &source, &pdf).unwrap()
+    };
+    cx.update(|cx| {
+        let edits = converted();
+        let path = edits.working().unwrap().path.clone();
+        let mut seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        seed.tab.shared = Some(document::recovered(
+            "photo.pdf".into(),
+            edits,
+            Default::default(),
+            cx,
+        ));
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    cx.read(|cx| workspaces(cx)[0])
+        .update(cx, |workspace, window, cx| {
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    disk.settle(cx);
+    let stored = disk.ledger.checkpoints.read_all().unwrap()[0]
+        .1
+        .clone()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.directories.len(), 2);
+    assert_eq!(
+        stored.directories.values().collect::<BTreeSet<_>>().len(),
+        1
+    );
+    end(cx);
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    disk.restore(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    if retry {
+        cx.update(|cx| {
+            replies.pop().unwrap()(Err(Some(Error::new("not-found", "Disconnected"))), cx)
+        });
+        disk.settle(cx);
+        PICTURE_REPLIES.set(Some(Vec::new()));
+        cx.read(|cx| workspaces(cx)[0])
+            .update(cx, |workspace, window, cx| {
+                let tabs = workspace.agent_tabs().1;
+                assert_eq!(tabs.len(), 2);
+                for tab in tabs {
+                    let notice = tab
+                        .3
+                        .update(cx, |v, cx| v.notice(cx))
+                        .expect("failed pane has Retry");
+                    let retry = notice
+                        .actions
+                        .iter()
+                        .find(|action| action.id.as_ref() == "retry-open")
+                        .unwrap();
+                    (retry.on_click)(window, cx);
+                }
+            })
+            .unwrap();
+        disk.settle(cx);
+        replies = PICTURE_REPLIES.take().unwrap();
+        assert_eq!(replies.len(), 1, "two Retry clicks share one new attempt");
+    }
+    let edits = converted();
+    let _reader = cx.update(|cx| {
+        let reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(edits.working().unwrap().path.clone(), PAGE);
+        replies.pop().unwrap()(Ok((edits, "photo.pdf".into())), cx);
+        reader
+    });
+    disk.settle(cx);
+    let owners = cx.read(|cx| {
+        workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .iter()
+            .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(owners.len(), 2);
+    assert_eq!(owners[0].entity_id(), owners[1].entity_id());
+    owners[0].update(cx, |doc, cx| {
+        doc.set_note("first", Some(written("linked")), cx)
+    });
+    cx.read(|cx| {
+        let doc = owners[1].read(cx);
+        assert_eq!(doc.note("first").unwrap().text, "linked");
+        assert_eq!(doc.save_as_name().as_deref(), Some("photo.pdf"));
+    });
+    disk.settle(cx);
+    end(cx);
+}
+
+#[gpui::test]
+fn cancelling_picture_restore_answers_both_windows(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let group = Rc::new(PictureGroup::default());
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    cx.update(|cx| {
+        for _ in 0..2 {
+            let seed = Seed::of(crate::viewport::TabSeed {
+                picture_open: Some(group.clone()),
+                path: Some(root.path().join("scan.jpg")),
+                ..Default::default()
+            });
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
+    disk.settle(cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        for handle in windows {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            let viewer = tabs[0].3.read(cx);
+            assert!(viewer.settled() && !viewer.opened_ok() && viewer.owner().is_none());
+        }
+    });
+    end(cx);
+}
+
+#[gpui::test]
+fn an_unclassified_extensionless_jpeg_is_converted_on_open(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("scan");
+    image::RgbImage::new(16, 16)
+        .save_with_format(&path, image::ImageFormat::Jpeg)
+        .unwrap();
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    cx.update(|cx| {
+        let seed = Seed::of(crate::viewport::TabSeed {
+            path: Some(path),
+            ..Default::default()
+        });
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
+    disk.settle(cx);
+    end(cx);
+}
+
+#[gpui::test]
+fn one_restored_tab_reopens_all_three_stored_cards_once(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("three-stored-cards");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let mut seed = disk.seed("Book.pdf", Some(written("first")), cx);
+        seed.tab.notes.extend([written("second"), written("third")]);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let mut texts = tabs[0].3.read(cx).open_note_texts(cx);
+        texts.sort();
+        assert_eq!(texts, ["first", "second", "third"]);
+    });
     std::fs::remove_dir_all(root).unwrap();
 }

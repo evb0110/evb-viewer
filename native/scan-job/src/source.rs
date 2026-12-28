@@ -6,6 +6,7 @@ use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
     job::Page,
     protocol::manifest_v3::DocumentCanvas,
+    scan_placement_scale as placement_scale,
 };
 use serde_json::{json, Value as V};
 
@@ -372,9 +373,12 @@ impl Sheet {
         let cancel = host.cancel_flag().unwrap_or_default();
         let stop = move || cancel.load(std::sync::atomic::Ordering::Relaxed);
         let cap = MAX_PDF_BYTES.min((budget / 2) as usize);
-        let bytes = source.slice_view(page.index as u32 + 1, media, cap)?;
+        let slice = source.slice_view(page.index as u32 + 1, media, cap)?;
+        if !slice.complete {
+            return Ok(false);
+        }
         let limits = ImageBudget::new(0, stop.clone()).with_cache_bytes(0);
-        let mut pdf = SinglePageSlice::open_with_image_budget(bytes, limits)?;
+        let mut pdf = SinglePageSlice::open_with_image_budget(slice.bytes, limits)?;
         pdf.hold_oversized_picture(true);
         let mut paper = None;
         let middle = h - 2 * b;
@@ -651,18 +655,6 @@ impl PaperTally {
 fn oversized(long: f64) -> bool {
     long * 25.4 / 72. > 500.
 }
-fn placement_scale(long: f64, dpi: f64) -> f64 {
-    if (dpi - 72.).abs() > 0.5 || !oversized(long) {
-        return 1.;
-    }
-    let target = if long * dpi * 25.4 / 72. / 300. <= 500. {
-        300.
-    } else {
-        600.
-    };
-    target / dpi
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CanvasHalf {
     Full,
