@@ -649,6 +649,129 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     (batch, files, folder)
 }
 
+#[test]
+fn a_crash_after_both_installs_keeps_both_outputs_and_the_original() {
+    let b = Batch::new();
+    let cut = Cut::new(b.dir.path().to_owned(), &b.store, "export-installed#2");
+    for _ in 0..2 {
+        settled(&b.store);
+        assert_eq!(cut.files(), cut.settled_without_contents());
+    }
+}
+
+#[test]
+fn a_crash_after_commit_keeps_no_extra_copy_of_an_approved_original() {
+    let b = Batch::new();
+    let cut = Cut::new(b.dir.path().to_owned(), &b.store, "export-committed");
+    settled(&b.store);
+    assert_eq!(cut.files(), cut.settled());
+}
+
+#[test]
+fn a_later_successful_export_of_the_same_bytes_stays_in_place() {
+    let (b, files, _) = abandoned();
+    let target = &files[0].target;
+    let other = b.dir.path().join("other-store");
+    Destination::select(target, &[&b.output], &other)
+        .unwrap()
+        .write(&other, &|| Ok(()), |out| out.write_all(b"first"))
+        .unwrap();
+    let later = witness::path_fact(target).unwrap();
+    assert_ne!(later, files[0].staged);
+    settled(&b.store);
+    assert_eq!(witness::path_fact(target).unwrap(), later);
+    assert_eq!(
+        fs::read(b.path("one (original).png")).unwrap(),
+        b"old one.png"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn an_original_exchanged_for_identical_bytes_survives_a_later_writer() {
+    let b = Batch::new();
+    let target = b.path("one.png");
+    fs::write(&target, b"same").unwrap();
+    let original = witness::path_fact(&target).unwrap();
+    let mut file = Entry::reserve(b.select("one.png")).unwrap();
+    file.write(|out| out.write_all(b"same")).unwrap();
+    let folder = b.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    record(&folder, std::slice::from_ref(&file)).unwrap();
+    assert_eq!(
+        replace::exchange(&file.temp, &target),
+        replace::Exchange::Swapped
+    );
+    assert_eq!(witness::path_fact(&file.temp).unwrap(), original);
+    fs::write(b.path("later"), b"later").unwrap();
+    fs::rename(b.path("later"), &target).unwrap();
+    settled(&b.store);
+    assert_eq!(fs::read(target).unwrap(), b"later");
+    assert_eq!(
+        witness::path_fact(&b.path("one (original).png")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn bytes_added_to_an_empty_reservation_are_not_ours_to_delete() {
+    let b = Batch::new();
+    let folder = b.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    let file = Entry::reserve(b.select("new.png")).unwrap();
+    record(&folder, std::slice::from_ref(&file)).unwrap();
+    fs::write(&file.temp, b"another writer").unwrap();
+    let result = recover([b.store.as_path()]);
+    assert_eq!(fs::read(&file.temp).unwrap(), b"another writer");
+    assert_eq!(result.unfinished, [file.temp]);
+}
+
+#[cfg(unix)]
+#[test]
+fn restoring_a_missing_target_cannot_replace_a_racing_writer() {
+    let (b, files, folder) = abandoned();
+    let target = &files[0].target;
+    fs::remove_file(target).unwrap();
+    testing::on("move-hard-link", || Err(io::ErrorKind::Unsupported.into()));
+    testing::on("move-exclusive-rename", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
+    let raced = target.clone();
+    testing::on("move-plain-rename", move || fs::write(&raced, b"later"));
+    let result = recover([b.store.as_path()]);
+    testing::clear();
+    if target.exists() {
+        assert_eq!(fs::read(target).unwrap(), b"later");
+    }
+    assert!(folder.join(PLAN).exists() && !result.problems.is_empty());
+    assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
+    fs::write(target, b"later").unwrap();
+    let kept = settled(&b.store);
+    assert_eq!(fs::read(target).unwrap(), b"later");
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_beside_name_waits_for_an_exclusive_move() {
+    let (b, files, folder) = abandoned();
+    fs::write(&files[0].target, b"later").unwrap();
+    testing::on("move-hard-link", || Err(io::ErrorKind::Unsupported.into()));
+    testing::on("move-exclusive-rename", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
+    let result = recover([b.store.as_path()]);
+    testing::clear();
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"later");
+    assert!(!b.path("one (original).png").exists());
+    assert!(folder.join(PLAN).exists() && !result.problems.is_empty());
+    assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
+    let kept = settled(&b.store);
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+}
+
 /// A child that another thread forks shares the open files until its exec, and with them the lock.
 #[cfg(target_os = "linux")]
 #[test]
@@ -680,11 +803,104 @@ fn a_record_that_waits_is_free_while_a_forked_child_shares_its_lock() {
     assert!(!folder.exists());
 }
 
+// Frozen serialized fields from v0.2.1 (180e47d034), v0.2.2 (08e279c1f7)
+// and next-v0.1.638-nightly.20261224.1. Use the actual filesystem witnesses.
+fn old_record(at: &'static str, contents: bool) {
+    let b = Batch::new();
+    let cut = Cut::new(b.path("out"), &b.store, at);
+    let plan = Cut::record(&b.store).unwrap();
+    let entries: Vec<Entry> = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    let records: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let mut record = serde_json::json!({
+                "target": e.target, "temp": e.temp, "backup": e.backup, "before": e.before,
+                "device": e.device, "inode": e.inode, "staged": e.staged,
+            });
+            if contents {
+                record["approved"] = serde_json::json!(e.approved);
+                record["exported"] = serde_json::json!(e.exported);
+            }
+            record
+        })
+        .collect();
+    fs::write(plan, serde_json::to_vec(&records).unwrap()).unwrap();
+    let recovered = recover([b.store.as_path()]);
+    assert!(recovered.problems.is_empty());
+    assert_eq!(cut.files(), cut.settled_without_contents());
+    assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
+    if at == "export-installed" {
+        let messages = recovered.notices(&crate::shell::catalog::Strings::default());
+        let [notice] = &messages[..] else {
+            panic!("{messages:?}")
+        };
+        let (complete, missing) = notice.split_once("Missing or unverified: ").unwrap();
+        assert!(complete.contains("old.tif") && !complete.contains("new.tif"));
+        assert!(missing.contains("new.tif") && notice.contains("old (original).tif"));
+    }
+}
+
+#[test]
+fn v021_partial_export_names_complete_and_missing_files_together() {
+    old_record("export-installed", true);
+}
+
+#[test]
+fn v022_complete_outputs_survive_a_cut_before_the_mark() {
+    old_record("export-installed#2", true);
+}
+
+#[test]
+fn next_without_content_witnesses_cannot_discard_the_original() {
+    old_record("export-committed", false);
+}
+
+#[test]
+fn a_commit_only_retires_the_original_when_both_files_are_proven() {
+    for change in ["target", "backup", "missing", "contents"] {
+        let (b, files, folder) = abandoned();
+        files[1].install().unwrap();
+        fs::write(folder.join(COMMIT), b"1").unwrap();
+        let first = &files[0];
+        match change {
+            "missing" => fs::remove_file(&first.target).unwrap(),
+            "contents" => change_unseen(&first.target, b"other").unwrap(),
+            _ => {
+                let path = if change == "target" {
+                    &first.target
+                } else {
+                    &first.backup
+                };
+                let other = b.path("other");
+                fs::copy(path, &other).unwrap();
+                fs::rename(other, path).unwrap();
+            }
+        }
+        let kept = settled(&b.store);
+        if change == "missing" {
+            assert!(kept.is_empty());
+            assert_eq!(fs::read(&first.target).unwrap(), b"old one.png");
+        } else {
+            assert_eq!(kept.len(), 1, "{change}");
+            assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+            assert_eq!(
+                fs::read(&first.target).unwrap(),
+                if change == "contents" {
+                    b"other"
+                } else {
+                    b"first"
+                }
+            );
+        }
+    }
+}
+
 /// Makes the record one of 0.1.638, which knew no contents.
 fn forget_contents(path: &Path) {
     let mut files: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     for file in files.as_array_mut().unwrap() {
         let file = file.as_object_mut().unwrap();
+        assert_eq!(file.remove("keep_visible"), Some(serde_json::Value::Null));
         assert!(file.remove("exported").is_some());
         assert!(file.remove("approved").is_some());
         let names: Vec<_> = file.keys().map(String::as_str).collect();
@@ -698,8 +914,7 @@ fn forget_contents(path: &Path) {
     fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
 }
 
-/// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
-/// old bytes and removes `record`.
+/// A startup fixture with a displaced original and an installed export.
 pub(crate) struct Interrupted {
     pub root: PathBuf,
     pub target: PathBuf,
@@ -719,9 +934,10 @@ impl Interrupted {
     }
 
     pub fn settled(&self) -> bool {
-        let old = fs::read(&self.target).unwrap() == b"old one.png";
-        assert_eq!(old, !self.record.exists());
-        old
+        assert_eq!(fs::read(&self.target).unwrap(), b"first");
+        let copy = self.target.with_file_name("one (original).png");
+        assert_eq!(copy.exists(), !self.record.join(PLAN).exists());
+        fs::read(copy).is_ok_and(|bytes| bytes == b"old one.png")
     }
 }
 
@@ -742,8 +958,9 @@ fn a_record_outside_the_store_is_settled_whatever_the_store_does() {
         let store = store.as_ref().map(|batch| batch.store.as_path());
         let recovered = recover(store.into_iter().chain([profile.store.as_path()]));
         assert_eq!(recovered.problems.len(), problems);
-        assert!(recovered.kept.is_empty());
-        assert_eq!(fs::read(profile.path("one.png")).unwrap(), b"old one.png");
+        assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(profile.path("one.png")).unwrap(), b"first");
+        recovered.told();
         assert!(!files[0].backup.exists() && !folder.exists());
     }
 }
@@ -786,7 +1003,7 @@ fn a_kept_original_is_told_beside_a_failure_elsewhere() {
 }
 
 #[test]
-fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
+fn recovery_keeps_installed_files_and_refuses_a_foreign_temp() {
     for committed in [false, true] {
         let b = Batch::new();
         let (journal, files) = b.prepare();
@@ -817,10 +1034,7 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
         drop(journal);
         settled(&b.store);
         settled(&b.store);
-        assert_eq!(
-            fs::read(b.path("one.png")).unwrap(),
-            if committed { "first" } else { "old one.png" }.as_bytes()
-        );
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
         assert_eq!(
             fs::read(b.path("two.png")).unwrap(),
             if committed { "second" } else { "old two.png" }.as_bytes()
@@ -969,6 +1183,26 @@ impl Cut {
         files
     }
 
+    fn check_after_remount(&self, store: &Path, keep: bool) {
+        let recovered = recover([store]);
+        assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
+        let mut files = self.files();
+        for path in &recovered.unfinished {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(matches!(
+                files.remove(name).as_deref(),
+                Some("first" | "second")
+            ));
+        }
+        let expected = if keep {
+            self.settled_without_contents()
+        } else {
+            self.settled()
+        };
+        assert_eq!(files, expected, "{}", self.at);
+        recovered.told();
+    }
+
     /// The record of the only unsettled export under `store`.
     pub fn record(store: &Path) -> Option<PathBuf> {
         let mut folders = fs::read_dir(store.join("export-recovery")).unwrap();
@@ -1024,16 +1258,27 @@ impl Cut {
         }
     }
 
-    /// The files once the record is settled: both exports after the commit, none before it.
+    /// Each installed output stays. Only a verified commit retires the original.
     pub fn settled(&self) -> BTreeMap<String, String> {
         let is_committed = self.at == "export-committed";
-        let old = if is_committed { "first" } else { "old" };
+        let old = if self.at == "s4-displaced" {
+            "old"
+        } else {
+            "first"
+        };
         let mut files = vec![
             ("old.tif", old),
             ("spool", "firstsecond"),
             (".0123456789abcdef.tmp", "unrelated"),
         ];
-        files.extend(is_committed.then_some(("new.tif", "second")));
+        files.extend(
+            (is_committed || self.at == "export-installed#2").then_some(("new.tif", "second")),
+        );
+        files.extend(
+            self.at
+                .starts_with("export-installed")
+                .then_some(("old (original).tif", "old")),
+        );
         files
             .into_iter()
             .map(|(name, text)| (name.to_owned(), text.to_owned()))
@@ -1080,8 +1325,11 @@ fn interrupted_batch() {
     for at in Cut::POINTS {
         let b = Batch::new();
         let cut = Cut::new(b.dir.path().to_owned(), &b.store, at);
-        for _ in 0..2 {
-            assert!(settled(&b.store).is_empty());
+        for launch in 0..2 {
+            assert_eq!(
+                settled(&b.store).len(),
+                usize::from(launch == 0 && at.starts_with("export-installed"))
+            );
             assert_eq!(cut.files(), cut.settled(), "{at}");
             assert_eq!(Cut::record(&b.store), None);
         }
@@ -1107,7 +1355,10 @@ fn a_record_waits_for_the_drive_of_its_files() {
         }
         fs::remove_dir(b.path("out")).unwrap();
         cut.plug();
-        assert!(settled(&b.store).is_empty());
+        assert_eq!(
+            settled(&b.store).len(),
+            usize::from(at.starts_with("export-installed"))
+        );
         assert_eq!(cut.files(), cut.settled(), "{at}");
         assert_eq!(Cut::record(&b.store), None);
     }
@@ -1226,13 +1477,7 @@ fn a_record_waits_while_another_drive_has_the_name_of_its_own() {
             if is_renumbered && is_older {
                 continue; // The next test.
             }
-            settled(&b.store);
-            let expected = if is_older {
-                cut.settled_without_contents()
-            } else {
-                cut.settled()
-            };
-            assert_eq!(cut.files(), expected, "{at}");
+            cut.check_after_remount(&b.store, is_older || is_renumbered);
             assert_eq!(Cut::record(&b.store), None);
         }
     }
@@ -1261,8 +1506,7 @@ fn a_drive_with_another_number_or_other_times_is_known_by_its_files() {
                     cut.round_times(hours);
                 }
                 if !is_older {
-                    settled(&b.store);
-                    assert_eq!(cut.files(), cut.settled(), "{at} {hours:?}");
+                    cut.check_after_remount(&b.store, true);
                     assert_eq!(Cut::record(&b.store), None);
                     continue;
                 }
@@ -1519,16 +1763,21 @@ fn an_export_whose_drive_goes_away_keeps_its_record() {
             }
             // The drive is back.
             fs::rename(&away, &folder).unwrap();
-            assert!(settled(&next).is_empty(), "{case}");
+            assert_eq!(
+                settled(&next).len(),
+                usize::from(!is_committed && replaces),
+                "{case}"
+            );
             assert!(!record.exists(), "{case}");
-            let left: Vec<_> = fs::read_dir(&folder)
+            let mut left: Vec<_> = fs::read_dir(&folder)
                 .unwrap()
                 .map(|entry| fs::read(entry.unwrap().path()).unwrap())
                 .collect();
-            let expected: &[&[u8]] = match (is_committed, replaces) {
-                (true, _) => &[b"complete"],
-                (false, true) => &[b"approved"],
-                (false, false) => &[],
+            left.sort();
+            let expected: &[&[u8]] = if !is_committed && replaces {
+                &[b"approved", b"complete"]
+            } else {
+                &[b"complete"]
             };
             assert_eq!(left, expected, "{case}");
         }
@@ -1758,16 +2007,12 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
             assert!(plan.contains("\"device\":77,") && plan.contains(":77:"));
             fs::write(abandoned.join(PLAN), plan).unwrap();
         }
-        assert!(settled(&b.store).is_empty(), "{stop}");
+        let kept = settled(&b.store);
         assert!(!abandoned.exists());
-        let expected: &[u8] = if stop == "export-committed" {
-            b"complete"
-        } else {
-            b"approved"
-        };
-        assert_eq!(fs::read(&path).unwrap(), expected, "{stop}");
-        // The file, the store and the spool.
-        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3, "{stop}");
+        assert_eq!(fs::read(&path).unwrap(), b"complete", "{stop}");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"approved");
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 4, "{stop}");
     }
 }
 
@@ -2231,8 +2476,9 @@ fn publication_flush_recovery_locks_every_destination() {
         );
         Ok(())
     });
-    settled(&batch.store);
-    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    let kept = settled(&batch.store);
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
 }
 
 #[cfg(unix)]
@@ -2299,8 +2545,9 @@ fn publication_flush_stalled_second_file_cannot_race_a_new_export() {
     assert!(folder.join(PLAN).exists());
     assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
     assert!(files[1].temp.exists());
-    settled(&batch.store);
-    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    let kept = settled(&batch.store);
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
 }
 
 #[test]
@@ -2349,6 +2596,7 @@ fn a_late_export_rename_is_reported_once_after_restart() {
 fn a_failed_export_restore_flush_keeps_the_plan_until_confirmed() {
     for code in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
         let (batch, files, folder) = abandoned();
+        fs::remove_file(&files[0].target).unwrap();
         testing::on("parent-dir-sync", move || {
             Err(io::Error::from_raw_os_error(code))
         });

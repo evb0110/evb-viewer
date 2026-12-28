@@ -1307,9 +1307,26 @@ fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
             let pair = Pair::filled();
             let before = files(&pair.next);
             let cut = Cut::new(pair.base.join("out"), &pair.next.join(place), at);
-            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            let mut exports = Recovered::default();
+            let notice = pair.run_exports(plenty, &mut exports).unwrap();
+            assert!(matches!(notice, Some(Notice::Moved(_))));
             assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
-            pair.assert_moved(&before);
+            acknowledge(&pair.profile, &pair.asides());
+            exports.told();
+            let left = if place.is_empty() {
+                "export-recovery"
+            } else {
+                "document-store/export-recovery"
+            };
+            let expected = [left];
+            pair.assert_moved_with_left(
+                &before,
+                if at.starts_with("export-installed") {
+                    &expected
+                } else {
+                    &[]
+                },
+            );
             assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
         }
     }
@@ -1408,6 +1425,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
                 let mut exports = Recovered::default();
                 pair.run_exports(plenty, &mut exports).unwrap();
                 assert_eq!(exports.notices(&strings).len(), told, "{at}");
+                exports.told();
                 assert!(exports.problems.is_empty(), "{:?}", exports.problems);
                 assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
                 assert_eq!(Cut::record(&store), None);

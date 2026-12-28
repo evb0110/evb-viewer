@@ -1,6 +1,6 @@
 //! A batch is recoverable, not atomic across files. Before the first promotion, record the
-//! identities of all staged files and any originals. An interrupted batch rolls back in reverse
-//! order. After the commit record, only cleanup remains. Never claim a later writer's bytes: a file is
+//! identities of all staged files and any originals. Only the live owner rolls back. Recovery
+//! leaves visible names alone and restores displaced originals exclusively. Never claim a later writer's bytes: a file is
 //! removed only when it holds the recorded content. Size and time can survive a change, and a move can give
 //! a file another id on FAT and some shares.
 use crate::store::kept_notices::{self, KeptCause, KeptOriginal};
@@ -317,6 +317,9 @@ fn targets_in_order(targets: &[Destination]) -> io::Result<lease::DestinationLoc
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    // Older readers reject unknown fields and would otherwise undo a later export.
+    #[serde(default)]
+    keep_visible: (),
     target: PathBuf,
     temp: PathBuf,
     backup: PathBuf,
@@ -418,6 +421,7 @@ impl Entry {
         let stat = witness::stat(&file)?;
         let chosen = target.before.as_deref();
         Ok(Self {
+            keep_visible: (),
             // The metadata fact leads each kind of version.
             before: chosen
                 .and_then(|chosen| chosen.split(' ').next())
@@ -599,33 +603,45 @@ impl Entry {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
-        // A file with the same bytes at the target is then another program's.
+        let recovering = folder.is_some();
+        // If the staged file never left, a matching target belongs to another program.
         let mut never_left = false;
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
+            // An exchange can put identical bytes from a different file under the staging name.
             let is_staged = if self.staged.is_some() {
-                self.is_export(&self.temp)?
+                self.is_export(&self.temp)? && (!recovering || (self.owns(&stat) && stat.ino != 0))
             } else {
-                self.owns(&stat)
+                self.owns(&stat) && (!recovering || (stat.ino != 0 && stat.size == 0))
             };
             // A move that a crash cut short leaves both names on one file. Without the staged name nothing
             // tells that file from a copy of another program, so in doubt the target stays.
             never_left = is_staged
                 && !(stat.nlink > 1
                     && fsio::is_proved_same_file(&self.temp, &self.target).unwrap_or(false));
-            if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
-                reach::still_wanted()?;
-                fs::remove_file(&self.temp)?;
+            if is_staged
+                || (stat.nlink > 1
+                    && stat.ino != 0
+                    && fsio::is_proved_same_file(&self.temp, &self.backup)?)
+            {
+                fsio::remove_on_drive(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
                 return Ok(false);
+            } else if recovering
+                && self.is_export(&self.temp)?
+                && !holds(&self.temp, self.approved.as_deref())
+                && self.before.as_ref() != Some(&stat.fact())
+            {
+                // A remount can change file numbers. Leave an unproved staging file and name it.
+                never_left = true;
             } else if self.before.is_some()
                 && !self.backup.try_exists()?
                 && (self.before.as_ref() == Some(&stat.fact())
                     || holds(&self.temp, self.approved.as_deref())
                     || self.is_export(&self.target)?)
             {
-                fsio::move_to_missing(&self.temp, &self.backup, false)?;
+                fsio::move_exclusive(&self.temp, &self.backup)?;
             } else {
                 return Err(replace::changed());
             }
@@ -633,17 +649,22 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(false);
         }
-        let installed = !never_left && self.is_export_after(looks, &self.target)?;
+        let installed = !never_left
+            && self
+                .is_export_after(looks, &self.target)
+                .or_else(|error| if recovering { Ok(false) } else { Err(error) })?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
             self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
         let target = &self.target;
         let mut restore = |path: &Path, exported| -> io::Result<()> {
-            if fsio::is_proved_same_file(path, target).unwrap_or(false) {
+            if witness::path_stat(path)?.is_some_and(|s| s.ino != 0 && s.nlink > 1)
+                && fsio::is_proved_same_file(path, target).unwrap_or(false)
+            {
                 return fsio::remove_on_drive(path);
             }
-            match fsio::move_to_missing(path, target, false) {
+            match fsio::move_exclusive(path, target) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     let cause = folder.map(|_| KeptCause::FailedSave);
                     let notice =
@@ -654,7 +675,7 @@ impl Entry {
                 result => result,
             }
         };
-        if !committed && installed && can_undo {
+        if !recovering && !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
@@ -666,9 +687,22 @@ impl Entry {
             }
         }
         if self.backup.try_exists()? {
-            if committed && installed && looks.hold(&self.backup, self.approved.as_deref()) {
-                reach::still_wanted()?;
-                fs::remove_file(&self.backup)?;
+            // Entry::write synced the staged bytes. After a restart require both original
+            // file identities too, and confirm the installed name before dropping its backup.
+            let unchanged = |path: &Path, expected: &Option<String>| {
+                expected.as_deref().and_then(witness::file_id).is_some()
+                    && witness::path_fact(path).is_ok_and(|fact| &fact == expected)
+            };
+            if committed
+                && installed
+                && looks.hold(&self.backup, self.approved.as_deref())
+                && (!recovering
+                    || (self.exported.is_some()
+                        && fsio::sync_install(target).is_ok()
+                        && unchanged(target, &self.staged)
+                        && unchanged(&self.backup, &self.before)))
+            {
+                fsio::remove_on_drive(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
                 restore(&self.backup, committed && installed)?;
@@ -818,6 +852,8 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
+    /// Journal, complete names and absent or unverified outputs.
+    partial: Vec<(PathBuf, [Vec<String>; 2])>,
     /// Nonempty files left at reservation names without proof of ownership.
     unfinished: Vec<PathBuf>,
     pub problems: Vec<Problem>,
@@ -875,7 +911,26 @@ impl From<io::Error> for Problem {
 
 impl Recovered {
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
-        let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
+        let mut notices = Vec::new();
+        let mut batches = BTreeMap::new();
+        for (folder, [missing, complete]) in &self.partial {
+            batches.insert(folder, notices.len());
+            notices.push(crate::ocr::session::fill(
+                strings.text("errors.export.partialBatch"),
+                &[
+                    ("complete", complete.join(", ")),
+                    ("missing", missing.join(", ")),
+                ],
+            ));
+        }
+        for file in &self.kept {
+            let text = file.notice(strings);
+            if let Some(index) = file.receipt.as_ref().and_then(|(dir, _)| batches.get(dir)) {
+                notices[*index].push_str(&format!("\n{text}"));
+            } else {
+                notices.push(text);
+            }
+        }
         notices.extend(self.unfinished.iter().map(|path| {
             crate::ocr::session::fill(
                 strings.text("errors.export.unfinishedFile"),
@@ -918,6 +973,7 @@ impl Recovered {
     }
 
     pub fn extend(&mut self, other: Self) {
+        self.partial.extend(other.partial);
         self.kept.extend(other.kept);
         self.unfinished.extend(other.unfinished);
         self.problems.extend(other.problems);
@@ -928,7 +984,10 @@ impl Recovered {
     pub fn follow(&mut self, from: &Path, to: &Path) {
         let problems = self.problems.iter_mut().filter_map(|p| p.record.as_mut());
         let kept = self.kept.iter_mut().filter_map(|k| k.receipt.as_mut());
-        for record in problems.chain(kept.map(|(folder, _)| folder)) {
+        for record in problems
+            .chain(kept.map(|(folder, _)| folder))
+            .chain(self.partial.iter_mut().map(|(dir, _)| dir))
+        {
             if let Ok(inner) = record.strip_prefix(from) {
                 *record = to.join(inner);
             }
@@ -1189,6 +1248,7 @@ fn settle_record(
         .ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
+    let mut batch = [Vec::new(), Vec::new()];
     for group in groups(files) {
         let looks = Looks::at(&group);
         for file in group {
@@ -1200,8 +1260,12 @@ fn settle_record(
             // FAT on macOS can give the first write a new file number before
             // the plan records the staged bytes. A different file could also
             // have taken the name. Name what remains, never claim or remove it.
-            if file.staged.is_none()
-                && result.is_ok()
+            if files.len() > 1
+                && let Ok(installed) = &result
+            {
+                batch[usize::from(*installed)].push(file.target.display().to_string());
+            }
+            if result.is_ok()
                 && fs::symlink_metadata(&file.temp).is_ok_and(|m| m.is_file() && m.len() > 0)
             {
                 recovered.unfinished.push(file.temp.clone());
@@ -1213,6 +1277,12 @@ fn settle_record(
         }
     }
     settled.map_err(waits)?;
+    if batch.iter().all(|list| !list.is_empty()) {
+        let _ = notices.send(Recovered {
+            partial: vec![(folder.to_owned(), batch)],
+            ..Default::default()
+        });
+    }
     // A drive that went away meanwhile looks settled too.
     if volume(files).map_err(waits)? != Some(proven) {
         return Err(absent());

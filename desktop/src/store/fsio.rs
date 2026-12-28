@@ -640,8 +640,16 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     move_by(source, target, keep_source_on_error, |source, target| {
+        super::drill::point("move-plain-rename")?;
         super::reach::still_wanted()?;
         fs::rename(source, target)
+    })
+}
+
+/// A crash left the names unguarded. No check followed by a replacing rename is safe.
+pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+    move_by(source, target, false, |_, _| {
+        Err(io::ErrorKind::Unsupported.into())
     })
 }
 
@@ -654,6 +662,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 /// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
     move_by(source, target, false, |source, target| {
+        super::drill::point("move-plain-rename")?;
         super::reach::still_wanted()?;
         let made = witness::stat(
             &OpenOptions::new()
@@ -733,7 +742,6 @@ fn move_by(
                         format!("file exists: {}", target.display()),
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        super::drill::point("move-plain-rename")?;
                         last_way(source, target)
                     }
                     Err(error) => Err(error),

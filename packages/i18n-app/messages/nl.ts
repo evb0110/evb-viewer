@@ -3042,7 +3042,8 @@ export default {
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of exporteer naar een andere schijf.',
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
-            originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
+            partialBatch: 'Geëxporteerd: {complete}. Ontbrekend of niet gecontroleerd: {missing}.',
+            originalKept: '{file} is behouden. De vorige versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
             unfinishedFile:

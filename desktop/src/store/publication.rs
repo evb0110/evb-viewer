@@ -521,7 +521,12 @@ pub(crate) fn keep_beside(
             notice
         };
         if found.is_err() {
-            match fsio::move_to_new(source, &kept) {
+            let install = if folder.is_some() {
+                fsio::move_exclusive
+            } else {
+                fsio::move_to_new
+            };
+            match install(source, &kept) {
                 Ok(()) => return Ok(finish(notice, kept)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {

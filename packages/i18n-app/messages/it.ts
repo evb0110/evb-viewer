@@ -3035,8 +3035,8 @@ export default {
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
-            originalKept:
-                '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
+            partialBatch: 'Esportati: {complete}. Mancanti o non verificati: {missing}.',
+            originalKept: 'Il file {file} è stato conservato. La versione precedente è accanto come {kept}.',
             restoredOnNextStart:
                 'EVB Viewer non ha potuto finire di controllare i file di un’esportazione incompleta. Assicurati che la loro cartella sia raggiungibile, poi riavvia EVB Viewer. Fino ad allora conserva le copie lasciate accanto ai tuoi file.',
             unfinishedFile:
