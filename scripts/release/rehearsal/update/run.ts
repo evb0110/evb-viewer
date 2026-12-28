@@ -42,7 +42,8 @@ async function edit(app: TReader, source: string, text: '2' | '3') {
     await app.tab(basename(source));
     const hash = await fingerprint(source);
     await app.keys('note', 'place', text);
-    const [folder, ...others] = await readdir(states);
+    // The locks of saved files lie beside the one store of this account.
+    const [folder, ...others] = (await readdir(states)).filter((name) => name.startsWith('evb-viewer-'));
     assert.ok(folder && !others.length);
     const store = join(states, folder);
     const { annotation, kind } = await waitForComposition(store, source, text);
@@ -119,6 +120,20 @@ async function diagnose(route: TRoute) {
     );
 }
 
+// The reader looks by itself two minutes after its start. A slow machine meets that offer before its own request.
+async function asked(app: TReader, found: Parameters<TReader['attempt']>[0]) {
+    let request = false;
+    await waitUntil(
+        'update request or ' + found,
+        async () => {
+            request = Boolean(await app.attempt('press:Check for Updates'));
+            return request || Boolean(await app.attempt(found));
+        },
+        windows ? 180_000 : 25_000,
+    );
+    return request;
+}
+
 async function exercise(app: TReader, route: TRoute, directory: string) {
     const { from, to, automatic, nightly } = route;
     console.log(route.name, from.version, 'to', to.version);
@@ -140,20 +155,25 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
             await app.act('press:Get Nightly versions');
         } else {
             await app.keys('close');
-            await app.act('press:Check for Updates');
         }
         const offer = 'Version ' + to.version + ' is available';
-        await app.act(`see:${offer}`, 70_000);
-        await app.act('press:Later');
+        if (nightly || (await asked(app, 'press:Dismiss'))) {
+            await app.act(`see:${offer}`, 70_000);
+            await app.act('press:Later');
+        }
         if (nightly) {
             await app.act('choice:1');
             await app.keys('close');
         }
         assert.equal(await app.pid(), old);
         await preserved();
-        await app.act('press:Check for Updates');
-        await app.act(`see:${offer}`, 70_000);
-        await app.act('press:Download');
+        if (await asked(app, `press:Update ${to.version} is available. Click to download.`)) {
+            await app.act(`see:${offer}`, 70_000);
+            await app.act('press:Download');
+        } else {
+            // The status bar downloads without its window, then offers the restart.
+            await app.act(`press:Version ${to.version} is ready. Click to install and restart.`, 300_000);
+        }
         await app.act('see:Install and Restart', 300_000);
         await verifiedStage(stage, to, windows);
         await preserved();

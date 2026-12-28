@@ -36,20 +36,26 @@ export async function reader(directory: string) {
         assert.ok(await input(...steps), 'Reader exited before input');
     }
     // Only a missing element returns zero. Once a control receives input it is never clicked again.
-    async function act(step: TAction, timeout = 25_000) {
+    // One look through PowerShell takes about 20 seconds on Windows on ARM.
+    async function act(step: TAction, timeout = windows ? 120_000 : 25_000) {
         await waitUntil(
             step,
             async () => {
                 if (await input(step)) {
                     return true;
                 }
-                if (timeout >= 70_000 && (await input('see:The update service could not be reached'))) {
+                if (step.startsWith('see:Version ') && (await input('see:The update service could not be reached'))) {
                     throw new Error('The reader could not reach the update service');
                 }
                 return false;
             },
             timeout,
-        );
+        ).catch(async (error: unknown) => {
+            if (windows) {
+                console.log(await output('powershell.exe', [...ps, join(controls, 'installedWindow.ps1'), executable, 'names:all']));
+            }
+            throw error;
+        });
     }
     async function settings(nightly: boolean) {
         await keys('settings', 'select-all', 'u', 'p', 'd', 'a', 't', 'e', 's');
@@ -136,6 +142,6 @@ export async function reader(directory: string) {
         assert.equal(await input(), newPid);
         return newPid;
     }
-    return { act, keys, launch, stopped, tab, settings, restart, pid: () => input() };
+    return { act, attempt: (step: TAction) => input(step), keys, launch, stopped, tab, settings, restart, pid: () => input() };
 }
 export type TReader = Awaited<ReturnType<typeof reader>>;

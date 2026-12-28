@@ -29,5 +29,6 @@ if (process.platform === 'linux') {
 execFileSync(process.platform === 'linux' ? '/bin/bash' : process.execPath, args, {
     stdio: 'inherit',
     env: { ...env, EVB_INSTALLED_UPDATE_CHECK: 'true', EVB_USAGE_PING_DISABLED: '1', TSX_TSCONFIG_PATH: 'tsconfig.scripts.json' },
-    timeout: 30 * 60_000,
+    // Windows on ARM needs about 32 minutes for both routes.
+    timeout: 60 * 60_000,
 });

@@ -36,8 +36,13 @@ let keys = CommandLine.arguments.dropFirst(2)
 if !keys.isEmpty {
   guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { fail("input permission") }
   let app = AXUIElementCreateApplication(pid)
-  guard AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
-  else { fail("focus") }
+  // A reader that has just started does not answer yet. No input was sent, so asking again is safe.
+  var waits = 40
+  while AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
+    waits -= 1
+    guard waits > 0, !reader.isTerminated else { fail("focus") }
+    Thread.sleep(forTimeInterval: 0.25)
+  }
   Thread.sleep(forTimeInterval: 0.25)
   var targetPoint: CGPoint?
   // The installed Stable check uses actual Accessibility labels, including the

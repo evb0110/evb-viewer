@@ -21,11 +21,23 @@ if ($stable -and $Keys.Count -eq 1 -and $Keys[0].Contains(':')) {
     Add-Type -AssemblyName UIAutomationTypes
     $verb, $label = $Keys[0] -split ':', 2
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
-    $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    # One request brings the whole tree. Asking each element by itself takes many seconds on Windows on ARM.
+    $cache = New-Object System.Windows.Automation.CacheRequest
+    foreach ($property in 'NameProperty', 'ControlTypeProperty', 'BoundingRectangleProperty') {
+        $cache.Add([System.Windows.Automation.AutomationElement]::$property)
+    }
+    $active = $cache.Activate()
+    try {
+        $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    } finally { $active.Dispose() }
+    if ($verb -eq 'names') {
+        foreach ($element in $nodes) { Write-Output ($element.Cached.ControlType.ProgrammaticName + ' ' + $element.Cached.Name) }
+        exit 0
+    }
     $target = $null
     foreach ($element in $nodes) {
-        $text = [string]$element.Current.Name
-        $role = $element.Current.ControlType.ProgrammaticName
+        $text = [string]$element.Cached.Name
+        $role = $element.Cached.ControlType.ProgrammaticName
         if ($verb -eq 'see' -and $text.Contains($label)) { $target = $element; break }
         if ($verb -eq 'press' -and $role -eq 'ControlType.Button' -and $text -eq $label) { $target = $element }
         if ($verb -eq 'tab' -and $role -eq 'ControlType.TabItem' -and ($text -eq $label -or $text.StartsWith("$label,"))) { $target = $element }
