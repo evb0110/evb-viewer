@@ -84,8 +84,7 @@ impl Rows {
         match distance {
             Distance::Far => self.index(from.sheet).abs_diff(self.index(to.sheet)) >= FAR_ROWS,
             Distance::Any => {
-                self.leaf(from) != self.leaf(to)
-                    || from.sheet != to.sheet
+                from.sheet != to.sheet
                     || match (from.point, to.point) {
                         (Some(a), Some(b)) => {
                             a.into_iter().zip(b).any(|(x, y)| (x - y).abs() > 1e-7)
@@ -113,10 +112,9 @@ fn push(stack: &mut Vec<(Position, Distance)>, anchor: Position, distance: Dista
 
 fn prior(stack: &[(Position, Distance)], here: Position, rows: Rows) -> Option<usize> {
     stack.iter().rposition(|&(entry, distance)| match distance {
-        // When the indicator has advanced, the preceding row is still
-        // under the reading edge. Back skips that sliver as well.
-        Distance::Any if rows.same(here.page, here.sheet) => rows.records(entry, here, distance),
-        _ => !rows.same(entry.sheet, here.sheet),
+        // The indicator can advance while the reading edge stays on the same sheet.
+        Distance::Any => rows.records(entry, here, distance),
+        Distance::Far => !rows.same(entry.sheet, here.sheet),
     })
 }
 
@@ -342,9 +340,29 @@ mod tests {
                 }
                 assert_eq!(h.step(1, Step::Back, note, rows), Some(link));
                 h.initial(1, link);
-                assert_eq!(h.step(1, Step::Forward, link, rows), Some(note));
+                assert_eq!(
+                    h.step(1, Step::Forward, link, rows),
+                    Some(Position {
+                        page: note.sheet,
+                        ..note
+                    })
+                );
             }
         }
+    }
+
+    #[test]
+    fn selecting_the_other_leaf_without_moving_does_not_add_a_step() {
+        let rows = Rows {
+            mode: ViewMode::Facing,
+            total: 4,
+        };
+        let mut h = History::default();
+        h.explicit_jump(1, at(1), rows);
+        let same_place = Position { page: 2, ..at(1) };
+        assert!(!h.can(Some(1), Step::Back, same_place, rows));
+        h.settle(1, same_place, rows, Distance::Far);
+        assert!(!h.can(Some(1), Step::Back, same_place, rows));
     }
 
     #[test]
@@ -361,7 +379,13 @@ mod tests {
         h.explicit_jump(1, link, rows);
         h.explicit_jump(1, note, rows);
         h.settle(1, link, rows, Distance::Far);
-        assert_eq!(h.step(1, Step::Back, link, rows), Some(note));
+        assert_eq!(
+            h.step(1, Step::Back, link, rows),
+            Some(Position {
+                page: note.sheet,
+                ..note
+            })
+        );
         h.initial(1, note);
         assert_eq!(h.step(1, Step::Back, note, rows), Some(link));
     }

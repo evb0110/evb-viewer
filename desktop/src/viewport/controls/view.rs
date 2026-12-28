@@ -5192,7 +5192,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+    fn back_returns_to_the_start_of_the_sheet_when_the_indicator_advances(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::workspace::navigation;
@@ -5239,7 +5239,18 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
                 let back = Action::Reader(Command::NavigateBack);
-                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+                assert!(back.state(viewer.focus_state(window, cx)).enabled);
+            });
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("Back to page \u{2068}2\u{2069}"));
+            let back = cx.debug_bounds("navigate-back").unwrap();
+            cx.simulate_click(back.center(), gpui::Modifiers::default());
+            settle(cx);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 2);
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                assert!(viewer.scroll.top <= rect.top + 1.);
             });
             if earlier {
                 let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());

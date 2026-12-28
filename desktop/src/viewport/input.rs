@@ -1338,11 +1338,13 @@ mod pointer_tests {
         dest: usize,
     ) {
         let (dir, view, cx) = editable_tab("footnote", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, gpui::size(px(900.), px(672.)));
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
                 v.set_view_mode(mode);
                 v.set_continuous(true);
-                v.zoom = super::Zoom::Manual(1.5);
+                v.zoom_to(super::Zoom::Manual(1.5), v.centre());
                 v.jump(1);
                 v.scroll.left = 0.;
                 cx.notify();
@@ -1384,9 +1386,20 @@ mod pointer_tests {
             landing.top > link.top + 400.,
             "link must move to the footnote"
         );
-        notch(cx);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.page, dest + 1);
+            assert_eq!(v.live_anchor().page, dest + 1);
+            if dest == 3 {
+                let g = v.geometry.as_ref().unwrap();
+                assert!((landing.top - (g.physical_scroll_height - g.viewport_height)).abs() < 1.);
+            }
+        });
+        if dest != 3 {
+            notch(cx);
+            assert!(position(cx).top > landing.top);
+        }
         let note = position(cx);
-        assert!(note.top > landing.top);
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(2));
         cx.run_until_parked();
@@ -1413,6 +1426,11 @@ mod pointer_tests {
     #[gpui::test]
     fn next_page_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
         footnote_round_trip(cx, crate::layout::ViewMode::Single, 1);
+    }
+
+    #[gpui::test]
+    fn last_page_footnote_clamps_and_returns_without_another_scroll(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Single, 3);
     }
 
     #[gpui::test]
