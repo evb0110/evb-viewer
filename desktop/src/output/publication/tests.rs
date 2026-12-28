@@ -2370,3 +2370,61 @@ fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
         assert_eq!(fs::read(target).unwrap(), b"other program");
     }
 }
+
+#[test]
+fn an_unverified_kept_export_survives_acknowledging_its_verified_sibling() {
+    let (batch, files, folder) = abandoned();
+    files[1].install().unwrap();
+    for file in &files {
+        let other = batch.path("third.png");
+        fs::write(&other, b"another program").unwrap();
+        fs::rename(other, &file.target).unwrap();
+    }
+    let start = || recover([batch.store.as_path()]);
+    assert_eq!(start().kept.len(), 2);
+    let list = kept_notices::path(&folder);
+    let entries: BTreeMap<String, String> =
+        serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+    let aged: BTreeMap<_, _> = entries
+        .into_iter()
+        .map(|(key, path)| {
+            let Some((owner, record)) = key.split_once('\n') else {
+                return (key, path);
+            };
+            let (record, kept) = record.split_once('\n').unwrap();
+            let mut value: serde_json::Value = serde_json::from_str(record).unwrap();
+            value["seen"] = 1.into();
+            (format!("{owner}\n{value}\n{kept}"), path)
+        })
+        .collect();
+    fs::write(&list, serde_json::to_vec(&aged).unwrap()).unwrap();
+    assert_eq!(start().kept.len(), 2); // Exit before presentation after a long absence.
+    let changed = batch.path("two (original).png");
+    fs::write(&changed, b"edited by another program").unwrap();
+    let both = start();
+    assert_eq!(both.kept.len(), 2);
+    let lock = scratch::lock_owner(&folder).unwrap().unwrap();
+    both.told();
+    scratch::release(lock);
+    let both = start();
+    assert_eq!(both.kept.len(), 2);
+    both.told();
+    let next = start();
+    assert_eq!(next.kept.len(), 1);
+    assert_eq!(next.kept[0].copy, changed);
+    let strings = crate::shell::catalog::Strings::default();
+    let expected = KeptOriginal::new(&files[1].target, changed.clone(), KeptCause::Unverified);
+    assert_eq!(
+        next.notices(&strings),
+        [kept_notices::format_notice(&expected, &strings)]
+    );
+    next.told();
+    assert_eq!(start().kept.len(), 1);
+    assert_eq!(fs::read(&changed).unwrap(), b"edited by another program");
+    fs::remove_file(changed).unwrap();
+    assert!(start().kept.is_empty() && !folder.exists());
+    assert_eq!(
+        fs::read(batch.path("one (original).png")).unwrap(),
+        b"old one.png"
+    );
+}
