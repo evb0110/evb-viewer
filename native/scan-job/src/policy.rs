@@ -96,7 +96,8 @@ pub fn effective(input: &V) -> V {
         Some(side @ ("keep-left" | "keep-right")) => side,
         _ => o["layoutMode"].as_str().unwrap_or("auto"),
     };
-    let replay = configured == "auto" && p["manualSplit"].is_null();
+    let hand_cut = !p["manualSplit"].is_null();
+    let replay = configured == "auto" && !hand_cut;
     let split = &input["automaticSplit"];
     let layout = if replay {
         match input["observedLayout"].as_str() {
@@ -187,6 +188,16 @@ pub fn effective(input: &V) -> V {
                 result[key] = input[key].clone()
             }
         }
+    } else if matches!(configured, "keep-left" | "keep-right")
+        && !hand_cut
+        && !split.is_null()
+        && split["rotationDegrees"] == p["rotationDegrees"]
+    {
+        result["automaticSplit"] = split.clone();
+    }
+    // Scanner marks belong to the upright sheet. Only the certified leaf
+    // boundaries and crops depend on where the divider was placed.
+    if replay || (hand_cut && configured != "force-single") {
         let g = &input["sourceCleanupGeometry"];
         let boundaries = &g["leafBoundaries"];
         let encloses = boundaries.is_null()
@@ -194,7 +205,7 @@ pub fn effective(input: &V) -> V {
                 num(&boundaries["leftEndXNormalized"]) <= x + 1e-6
                     && num(&boundaries["rightStartXNormalized"]) >= x - 1e-6
             });
-        if !g.is_null()
+        if g.is_object()
             && g["rotationDegrees"] == p["rotationDegrees"]
             && (split.is_null() || split["rotationDegrees"] == p["rotationDegrees"])
             && p["manualContentBoxes"]
@@ -202,14 +213,11 @@ pub fn effective(input: &V) -> V {
                 .is_none_or(|m| m.is_empty())
             && encloses
         {
-            result["sourceCleanupGeometry"] = g.clone()
+            result["sourceCleanupGeometry"] = g.clone();
+            if hand_cut {
+                result["sourceCleanupGeometry"]["leafBoundaries"] = V::Null;
+            }
         }
-    } else if matches!(configured, "keep-left" | "keep-right")
-        && p["manualSplit"].is_null()
-        && !split.is_null()
-        && split["rotationDegrees"] == p["rotationDegrees"]
-    {
-        result["automaticSplit"] = split.clone();
     }
     result
 }
@@ -442,3 +450,6 @@ fn odd_page_sizes_keep_layout_detail_within_source_and_analysis_limits() {
         );
     }
 }
+
+#[cfg(test)]
+mod hand_cut_tests;

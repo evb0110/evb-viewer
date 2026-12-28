@@ -737,9 +737,8 @@ impl Viewer {
     }
 }
 
-/// The same for documents made of several files: one line for each file that lost something.
-pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
-    let message = |loss: &FileLoss| match &loss.lost {
+fn loss_message(loss: &Lost, strings: &Strings) -> String {
+    match loss {
         Lost::Text(pages) => text_lost_message(pages, strings),
         Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
         Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
@@ -753,12 +752,21 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
         Lost::Script => strings.text("pageOps.scriptDisabled").to_owned(),
         Lost::Visibility => strings.text("pageOps.visibilityDisabled").to_owned(),
         Lost::Keystroke => strings.text("pageOps.keystrokeDisabled").to_owned(),
+        Lost::Field => strings.text("pageOps.fieldDetached").to_owned(),
         Lost::Import => strings.text("pageOps.importDisabled").to_owned(),
-    };
+    }
+}
+
+/// The same for documents made of several files: one line for each file that lost something.
+pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     let mut lines = Vec::new();
     for group in losses.chunk_by(|a, b| a.file == b.file && a.lost != b.lost) {
         let file = &group[0].file;
-        let text = group.iter().map(message).collect::<Vec<_>>().join(" ");
+        let text = group
+            .iter()
+            .map(|loss| loss_message(&loss.lost, strings))
+            .collect::<Vec<_>>()
+            .join(" ");
         lines.push(if file.is_empty() {
             text
         } else {
@@ -1388,6 +1396,7 @@ impl Viewer {
                 let mut detail = None;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
+                        losses,
                         signature_warning,
                         paths,
                         text_lost,
@@ -1424,7 +1433,14 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
+                        for loss in &losses {
+                            summary.push_str(" · ");
+                            summary.push_str(&loss_message(loss, strings));
+                        }
+                        let warn = !losses.is_empty()
+                            || !text_lost.is_empty()
+                            || dpi_clamped.is_some()
+                            || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
@@ -3065,6 +3081,141 @@ mod tests {
 
             let _ = fs::remove_dir_all(base);
         }
+    }
+
+    // Run the same saved-notice check in ordinary CI with the wire result
+    // from pdf-page-ops' named-action fixture, and against an installed engine.
+    #[cfg(unix)]
+    #[test]
+    fn editable_export_carries_the_engine_report_through_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("viewer-test");
+        crate::test_exec::copy_executable(&std::env::current_exe().unwrap(), &runner);
+        crate::test_exec::write_script(
+            &dir.path().join("evb-engine"),
+            r#"#!/usr/bin/env python3
+import json, os, sys
+req = json.loads(sys.stdin.readline())
+op = req["job"]["options"]["operation"]
+out = None
+if op == "readPageSizes":
+    count = 1 if os.path.basename(req["inputs"][0]) == "output" else 2
+    data = dict(pageCount=count, pages=[
+        dict(pageNumber=i+1, xPoints=0, yPoints=0, widthPoints=612, heightPoints=792, rotation=0, userUnit=1)
+        for i in range(count)])
+elif op == "extractPages":
+    assert req["job"]["options"]["pages"] == [1]
+    data = dict(disabledActions=[dict(input=0, action=a) for a in ("reset","visibility")])
+    out = "job/output"
+    os.makedirs(os.path.join(req["scratch"], "job"), exist_ok=True)
+    with open(os.path.join(req["scratch"], out), "wb") as f:
+        f.write(b"%PDF-1.7\n% subset\n")
+else:
+    data = dict(isSigned=False)
+print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=data)))))
+"#,
+        );
+        let result = std::process::Command::new(runner)
+            .args([
+                "--ignored",
+                "--exact",
+                "viewport::export::tests::editable_subset_reports_disabled_actions_like_extract",
+                "--nocapture",
+            ])
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn editable_subset_reports_disabled_actions_like_extract(cx: &mut gpui::TestAppContext) {
+        let base = crate::store::testing::scratch("editable-subset");
+        let book = base.join("form.pdf");
+        crate::pilot_edit::page_process_tests::write_pdf(&book, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 7 0 R 8 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (kept) /P 3 0 R /Rect [10 10 20 20] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (removed) /P 4 0 R /Rect [10 10 20 20] >>".into(),
+            "<< /Type /Annot /Subtype /Link /P 3 0 R /Rect [30 30 40 40] /A << /S /Hide /T (removed) >> >>".into(),
+            "<< /Type /Annot /Subtype /Link /P 3 0 R /Rect [50 50 60 60] /A << /S /ResetForm /Fields [(removed)] >> >>".into(),
+        ]);
+        let (_, viewer, view) = open_store_viewer(&base, book.clone(), cx);
+        let (source, strings) = view.read(|cx| {
+            let mut source = viewer.read(cx).text_source(cx).unwrap();
+            source.total = 2;
+            (source, cx.global::<Settings>().active.strings.clone())
+        });
+        let extracted = base.join("extract.pdf");
+        let copy = source
+            .choose_copy(SystemTime::now(), extracted.clone(), &strings)
+            .unwrap();
+        let reference = source
+            .extract(
+                vec![0],
+                Default::default(),
+                copy,
+                &strings,
+                &Stop::default(),
+            )
+            .unwrap();
+        let notice = losses_in_files(&reference.losses, &strings);
+        for (name, pages, subset) in [("one.pdf", vec![1], true), ("all.pdf", vec![1, 2], false)] {
+            let dest = base.join(name);
+            viewer.update_in(view, |viewer, window, cx| {
+                viewer.open_output(Action::ExportPdf, window, cx);
+                let request = output::Export {
+                    format: output::Format::Pdf,
+                    pages,
+                    conversion: Default::default(),
+                    bookmarks: false,
+                };
+                viewer.choose_layout(
+                    request,
+                    Some((Default::default(), source.clone())),
+                    viewer.shown_generation(),
+                    window,
+                    cx,
+                );
+            });
+            view.simulate_new_path_selection(|_| Some(dest.clone()));
+            view.run_until_parked();
+            view.read(|cx| {
+                let saved = viewer
+                    .read(cx)
+                    .export
+                    .outcome
+                    .as_ref()
+                    .expect("saved notice");
+                assert_eq!(saved.reveal.as_ref(), Some(&dest), "{}", saved.line);
+                assert_eq!(saved.warn, subset, "{}", saved.line);
+                for key in ["pageOps.resetDisabled", "pageOps.visibilityDisabled"] {
+                    assert!(notice.contains(strings.text(key)), "{notice}");
+                    assert_eq!(
+                        saved.line.contains(strings.text(key)),
+                        subset,
+                        "{}",
+                        saved.line
+                    );
+                }
+            });
+            let bytes = fs::read(dest).unwrap();
+            if subset {
+                assert_ne!(bytes, fs::read(&book).unwrap());
+                assert!(!fs::read(&extracted).unwrap().is_empty());
+            } else {
+                assert_eq!(bytes, fs::read(&book).unwrap());
+            }
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     /// Print and export never read older bytes than the reader sees: refused while OCR applies,

@@ -2177,6 +2177,7 @@ fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppCo
         ..Default::default()
     };
     let window = Stored {
+        partial: false,
         directories: [("tab".to_owned(), "named".to_owned())].into(),
         workspace: checkpoint::Workspace {
             native_placement: None,
@@ -3529,6 +3530,7 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
         let _options = test_session(cx);
         let decode = |tab: serde_json::Value| -> Stored {
             Stored {
+                partial: false,
                 directories: [("tab".to_owned(), "book".to_owned())].into(),
                 workspace: checkpoint::Workspace {
                     native_placement: None,
@@ -3592,6 +3594,7 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
             options.memory = Some(1 << 30);
         }
         let stored = Stored {
+            partial: false,
             directories: BTreeMap::new(),
             workspace: checkpoint::Workspace {
                 native_placement: None,
@@ -13466,6 +13469,38 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn reopen_closed_tab_keeps_an_absent_volume_for_retry(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reopen-absent", &["a.pdf", "b.pdf"], cx);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let id = w.agent_tabs().1[1].0.clone();
+            w.close_tab(&id, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let path = crate::workspace::recent::tests::absent_volume().join("b.pdf");
+    view.update(|_, cx| {
+        cx.global_mut::<Session>()
+            .closed_tabs
+            .last_mut()
+            .unwrap()
+            .path = path.clone()
+    });
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    assert_eq!(view.update(|_, cx| pop_closed_tab(cx)).unwrap().path, path);
+    assert!(
+        handle
+            .update(&mut view, |w, _, _| w
+                .notice_texts_for_test()
+                .iter()
+                .any(|n| n.contains("b.pdf")))
+            .unwrap()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("reopen-slow-drive", &["alpha.pdf", "beta.pdf"], cx);
     let beta = handle
@@ -19613,7 +19648,13 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
     assert!(file.exists());
     fs::write(
         dir.join(WAITING),
-        br#"{"id":"finished-retry","kind":"scan-convert","name":"ready.pdf"}"#,
+        json!({"id":"finished-retry","kind":"scan-convert","name":"ready.pdf","partial":true,
+            "content":crate::store::witness::content_of_path(&file,file.metadata().unwrap().len()).unwrap(),
+            "summary":crate::scan::job::Summary { input_pages: 2, output_pages: 1,
+                accessibility_tags_removed: Some(true),
+                annotations_outside_crop: Some(crate::scan::job::Omission { count: 1, pages: vec![2] }),
+                ..Default::default()
+            }}).to_string(),
     )
     .unwrap();
     handle
@@ -19647,6 +19688,18 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
                 .as_deref(),
             Some("finished-retry")
         );
+        let viewer = workspace.active_viewer().unwrap();
+        let summary = viewer
+            .read(cx)
+            .collect_toasts("scan", viewer, cx)
+            .into_iter()
+            .find(|item| item.title.as_ref() == "Selected pages cleaned")
+            .unwrap();
+        assert_eq!(summary.tone, ui::ToastTone::Warning);
+        assert_eq!(summary.lifetime, ui::ToastLifetime::Persistent);
+        let text = summary.description.as_deref().unwrap();
+        assert!(text.contains("Accessibility tags were removed"), "{text}");
+        assert!(text.contains("outside the cropped output: 2"), "{text}");
     });
     fs::remove_dir_all(root).unwrap();
 }

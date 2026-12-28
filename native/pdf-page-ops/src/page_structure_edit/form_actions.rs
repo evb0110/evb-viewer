@@ -170,7 +170,11 @@ impl Scope<'_> {
                     let child = deref_local(self.source, kid)?.as_dict().ok()?;
                     // Separate widget annotations belong to the terminal field.
                     if !child.has(b"T")
-                        && child.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget")
+                        && child
+                            .get_deref(b"Subtype", self.source)
+                            .and_then(Object::as_name)
+                            .ok()
+                            == Some(b"Widget")
                     {
                         separate_widgets = true;
                         continue;

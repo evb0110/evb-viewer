@@ -452,28 +452,50 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
             fields.retain(|name, _| name != "current" && !name.starts_with("evbOpened"));
             std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
         }
-        std::fs::write(root.join("Book.pdf"), b"%PDF-1.4\nanother version\n").unwrap();
+        let book = root.join("Book.pdf");
+        let original = std::fs::read(&book).unwrap();
+        let modified = book.metadata().unwrap().modified().unwrap();
+        std::fs::write(&book, b"%PDF-1.4\nanother version\n").unwrap();
 
-        // The second start says the same.
-        for _ in 0..2 {
+        // Before checking whether the edits fit, the changed file has to be copied.
+        for full in [!own_version, false, false] {
+            if full {
+                drill::on("recovery-copy", || Err(io::ErrorKind::StorageFull.into()));
+            }
             disk.restore(cx);
+            drill::clear();
             let note = own_version.then(|| "Mine".to_owned());
             assert_eq!(disk.shown(cx), [[("Book.pdf".to_owned(), note)]]);
-            let key = if own_version {
+            let key = if full {
+                "errors.workspace.unsavedWorkKeptDescription"
+            } else if own_version {
                 "errors.workspace.earlierVersionShownDescription"
             } else {
                 "errors.workspace.changesDoNotFitDescription"
             };
             let (notices, expected) = cx.read(|cx| {
-                let text = cx.global::<Settings>().active.strings.text(key).to_owned();
                 (
                     workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-                    text.replace("{fileName}", "Book.pdf")
-                        .replace("{path}", &place.to_string_lossy()),
+                    window::restore_notice(key, &place, "Book.pdf", true, cx),
                 )
             });
             assert_eq!(notices, [expected]);
             assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+            end(cx);
+        }
+        if !own_version {
+            std::fs::write(&book, original).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&book)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            disk.restore(cx);
+            assert_eq!(
+                disk.shown(cx),
+                [[("Book.pdf".to_owned(), Some("Mine".to_owned()))]]
+            );
             end(cx);
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -750,6 +772,72 @@ fn quit_ends_the_app_while_recovered_work_still_opens(cx: &mut TestAppContext) {
     assert_eq!(disk.shown(cx), [[expected]]);
     end(cx);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn first_draft_receipt_checkpoints_both_windows_before_a_crash(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("Book.pdf");
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let (shared, tab) = cx.update(|cx| {
+        // Hold the first draft write until the edit's own checkpoint has drained.
+        let writer = cx.global_mut::<Session>().writer.take();
+        let first = disk.seed("Book.pdf", None, cx);
+        cx.global_mut::<Session>().writer = writer;
+        let shared = first.tab.shared.clone().unwrap();
+        let tab = first.tab.tab_id.clone().unwrap();
+        let mut second = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        second.tab.shared = Some(shared.clone());
+        for seed in [first, second] {
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+        (shared, tab)
+    });
+    disk.settle(cx);
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.set_note(&tab, Some(written("First edit")), cx)
+        });
+    });
+    disk.settle(cx);
+    let records = || {
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        assert_eq!(files.len(), 2);
+        files
+            .into_iter()
+            .map(|(_, record)| record.unwrap().unwrap())
+    };
+    assert!(records().all(|record| record.directories.is_empty()));
+    assert!(disk.store.document_ids().unwrap().is_empty());
+
+    let receipt = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.enable_draft_persistence_for_test();
+            doc.flush_drafts(cx)
+        })
+    });
+    disk.settle(cx);
+    assert!(receipt.now_or_never().unwrap().unwrap());
+    let ids = disk.store.document_ids().unwrap();
+    assert_eq!(ids.len(), 1);
+    for record in records() {
+        assert_eq!(record.workspace.tabs.len(), 1);
+        let id = &record.workspace.tabs[0].tab_id;
+        assert_eq!(record.directories.get(id), Some(&ids[0]));
+    }
+
+    drop(shared);
+    end(cx);
+    disk.restore(cx);
+    assert_eq!(
+        disk.shown(cx),
+        [
+            vec![("Book.pdf".to_owned(), None)],
+            vec![("Book.pdf".to_owned(), Some("First edit".to_owned()))],
+        ]
+    );
+    end(cx);
 }
 
 /// The drive goes silent after the document opened and before its first edit. The edit is stored without

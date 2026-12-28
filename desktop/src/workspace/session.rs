@@ -3341,7 +3341,7 @@ struct Reopen {
 fn recover_document(
     store: &Store,
     wanted: Reopen,
-    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    pages: impl Fn(&Path) -> PageBoxes + Clone + Send + 'static,
 ) -> (Result<Recovered, Unrecovered>, Vec<KeptOriginal>) {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let taken = kept.clone();
@@ -3358,19 +3358,16 @@ fn recover_document(
         if state.damaged {
             return Err("the working copy is missing or cut short".into());
         }
-        let lease = document.lease_current();
         let source = match state.destination {
             Some(destination) => PathBuf::from(destination),
-            None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+            None if state.current.is_some() => PathBuf::from(checkpoint::recovered_name(
                 document.snapshot(),
                 wanted.file_name.as_deref(),
             )),
             None => return Err("the generated document has no working copy".into()),
         };
-        let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
-        let page = pages(view);
-        let (mut edits, mut notes) =
-            PilotEdit::recover(source.clone(), store, document, &wanted.tab, &page)?;
+        let (mut edits, mut notes, page) =
+            PilotEdit::recover_reading(source.clone(), store, document, &wanted.tab, &pages)?;
         let owners: Vec<_> = wanted.owners.iter().collect();
         edits.seat_notes(&mut notes, &wanted.tab, &owners);
         edits.regenerate_previews(page);
@@ -3390,12 +3387,12 @@ fn recover_document(
     (found, kept)
 }
 
-type PageBoxes<'a> = Box<dyn Fn(u32) -> Option<crate::layout::PageBox> + 'a>;
+type PageBoxes = Box<dyn Fn(u32) -> Option<crate::layout::PageBox>>;
 
 fn claim_reading(
     checkpoints: &Checkpoints,
     waiting: &Waiting,
-    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    pages: impl Fn(&Path) -> PageBoxes + Clone + Send + 'static,
 ) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
@@ -4067,7 +4064,7 @@ pub fn ask_drive_again(viewer: &Entity<Viewer>, cx: &mut App) {
 
 fn ask_drive_reading(
     viewer: &Entity<Viewer>,
-    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    pages: impl Fn(&Path) -> PageBoxes + Clone + Send + 'static,
     cx: &mut App,
 ) {
     let shown = viewer.read(cx);

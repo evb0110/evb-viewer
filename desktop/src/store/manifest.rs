@@ -452,8 +452,7 @@ impl Manifest {
         };
     }
 
-    /// That note, while it is one of the present baseline. A Save names another one without a note: its new
-    /// file changed a moment ago.
+    /// That note, while it is one of the present baseline. A fresh swap stamp alone never qualifies.
     pub(super) fn baseline_approval(&self) -> Option<&str> {
         let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
         witness::same(witness::approved_fact(approval), self.baseline.as_deref())

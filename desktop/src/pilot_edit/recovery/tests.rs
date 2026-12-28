@@ -2865,6 +2865,15 @@ fn sibling_cards_round_trip_through_one_editor_per_tab() {
         let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
         let recovered = read(&record);
         assert!(!recovered.unread);
+        assert_eq!(
+            recovered
+                .notes
+                .for_tab("tab")
+                .map(|n| n.text.as_str())
+                .collect::<Vec<_>>(),
+            ["new card", "existing card", "markup comment"],
+            "the last card receives typing after restore, deleted={deleted}"
+        );
         let mut old = PilotEdit::new("unused.pdf".into(), None);
         old.baseline = crate::pilot_edit::Baseline::Recovering;
         Arc::make_mut(&mut old.history).recover(recovered.entities, recovered.changed_fields);

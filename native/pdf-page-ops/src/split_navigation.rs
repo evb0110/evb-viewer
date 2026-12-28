@@ -542,7 +542,7 @@ pub(crate) fn remap_split_catalog(
             &mut |value| Ok(value.clone()),
             |_| false,
         )? {
-            if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true) {
+            if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true, None) {
                 catalog.set("Outlines", Object::Reference(root_id));
             }
         }
