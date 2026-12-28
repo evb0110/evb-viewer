@@ -69,6 +69,7 @@ impl Diagnostic {
 /// What the engine reported beside its outcome.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
+    pub pages: Vec<(u32, String)>,
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
@@ -89,6 +90,7 @@ impl Outline {
                 .collect::<Vec<_>>()
         };
         Self {
+            pages: serde_json::from_value(report["pageOutcomes"].clone()).unwrap_or_default(),
             errors: strings(&report["errors"]),
             diagnostics: report["diagnostics"]
                 .as_array()
@@ -113,9 +115,32 @@ impl Outline {
         self.kept().count().max(self.kept_count as usize)
     }
 
-    /// The pages that were read and seen to have text of their own.
+    pub fn count(&self, state: &str) -> usize {
+        self.pages
+            .iter()
+            .filter(|(_, value)| value == state)
+            .count()
+    }
+
+    fn accounts_for(&self, pages: &Pages, report: &Value) -> bool {
+        self.pages.iter().map(|(page, _)| *page).eq(pages.numbers())
+            && self.pages.iter().all(|(_, state)| {
+                matches!(
+                    state.as_str(),
+                    "added" | "kept" | "empty" | "unreadable" | "untouched"
+                )
+            })
+            && self.count("added") > 0
+            && report["recognizedPages"].as_u64() == Some(self.count("added") as u64)
+            && self.count("kept") == self.kept_count as usize
+            && self.count("empty") == self.no_text_count as usize
+    }
+
+    /// Only pages proven to have text can close the cleanup offer.
     pub fn pages_with_text(&self) -> impl Iterator<Item = u32> {
-        self.kept().filter_map(|d| d.page)
+        self.pages
+            .iter()
+            .filter_map(|(page, state)| matches!(state.as_str(), "added" | "kept").then_some(*page))
     }
 
     fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
@@ -136,6 +161,13 @@ impl Outline {
 
     /// 1-based page numbers where OCR found no text.
     pub fn no_text_page_set(&self) -> BTreeSet<u32> {
+        if !self.pages.is_empty() {
+            return self
+                .pages
+                .iter()
+                .filter_map(|(n, state)| (state == "empty").then_some(*n))
+                .collect();
+        }
         self.diagnostics
             .iter()
             .filter(|d| d.code == "OCR_NO_TEXT_RECOGNIZED")
@@ -158,6 +190,7 @@ impl Outline {
             .max(usize::from(self.has_unpaged_no_text()))
     }
 
+    #[cfg(test)]
     /// Whether any page without recognized text is missing its page number (either unpaged or
     /// omitted from the capped `diagnostics` list).
     pub fn has_unlisted_no_text(&self) -> bool {
@@ -205,7 +238,8 @@ pub struct Request {
 #[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
-    job: jobs::Stop,
+    pub(super) job: jobs::Stop,
+    pub(super) recognized: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Handle {
@@ -293,8 +327,8 @@ pub fn start(
     events: impl Fn(Event) + Send + 'static,
 ) -> std::io::Result<Handle> {
     let handle = Handle {
-        cancel: Cancel::default(),
         job: request.basis.stop.clone(),
+        ..Handle::default()
     };
     let run = handle.clone();
     #[cfg(test)]
@@ -467,16 +501,21 @@ fn recognize(
         done: 0,
         total: requested,
     }));
-    let run = engine_run(
-        supervisor,
-        handle,
+    let run = supervisor.run_with_progress(
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &all, false),
             inputs,
             storage: crate::jobs::Storage::Resume,
         },
-        &mut |completed, total| {
+        &handle.job,
+        &mut |progress| {
+            if progress.phase.as_deref() == Some("ocr-words") {
+                handle
+                    .recognized
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let (completed, total) = (progress.completed, progress.total);
             let total = if total > 0 { total } else { requested };
             events(Event::Phase(Phase::Processing {
                 done: completed.min(total),
@@ -494,7 +533,7 @@ fn recognize(
     };
     let outline = Outline::from_report(&report);
     match report["outcome"].as_str() {
-        Some("written") => {}
+        Some("written") if outline.accounts_for(pages, &report) => {}
         Some("no-pages-to-process") => return Finish::NothingToDo(outline),
         Some("no-text-recognized") => return failed("no-text", outline),
         Some("failed") => return failed("failed", outline),
@@ -508,7 +547,10 @@ fn recognize(
     match validate(input, &output.path, &report, handle) {
         Some(()) if !handle.cancelled() => Finish::Written(Candidate { output }, outline),
         _ if handle.cancelled() => Finish::Cancelled,
-        _ => failed("invalid-result", outline),
+        _ => {
+            output.preserve_checkpoints();
+            failed("invalid-result", outline)
+        }
     }
 }
 
@@ -601,6 +643,26 @@ mod tests {
     }
 
     #[test]
+    fn only_exact_page_results_can_reach_adoption() {
+        let selected = Pages::All { count: 5 };
+        let mut report = json!({"recognizedPages":1,"keptPages":1,"noTextPages":1,
+            "pageOutcomes":[[1,"untouched"],[2,"added"],[3,"empty"],[4,"kept"],[5,"unreadable"]]});
+        let outline = Outline::from_report(&report);
+        assert!(outline.accounts_for(&selected, &report));
+        assert_eq!(outline.pages_with_text().collect::<Vec<_>>(), [2, 4]);
+        assert_eq!(outline.no_text_pages(), [3]);
+        for invalid in [
+            json!([2, "untouched"]),
+            json!([6, "added"]),
+            json!([1, "added"]),
+            json!([1, "unknown"]),
+        ] {
+            report["pageOutcomes"][0] = invalid;
+            assert!(!Outline::from_report(&report).accounts_for(&selected, &report));
+        }
+    }
+
+    #[test]
     fn outlines_read_the_engine_report() {
         let outline = Outline::from_report(&json!({
             "errors": ["page 2 failed"], "omittedCount": 3,
@@ -630,10 +692,7 @@ mod tests {
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
             let dir = std::path::PathBuf::from(dir);
-            let handle = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let handle = Handle::default();
             let other = handle.clone();
             let signal = dir.join("started");
             let release = dir.join("release");
@@ -661,10 +720,7 @@ mod tests {
                 1,
                 "Stop must not launch a second page-size read"
             );
-            let uninterrupted = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let uninterrupted = Handle::default();
             assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))

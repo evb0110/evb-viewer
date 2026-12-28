@@ -62,6 +62,7 @@ enum Act {
     EditorCancel,
     EditorDone,
     Stop,
+    Keep,
     Hide,
     Acknowledge,
     ExportDocx,
@@ -559,6 +560,9 @@ impl Viewer {
                 targets.push(Act::Hide);
                 if !session.stopping {
                     targets.push(Act::Stop);
+                    if session.can_keep().is_some() {
+                        targets.push(Act::Keep);
+                    }
                 }
             }
             (Status::Applying, _) => {
@@ -879,6 +883,14 @@ impl Viewer {
                     return;
                 }
                 self.start_ocr(window, cx)
+            }
+            Act::Keep => {
+                if let Some(document) = self.ocr_document() {
+                    document.update(cx, |doc, cx| {
+                        doc.ocr.keep();
+                        cx.notify();
+                    });
+                }
             }
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
@@ -1380,7 +1392,7 @@ impl Viewer {
         match (&session.status, ocr.page) {
             (Status::Running(_) | Status::Applying, _) => {
                 show_document_subtitle = true;
-                let (line, percent) = session::progress(&session.status, &strings);
+                let (line, percent) = session.progress(&strings);
                 let progress_caption: AnyElement = match &session.status {
                     Status::Running(Phase::Processing { done, total }) => {
                         let template = strings.text("ocr.processingPages");
@@ -1464,7 +1476,7 @@ impl Viewer {
                     ButtonKind::Ghost,
                     t("common.hide"),
                 ));
-                if matches!(session.status, Status::Running(_)) {
+                if matches!(session.status, Status::Running(_)) && !session.applying() {
                     body = body.child(
                         div()
                             .id("ocr-keep-reading")
@@ -1475,8 +1487,14 @@ impl Viewer {
                             .whitespace_normal()
                             .child(t("ocr.keepReading")),
                     );
+                    if session.can_keep().is_some() {
+                        footer_buttons.push(
+                            FooterAction::new(Act::Keep, ButtonKind::Ghost, t("ocr.stopKeep"))
+                                .leading(),
+                        );
+                    }
                     footer_buttons.push(
-                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.cancel"))
+                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.discard"))
                             .icon("ph:x")
                             .enabled(!session.stopping),
                     );
@@ -2364,7 +2382,7 @@ impl Viewer {
                         );
                         session.estimate.after(count, strings)
                     }
-                    status => session::progress(status, strings).0,
+                    _ => session.progress(strings).0,
                 };
                 let mut toast = ToastItem::new(id, ToastTone::Info, text(cx, "ocr.button"))
                     .description(line)
@@ -2375,11 +2393,14 @@ impl Viewer {
                     matches!(session.status, Status::Running(Phase::Processing { .. }))
                         && session.estimate.left().is_some();
                 toast.spinning = true;
-                if matches!(session.status, Status::Running(_)) && !session.stopping {
+                if matches!(session.status, Status::Running(_))
+                    && !session.stopping
+                    && !session.applying()
+                {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",
-                        text(cx, "common.cancel"),
+                        text(cx, "ocr.discard"),
                         move |_, cx| {
                             let _ = document.update(cx, |document, cx| document.cancel_ocr(cx));
                         },
@@ -2784,7 +2805,7 @@ mod tests {
             assert_eq!(running.lifetime, ui::ToastLifetime::Persistent);
             assert!(running.spinning && !running.dismissible);
             assert_eq!(running.actions[0].label.as_ref(), "Details");
-            assert_eq!(running.actions[1].label.as_ref(), "Cancel");
+            assert_eq!(running.actions[1].label.as_ref(), "Cancel and discard");
             (running.actions[0].on_click)(window, cx);
             assert!(toast(cx).is_none());
             assert!(!view.read(cx).ocr_targets(cx).contains(&Act::Start));

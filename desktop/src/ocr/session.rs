@@ -104,6 +104,7 @@ pub struct Session {
     pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
+    pub saving: Option<u32>,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -200,12 +201,50 @@ impl Session {
     }
 
     pub fn applying(&self) -> bool {
-        self.status == Status::Applying
+        self.saving.is_some() || self.status == Status::Applying
+    }
+
+    pub fn can_keep(&self) -> Option<u32> {
+        let n = self
+            .run
+            .as_ref()?
+            .handle
+            .recognized
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (n > 0
+            && !self.stopping
+            && !self.applying()
+            && matches!(self.status, Status::Running(Phase::Processing { .. })))
+        .then_some(n)
+    }
+
+    pub fn keep(&mut self) {
+        if let Some(n) = self.can_keep()
+            && let Some(run) = &self.run
+        {
+            self.saving = Some(n);
+            self.status = Status::Applying;
+            run.handle.job.keep_ocr();
+        }
+    }
+
+    pub fn progress(&self, strings: &Strings) -> (String, Option<f32>) {
+        if let (Some(n), Status::Applying) = (self.saving, &self.status) {
+            return (
+                fill(
+                    strings.text("ocr.savingPages"),
+                    &[("count", strings.format_uint(n.into()))],
+                ),
+                None,
+            );
+        }
+        progress(&self.status, strings)
     }
 
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
+            && self.saving.is_none()
             && let Some(run) = &self.run
         {
             run.handle.cancel();
@@ -220,7 +259,7 @@ impl Session {
     /// for, or else whichever goes on.
     pub fn assistant_may_cancel(&self) -> bool {
         let ended = |run: Arc<Arc<Run>>| run.outcome().is_some();
-        self.active() && !self.awaited.upgrade().is_some_and(ended)
+        self.active() && self.saving.is_none() && !self.awaited.upgrade().is_some_and(ended)
     }
 
     /// Admits a run and shows it from its first phase.
@@ -233,6 +272,7 @@ impl Session {
         };
         self.run = Some(run);
         self.stopping = false;
+        self.saving = None;
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
@@ -251,6 +291,7 @@ impl Session {
         self.unseen = true;
         self.status = Status::Finished(outcome);
         self.stopping = false;
+        self.saving = None;
         self.generation += 1;
     }
 
@@ -502,7 +543,29 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                     &[("count", strings.format_uint(kept as u64))],
                 ));
             }
+            let unreadable = outline.count("unreadable");
+            if unreadable > 0 {
+                lines.push(fill(
+                    strings.text("ocr.unreadableCount"),
+                    &[("count", strings.format_uint(unreadable as u64))],
+                ));
+            }
             lines.dedup();
+            if !outline.pages.is_empty() {
+                let mut title = fill(
+                    strings.text("ocr.addedCount"),
+                    &[("count", strings.format_uint(outline.count("added") as u64))],
+                );
+                let left = outline.count("untouched");
+                if left > 0 {
+                    title.push(' ');
+                    title.push_str(&fill(
+                        strings.text("ocr.notRead"),
+                        &[("count", strings.format_uint(left as u64))],
+                    ));
+                }
+                return (title, warn || unreadable > 0, lines);
+            }
             let title = if warn {
                 "ocr.partialComplete"
             } else {
@@ -639,6 +702,47 @@ fn an_unconfirmed_file_suggests_reloading_and_first_protects_edits() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_holds_quit_like_adoption_until_the_result_is_known() {
+        let mut session = Session::default();
+        let handle = Handle::default();
+        let run = Run::new(
+            Settings::default(),
+            Pages::All { count: 200 },
+            handle.clone(),
+        );
+        session.begin(run.clone());
+        session.status = Status::Running(Phase::Processing {
+            done: 42,
+            total: 200,
+        });
+        assert!(session.can_keep().is_none());
+        handle
+            .recognized
+            .store(42, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(session.can_keep(), Some(42));
+        session.keep();
+        session.cancel();
+        assert!(!handle.cancelled() && session.can_keep().is_none() && session.applying());
+        let strings = Strings::default();
+        assert_eq!(
+            session.progress(&strings).0,
+            "42 pages recognized. Saving the result…"
+        );
+        let outline = Outline {
+            pages: (1..=200)
+                .map(|n| (n, String::from(if n <= 42 { "added" } else { "untouched" })))
+                .collect(),
+            ..Default::default()
+        };
+        session.end(&run, Outcome::Applied { outline });
+        assert!(!session.applying());
+        assert_eq!(
+            outcome(run.outcome().unwrap(), &strings).0,
+            "Text added to 42 pages. 158 not read yet."
+        );
+    }
 
     #[test]
     fn ocr_outcome_distinguishes_app_and_temporary_disk_full_from_network_errors() {

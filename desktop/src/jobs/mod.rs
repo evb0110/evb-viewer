@@ -145,6 +145,13 @@ impl Drop for Output {
 }
 
 impl Output {
+    /// A write or validation failure leaves the original checkpoints for a retry.
+    pub(crate) fn preserve_checkpoints(mut self) {
+        if let Some(workspace) = self.holder.take() {
+            workspace.release(true, true);
+        }
+    }
+
     /// A private file whose cleanup may be requested from the window thread.
     pub(crate) fn scratch(root: &Path, name: &str) -> io::Result<Self> {
         let holder = OwnedScratch::create(root)?;
@@ -426,7 +433,8 @@ enum Ending {
 }
 
 enum Msg {
-    Engine(RunEvent),
+    Engine { writing: bool, event: RunEvent },
+    KeepOcr,
     Stop { keep_checkpoint: bool },
 }
 
@@ -959,6 +967,19 @@ impl Stop {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// Keep the attempt and its workspace. Only its reader is interrupted.
+    pub(crate) fn keep_ocr(&self) {
+        if let Some((supervisor, id)) = &self.lock().1
+            && let Some(job) = supervisor.shared.lock().jobs.get(id)
+            && job.phase == Phase::Running
+            && job.spec.job["kind"] == "ocr"
+            && !matches!(job.spec.storage, Storage::Scratch)
+            && let Some(control) = &job.control
+        {
+            let _ = control.send(Msg::KeepOcr);
+        }
+    }
+
     pub fn stop(&self) {
         let mut slot = self.lock();
         slot.0 = true;
@@ -1289,17 +1310,21 @@ impl Shared {
             Workspace::Barrier(_) => unreachable!(),
         };
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
-        let events = control;
-        let mut process = match RunProcess::spawn_with_budget(
-            &self.config.engine,
-            &inputs,
-            dir,
-            &spec.job,
-            budget,
-            move |event| {
-                let _ = events.send(Msg::Engine(event));
-            },
-        ) {
+        let launch = |job: &Value, writing| {
+            let events = control.clone();
+            RunProcess::spawn_with_budget(
+                &self.config.engine,
+                &inputs,
+                dir,
+                job,
+                budget,
+                move |event| {
+                    let _ = events.send(Msg::Engine { writing, event });
+                },
+            )
+        };
+        let mut writing = false;
+        let mut process = match launch(&spec.job, writing) {
             Ok(process) => process,
             Err(error) => {
                 // Nothing ran: a slot keeps what an earlier attempt left.
@@ -1312,10 +1337,70 @@ impl Shared {
         let inactivity = self.config.inactivity_timeout;
         let result = loop {
             match inbox.recv_timeout(inactivity) {
-                Ok(Msg::Engine(RunEvent::Progress(p))) => {
-                    self.report(id, attempt, Report::Progress(p))
+                // A reader's event thread can still deliver its EOF after the writer starts.
+                Ok(Msg::Engine {
+                    writing: from_writer,
+                    ..
+                }) if writing != from_writer => {}
+                Ok(Msg::Engine {
+                    event: RunEvent::Progress(p),
+                    ..
+                }) if !writing => self.report(id, attempt, Report::Progress(p)),
+                Ok(Msg::Engine {
+                    event: RunEvent::Progress(_),
+                    ..
+                }) => {}
+                Ok(Msg::Engine {
+                    event: RunEvent::Finished(result),
+                    ..
+                }) => break result,
+                Ok(Msg::KeepOcr) => {
+                    if writing {
+                        continue;
+                    }
+                    if let Err(error) = process.kill() {
+                        holder.release(true, false);
+                        return failed(error, false);
+                    }
+                    let state = self.lock();
+                    if state.closed
+                        || !state.jobs.get(&id).is_some_and(|job| {
+                            job.attempt == attempt && job.phase == Phase::Running
+                        })
+                    {
+                        drop(state);
+                        let keep = inbox
+                            .try_iter()
+                            .find_map(|msg| match msg {
+                                Msg::Stop { keep_checkpoint } => Some(keep_checkpoint),
+                                _ => None,
+                            })
+                            .unwrap_or(true);
+                        holder.release(keep, true);
+                        return Ending::Stopped;
+                    }
+                    drop(state);
+                    // Never release and reclaim by key: two identical books can
+                    // have different finished pages, including in private scratch.
+                    let mut job = spec.job.clone();
+                    job["options"]["finishedOnly"] = Value::Bool(true);
+                    writing = true;
+                    process = match launch(&job, writing) {
+                        Ok(process) => process,
+                        Err(error) => {
+                            holder.release(true, true);
+                            return failed(error, true);
+                        }
+                    };
+                    self.report(
+                        id,
+                        attempt,
+                        Report::Started {
+                            resumed: true,
+                            engine: process.id(),
+                        },
+                    );
                 }
-                Ok(Msg::Engine(RunEvent::Finished(result))) => break result,
                 Ok(Msg::Stop { keep_checkpoint }) => {
                     let asked = Instant::now();
                     let proven = process.kill().is_ok();
@@ -1355,7 +1440,10 @@ impl Shared {
                 let output = if let Some(name) = result.output {
                     let path = dir.join(name);
                     if let Workspace::Checkpoint(_, slot) = &holder {
-                        slot.finish(&path);
+                        // Keep OCR layers resumable until the document commits the candidate.
+                        if spec.job["kind"] != "ocr" || !matches!(spec.storage, Storage::Resume) {
+                            slot.finish(&path);
+                        }
                     } else {
                         scratch::keep_result(dir, &path);
                     }

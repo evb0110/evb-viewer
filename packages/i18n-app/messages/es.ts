@@ -1530,6 +1530,12 @@ export default {
         noPagesToProcess: 'Ninguna página necesitaba OCR',
         exportDocx: 'Exportar documento de Word',
         start: 'Iniciar OCR',
+        stopKeep: 'Detener y conservar páginas',
+        discard: 'Cancelar y descartar',
+        savingPages: '{count} páginas reconocidas. Guardando el resultado…',
+        addedCount: 'Texto añadido a {count} páginas.',
+        notRead: 'Faltan {count} por leer.',
+        unreadableCount: 'Páginas ilegibles: {count}',
         keepReading: 'Puedes cerrar esta ventana y seguir leyendo o añadiendo notas.',
         cancel: 'Cancelar OCR',
         stillRunning: {

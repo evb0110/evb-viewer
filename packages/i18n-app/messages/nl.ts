@@ -1533,6 +1533,12 @@ export default {
         noPagesToProcess: 'Geen pagina’s hadden OCR nodig',
         exportDocx: 'Word-document exporteren',
         start: 'OCR starten',
+        stopKeep: 'Stoppen en pagina’s bewaren',
+        discard: 'Annuleren en verwerpen',
+        savingPages: '{count} pagina’s herkend. Resultaat opslaan…',
+        addedCount: 'Tekst toegevoegd aan {count} pagina’s.',
+        notRead: '{count} nog niet gelezen.',
+        unreadableCount: 'Onleesbare pagina’s: {count}',
         keepReading: 'U kunt dit venster sluiten en verder lezen of notities toevoegen.',
         cancel: 'OCR annuleren',
         stillRunning: {

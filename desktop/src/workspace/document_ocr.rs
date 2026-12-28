@@ -239,7 +239,9 @@ impl SharedDocument {
                             if phase == run::Phase::Validating {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
-                            if matches!(document.ocr.status, Status::Running(_)) {
+                            if matches!(document.ocr.status, Status::Running(_))
+                                && !document.ocr.applying()
+                            {
                                 let downloading = matches!(phase, run::Phase::Models(_));
                                 if downloading
                                     != matches!(
@@ -338,9 +340,16 @@ impl SharedDocument {
                 let stopped = handle.clone();
                 let basis = basis.clone();
                 let (cancel, committed) = files::with_reply(place, move || {
-                    edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
-                        stopped.cancelled()
-                    })
+                    let result =
+                        edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
+                            stopped.cancelled()
+                        });
+                    if let Err(error) = &result
+                        && error.code != "cancelled"
+                    {
+                        candidate.output.preserve_checkpoints();
+                    }
+                    result
                 })
                 .cancellable();
                 let _ = run.adoption.set(cancel);
@@ -502,7 +511,7 @@ impl SharedDocument {
 
     /// Stops the run before its result is committed.
     pub fn cancel_ocr(&mut self, cx: &mut Context<Self>) {
-        if self.ocr.active() {
+        if self.ocr.active() && self.ocr.saving.is_none() {
             self.ocr.cancel();
             session::log(json!({"event": "ocr-cancel-requested"}), cx);
             cx.notify();
@@ -544,16 +553,6 @@ impl SharedDocument {
         if let Some(offer) = &mut self.scan.ocr_offer {
             let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
             offer.cover(revision, outline.pages_with_text());
-            // The errors name no page that a later run could be asked for: such a run covers none.
-            // Pages where OCR found no text stay uncovered so the offer still stands for them;
-            // if the diagnostic cap omitted any no-text page number, do not assume the rest covered.
-            if outline.errors.is_empty() && !outline.has_unlisted_no_text() {
-                let no_text = outline.no_text_page_set();
-                offer.cover(
-                    revision,
-                    run.pages.numbers().filter(|page| !no_text.contains(page)),
-                );
-            }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
     }
@@ -1015,7 +1014,15 @@ mod tests {
                         .unwrap();
                     let pages = Pages::Ranges(vec![(page, page)]);
                     let run = document.admit_ocr_for_test(pages);
-                    document.ocr_committed(&run, adopted, Default::default(), cx);
+                    document.ocr_committed(
+                        &run,
+                        adopted,
+                        run::Outline {
+                            pages: vec![(page, "added".into())],
+                            ..Default::default()
+                        },
+                        cx,
+                    );
                     document.offers_ocr()
                 })
             })
@@ -1099,6 +1106,18 @@ mod tests {
                     })
                 })
             };
+        assert!(
+            commit(
+                Pages::All { count: 2 },
+                run::Outline {
+                    pages: vec![(1, "added".into()), (2, "untouched".into())],
+                    ..Default::default()
+                },
+                "stopped",
+                cx
+            ),
+            "untouched page 2 remains eligible"
+        );
         // OCR ran on both pages, but page 2 stayed without text: the offer must still stand.
         let outline_with_missing = run::Outline {
             diagnostics: vec![run::Diagnostic {
@@ -1133,7 +1152,10 @@ mod tests {
         assert!(
             !commit(
                 Pages::Ranges(vec![(2, 2)]),
-                run::Outline::default(),
+                run::Outline {
+                    pages: vec![(2, "added".into())],
+                    ..Default::default()
+                },
                 "pass-3",
                 cx
             ),

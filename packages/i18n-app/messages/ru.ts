@@ -906,6 +906,12 @@ export default {
         noPagesToProcess: 'OCR не требуется ни для одной страницы',
         exportDocx: 'Экспортировать документ Word',
         start: 'Запустить OCR',
+        stopKeep: 'Остановить и сохранить страницы',
+        discard: 'Отменить и сбросить',
+        savingPages: 'Распознано страниц: {count}. Сохраняем результат…',
+        addedCount: 'Текст добавлен на страницах: {count}.',
+        notRead: 'Ещё не прочитано: {count}.',
+        unreadableCount: 'Не удалось прочитать страниц: {count}',
         keepReading: 'Можно закрыть это окно и продолжать читать и добавлять заметки.',
         cancel: 'Отменить OCR',
         stillRunning: {
