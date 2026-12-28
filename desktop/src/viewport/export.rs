@@ -367,14 +367,8 @@ impl Viewer {
             };
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
-            let reveal_target = path.clone();
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = files::run(path.clone(), cx.background_executor(), move || {
+            let work = files::run(path, cx.background_executor(), move || {
                 request.run(chosen?, &stop, &strings, &|done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })
@@ -388,10 +382,21 @@ impl Viewer {
                     return;
                 }
                 let strings = &cx.global::<Settings>().active.strings;
+                let reveal = match &result {
+                    Ok(Outcome::Saved { path, .. }) => Some(path.clone()),
+                    _ => None,
+                };
+                let name = reveal
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 viewer.export.last_result = Some(match &result {
-                    Ok(Outcome::Saved { unavailable }) if !unavailable.is_empty() => {
+                    Ok(Outcome::Saved { unavailable, .. }) if !unavailable.is_empty() => {
                         Ok(serde_json::json!({
                             "partial": true,
+                            "name": name,
                             "unavailablePages": &unavailable[..unavailable.len().min(5)],
                             "more": unavailable.len() > 5,
                         }))
@@ -404,7 +409,7 @@ impl Viewer {
                 let mut description = None;
                 let mut detail = None;
                 let (event, outcome) = match result {
-                    Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => {
+                    Ok(Outcome::Saved { unavailable, .. }) if unavailable.is_empty() => {
                         description = Some(fill(
                             strings.text("notifications.docxSavedDescription"),
                             &[("name", name)],
@@ -418,7 +423,7 @@ impl Viewer {
                             )),
                         )
                     }
-                    Ok(Outcome::Saved { unavailable }) => {
+                    Ok(Outcome::Saved { unavailable, .. }) => {
                         let pages: Vec<String> =
                             unavailable.iter().take(5).map(u32::to_string).collect();
                         let more = unavailable.len() > 5;
@@ -475,7 +480,6 @@ impl Viewer {
                     }
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
-                let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
                 viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
                     seq: next_export_outcome_seq(),
                     description,
@@ -1443,8 +1447,19 @@ impl Viewer {
             source.grant.path.clone(),
             cx.background_executor(),
             move || {
-                prepare(&source, pages, &worker_stop, &mut |done, total| {
-                    let _ = tx.unbounded_send((done, total));
+                use crate::store::reach;
+                let path = source.grant.path.clone();
+                let progress = tx.clone();
+                let result =
+                    reach::while_it_delivers(&path, reach::patience_for(&path), move || {
+                        prepare(&source, pages, &worker_stop, &mut |done, total| {
+                            let _ = progress.unbounded_send((done, total));
+                        })
+                    });
+                // A late read can retain its sender. The view must not wait for it.
+                tx.close_channel();
+                result.unwrap_or_else(|| {
+                    Err(Error::new("timeout", "Print source stopped responding"))
                 })
             },
         )
@@ -2313,6 +2328,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn stopped_print_releases_the_view_before_a_running_copy_answers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("silent-print", cx);
+        let source = cx.read(|cx| view.read(cx).document.as_ref().unwrap().grant.path.clone());
+        let drive = crate::store::reach::drills::Dead::in_copies(&source);
+        let (done, late) = std::sync::mpsc::channel();
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir).unwrap());
+            view.update(cx, |viewer, cx| {
+                viewer.prepare_print(
+                    vec![1],
+                    viewer.shown_generation(),
+                    window,
+                    cx,
+                    move |source, _, stop, _| {
+                        stop.stop();
+                        crate::store::reach::drills::copy(&source.grant.path);
+                        done.send(()).unwrap();
+                        Ok(output::Prepared::for_test(0, vec![]))
+                    },
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.exporting());
+            assert_eq!(
+                viewer.export.outcome.as_ref().unwrap().line,
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("print.cancelled")
+            );
+        });
+        drive.answer();
+        late.recv_timeout(Duration::from_secs(5)).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).exporting()));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn export_stalled_source_leaves_print_pending_and_the_reader_free(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2344,6 +2404,8 @@ mod tests {
             })
         });
         assert_eq!(guard.waiting_count(), 0, "Stop withdraws a queued print");
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).exporting()));
         guard.release();
         let _ = fs::remove_dir_all(dir);
     }
@@ -2369,14 +2431,22 @@ mod tests {
             });
         });
         let output = dir.join("partial.docx");
+        fs::write(&output, b"complete").unwrap();
+        let sibling =
+            crate::store::fsio::resolve_destination(&dir.join("partial (incomplete).docx"))
+                .unwrap();
         cx.simulate_new_path_selection(|_| Some(output.clone()));
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
-            assert!(output.exists());
-            assert!(viewer.export.outcome.as_ref().unwrap().warn);
+            assert_eq!(fs::read(&output).unwrap(), b"complete");
+            assert!(sibling.exists());
+            let notice = viewer.export.outcome.as_ref().unwrap();
+            assert!(notice.warn && notice.line.contains("partial (incomplete).docx"));
+            assert_eq!(notice.reveal.as_ref(), Some(&sibling));
             let receipt = viewer.export_result().unwrap().unwrap();
             assert_eq!(receipt["partial"], true);
+            assert_eq!(receipt["name"], "partial (incomplete).docx");
             assert_eq!(receipt["unavailablePages"], serde_json::json!([1]));
         });
         let _ = fs::remove_dir_all(dir);

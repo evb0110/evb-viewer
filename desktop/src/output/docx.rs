@@ -17,7 +17,7 @@ use crate::{
 };
 use std::{
     io::{self, BufWriter},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const WINDOW: u32 = 64;
@@ -32,7 +32,10 @@ pub struct Request {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Saved { unavailable: Vec<u32> },
+    Saved {
+        unavailable: Vec<u32>,
+        path: PathBuf,
+    },
     NoText,
     Cancelled,
 }
@@ -134,7 +137,7 @@ impl Request {
                             io::Error::other(error.to_string())
                         }
                     })?;
-                for (number, page) in read {
+                for (number, page) in requested_pages(numbers, read) {
                     snapshot::check(stop)?;
                     drill::delay_at("docx-page");
                     if matches!(&page, Read::Unavailable)
@@ -171,7 +174,7 @@ impl Request {
             Ok(Some(page)) => Some(page),
             Err(error) => return failed(error.into()),
         };
-        match destination.write(
+        match destination.write_document(
             self.source.store.root(),
             &|| snapshot::check(stop),
             |file| {
@@ -181,11 +184,37 @@ impl Request {
                 });
                 docx::write(BufWriter::new(file), pages, self.fallback_rtl, &|| {
                     stop.stopped()
-                })
+                })?;
+                Ok(!unavailable.is_empty())
             },
         ) {
-            Ok(_) => Ok(Outcome::Saved { unavailable }),
+            Ok((_, path)) => Ok(Outcome::Saved { unavailable, path }),
             Err(error) => failed(error),
         }
     }
+}
+
+fn requested_pages(
+    numbers: &[u32],
+    read: Vec<(u32, Read)>,
+) -> impl Iterator<Item = (u32, Read)> + '_ {
+    let mut replies: std::collections::BTreeMap<_, _> = read.into_iter().collect();
+    numbers
+        .iter()
+        .map(move |&n| (n, replies.remove(&n).unwrap_or(Read::Unavailable)))
+}
+
+#[test]
+fn a_short_catalog_marks_missing_requested_pages_unavailable() {
+    let replies = vec![(1, Read::Empty), (3, Read::Empty)];
+    let pages: Vec<_> = requested_pages(&[1, 2, 3, 5], replies).collect();
+    assert!(matches!(
+        &pages[..],
+        [
+            (1, Read::Empty),
+            (2, Read::Unavailable),
+            (3, Read::Empty),
+            (5, Read::Unavailable)
+        ]
+    ));
 }

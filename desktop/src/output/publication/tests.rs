@@ -85,6 +85,67 @@ fn fail_second() {
 }
 
 #[test]
+fn partial_word_files_use_a_free_sibling_only_when_replacing() {
+    for existing in [false, true] {
+        let b = Batch::new();
+        let target = b.path("book.docx");
+        if existing {
+            fs::write(&target, b"complete").unwrap();
+        }
+        let taken = b.path("book (incomplete).docx");
+        fs::write(&taken, b"other").unwrap();
+        let (_, saved) = b
+            .select("book.docx")
+            .write_document(&b.store, &|| Ok(()), |file| {
+                file.write_all(b"partial")?;
+                Ok(true)
+            })
+            .unwrap();
+        if existing {
+            assert_eq!(fs::read(&target).unwrap(), b"complete");
+            assert_eq!(saved, b.path("book (incomplete)-1.docx"));
+        } else {
+            assert_eq!(saved, target);
+        }
+        assert_eq!(fs::read(saved).unwrap(), b"partial");
+        assert_eq!(fs::read(taken).unwrap(), b"other");
+    }
+}
+
+#[test]
+fn a_late_writer_at_the_incomplete_name_is_never_replaced() {
+    let b = Batch::new();
+    fs::write(b.path("book.docx"), b"complete").unwrap();
+    let sibling = b.path("book (incomplete).docx");
+    testing::on("export-promote", move || fs::write(&sibling, b"late"));
+    let result = b
+        .select("book.docx")
+        .write_document(&b.store, &|| Ok(()), |file| {
+            file.write_all(b"partial")?;
+            Ok(true)
+        });
+    assert!(result.is_err());
+    assert_eq!(fs::read(b.path("book.docx")).unwrap(), b"complete");
+    assert_eq!(fs::read(b.path("book (incomplete).docx")).unwrap(), b"late");
+}
+
+#[test]
+fn a_partial_sibling_that_cannot_be_installed_keeps_the_original() {
+    let b = Batch::new();
+    fs::write(b.path("book.docx"), b"complete").unwrap();
+    testing::on("export-promote", || Err(io::ErrorKind::StorageFull.into()));
+    let result = b
+        .select("book.docx")
+        .write_document(&b.store, &|| Ok(()), |file| {
+            file.write_all(b"partial")?;
+            Ok(true)
+        });
+    assert!(result.is_err());
+    assert_eq!(fs::read(b.path("book.docx")).unwrap(), b"complete");
+    assert!(!b.path("book (incomplete).docx").exists());
+}
+
+#[test]
 fn a_stream_cannot_overwrite_a_later_writer_or_leave_an_incomplete_package() {
     for existing in [true, false] {
         let b = Batch::new();
