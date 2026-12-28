@@ -82,7 +82,7 @@ impl Slot {
     }
 }
 
-fn read(dir: &Path) -> io::Result<Value> {
+fn identity(dir: &Path) -> io::Result<Value> {
     let waiting = dir.join(WAITING);
     let file = if waiting.try_exists()? {
         waiting
@@ -95,6 +95,14 @@ fn read(dir: &Path) -> io::Result<Value> {
         return Err(fsio::invalid("bad result id"));
     }
     receipt.as_object_mut().unwrap().remove("verify");
+    Ok(receipt)
+}
+
+fn read(dir: &Path) -> io::Result<Value> {
+    with_file(dir, identity(dir)?)
+}
+
+fn with_file(dir: &Path, mut receipt: Value) -> io::Result<Value> {
     receipt["file"] = payload(dir)?.to_string_lossy().as_ref().into();
     Ok(receipt)
 }
@@ -136,15 +144,33 @@ impl Output {
         let mut results = vec![];
         for entry in entries {
             let entry = match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
-                Ok((kind, dir)) if kind.is_dir() && Slot::waiting(&dir) => dir,
+                Ok((kind, dir))
+                    if kind.is_dir()
+                        && [WAITING, PREPARED]
+                            .iter()
+                            .any(|n| dir.join(n).try_exists().unwrap_or(true)) =>
+                {
+                    dir
+                }
                 Ok(_) => continue,
                 Err(e) => {
                     results.push((slots.root.clone(), Err(e)));
                     continue;
                 }
             };
-            let result = read(&entry).and_then(|mut r| {
-                let id = r["id"].as_str().unwrap();
+            let result = identity(&entry).and_then(|receipt| {
+                let id = receipt["id"].as_str().unwrap();
+                let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
+                let exists = doc.try_exists();
+                // Reserve even if the store or the payload has gone offline.
+                if !matches!(exists, Ok(false)) {
+                    adoptions.insert(id.to_owned());
+                }
+                let existing = exists?;
+                if !existing && !Slot::waiting(&entry) {
+                    return Ok(None);
+                }
+                let mut r = with_file(&entry, receipt.clone())?;
                 let marker = store.root().join(format!(".{id}"));
                 if marker.try_exists()? {
                     let _owner = claim(&entry, &r)?;
@@ -152,12 +178,11 @@ impl Output {
                         return Err(fsio::invalid("invalid result acknowledgement"));
                     }
                     retire(&entry)?;
+                    adoptions.remove(id);
                     fsio::remove_on_drive(&marker)?;
                     return Ok(None);
                 }
-                let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
-                if doc.try_exists()? {
-                    adoptions.insert(id.to_owned());
+                if existing {
                     if store.leaves_alone(id) {
                         return Err(fsio::invalid("adoption refused"));
                     }
@@ -228,32 +253,44 @@ pub fn act<T>(
     {
         return Err(changed());
     }
-    let mut made = None;
-    if discard {
+    let made = if discard && !existing {
         retire(dir)?;
+        None
     } else {
         let file = dir.join(r["file"].as_str().unwrap());
-        let hash = witness::content_of_path(&file, file.metadata()?.len())?;
-        if r.get("content").is_some_and(|v| v != &hash) {
-            return Err(changed());
-        }
-        let selected = if existing {
+        let original = if existing {
             let m = crate::store::meanwhile::read_manifest(&doc)?;
-            let rev = m
-                .current
-                .filter(|v| v.id == 1 && m.next == 2 && m.destination.is_none())
-                .ok_or_else(changed)?;
-            if !witness::holds(&doc.join(rev.file), &hash)? {
+            if m.current.is_none() && m.baseline.is_none() {
                 return Err(changed());
             }
+            m.current
+                .filter(|rev| rev.id == 1 && m.next == 2 && m.destination.is_none())
+        } else {
+            None
+        };
+        // A later edit belongs to document recovery. Discard applies only
+        // to the waiting PDF, never to the adopted document.
+        if !discard && (!existing || original.is_some()) {
+            let hash = witness::content_of_path(&file, file.metadata()?.len())?;
+            if r.get("content").is_some_and(|v| v != &hash) {
+                return Err(changed());
+            }
+            if let Some(rev) = original
+                && !witness::holds(&doc.join(rev.file), &hash)?
+            {
+                return Err(changed());
+            }
+        }
+        let selected = if existing {
             fsio::sync_dir(doc.parent().unwrap())?;
             Selected::AlreadyAdopted(id.to_owned())
         } else {
             Selected::Pdf(&file)
         };
-        made = Some(adopt(selected)?);
+        let made = adopt(selected)?;
         consume(dir, store, id)?;
-    }
+        Some(made)
+    };
     if !Slot::waiting(dir) {
         let _ = DirCheckpoints::discard(dir, slot.owner.take().unwrap());
     }

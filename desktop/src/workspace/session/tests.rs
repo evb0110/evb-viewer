@@ -19279,3 +19279,91 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
     });
     fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn finished_scan_reserves_the_adoption_while_the_payload_is_offline(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("offline-scan", false, cx);
+}
+
+#[gpui::test]
+fn finished_scan_discard_reopens_the_edited_adoption(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("edited-scan", true, cx);
+}
+
+fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppContext) {
+    use crate::{
+        jobs::{Output, checkpoint::waiting::WAITING},
+        store::directory::{Change, Mutation},
+    };
+    use std::fs;
+    let (root, handle, _visual) = window_of(scratch, &["source.pdf"], cx);
+    let store = Store::open(&root.join("store")).unwrap();
+    let dir = root
+        .join("finished-v1/engine-checkpoints")
+        .join("a".repeat(64));
+    let file = dir.join("job/output");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut bytes = crate::whiteboard::build_blank_pdf(1);
+    fs::write(&file, &bytes).unwrap();
+    let id = "finished-made";
+    fs::write(
+        dir.join(WAITING),
+        json!({"id":id,"kind":"scan-convert","name":"made.pdf"}).to_string(),
+    )
+    .unwrap();
+    let mut doc = DocumentDirectory::generated(&store, "made.pdf", Some(id.into()), &file).unwrap();
+    if discard {
+        let edit = b"\n% second revision\n%%EOF\n";
+        doc.mutate(Some(1), Mutation::new(Change::Append(edit)))
+            .unwrap();
+        assert_eq!(doc.state().current.unwrap().id, 2);
+        bytes.extend_from_slice(edit);
+    }
+    drop(doc);
+    if !discard {
+        fs::rename(dir.join("job"), root.join("offline")).unwrap();
+        let mut waiting = Waiting::default();
+        assert!(finished::reserve(&root, &store, &mut waiting).is_empty());
+        let restore = claim_with(&Checkpoints::new(store.clone()), &waiting).unwrap();
+        assert!(restore.recovered.is_empty());
+        fs::rename(root.join("offline"), dir.join("job")).unwrap();
+    }
+    cx.update(|cx| {
+        use_profile(Some(root.clone()), cx);
+        cx.global_mut::<Session>().store = Some(store.clone());
+        finished::refresh(cx);
+    });
+    cx.run_until_parked();
+    let toast = format!("scan-{}", dir.display());
+    let choose = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        let item = host.read(cx).item_for_test(&toast).unwrap();
+        let action = if discard {
+            "externalDocuments.discardResult"
+        } else {
+            "scanCleanup.activity.step.open"
+        };
+        item.actions
+            .iter()
+            .find(|a| a.id.as_ref() == action)
+            .unwrap()
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| choose(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let mut found = documents(cx).filter(|d| d.read(cx).directory().as_deref() == Some(id));
+        assert_eq!(
+            fs::read(found.next().unwrap().read(cx).view_path()).unwrap(),
+            bytes
+        );
+        assert!(found.next().is_none());
+        assert!(!handle.read(cx).unwrap().toasts().read(cx).contains(&toast));
+    });
+    assert!(Output::recover(&root, &store).is_empty());
+    delete_profile(&root, cx);
+}
