@@ -311,7 +311,8 @@ fn the_button_waits_for_an_annotation_that_says_something(cx: &mut gpui::TestApp
 fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::TestAppContext) {
     use crate::viewport::agent::Run;
     let (dir, view, cx) = editable_tab("partial-marked-words", cx);
-    cx.update(|window, cx| {
+    cx.executor().allow_parking();
+    let mut wait = cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
             // The second mark stands on nothing that could be read.
@@ -329,17 +330,30 @@ fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::
                 window,
                 cx,
             );
-            let Ok(Run::Done(reply)) = run else {
-                panic!("the page is on the screen");
+            let Ok(Run::Wait(wait)) = run else {
+                panic!("uncached resident marks must run in the worker, not on the window thread");
             };
-            assert_eq!(reply["previewTextComplete"], false);
-            let items = reply["annotations"].as_array().unwrap();
-            assert_eq!(items.len(), 2);
-            for item in items {
-                let words = if item["id"] == "bare" { "😀" } else { "" };
-                assert_eq!(item["previewText"], words);
-                assert_eq!(item["previewTextComplete"], false);
-            }
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            assert!(
+                viewer.export.outcome.is_none() && viewer.export._task.is_some(),
+                "Copy/Export must extract uncached resident words in the export worker"
+            );
+            wait
+        })
+    });
+    cx.run_until_parked();
+    let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    assert_eq!(reply["previewTextComplete"], false);
+    let items = reply["annotations"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        let words = if item["id"] == "bare" { "😀" } else { "" };
+        assert_eq!(item["previewText"], words);
+        assert_eq!(item["previewTextComplete"], false);
+    }
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.filter_gaps(true).unwrap().partial);
             let copied = viewer.annotation_copy_text(&mark("bare", "", 0.18));
             assert_eq!(copied, ("😀".to_owned(), true));
             viewer.controls.say_marked_words_copied(copied.1);
@@ -347,7 +361,6 @@ fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::
                 viewer.controls.copy_notice_key(),
                 Some("annotations.partlyReadMarks")
             );
-            viewer.take_out_annotations(TakeOut::Copy, cx);
             let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
             let warning = "Some text under the marks could not be read, so words may be missing.";
             assert_eq!(toast.description.as_deref(), Some(warning));
@@ -377,9 +390,12 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
         words
     };
     let row = |id: &str, words: Option<&str>| (id.to_owned(), words.map(str::to_owned));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| show_two_highlights(viewer, window, cx));
+    });
+    cx.run_until_parked();
     let mut wait = cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            show_two_highlights(viewer, window, cx);
             let input = serde_json::Map::new();
             let mut list = |viewer: &mut Viewer, action: &str, cx: &mut Context<Viewer>| {
                 viewer
@@ -387,7 +403,7 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
                     .unwrap()
             };
             let Run::Done(reply) = list(viewer, "annotation.list", cx) else {
-                panic!("the page is on the screen");
+                panic!("the page's accepted marked words are already settled");
             };
             let both = [row("bare", Some("😀")), row("noted", Some("A😀"))];
             assert_eq!(words(&reply, "annotations"), both);
@@ -459,5 +475,107 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
         assert_eq!(outcome.description.as_deref(), Some(warning));
         assert!(outcome.warn);
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn page_worker_superseded_highlights_never_match_the_filter(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("moving-mark", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            let filter = viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx);
+            filter.update(cx, |filter, cx| filter.set_text("A😀", window, cx));
+            assert!(viewer.filter_gaps(true).is_none());
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            assert!(viewer.export._task.is_none());
+            viewer.open_annotations_more_menu(Default::default(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.annotations_to_take_out(cx).len(), 1);
+            use crate::viewport::controls::Choice;
+            let copy = |c: &Choice| matches!(c, Choice::TakeOut(TakeOut::Copy));
+            assert!(viewer.controls.menu_choice_matching(copy, cx).is_some());
+            for left in [0.6, 0.18] {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let quad = mark("noted", "Check", left).fields["quadPoints"].clone();
+                edits
+                    .update(
+                        "noted",
+                        json!({"quadPoints":quad}).as_object().unwrap().clone(),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.read_marked_words(cx);
+                assert!(viewer.annotations_to_take_out(cx).is_empty());
+            }
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.filter_gaps(true).is_some());
+            assert!(viewer.annotations_to_take_out(cx).is_empty());
+            let filter = viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx);
+            filter.update(cx, |filter, cx| filter.set_text("😀", window, cx));
+            assert_eq!(viewer.annotations_to_take_out(cx).len(), 2);
+            viewer.document.as_mut().unwrap().id += 1;
+            assert!(viewer.annotations_to_take_out(cx).is_empty());
+            viewer.read_marked_words(cx);
+            assert!(viewer.filter_gaps(true).is_none());
+        });
+        window.remove_window();
+    });
+    drop(view);
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn page_worker_copy_never_waits_for_a_held_folder(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("held-copy", cx);
+    let mut lane = files::testing::Guard::new(2, std::time::Duration::from_secs(3600));
+    lane.hold(dir.join("held.pdf"));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(lane.waiting_count(), 0);
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("A😀"));
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().marked_words.forget();
+            viewer.document.as_mut().unwrap().text = Default::default();
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(lane.waiting_count(), 1);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.cancel_export(cx)));
+    cx.run_until_parked();
+    assert_eq!(lane.waiting_count(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn page_worker_changed_copy_warns(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("changed-copy", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            viewer.document.as_mut().unwrap().id += 1;
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).export.outcome.as_ref().unwrap().warn));
     let _ = std::fs::remove_dir_all(dir);
 }

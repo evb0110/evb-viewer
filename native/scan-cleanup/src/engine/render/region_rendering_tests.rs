@@ -2033,6 +2033,38 @@ fn facing_page_proof_handles_diagonal_unrelated_moved_divider_and_tilted_page() 
         "diagonal crossing moved divider should be removed (left {moved_diag})"
     );
 
+    // Exercise the final strip suppression on the same print the divider
+    // left alone. The one-pixel gap separates the two marks.
+    for output_mode in [OutputMode::Grayscale, OutputMode::Mixed] {
+        let options = CleanupOptions {
+            output_mode,
+            ..base_opts.clone()
+        };
+        let result = clean_page(&spread, &options, 0).unwrap();
+        let leaf = &result.outputs[1];
+        let map = leaf.metadata.forward_transform.unwrap();
+        let ink = |x: usize, y: usize| {
+            let p = map.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            p.x >= 0.
+                && p.y >= 0.
+                && p.x < leaf.image.width() as f64
+                && p.y < leaf.image.height() as f64
+                && leaf.image.get(p.x as usize, p.y as usize) < 128
+        };
+        let kept = (520..532)
+            .flat_map(|y| (801..806).map(move |x| (x, y)))
+            .filter(|&(x, y)| ink(x, y))
+            .count();
+        assert!(
+            kept >= 30,
+            "{output_mode:?}: only {kept} pixels of the separate mark survived"
+        );
+        assert!(
+            (800..870).all(|x| ink(x, 741)),
+            "{output_mode:?}: table rule cut back"
+        );
+    }
+
     // Case C: Tilted page (+3.5 deg skew).
     let mut tilted_opts = base_opts;
     tilted_opts.manual_skew_degrees = Some(3.5);

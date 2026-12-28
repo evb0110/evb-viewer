@@ -100,6 +100,7 @@ fn stays(what: &str, error: &dyn std::fmt::Display) {
 /// unsaved in the folder of the old app, so each checkpoint names them again and the next start tries again.
 #[derive(Default)]
 pub struct Waiting {
+    pub adoptions: BTreeSet<String>,
     /// Each result, with the document that holds it where only the checkpoint could not be written.
     pub results: BTreeMap<PathBuf, Option<String>>,
     /// The copies of the store that still name the result as the file they save to. The store itself sees

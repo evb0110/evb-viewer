@@ -190,6 +190,8 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    #[serde(default)]
+    pub right_to_left: bool,
     /// Whether the document carries document-wide attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`).
     #[serde(default)]
     pub has_attachments: bool,
@@ -914,7 +916,11 @@ pub(crate) fn layout_result(
     };
     if sheet.number == 0
         || sheet.number > sheet.output_count
-        || sheet.output_count > sources
+        || payload["sheet"]
+            .get(1)
+            .map_or(sheet.output_count > sources, |total| {
+                *total != sheet.output_count
+            })
         || payload["previewPage"] != sheet.number
         || !(1..=2).contains(&sheet.placements.len())
         || ![
@@ -1618,7 +1624,7 @@ impl Scratch {
     }
 
     /// Dropping it leaves the files, locked while this process runs.
-    fn keep(&self) {
+    pub(crate) fn keep(&self) {
         self.2.store(true, Ordering::Relaxed);
     }
 }
