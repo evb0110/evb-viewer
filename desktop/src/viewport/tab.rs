@@ -921,8 +921,7 @@ impl Viewer {
         if !doc.grant.same_document(opened.grant()) {
             return;
         }
-        let (client, replies) = opened.reader.subscribe();
-        let Ok(pump) = self.pump(doc.id, replies, cx) else {
+        let Ok((client, pump)) = self.pump(doc.id, &opened.reader, cx) else {
             self.editor.feedback_key("errors.file.changedWhileOpening");
             return;
         };

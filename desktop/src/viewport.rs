@@ -1762,13 +1762,7 @@ impl Viewer {
             return;
         }
         let opened = opened.and_then(|opened| {
-            let (session, replies) = opened.reader.subscribe();
-            // An inert reader has no engine thread or replies to pump.
-            #[cfg(test)]
-            if session.process_id() == reader::INERT_PID {
-                return Ok((opened, session, Task::ready(())));
-            }
-            let pump = self.pump(id, replies, cx)?;
+            let (session, pump) = self.pump(id, &opened.reader, cx)?;
             Ok((opened, session, pump))
         });
         let (
@@ -1974,9 +1968,15 @@ impl Viewer {
     fn pump(
         &self,
         id: u64,
-        replies: std::sync::mpsc::Receiver<reader::Message>,
+        reader: &Arc<reader::Reader>,
         cx: &mut Context<Self>,
-    ) -> Result<Task<()>, Error> {
+    ) -> Result<(reader::Client, Task<()>), Error> {
+        let (session, replies) = reader.subscribe();
+        // An inert reader has no engine thread or replies to pump.
+        #[cfg(test)]
+        if session.process_id() == reader::INERT_PID {
+            return Ok((session, Task::ready(())));
+        }
         let (sender, mut receiver) = channel::unbounded();
         thread::Builder::new()
             .name("evb-view-pump".into())
@@ -2010,7 +2010,7 @@ impl Viewer {
                 }
             })
             .map_err(|error| Error::new("spawn", error))?;
-        Ok(cx.spawn(async move |this, cx| {
+        let pump = cx.spawn(async move |this, cx| {
             while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
                     .update(cx, |viewer, cx| {
@@ -2021,7 +2021,8 @@ impl Viewer {
                     break;
                 }
             }
-        }))
+        });
+        Ok((session, pump))
     }
 
     fn reply(
