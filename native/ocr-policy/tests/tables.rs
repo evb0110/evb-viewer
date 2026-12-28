@@ -505,15 +505,27 @@ fn sideways_lines_are_not_a_table() {
 
 #[test]
 fn a_hebrew_ledger_reads_right_first_without_renumbering_cells() {
-    let mut lines = vec![];
-    for y in [10., 210.] {
-        let entry = |text, x| vec![word(text, [x, y, x + 30., y + 20.])];
-        lines.push(line(Direction::Ltr, None, entry("12", 10.)));
-        lines.push(line(Direction::Rtl, None, entry("ספר", 220.)));
-    }
-    let mut page = layer(lines);
-    tables::apply(&mut page, &grid());
-    let cells = page.blocks.iter().filter_map(|b| b.table_cell.as_ref());
-    let order: Vec<_> = cells.map(|c| (c.row, c.col)).collect();
-    assert_eq!(order, [(0, 1), (0, 0), (1, 1), (1, 0)]);
+    let order = |labels: [&str; 2]| {
+        let mut lines = vec![];
+        for (y, label) in [10., 210.].into_iter().zip(labels) {
+            let entry = |text, x| vec![word(text, [x, y, x + 30., y + 20.])];
+            lines.push(line(Direction::Ltr, None, entry("12", 10.)));
+            let direction = if label.is_ascii() {
+                Direction::Ltr
+            } else {
+                Direction::Rtl
+            };
+            lines.push(line(direction, None, entry(label, 220.)));
+        }
+        let mut page = layer(lines);
+        tables::apply(&mut page, &grid());
+        let cells = page.blocks.iter().filter_map(|b| b.table_cell.as_ref());
+        cells.map(|c| (c.row, c.col)).collect::<Vec<_>>()
+    };
+    let physical = [(0, 0), (0, 1), (1, 0), (1, 1)];
+    assert_eq!(order(["ספר", "ספר"]), [(0, 1), (0, 0), (1, 1), (1, 0)]);
+    assert_eq!(order(["Book", "Book"]), physical);
+    assert_eq!(order(["ספר", "Book"]), physical);
+    assert_eq!(order(["ספר Book", "ספר"]), physical);
+    assert_eq!(order(["17", "23"]), physical);
 }
