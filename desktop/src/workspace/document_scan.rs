@@ -6454,7 +6454,8 @@ mod tests {
 
         cx.update(|cx| release_scan_writes(gate_1, cx));
         exhaust_write_retries(cx);
-        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2]);
+        // Page choices live in this process, so the lost settings file does not lose them.
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2, 3]);
 
         fail_and_revert.store(false, Ordering::SeqCst);
         cx.update(|cx| release_scan_writes(gate_2, cx));
