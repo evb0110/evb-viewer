@@ -2472,6 +2472,165 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn a_failed_save_does_not_grant_a_second_unverified_copy(cx: &mut TestAppContext) {
+    use crate::store::{
+        ROOM,
+        fsio::NO_CLONE,
+        lease, manifest,
+        reach::{self, drills},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let source = root.path().join("Book.pdf");
+    NO_CLONE.set(true);
+    ROOM.set(Some(false));
+    drill::on("whole-read", || Err(io::ErrorKind::Interrupted.into()));
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    drill::clear();
+    let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+    let dir = disk.store.root().join(manifest::DOCUMENTS_DIR).join(&id);
+    let record =
+        || manifest::decode_bytes(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(record().current.is_none() && record().opened_content().is_none());
+
+    let path = root.path().join("busy.pdf");
+    std::fs::write(&path, b"busy").unwrap();
+    let drive = drills::Dead::in_copies(&path);
+    let asked = path.clone();
+    assert!(
+        reach::work(std::slice::from_ref(&path), move || {
+            let _lease = lease::lock_destination(&asked).unwrap();
+            drills::copy(&asked);
+        })
+        .is_none()
+    );
+    assert!(lease::is_left_locked(&path));
+    let ticket = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let intent = document::FailedSave::SaveAs {
+                path: path.clone(),
+                fact: None,
+            };
+            doc.begin_save(
+                intent,
+                &crate::engine::file_revision(&source).unwrap(),
+                std::sync::Arc::from([PAGE]),
+                cx,
+            )
+            .unwrap()
+            .unwrap()
+        })
+    });
+    let done = ticket.run();
+    drive.answer();
+    drills::next_start(&path);
+    assert!(
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx)))
+            .is_err()
+    );
+    let modified = source.metadata().unwrap().modified().unwrap();
+    std::fs::write(&source, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    ROOM.set(Some(true));
+    disk.settle(cx);
+    ROOM.set(None);
+    NO_CLONE.set(false);
+    assert_eq!(cx.read(|cx| shared.read(cx).directory().unwrap()), id);
+    let after = record();
+    assert!(
+        after.current.is_none(),
+        "the replacement became the working copy"
+    );
+    assert!(
+        after.opened_content().is_none(),
+        "the replacement became the opening proof"
+    );
+    assert!(dir.join(after.drafts.unwrap()).exists());
+}
+
+#[gpui::test]
+fn a_late_copy_cannot_adopt_a_same_time_replacement(cx: &mut TestAppContext) {
+    use crate::store::{ROOM, fsio::NO_CLONE, manifest};
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    NO_CLONE.set(true);
+    ROOM.set(Some(false));
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+    let dir = disk.store.root().join(manifest::DOCUMENTS_DIR).join(id);
+    let record =
+        || manifest::decode_bytes(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(record().current.is_none());
+    let known = record().opened_content().unwrap().to_owned();
+    let drafts = dir.join(record().drafts.unwrap());
+    let note = std::fs::read(&drafts).unwrap();
+    let source = root.path().join("Book.pdf");
+    let modified = source.metadata().unwrap().modified().unwrap();
+    std::fs::write(&source, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    ROOM.set(Some(true));
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    ROOM.set(None);
+    NO_CLONE.set(false);
+    let after = record();
+    assert!(after.current.is_none(), "the retry adopted another book");
+    assert_eq!(after.opened_content(), Some(known.as_str()));
+    assert_eq!(dir.join(after.drafts.unwrap()), drafts);
+    assert_eq!(std::fs::read(drafts).unwrap(), note);
+    assert_eq!(
+        cx.read(|cx| shared
+            .read(cx)
+            .note(seed.tab.tab_id.as_ref().unwrap())
+            .unwrap()
+            .text
+            .clone()),
+        "Mine"
+    );
+}
+
+#[gpui::test]
+fn an_open_tab_can_finish_a_copy_without_another_edit(cx: &mut TestAppContext) {
+    use crate::store::{ROOM, fsio::NO_CLONE, manifest};
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    NO_CLONE.set(true);
+    ROOM.set(Some(false));
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+    let dir = disk.store.root().join(manifest::DOCUMENTS_DIR).join(id);
+    let record =
+        || manifest::decode_bytes(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(record().current.is_none());
+    ROOM.set(Some(true));
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    ROOM.set(None);
+    NO_CLONE.set(false);
+    let copy = record().current.expect("space returned, no further edit");
+    assert_eq!(
+        std::fs::read(dir.join(copy.file)).unwrap(),
+        std::fs::read(root.path().join("Book.pdf")).unwrap()
+    );
+}
+
 /// The disk is full while the reader edits, and then has room again. Nobody types another word.
 #[cfg(unix)]
 #[gpui::test]

@@ -1055,16 +1055,23 @@ pub enum BlankVerdict {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PaperTurn {
+    Unknown,
+    Held,
+    #[serde(untagged)]
+    Angle(f64),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisOutputMetadata {
-    /// Measured on the untrimmed sheet, before any paper is removed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub intact_straight_frame: bool,
+    /// A nonzero proposal still needs the output-resolution perimeter check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_turn: Option<PaperTurn>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trim_margin_specks: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub straight_confirmed: bool,
     #[serde(default)]
     pub blank_verdict: BlankVerdict,
     pub half: PageHalf,

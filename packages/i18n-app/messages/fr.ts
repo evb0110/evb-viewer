@@ -1607,6 +1607,7 @@ export default {
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
         pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
+        selectionUnavailable: 'Impossible de sélectionner ce texte.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {
@@ -2463,6 +2464,7 @@ export default {
         rotateCcw: 'Pivoter dans le sens antihoraire',
         insertBefore: 'Insérer des pages avant',
         insertAfter: 'Insérer des pages après',
+        insertBlankPage: 'Insérer une page vierge',
         setOpeningPage: 'Définir comme page d’ouverture',
         resetOpeningPage: 'Réinitialiser la page d’ouverture',
         selectAll: 'Tout sélectionner',
@@ -2499,6 +2501,18 @@ export default {
         extractOmitAttachments: 'Exclure les pièces jointes du document',
         extractOmitMetadata: 'Exclure les métadonnées du document',
         extractAction: 'Extraire…',
+        deletedDone: plural({
+            one: '{count} page supprimée',
+            other: '{count} pages supprimées',
+        }),
+        movedDone: plural({
+            one: '{count} page déplacée',
+            other: '{count} pages déplacées',
+        }),
+        rotatedDone: plural({
+            one: '{count} page pivotée',
+            other: '{count} pages pivotées',
+        }),
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -3364,6 +3378,9 @@ export default {
         scopeSelectedPage: 'Page sélectionnée ({page})',
         apply: 'Appliquer le recadrage',
         removeCrop: 'Supprimer le recadrage',
+        mirrorMargins: 'Inverser les marges gauche et droite sur les pages paires et impaires',
+        previewEven: 'Paires',
+        previewOdd: 'Impaires',
     },
     equalizeSizes: {
         dialogTitle: 'Uniformiser la taille des pages',

@@ -241,6 +241,7 @@ struct OpeningDrafts {
 }
 
 pub struct DocumentDirectory {
+    first_copy: bool,
     id: String,
     root: PathBuf,
     dir: PathBuf,
@@ -308,6 +309,7 @@ impl DocumentDirectory {
             meanwhile: None,
             opening: None,
             running: None,
+            first_copy: false,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
@@ -426,6 +428,7 @@ impl DocumentDirectory {
         }
         let base = Manifest::new(ext.clone(), file_name);
         let mut doc = Self::blank(store, id, base.clone());
+        doc.first_copy = true;
         if !fsio::list(&doc.dir)?.is_empty() {
             return Err(StoreError::Invalid(format!(
                 "document directory {} already exists",
@@ -1539,6 +1542,11 @@ impl DocumentDirectory {
             ..self.create_revision_file(&name, Source::Move(copy), false)?
         };
         self.commit_first(name, created).map(drop)
+    }
+
+    /// Only a newly opened document can try once without an opening hash.
+    pub fn take_first_copy(&mut self) -> bool {
+        std::mem::take(&mut self.first_copy)
     }
 
     /// A name in the directory for a copy still being written, one that recovery removes.

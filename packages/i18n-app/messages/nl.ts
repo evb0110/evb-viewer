@@ -1601,6 +1601,7 @@ export default {
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
         pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
+        selectionUnavailable: 'Deze tekst kon niet worden geselecteerd.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
@@ -2456,6 +2457,7 @@ export default {
         rotateCcw: 'Linksom draaien',
         insertBefore: 'Pagina’s ervoor invoegen',
         insertAfter: 'Pagina’s erna invoegen',
+        insertBlankPage: 'Lege pagina invoegen',
         setOpeningPage: 'Instellen als openingspagina',
         resetOpeningPage: 'Openingspagina herstellen',
         selectAll: 'Alles selecteren',
@@ -2491,6 +2493,18 @@ export default {
         extractOmitAttachments: 'Bijlagen van het hele document weglaten',
         extractOmitMetadata: 'Documentmetagegevens weglaten',
         extractAction: 'Extraheren…',
+        deletedDone: plural({
+            one: '{count} pagina verwijderd',
+            other: '{count} pagina’s verwijderd',
+        }),
+        movedDone: plural({
+            one: '{count} pagina verplaatst',
+            other: '{count} pagina’s verplaatst',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina gedraaid',
+            other: '{count} pagina’s gedraaid',
+        }),
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -3343,6 +3357,9 @@ export default {
         scopeSelectedPage: 'Geselecteerde pagina ({page})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
+        mirrorMargins: 'Linker- en rechtermarge spiegelen op even en oneven pagina’s',
+        previewEven: 'Even',
+        previewOdd: 'Oneven',
     },
     equalizeSizes: {
         dialogTitle: 'Pagina’s dezelfde grootte geven',

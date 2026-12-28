@@ -759,6 +759,68 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn screen_reader_selection_releases_the_focused_link(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("accessible-link", cx);
+        let [point, _] = mount(&view, cx, true);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                let id = doc.id;
+                let key = doc.text.link_key(point).expect("placed link");
+                doc.text.focus_link(key);
+                let (run, data) =
+                    crate::selection::tests::first_character_action(accesskit::NodeId(1));
+                viewer.select_page_text(id, &[run], Some(&data), window, cx);
+                let text = &viewer.document.as_ref().unwrap().text;
+                assert!(!text.copy_text().is_empty());
+                assert_eq!(text.focused_link(), None);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn screen_reader_armed_markup_commits_the_selected_passage(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::Action::*;
+        let (dir, view, cx) = editable_tab("accessible-armed", cx);
+        for (action, subtype) in [
+            (Highlight, "Highlight"),
+            (Underline, "Underline"),
+            (StrikeOut, "StrikeOut"),
+            (Squiggly, "Squiggly"),
+        ] {
+            mount(&view, cx, false);
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let id = v.document.as_ref().unwrap().id;
+                    let (run, action_data) =
+                        crate::selection::tests::first_character_action(accesskit::NodeId(1));
+                    v.platform(action, window, cx);
+                    let mut caret = action_data.clone();
+                    if let accesskit::ActionData::SetTextSelection(range) = &mut caret {
+                        range.focus = range.anchor;
+                    }
+                    v.select_page_text(id, std::slice::from_ref(&run), Some(&caret), window, cx);
+                    assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+                    v.select_page_text(id, &[run], Some(&action_data), window, cx);
+                    let (_, edits) = v.edit_snapshot().unwrap();
+                    assert_eq!(
+                        edits
+                            .live()
+                            .next()
+                            .expect("armed selection writes markup")
+                            .fields["subtype"],
+                        subtype
+                    );
+                    assert!(!action.state(v.focus_state(window, cx)).selected);
+                    v.history(false, cx);
+                })
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_pan_back_to_the_field_or_escape_during_a_press_is_not_a_click(
         cx: &mut gpui::TestAppContext,
     ) {
