@@ -202,6 +202,8 @@ pub enum Saved {
     Unadopted,
 }
 
+type Proof = Option<store::witness::Look<String>>;
+
 /// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
 /// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
 struct Slot {
@@ -569,10 +571,41 @@ impl Slot {
             .or_else(|| self.content.get().cloned())
     }
 
+    /// Read the first Save's missing witness without blocking another view.
+    fn for_save<'a>(&'a self, mut slot: Held<'a>) -> (Held<'a>, Proof) {
+        for _ in 0..2 {
+            let Some(dir) = slot.as_ref() else { break };
+            let state = dir.state();
+            let Some(path) = state.destination else { break };
+            if state.current.is_some()
+                || dir.is_away()
+                || self.recovery_file == RecoveryFile::Changed
+                || self.opened_content(dir).is_some()
+            {
+                break;
+            }
+            drop(slot);
+            let path = Path::new(&path);
+            let read = store::witness::Seen::at_path(path)
+                .ok()
+                .flatten()
+                .and_then(store::witness::Seen::lasting)
+                .and_then(|_| store::witness::first_look(path));
+            slot = self.hold();
+            if let Some(now) = slot.as_ref().map(DocumentDirectory::state)
+                && (now.id, now.byte_revision, now.baseline)
+                    == (state.id, state.byte_revision, state.baseline)
+            {
+                return (slot, read);
+            }
+        }
+        (slot, None)
+    }
+
     /// Makes the store know the opened bytes while the destination alone holds them: a Save replaces
     /// them, and Undo must tell them from another program's.
-    fn describe_opened(&self, directory: &mut DocumentDirectory) -> Result<(), Error> {
-        let manifest = directory.snapshot();
+    fn describe_opened(&self, dir: &mut DocumentDirectory, proof: Proof) -> Result<(), Error> {
+        let manifest = dir.snapshot();
         let Some(path) = manifest.destination.as_ref().filter(|_| {
             manifest.current.is_none()
                 && manifest.opened_content().is_none()
@@ -580,12 +613,12 @@ impl Slot {
         }) else {
             return Ok(());
         };
-        let opened = match self.content.get() {
-            Some(content) => content.clone(),
+        let known = self.content.get().cloned();
+        let opened = match known.or_else(|| proof?.still_at(Path::new(path))) {
+            Some(known) => known,
             None => content(&mut File::open(path)?)?,
         };
-        directory
-            .describe_opened(&opened, None, None)
+        dir.describe_opened(&opened, None, None)
             .map_err(store_error)
     }
 
@@ -614,7 +647,7 @@ impl Slot {
     /// The bytes the edits belong to: the working revision, or without one the destination while it is
     /// still the file they were made on. When another program has replaced or moved that file, its bytes
     /// are read through the open handle.
-    fn base(&self, directory: &mut DocumentDirectory) -> Result<Base, Error> {
+    fn base(&self, directory: &mut DocumentDirectory, proof: Proof) -> Result<Base, Error> {
         let destination = self.destination(directory)?;
         if let Some(lease) = directory.lease_current() {
             return Ok(Base {
@@ -623,7 +656,7 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
-            self.describe_opened(directory)?;
+            self.describe_opened(directory, proof)?;
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -1087,18 +1120,20 @@ pub struct SaveTicket {
     fake_publish: Option<fn() -> Saved>,
 }
 
-/// A sticky note keeps its bound object even when its history id belongs to another note in the PDF.
+/// Bound notes and markup keep their object even if another annotation inherits their name.
 #[derive(Clone)]
 struct Removal {
     identity: Identity,
     pdf_ref: Option<String>,
-    bound_note: bool,
+    bound_kind: Option<Kind>,
 }
 
 impl Removal {
     fn of(entity: Entity) -> Self {
         Self {
-            bound_note: entity.kind == Kind::Note && entity.identity.pdf_ref.is_some(),
+            bound_kind: (entity.identity.pdf_ref.is_some()
+                && matches!(entity.kind, Kind::Note | Kind::TextMarkup))
+            .then_some(entity.kind),
             identity: Identity {
                 name: entity.identity.id,
                 page_index: entity.page_index,
@@ -2691,18 +2726,22 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
-        if self.has_locked_reply(entity) {
+        let locked = self.has_locked_reply(entity);
+        if locked && (entity.kind != Kind::TextMarkup || entity.fields.contains_key("recoveryData"))
+        {
             return Err(Error::new(
                 "read-only",
                 "This comment has a locked reply in the file, so it cannot be deleted.",
             )
             .with_reason(crate::engine::UserReason::LockedReply));
         }
-        if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
+        if locked
+            || (entity.identity.pdf_ref.is_some()
+                && self.inventory().is_some_and(|read| !read.complete))
         {
             return Err(Error::new(
                 "incomplete-thread",
-                "Cannot delete this comment because some replies may be missing.",
+                "Cannot delete this comment because some replies may be missing or cannot be restored.",
             )
             .with_reason(crate::engine::UserReason::IncompleteThread));
         }
@@ -3916,44 +3955,59 @@ impl SaveTicket {
         }
         let mut slot = document.hold();
         crate::store::drill::delay_at("save-run");
+        let ready = ensure_directory(&mut slot, &document, &source, &revision).map(|directory| {
+            let (files, earlier) = directory.begin_meanwhile();
+            let revision = history_revision(directory);
+            during.begin(files.clone(), directory.id(), revision);
+            let removed = match earlier {
+                // A full disk may leave the earlier file as the only copy of the latest words.
+                Some(earlier) if during.write_anew() => earlier.remove(),
+                Some(_) => Ok(()),
+                None => {
+                    during.write();
+                    Ok(())
+                }
+            };
+            if let Err(error) = removed {
+                log::warn!("Cannot remove what an earlier Save left: {error}");
+            }
+            let admission = admit_save(directory, save_as.as_deref(), &save_as_expected);
+            (directory.id().to_owned(), files, admission)
+        });
+        let (mut slot, proof) = match &ready {
+            Ok((_, _, Ok(()))) => document.for_save(slot),
+            _ => (slot, None),
+        };
         let mut kept_pictures = Vec::new();
-        let (outcome, result, kept_originals) =
-            match ensure_directory(&mut slot, &document, &source, &revision) {
-                Ok(directory) => {
-                    let (files, earlier) = directory.begin_meanwhile();
-                    let revision = history_revision(directory);
-                    during.begin(files.clone(), directory.id(), revision);
-                    let removed = match earlier {
-                        // A full disk may leave the earlier file as the only copy of the latest words.
-                        Some(earlier) if during.write_anew() => earlier.remove(),
-                        Some(_) => Ok(()),
-                        None => {
-                            during.write();
-                            Ok(())
-                        }
+        let (outcome, result, kept_originals) = match ready {
+            Ok((id, files, admission)) => {
+                if let Some(directory) = slot.as_mut().filter(|dir| dir.id() == id) {
+                    let done = match admission {
+                        Ok(()) => publish(
+                            directory,
+                            proof,
+                            (&document, &history),
+                            save_as.as_deref(),
+                            save_as_expected,
+                            &deletes,
+                            (&pictures, &mut kept_pictures),
+                            &written,
+                            &metadata,
+                            (&pending, &during),
+                            &pages,
+                            repair,
+                            optimize_lossless,
+                        ),
+                        Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
                     };
-                    if let Err(error) = removed {
-                        log::warn!("Cannot remove what an earlier Save left: {error}");
-                    }
-                    let done = publish(
-                        directory,
-                        (&document, &history),
-                        save_as.as_deref(),
-                        save_as_expected,
-                        &deletes,
-                        (&pictures, &mut kept_pictures),
-                        &written,
-                        &metadata,
-                        (&pending, &during),
-                        &pages,
-                        repair,
-                        optimize_lossless,
-                    );
                     directory.leave_meanwhile(files);
                     done
+                } else {
+                    (Outcome::Unwritten, Err(changed()), Vec::new())
                 }
-                Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
-            };
+            }
+            Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
+        };
         // A leased working copy can disappear before either the writer or
         // the store reads it. Check the file only on the refusal path.
         let result = result.map_err(|error| {
@@ -4148,6 +4202,38 @@ fn keep_incomplete_original(
     Ok(())
 }
 
+fn admit_save(
+    document: &DocumentDirectory,
+    save_as: Option<&Path>,
+    save_as_expected: &Expected,
+) -> Result<(), Error> {
+    let target = save_as
+        .map(Path::to_owned)
+        .or_else(|| document.state().destination.map(PathBuf::from));
+    // The drive can answer by now. What the start left waiting there must have ended too: it could still
+    // rename or remove the file this Save writes. A name that is made up is nobody's.
+    if !matches!(save_as_expected, Expected::Fresh(_))
+        && let Some(target) = &target
+        && let Err(error) = lease::is_free(target)
+    {
+        return Err(write_error("", &error));
+    }
+    if let Some(target) = target
+        && reach::is_known_silent(&target)
+        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
+    {
+        let error = Error::new("drive-silent", "The drive of this file does not answer.");
+        return Err(error);
+    }
+    // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
+    if let (Some(target), Some(own)) = (save_as, document.state().destination)
+        && target != Path::new(&own)
+    {
+        reach::is_silent(Path::new(&own));
+    }
+    Ok(())
+}
+
 /// A page edit can remove the signature from the working copy. Ask the original too, even when
 /// the reader picked it under another name. Leave drive and read errors to the ordinary Save path.
 fn signature_for_save(
@@ -4193,6 +4279,7 @@ fn signature_for_save(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
+    proof: Proof,
     (slot, history): (&Slot, &DocumentHistory),
     save_as: Option<&Path>,
     save_as_expected: Expected,
@@ -4205,31 +4292,10 @@ fn publish(
     repair: bool,
     optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
-    let target = save_as
-        .map(Path::to_owned)
-        .or_else(|| document.state().destination.map(PathBuf::from));
-    // The drive can answer by now. What the start left waiting there must have ended too: it could still
-    // rename or remove the file this Save writes. A name that is made up is nobody's.
-    if !matches!(save_as_expected, Expected::Fresh(_))
-        && let Some(target) = &target
-        && let Err(error) = lease::is_free(target)
-    {
-        return (Outcome::Unwritten, Err(write_error("", &error)), Vec::new());
-    }
-    if let Some(target) = target
-        && reach::is_known_silent(&target)
-        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
-    {
-        let error = Error::new("drive-silent", "The drive of this file does not answer.");
+    if let Err(error) = admit_save(document, save_as, &save_as_expected) {
         return (Outcome::Unwritten, Err(error), Vec::new());
     }
-    // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
-    if let (Some(target), Some(own)) = (save_as, document.state().destination)
-        && target != Path::new(&own)
-    {
-        reach::is_silent(Path::new(&own));
-    }
-    let base = match slot.base(document) {
+    let base = match slot.base(document, proof) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
     };
@@ -5030,8 +5096,8 @@ fn match_removals(
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                let named =
-                    !removal.bound_note && entry.name.as_ref() == Some(&removal.identity.name);
+                let named = removal.bound_kind.is_none()
+                    && entry.name.as_ref() == Some(&removal.identity.name);
                 if named {
                     found.shared = found.named.replace(target).is_some();
                 }
@@ -5039,8 +5105,16 @@ fn match_removals(
                     == Some((entry.object_number, entry.generation_number))
                 {
                     // An indirect /Subtype is Unknown in this index.
-                    if removal.bound_note
-                        && !["Text", "FreeText", "Unknown"]
+                    let allowed: &[&str] = match removal.bound_kind {
+                        Some(Kind::Note) => &["Text", "FreeText"],
+                        Some(Kind::TextMarkup) => {
+                            &["Highlight", "Underline", "StrikeOut", "Squiggly"]
+                        }
+                        _ => &[],
+                    };
+                    if !allowed.is_empty()
+                        && !entry.subtype.eq_ignore_ascii_case("Unknown")
+                        && !allowed
                             .iter()
                             .any(|kind| entry.subtype.eq_ignore_ascii_case(kind))
                     {

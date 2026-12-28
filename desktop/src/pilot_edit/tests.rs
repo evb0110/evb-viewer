@@ -1452,6 +1452,7 @@ fn new_annotations_carry_the_configured_author_into_save_payload() {
     let pending: Vec<Entity> = edits.pending().cloned().collect();
     let payload = kinds::payload(&pending, &[], &[page()]).unwrap();
     assert_eq!(payload["markup"]["hints"][0]["author"], "Alice Reader");
+    assert_eq!(payload["markup"]["hints"][0]["createOnly"], true);
     assert_eq!(payload["shapes"]["shapes"][0]["author"], "Alice Reader");
     assert_eq!(payload["notes"][0]["author"], "Alice Reader");
 }
@@ -2183,7 +2184,7 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
                 "{case}"
             );
             // The edits stay on the opened pages, or say that these are gone.
-            match edits.document.base(directory) {
+            match edits.document.base(directory, None) {
                 Ok(base) => assert_eq!(std::fs::read(&base.path).unwrap(), opened, "{case}"),
                 Err(error) => assert!(
                     copy == Copy::Absent && !matches!(other, Other::Renamed | Other::Deleted),
@@ -2213,6 +2214,80 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn save_reuses_only_a_lasting_read() {
+    use store::{drill::testing, witness::first_look};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("proof.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    testing::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    let missing = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    testing::slow_clock();
+    let recent = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    testing::let_time_pass();
+    let stable = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    assert!(missing.is_none(), "missing change time");
+    assert!(recent.is_none(), "still within the clock step");
+    assert_eq!(
+        stable,
+        Some(content(&mut File::open(&path).unwrap()).unwrap())
+    );
+}
+
+#[test]
+fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
+    use std::sync::mpsc::sync_channel;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    let target = root.path().join("saved.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(
+        source.clone(),
+        Some(Store::open(&root.path().join("store")).unwrap()),
+    );
+    edits.import(vec![], &revision).unwrap();
+    store::fsio::NO_CLONE.set(true);
+    ensure_directory(
+        &mut edits.document.hold(),
+        &edits.document,
+        &source,
+        &revision,
+    )
+    .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    let ticket = edits
+        .begin_save(Some(&target), &revision, Arc::from([]), false)
+        .unwrap();
+    let (started, reading) = sync_channel(0);
+    let (resume, paused) = sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        store::drill::testing::let_time_pass();
+        let mut first = true;
+        store::drill::testing::on("whole-read", move || {
+            if std::mem::take(&mut first) {
+                started.send(()).unwrap();
+                paused.recv().unwrap();
+            }
+            Ok(())
+        });
+        ticket.run()
+    });
+    reading.recv().expect("Save did not read the original");
+    let available = edits.document.directory.try_lock().is_ok();
+    resume.send(()).unwrap();
+    let done = worker.join().unwrap();
+    edits.finish_save(done).unwrap();
+    assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    assert!(available, "Save held the directory during the source read");
+}
+
 /// Where the disk cannot share blocks no copy of the opened bytes is left once they are replaced. The store
 /// still knows them, also after a restart, so Save keeps what another program wrote with the same time.
 #[test]
@@ -2228,7 +2303,7 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
         let id = edits.directory_id().unwrap();
         let mut slot = edits.document.directory.lock().unwrap();
         let directory = slot.as_mut().unwrap();
-        drop(edits.document.base(directory).unwrap());
+        drop(edits.document.base(directory, None).unwrap());
         directory
             .mutate(
                 None,
@@ -2413,7 +2488,7 @@ fn a_first_edit_after_a_replacement_keeps_the_opened_bytes() {
     std::fs::rename(&next, &source).unwrap();
     let mut slot = edits.document.directory.lock().unwrap();
     let directory = ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
-    let base = edits.document.base(directory).unwrap();
+    let base = edits.document.base(directory, None).unwrap();
     assert_eq!(std::fs::read(&base.path).unwrap(), b"%PDF-1.7\nopened\n");
     assert!(directory.snapshot().destination.is_some());
     assert!(!directory.snapshot().needs_publication());
@@ -2473,7 +2548,7 @@ fn a_crash_recovers_the_edits_with_their_own_pages() {
             edits.document.destination(directory).unwrap().is_some(),
             touched
         );
-        let base = edits.document.base(directory).unwrap();
+        let base = edits.document.base(directory, None).unwrap();
         assert_eq!(std::fs::read(&base.path).unwrap(), opened);
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -4970,6 +5045,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
     let mut slot = edits.document.directory.lock().unwrap();
     let (_, result, _) = publish(
         slot.as_mut().unwrap(),
+        None,
         (&edits.document, &history),
         save_as,
         Expected::Any,
@@ -5153,7 +5229,7 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
 fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
         let removal = Removal {
-            bound_note: false,
+            bound_kind: None,
             identity: Identity {
                 name: "shared".into(),
                 page_index: 2,
@@ -5399,5 +5475,100 @@ fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_st
     assert_eq!(
         edit.get(&imported_id).unwrap().fields["contents"],
         "legacy\u{200B}note\u{FEFF}"
+    );
+}
+
+#[test]
+fn comment_thread_reaches_the_writer_only_after_a_saved_deletion() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let mut source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let markup = source.last_mut().unwrap();
+    markup["recoveryData"] = json!("deadbeef");
+    markup["replies"] = json!([{"contents": "Reply"}, {"contents": "Nested"}]);
+    let imported = kinds::from_parse(markup).unwrap();
+    let id = imported.identity.id.clone();
+    let hint = |entity: &Entity| {
+        kinds::payload(std::slice::from_ref(entity), &[], &[page()]).unwrap()["markup"]["hints"][0]
+            .clone()
+    };
+    assert!(hint(&imported).get("recoveryData").is_none());
+    edits.import(vec![imported], "1").unwrap();
+    edits.remove(&id).unwrap();
+    let history = Arc::make_mut(&mut edits.history);
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(edits.undo());
+    let restored = edits.get(&id).unwrap();
+    assert!(restored.identity.pdf_ref.is_none());
+    assert_eq!(restored.fields["replies"], markup["replies"]);
+    assert_eq!(hint(restored)["recoveryData"], markup["recoveryData"]);
+}
+
+#[test]
+fn comment_thread_removal_uses_the_bound_markup_even_when_a_reply_has_its_name() {
+    let mut mark = entity(Kind::TextMarkup, 1, None, json!({}));
+    mark.identity.id = "N".into();
+    mark.identity.pdf_ref = Some("8 2 R".into());
+    let chunk = json!({"entries":[
+        {"name":"N", "pageIndex":1, "objectNumber":5, "generationNumber":0, "subtype":"Text"},
+        {"name":"N-1", "pageIndex":1, "objectNumber":8, "generationNumber":2, "subtype":"Highlight"}
+    ]});
+    let targets =
+        match_removals([Ok(chunk.to_string())].into_iter(), &[Removal::of(mark)]).unwrap();
+    assert_eq!(
+        targets,
+        [Target {
+            page_index: 1,
+            object_number: 8,
+            generation_number: 2
+        }]
+    );
+}
+
+#[test]
+fn comment_thread_keeps_its_binding_after_two_reads_without_an_undo_graph() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let mark = |name: &str, object: u32, admitted: bool| {
+        let mut entry = source.last().unwrap().clone();
+        entry["name"] = json!(name);
+        entry["objectNumber"] = json!(object);
+        entry["replies"] = json!([{"contents": object.to_string()}]);
+        if admitted {
+            entry["recoveryData"] = json!("deadbeef");
+        }
+        kinds::from_parse(&entry).unwrap()
+    };
+    edits
+        .import(vec![mark("N", 19, true), mark("other", 7, true)], "1")
+        .unwrap();
+    for revision in ["2", "3"] {
+        edits
+            .import(vec![mark("N", 7, true), mark("N-1", 19, false)], revision)
+            .unwrap();
+        edits.set_locked_reply_refs(BTreeSet::from(["19 0 R".into()]));
+        let restored = edits.get("N").unwrap();
+        assert_eq!(restored.identity.pdf_ref.as_deref(), Some("19 0 R"));
+        assert!(!restored.fields.contains_key("recoveryData"));
+    }
+    edits
+        .update(
+            "N",
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    assert_eq!(
+        edits.get("N").unwrap().identity.pdf_ref.as_deref(),
+        Some("19 0 R")
+    );
+    assert!(edits.remove("N").is_err());
+    edits
+        .import(vec![mark("N", 7, true), mark("N-1", 19, true)], "4")
+        .unwrap();
+    edits.set_locked_reply_refs(BTreeSet::new());
+    edits.remove("N").unwrap();
+    assert_eq!(
+        edits.live().next().unwrap().identity.pdf_ref.as_deref(),
+        Some("7 0 R")
     );
 }

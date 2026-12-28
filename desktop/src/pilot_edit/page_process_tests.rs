@@ -447,6 +447,18 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
     assert!((left[1] - left[0] - 0.1).abs() < 1e-3, "{left:?}");
 }
 
+/// Save As can discard unused objects only after Repair PDF and Save has folded the
+/// deletion into a single revision. An incremental save must keep the earlier bytes.
+fn optimized_picture_copy(doc: &mut Check, revision: &str, pages: Arc<[PageBox]>, copy: &Path) {
+    use crate::store::publication::Expected::Missing;
+    let ticket = doc
+        .edits
+        .begin_save_with_options(Some(copy), Missing, revision, pages, false, true)
+        .unwrap();
+    doc.edits.finish_save(ticket.run()).unwrap();
+    doc.source = copy.to_owned();
+}
+
 /// Undo of a picture's deletion that was saved brings the picture back, also when the deletion was
 /// saved into a rebuilt file and after a crash. While the Save runs, Undo waits. A picture that is neither
 /// in the file nor kept is named, and without it everything else is saved.
@@ -463,6 +475,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
     let mut failed = Vec::new();
     for case in [
         "saved",
+        "history",
         "rebuilt",
         "crash",
         "rebuilt and crash",
@@ -487,17 +500,10 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         doc.edits = PilotEdit::new(doc.source.clone(), Some(store()));
         doc.edits.import(before.clone(), &revision).unwrap();
         doc.edits.remove(&id).unwrap();
-        // An optimizing Save As leaves out what nothing uses.
-        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
-        let ticket = if rebuilt {
-            use crate::store::publication::Expected::Missing;
-            let pages = pages.clone();
-            doc.edits
-                .begin_save_with_options(Some(&copy), Missing, &revision, pages, false, true)
-        } else {
-            doc.edits.begin_save(None, &revision, pages.clone(), false)
-        }
-        .unwrap();
+        let ticket = doc
+            .edits
+            .begin_save(None, &revision, pages.clone(), rebuilt)
+            .unwrap();
         let waits = doc.edits.step(Direction::Undo, false);
         assert_eq!(waits.unwrap_err().code, "busy", "{case}");
         let mut done = ticket.run();
@@ -506,8 +512,13 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             done.kept_pictures.clear();
         }
         doc.edits.finish_save(done).unwrap();
-        if rebuilt {
-            doc.source = copy;
+        if rebuilt || case == "history" {
+            let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+            let saved = fs::read(&doc.source).unwrap();
+            optimized_picture_copy(&mut doc, &revision, pages.clone(), &copy);
+            if !rebuilt {
+                assert_eq!(fs::read(&copy).unwrap(), saved);
+            }
         }
         let written = fs::read(&doc.source).unwrap();
         let image = written.windows(6).any(|bytes| bytes == b"/Image");
@@ -593,7 +604,6 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn undo_keeps_every_pixel_of_a_deleted_picture() {
-    use crate::store::publication::Expected::Missing;
     let png = image::RgbaImage::from_fn(4000, 3000, |x, y| {
         image::Rgba([x as u8, y as u8, (x / 16) as u8, (y / 8) as u8])
     });
@@ -627,12 +637,13 @@ fn undo_keeps_every_pixel_of_a_deleted_picture() {
         doc.edits = PilotEdit::new(doc.source.clone(), Some(store));
         doc.edits.import(saved, &revision).unwrap();
         doc.edits.remove(&id).unwrap();
-        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
         let ticket = doc
             .edits
-            .begin_save_with_options(Some(&copy), Missing, &revision, pages.clone(), false, true)
+            .begin_save(None, &revision, pages.clone(), true)
             .unwrap();
         doc.edits.finish_save(ticket.run()).unwrap();
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        optimized_picture_copy(&mut doc, &revision, pages.clone(), &copy);
         let written = fs::read(&copy).unwrap();
         assert!(!written.windows(6).any(|bytes| bytes == b"/Image"));
         assert!(doc.edits.undo());
@@ -7273,4 +7284,251 @@ fn recovered_same_name_notes_metadata_only_exchange_withholds_the_delete() {
 fn recovered_same_name_notes_metadata_only_unnamed_note_keeps_its_object() {
     recover_with_metadata_only(false, false);
     recover_with_metadata_only(false, true);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn comment_thread_reopens_with_both_replies_after_undoing_a_saved_deletion() {
+    let mut doc = check_pdf("markup-thread", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (mark) /Rect [30 120 180 140] /C [1 1 0] /Contents (Passage) >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 4 0 R /Rect [30 120 50 140] /T (Reviewer) /Contents (First) >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 5 0 R /Rect [40 120 60 140] /T (Editor) /Contents (Nested) /AP << /N 7 0 R >> >>".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 3 >>\nstream\nq Q\nendstream".into(),
+        ]);
+    });
+    let pages = boxes(&doc);
+    doc.edits.remove("mark").unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
+    doc.revision = engine::file_revision(&doc.source).unwrap();
+    assert!(doc.edits.undo());
+    let check_replies = |entity: &super::Entity| {
+        let replies = &entity.fields["replies"];
+        assert_eq!(replies.as_array().unwrap().len(), 2);
+        assert_eq!(replies[0]["author"], "Reviewer");
+        assert_eq!(replies[0]["contents"], "First");
+        assert_eq!(replies[1]["author"], "Editor");
+        assert_eq!(replies[1]["contents"], "Nested");
+    };
+    check_replies(doc.edits.get("mark").unwrap());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(reopened.len(), 1);
+    check_replies(&reopened[0]);
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn comment_thread_namesakes_survive_saved_deletion_and_a_drafted_undo() {
+    for cross in [false, true] {
+        for restart in [false, true] {
+            for identical in [false, true] {
+                let case = format!("markup-twins-{cross}-{restart}-{identical}");
+                let mut doc = check_pdf(&case, |path| {
+                    let (first, second, page) = if cross {
+                        ("5 0 R 6 0 R", "7 0 R 8 0 R", 4)
+                    } else {
+                        ("5 0 R 6 0 R 7 0 R 8 0 R", "", 3)
+                    };
+                    let other = if identical { "First" } else { "Other" };
+                    write_pdf(path, vec![
+                        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{first}] >>"),
+                        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{second}] >>"),
+                        "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (N) /Rect [30 120 180 140] /Contents (First) >>".into(),
+                        "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 5 0 R /Rect [30 120 50 140] /Contents (A) >>".into(),
+                        format!("<< /Type /Annot /Subtype /Highlight /P {page} 0 R /NM (N) /Rect [30 120 180 140] /Contents ({other}) >>"),
+                        format!("<< /Type /Annot /Subtype /Text /P {page} 0 R /IRT 7 0 R /Rect [30 120 50 140] /Contents (B) >>"),
+                    ]);
+                });
+                let pages = boxes(&doc);
+                doc.edits.remove("N").unwrap();
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                assert!(doc.edits.undo());
+                if restart {
+                    store_drafts(&doc);
+                    reopen_note_drafts(&mut doc, &pages);
+                    reread(&mut doc);
+                }
+                assert!(
+                    doc.edits.get("N").unwrap().identity.pdf_ref.is_none(),
+                    "{case}"
+                );
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                let bound = doc
+                    .edits
+                    .get("N")
+                    .unwrap()
+                    .identity
+                    .pdf_ref
+                    .clone()
+                    .unwrap();
+                assert_ne!(bound, "7 0 R");
+                let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+                assert_eq!(saved.len(), 2, "{case}");
+                for (id, reply) in [(bound.as_str(), "A"), ("7 0 R", "B")] {
+                    let mark = saved
+                        .iter()
+                        .find(|e| e.identity.pdf_ref.as_deref() == Some(id))
+                        .unwrap();
+                    assert_eq!(mark.fields["replies"][0]["contents"], reply, "{case}");
+                }
+                reread(&mut doc);
+                doc.edits
+                    .update(
+                        "N",
+                        [("contents".into(), "Edited".into())].into_iter().collect(),
+                    )
+                    .unwrap();
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                let edited = PilotEdit::read_annotations(&doc.source).unwrap();
+                assert_eq!(edited.len(), 2);
+                for (id, reply, text) in [
+                    (bound.as_str(), "A", "Edited"),
+                    ("7 0 R", "B", if identical { "First" } else { "Other" }),
+                ] {
+                    let mark = edited
+                        .iter()
+                        .find(|e| e.identity.pdf_ref.as_deref() == Some(id))
+                        .unwrap();
+                    assert_eq!(mark.fields["contents"], text, "{case}");
+                    assert_eq!(mark.fields["replies"][0]["contents"], reply, "{case}");
+                }
+                reread(&mut doc);
+                doc.edits.remove("N").unwrap();
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                doc.edits.save(None, &doc.revision, &pages).unwrap();
+                let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+                assert_eq!(saved.len(), 1);
+                assert_eq!(saved[0].fields["replies"][0]["contents"], "B");
+                doc.edits.retire(true).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn reply_free_markup_creation_edit_and_undo_stay_on_one_object() {
+    let mut doc = check("ordinary-markup", 1);
+    highlight(&mut doc, 0);
+    let id = doc.edits.live().next().unwrap().identity.id.clone();
+    save(&mut doc);
+    let original = doc
+        .edits
+        .get(&id)
+        .unwrap()
+        .identity
+        .pdf_ref
+        .clone()
+        .unwrap();
+    doc.edits
+        .update(
+            &id,
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    for text in ["Edited", ""] {
+        if text.is_empty() {
+            assert!(doc.edits.undo());
+        }
+        doc.revision = engine::file_revision(&doc.source).unwrap();
+        save(&mut doc);
+        let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].identity.pdf_ref.as_ref(), Some(&original));
+        assert_eq!(saved[0].fields["contents"], text);
+    }
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn reply_free_namesakes_survive_undo_and_external_renumbering() {
+    let write = |path: &Path, refs: &str| {
+        let mark = |text: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /Highlight /NM (M) /Rect [30 120 180 140] /Contents ({text}) >>"
+            )
+        };
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{refs}] >>"
+                ),
+                mark("Original"),
+                mark("Survivor"),
+            ],
+        );
+    };
+    for (external, copy) in [(false, false), (true, false), (true, true)] {
+        let mut doc = check_pdf(&format!("plain-mark-{external}-{copy}"), |path| {
+            write(path, if external { "4 0 R" } else { "4 0 R 5 0 R" })
+        });
+        let pages = boxes(&doc);
+        if external {
+            doc.edits
+                .update(
+                    "M",
+                    [("contents".into(), "Edited".into())].into_iter().collect(),
+                )
+                .unwrap();
+            crate::store::fsio::NO_CLONE.set(true);
+            store_drafts(&doc);
+            doc.edits.keep_copy_with(
+                &mut Default::default(),
+                |_, _| false,
+                super::recovery::pages(&doc.source),
+            );
+            crate::store::fsio::NO_CLONE.set(false);
+            let replacement = doc.source.with_extension("replacement.pdf");
+            write(&replacement, "5 0 R");
+            fs::rename(replacement, &doc.source).unwrap();
+            reopen_note_drafts(&mut doc, &pages);
+            reread(&mut doc);
+        } else {
+            doc.edits.remove("M").unwrap();
+            save(&mut doc);
+            assert!(doc.edits.undo());
+        }
+        assert!(doc.edits.get("M").unwrap().identity.pdf_ref.is_none());
+        doc.revision = engine::file_revision(&doc.source).unwrap();
+        let output = doc.source.with_extension("copy.pdf");
+        let result = doc
+            .edits
+            .save(copy.then_some(output.as_path()), &doc.revision, &pages);
+        let path = match result {
+            Ok(_) if !copy => &doc.source,
+            Ok(_) => &output,
+            Err(error) if external && !copy && error.code == "conflict" => {
+                doc.edits
+                    .save(Some(&output), &doc.revision, &pages)
+                    .unwrap();
+                &output
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let saved = PilotEdit::read_annotations(path).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(
+            saved
+                .iter()
+                .any(|m| m.identity.pdf_ref.as_deref() == Some("5 0 R")
+                    && m.fields["contents"] == "Survivor")
+        );
+        let wanted = if external { "Edited" } else { "Original" };
+        assert!(saved.iter().any(|m| m.fields["contents"] == wanted));
+        doc.edits.retire(true).unwrap();
+    }
 }

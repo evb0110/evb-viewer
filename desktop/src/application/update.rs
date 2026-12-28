@@ -1,5 +1,5 @@
 //! One update owner per interactive profile. Only the foreground thread
-//! changes offers, preferences, shutdown admission and the install marker.
+//! changes offers, preferences, shutdown admission and install approval.
 //!
 //! Ongoing update state (status bar pill, `Panel::Updates`, Settings Updates
 //! section) is strictly separated from one-time update events (toasts).
@@ -2780,6 +2780,19 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
     .detach();
 }
 
+pub(super) fn begin_shutdown(cx: &mut App) -> Option<updates::Settlement> {
+    if !cx.has_global::<Owner>() {
+        return None;
+    }
+    let updates = cx.global_mut::<Owner>().source.live_mut()?;
+    let restarting = !updates.accepts_mutations();
+    let wait = updates.begin_shutdown();
+    if restarting && updates.accepts_mutations() {
+        session::clear_update_restart(cx);
+    }
+    wait
+}
+
 pub(crate) fn interrupt_install(cx: &mut App) {
     if !accepting(cx) {
         perform(Command::Cancel, cx);
@@ -2958,11 +2971,28 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
 
 /// Whether the result is shown depends on who wants it when it arrives.
 fn run(job: Job, cx: &mut App) {
-    let work = cx.background_executor().spawn(async move { job.run() });
+    let (request, ready) = futures::channel::oneshot::channel();
+    let work = cx.background_executor().spawn(async move {
+        job.run_with(move |decision| {
+            let _ = request.send(decision);
+        })
+    });
     cx.spawn(async move |cx| {
+        if let Ok(decision) = ready.await {
+            cx.update(|cx| {
+                if let Some(updates) = cx
+                    .try_global::<Owner>()
+                    .and_then(|owner| owner.source.live())
+                {
+                    updates.authorize(decision);
+                }
+            });
+        }
         let completion = work.await;
         cx.update(|cx| {
-            let origin = cx.global::<Owner>().check_origin;
+            let Some(origin) = cx.try_global::<Owner>().map(|owner| owner.check_origin) else {
+                return;
+            };
             let (event, download, installing, cohort, state_summary, offer_tag, offered_version) = {
                 let owner = cx.global_mut::<Owner>();
                 let Some(updates) = owner.source.live_mut() else {
@@ -3038,7 +3068,10 @@ fn run(job: Job, cx: &mut App) {
             }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
-                super::shutdown::relaunch(cx);
+                let app = cx.global::<Owner>().source.live();
+                if !app.is_some_and(Updates::leaving) {
+                    super::shutdown::relaunch(cx);
+                }
                 return;
             }
             if installing {

@@ -177,6 +177,9 @@ describe('PDF annotation parse IPC contracts', () => {
             contents: '',
         };
         expect(decodeEntries({ entries: [highlight] }).entries[0]).toMatchObject({ zonelessDates: ['createdAt'] });
+        const restored = { ...highlight, generatedName: true, recoveryData: 'abcd' };
+        expect(decodeEntries({ entries: [restored] }).entries[0]).toMatchObject(restored);
+        expect(() => decodeEntries({ entries: [{ ...restored, recoveryData: 'xyz' }] })).toThrow();
         expect(() => decodeEntries({ entries: [{ ...highlight, zonelessDates: ['yesterday'] }] })).toThrow();
     });
 
