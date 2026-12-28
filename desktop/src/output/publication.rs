@@ -1125,7 +1125,11 @@ pub(crate) fn settle(records: Vec<Pending>, owner: impl Clone + Send + 'static) 
 impl ExportReceipt {
     pub(crate) fn same_receipts(&self, other: &Self) -> bool {
         fn ids(receipt: &ExportReceipt) -> Option<BTreeSet<&str>> {
-            receipt.copies.iter().map(KeptOriginal::receipt_id).collect()
+            receipt
+                .copies
+                .iter()
+                .map(KeptOriginal::receipt_id)
+                .collect()
         }
         let ours = ids(self);
         self.folder == other.folder

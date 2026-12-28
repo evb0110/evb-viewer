@@ -2949,9 +2949,15 @@ fn a_kept_export_names_the_full_path_and_dismissal_after_retirement_is_a_noop() 
         receipt: None,
     };
     let strings = crate::shell::catalog::Strings::default();
-    assert!(kept.notice(&strings).contains(&kept.copy.display().to_string()));
+    assert!(
+        kept.notice(&strings)
+            .contains(&kept.copy.display().to_string())
+    );
     kept.exported = false;
-    assert!(kept.notice(&strings).contains(&kept.copy.display().to_string()));
+    assert!(
+        kept.notice(&strings)
+            .contains(&kept.copy.display().to_string())
+    );
     let receipt = recovered
         .messages(&strings)
         .into_iter()
@@ -2967,7 +2973,11 @@ fn a_kept_export_names_the_full_path_and_dismissal_after_retirement_is_a_noop() 
     assert!(recover([batch.store.as_path()]).problems.is_empty());
     assert!(!folder.exists());
     let mut problems = Vec::new();
-    report(&mut problems, folder, io::Error::from(io::ErrorKind::TimedOut).into());
+    report(
+        &mut problems,
+        folder,
+        io::Error::from(io::ErrorKind::TimedOut).into(),
+    );
     assert!(problems.is_empty());
 }
 
