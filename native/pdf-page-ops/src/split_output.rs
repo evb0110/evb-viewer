@@ -356,7 +356,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         Some(&unread),
     )?;
     let subset = matches!(instructions.catalog, SplitCatalog::Source)
-        && kept_pages.len() < source_pages.len();
+        && (fields.dropped > 0 || kept_pages.len() < source_pages.len());
     let original = subset
         .then(|| fields.original_answers(&source_doc))
         .transpose()?;

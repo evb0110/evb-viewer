@@ -2321,13 +2321,16 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
                 continue;
             }
             let answer = doc.resolved(value)?.as_name()?;
-            // A widget awaiting appearance generation can still name its on-state.
-            // Off alone tells us nothing about the option it represents.
-            let matches = if let Some(normal) =
+            // Several widgets can offer the same export. Only the selected one
+            // proves a current answer. Defaults need only an available option.
+            let state = child.get_deref(b"AS", doc).and_then(Object::as_name).ok();
+            let matches = if key == b"V" {
+                state == Some(answer)
+            } else if let Some(normal) =
                 action_dictionary(doc, child, b"AP").and_then(|ap| action_dictionary(doc, ap, b"N"))
             {
                 normal.has(answer)
-            } else if let Ok(state) = child.get_deref(b"AS", doc).and_then(Object::as_name) {
+            } else if let Some(state) = state {
                 unknown |= state == b"Off";
                 state == answer
             } else {

@@ -142,7 +142,7 @@ pub(crate) struct FieldWalk {
     pub(crate) original: Vec<ObjectId>,
     pub(crate) kept: HashMap<ObjectId, ObjectId>,
     pub(crate) affected: Vec<(ObjectId, bool)>,
-    dropped: usize,
+    pub(crate) dropped: usize,
     state: CatalogWalkState,
     /// The fields from the root down to the one being read.
     open: HashSet<ObjectId>,

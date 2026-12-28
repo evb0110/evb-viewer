@@ -5323,8 +5323,7 @@ fn split_subset_drops_unused_inherited_answers_and_refuses_an_append_that_keeps_
     let mut source = SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
     let mut inc = source.take_append_base().unwrap();
     let instructions: SplitPagesFile = serde_json::from_slice(&first).unwrap();
-    let result = split_pages_incremental(&mut inc, Some(&source as StructuralSource), &instructions);
-    assert!(result.err().is_some_and(|e| e.to_string().contains("Cannot omit form answers")));
+    assert!(!split_pages_incremental(&mut inc, Some(&source as StructuralSource), &instructions).unwrap());
 }
 
 #[test]

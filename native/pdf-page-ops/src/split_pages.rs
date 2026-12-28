@@ -388,32 +388,30 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         SourcePdf::open_plaintext(source, len)
     }
     .map_err(parse_err)?;
-    if !large
-        || (matches!(instructions.catalog, SplitCatalog::Source)
-            && pdf.document.catalog()?.has(b"AcroForm")
-            && instructions
-                .pages
-                .iter()
-                .map(|page| page.source_page_index)
-                .collect::<HashSet<_>>()
-                .len()
-                < pdf.document.get_pages().len())
-    {
+    let rewrite = |pdf| {
         let (pages, accessibility_tags_removed, sink) =
             crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
         sink.flush().map_err(io_domain_error)?;
-        return Ok((
+        Ok((
             pages,
             scan_cleanup_page_ops_report(accessibility_tags_removed, &[])?,
-        ));
+        ))
+    };
+    if !large {
+        return rewrite(pdf);
     }
-
-    let mut incremental = pdf.take_append_base().map_err(parse_err)?;
-    split_pages_incremental(
+    // Keep the source spellings available if clipping forces a full rewrite.
+    crate::pdf_source::validate_append_tree(&pdf.document).map_err(parse_err)?;
+    let mut incremental = pdf.take_append_base_unchecked().map_err(parse_err)?;
+    if !split_pages_incremental(
         &mut incremental,
         Some(&pdf as StructuralSource),
         instructions,
-    )?;
+    )? {
+        pdf.document = incremental.previous_document;
+        drop(incremental.new_document);
+        return rewrite(pdf);
+    }
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     validate_incremental_append_bytes(
@@ -457,11 +455,12 @@ pub(crate) fn scan_cleanup_page_ops_report(
     Ok(serde_json::to_vec(&report)?)
 }
 
+/// False means the prepared revision would retain an omitted answer in its base.
 pub(crate) fn split_pages_incremental(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &SplitPagesFile,
-) -> Result<()> {
+) -> Result<bool> {
     incremental.preserve_trailer_id = matches!(instructions.catalog, SplitCatalog::Assembly);
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
     let (origins, fields) = crate::split_output::build_split_output(
@@ -473,21 +472,18 @@ pub(crate) fn split_pages_incremental(
         structural,
         Some(&incremental.unavailable_base_streams),
     )?;
-    // An append retains the original bytes. It cannot prune omitted fields.
-    let source = &incremental.previous_document;
-    if matches!(instructions.catalog, SplitCatalog::Source)
-        && origins.values().collect::<HashSet<_>>().len() < source.get_pages().len()
-    {
-        fields.original_answers(source)?;
-        if fields
-            .original
-            .iter()
-            .any(|id| !fields.kept.contains_key(id))
+    if matches!(instructions.catalog, SplitCatalog::Source) {
+        if fields.dropped > 0 {
+            return Ok(false);
+        }
+        let source = &incremental.previous_document;
+        if crate::conformance::catalog_xfa_form(source).is_some()
+            && origins.values().collect::<HashSet<_>>().len() < source.get_pages().len()
         {
-            return Err("Cannot omit form answers in an incremental split".into());
+            fields.original_answers(source)?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) use crate::types::PdfMatrix;
