@@ -1340,7 +1340,11 @@ fn a_failed_next_move_hands_the_actual_locked_folder_to_export_recovery() {
         let next = pair.next.clone();
         hooks::on("next-rename", move || {
             if moved {
-                fs::rename(&next, aside(&next, &token(&next)?.unwrap()))?;
+                let id = fs::read_to_string(next.join("moved-to-evb-viewer"))?;
+                fs::rename(
+                    &next,
+                    next.with_file_name(format!("EVB Viewer Next moved {id}")),
+                )?;
             }
             Err(io::ErrorKind::Interrupted.into())
         });
@@ -1353,12 +1357,15 @@ fn a_failed_next_move_hands_the_actual_locked_folder_to_export_recovery() {
         } else {
             pair.next.clone()
         };
-        assert!(claim(&folder).unwrap().is_none());
+        let lock = File::open(folder.join("native-instance.lock")).unwrap();
+        assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
         let recovered = crate::output::recover(exports.roots.iter().map(PathBuf::as_path));
         assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
         assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"first");
         drop(exports);
-        assert!(claim(&folder).unwrap().is_some());
+        lock.try_lock().unwrap();
+        lock.unlock().unwrap();
+        drop(lock);
         pair.run().unwrap();
         assert_eq!(pair.asides().len(), 1);
     }
