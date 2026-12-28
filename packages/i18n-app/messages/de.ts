@@ -2449,6 +2449,7 @@ export default {
         submitDisabled: 'Einige Aktionen zum Senden des Formulars wurden deaktiviert.',
         resetDisabled: 'Einige Aktionen zum Zurücksetzen des Formulars wurden deaktiviert.',
         buttonDisabled: 'Einige Schaltflächenaktionen im Formular wurden deaktiviert.',
+        rewrittenSignatures: 'Digitale Signaturen des Originals gelten nicht für diese neue PDF-Datei.',
         signatureRemoved: 'Digitale Signaturen wurden entfernt. Prüfen Sie die Originale.',
         xfaRemoved: 'XFA wurde entfernt. Prüfen Sie die verbleibenden Formularfelder.',
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',

@@ -62,6 +62,7 @@ pub use pages::{
     extract_name,
 };
 mod protected;
+pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
@@ -2713,6 +2714,24 @@ impl PilotEdit {
         }
     }
 
+    pub(crate) fn accept_agent_note(
+        &mut self,
+        note: PreparedNote,
+        original: &Entity,
+    ) -> Result<(), Error> {
+        // An Assistant update cannot recreate a deleted box as a recovered draft can.
+        if !Arc::ptr_eq(&self.document, &note.document)
+            || self.bytes != note.byte_revision
+            || self.get(&original.identity.id) != Some(original)
+        {
+            return Err(Error::new(
+                "changed",
+                "The text box changed. Read it again before editing.",
+            ));
+        }
+        self.accept_note(note)
+    }
+
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         self.accept_note_session(note, None).map(|_| ())
@@ -4075,7 +4094,7 @@ fn publish(
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
             // file it cannot read does. A signed or unknown original is not rewritten in place.
             Err(error) if error.code == "corrupt-xref" => {
-                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
+                if save_as.is_none() && protected::signed_or_inconclusive(&input, &|| false) {
                     if let Some(destination) = &state.destination
                         && let Err(error) = document.protect_signed_original(Path::new(destination))
                     {

@@ -5,8 +5,8 @@
 //! The helper trusts nothing from the user's side. The app sends a release tag
 //! and the bytes of the deb on standard input, never a path. The helper then
 //!
-//! - finishes an earlier install that was cut off, reads the installed
-//!   version from dpkg and refuses to go back;
+//! - checks for interrupted system work without configuring packages, reads
+//!   the installed version from dpkg and refuses to go back;
 //! - selects the release and fetches GitHub's digest again itself and copies
 //!   the bytes into a directory only root can enter ([`Updater::receive`]);
 //! - checks package name, architecture and version inside the deb;
@@ -111,9 +111,8 @@ pub struct Installed {
 /// dpkg and apt, as far as the helper uses them. Errors carry their output.
 pub trait Packages {
     fn installed(&self) -> Result<Option<Installed>, String>;
-    /// Waits for no other installation, but finishes what an interrupted dpkg
-    /// left undone.
-    fn settle(&self) -> Result<(), String>;
+    /// Refuses busy or interrupted system work without changing any package.
+    fn check(&self) -> Result<(), String>;
     fn fields(&self, deb: &Path) -> Result<Fields, String>;
     /// Free space where the package unpacks, if it can be told.
     fn free_bytes(&self) -> Option<u64>;
@@ -184,14 +183,9 @@ fn prepare(
     let tag = ReleaseTag::parse_tag(&request.tag)
         .ok_or_else(|| Blocked::from("the request names no valid release"))?;
     // Before our directory is touched, because an earlier install may read it.
-    let mut unsettled = site
-        .packages
-        .settle()
-        .err()
-        .map(|output| Blocked::new(apt_problem(&output), output));
-    if let Some(refused) = unsettled.take_if(|unsettled| unsettled.problem == Problem::Busy) {
-        return Err(refused);
-    }
+    site.packages
+        .check()
+        .map_err(|output| Blocked::new(apt_problem(&output), output))?;
     let (installed, complete) = installed(site)?.ok_or_else(|| {
         Blocked::from(format!(
             "{} is not installed from its package",
@@ -202,11 +196,15 @@ fn prepare(
     let mut bytes = input.take(request.size);
     if installed >= tag {
         if !complete {
-            return Err(
-                unsettled.unwrap_or_else(|| Blocked::from("dpkg did not finish the last update"))
-            );
+            return Err(Blocked::new(
+                Problem::Dependencies,
+                "dpkg did not finish setting up the installed package",
+            ));
         }
         io::copy(&mut bytes, &mut io::sink()).map_err(|error| Blocked::from(error.to_string()))?;
+        if bytes.limit() != 0 {
+            return Err(Blocked::new(Problem::Unverified, "the package ended early"));
+        }
         return Ok((tag, None));
     }
     let updater = (site.updater)(request.proxy.as_deref())?;
@@ -300,6 +298,8 @@ fn apt_problem(output: &str) -> Problem {
     } else if says(&["No space left on device", "enough free space"]) {
         Problem::NoSpace
     } else if says(&[
+        "dpkg was interrupted",
+        "Cannot read dpkg journal",
         "unmet dependencies",
         "held broken packages",
         "Unable to correct problems",
@@ -431,7 +431,7 @@ mod tests {
                 "E: Failed to fetch http://archive.ubuntu.com/x.deb  Temporary failure resolving 'archive.ubuntu.com'\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
                 Problem::Network,
             ),
-            ("E: dpkg was interrupted", Problem::Other),
+            ("E: dpkg was interrupted", Problem::Dependencies),
         ] {
             assert_eq!(apt_problem(output), problem, "{output}");
         }
