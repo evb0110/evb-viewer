@@ -1388,6 +1388,47 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
 }
 
 #[test]
+fn steers_on_different_revisions_reach_the_provider_as_separate_turns_in_order() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let inst = instance("codex", Driver::Codex);
+    let first = rig.guard("tab-a");
+    let mut next = first.clone();
+    next.content = Some("edited".into());
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("before edit", None))
+        .unwrap();
+    rig.chats
+        .send(&key, &inst, 1, next.clone(), say("after edit", None))
+        .unwrap();
+    rig.pump(|chats| chats.get(&key).unwrap().status != Status::Stopping);
+    assert_eq!(
+        rig.chats.get(&key).unwrap().last_dispatched_guard.as_ref(),
+        Some(&first)
+    );
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.last_dispatched_guard.as_ref(), Some(&next));
+    let replies: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        replies.ends_with(&[
+            "Bound to alpha.pdf (1 tab); you said: before edit",
+            "Bound to alpha.pdf (1 tab); you said: after edit",
+        ]),
+        "{replies:?}"
+    );
+}
+
+#[test]
 fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");

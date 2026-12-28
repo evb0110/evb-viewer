@@ -30,7 +30,7 @@ use super::{
 use crate::worker;
 use futures::channel::mpsc::UnboundedSender;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -460,7 +460,7 @@ pub struct Conversation {
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
     started_with: Option<Settings>,
-    queued: Option<Queued>,
+    queued: VecDeque<Queued>,
     session_key: String,
     generation: u64,
     turn: Option<u64>,
@@ -628,7 +628,7 @@ impl Chats {
                 retry: None,
                 resumable: None,
                 started_with: None,
-                queued: None,
+                queued: VecDeque::new(),
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
@@ -665,7 +665,7 @@ impl Chats {
         let conversation = self.open(key, instance.driver);
         conversation.turn = Some(1);
         conversation.status = Status::Streaming;
-        conversation.queued = Some(Queued {
+        conversation.queued.push_back(Queued {
             outgoing: Outgoing {
                 shown: text.into(),
                 text: text.into(),
@@ -716,12 +716,12 @@ impl Chats {
             outgoing.shown.clone(),
             outgoing.images.iter().map(|i| i.name.clone()).collect(),
         );
-        match conversation.queued.as_mut() {
+        match conversation.queued.back_mut().filter(|q| q.guard == guard) {
             Some(queued) => {
                 if queued.outgoing.images.len() + outgoing.images.len() > MAX_IMAGES {
                     return Err(Refused::Limit);
                 }
-                // Steers sent before the first one ran go together, in order.
+                // Only adjacent steers for the same document revision go together.
                 let merged = &mut queued.outgoing;
                 merged.text = [merged.text.as_str(), outgoing.text.as_str()]
                     .into_iter()
@@ -733,10 +733,9 @@ impl Chats {
                 queued.shown.push(line);
                 queued.instance = instance.clone();
                 queued.window = window;
-                queued.guard = guard;
             }
             None => {
-                conversation.queued = Some(Queued {
+                conversation.queued.push_back(Queued {
                     outgoing,
                     shown: vec![line],
                     instance: instance.clone(),
@@ -918,7 +917,7 @@ impl Chats {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        if let Some(queued) = conversation.queued.take() {
+        while let Some(queued) = conversation.queued.pop_front() {
             Self::push_unsent_queued(
                 conversation,
                 queued,
@@ -932,7 +931,10 @@ impl Chats {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        Self::push_unsent_queued(conversation, queued, notice);
+        Self::push_unsent_queued(conversation, queued, notice.clone());
+        while let Some(next) = conversation.queued.pop_front() {
+            Self::push_unsent_queued(conversation, next, notice.clone());
+        }
     }
 
     fn push_unsent_queued(conversation: &mut Conversation, queued: Queued, notice: Notice) {
@@ -1100,7 +1102,7 @@ impl Chats {
     pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
         let conversation = self.conversations.get_mut(key)?;
         (!conversation.busy())
-            .then(|| conversation.queued.take())
+            .then(|| conversation.queued.pop_front())
             .flatten()
     }
 
@@ -1187,7 +1189,7 @@ impl Chats {
                     && waited
                     && !stopped
                 {
-                    conversation.queued = Some(message);
+                    conversation.queued.push_front(message);
                 }
             }
             Ok(Event::Resumable(id)) => {
