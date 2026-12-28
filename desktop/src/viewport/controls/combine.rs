@@ -470,6 +470,11 @@ impl Viewer {
         self.combine_add_paths(paths, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn clear_combine_for_test(&mut self) {
+        assert!(self.controls.combine_page.as_mut().unwrap().clear_files());
+    }
+
     /// The files the Combine page lists; empty without one.
     #[cfg(test)]
     pub(crate) fn combine_names_for_test(&self) -> Vec<String> {
@@ -2315,7 +2320,7 @@ mod tests {
             let version = String::from("0.1.638");
             let held = StateSummary::Held {
                 version: version.clone(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             };
             update::test_support::install_mock(held, cx);
             viewer.open_combine_page(window, cx);

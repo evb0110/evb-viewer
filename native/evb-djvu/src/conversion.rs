@@ -263,13 +263,18 @@ fn run<W: Write>(
         let mut source_text_lost_pages = Vec::new();
         let mut pdf = pdf::Pdf::new(BufWriter::new(&mut *output), options.max_output_bytes)?;
         let subsample = options.subsample.max(1);
-        let sub = u64::from(subsample);
+
+        // Compact masks and their colours use the native grid.
+        let sub = match strategy {
+            PdfStrategy::CompactDjvuAware => 1,
+            _ => u64::from(subsample),
+        };
         run_ordered_batch(
             pages.iter().copied().enumerate(),
             workers,
             budget_bytes,
             |(index, number)| -> Result<_> {
-                let key = format!("djvu-text-{strategy:?}-{number}");
+                let key = format!("djvu-layers-{strategy:?}-{number}");
                 if let Some(data) = scratch
                     .map(|host| host.scratch(&key))
                     .transpose()?

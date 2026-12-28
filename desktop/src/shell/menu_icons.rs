@@ -11,7 +11,7 @@ pub fn icon(action: Action) -> &'static str {
         MoveTabToNewWindow => "ph:arrow-square-out",
         ExportImages | ExportTiff => "ph:images",
         CombineFiles => "ph:stack",
-        InsertPagesBefore | InsertPagesAfter => "ph:file-plus",
+        InsertPagesBefore | InsertPagesAfter | InsertBlankPage => "ph:file-plus",
         ExtractPages => "ph:export",
         RotatePagesClockwise => "ph:arrow-clockwise",
         RotatePagesCounterclockwise => "ph:arrow-counter-clockwise",

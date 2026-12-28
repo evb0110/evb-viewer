@@ -31,6 +31,7 @@ pub(super) fn slots(files: &[&Path]) -> Option<Slots> {
             slots.insert(slot(&entry)?);
         }
         slots.insert(slot(&name)?);
+        reach::advanced();
     }
     Some(slots)
 }

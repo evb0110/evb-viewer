@@ -646,7 +646,11 @@ pub fn atomic_replace(
     let (_, mut lost_rights) = follow(destination, temp)?;
     let installed = |lost_rights| {
         let stamp = Stamp::take(destination);
-        fsio::sync_parent(destination);
+        if matches!(target, Target::Cache) {
+            fsio::sync_parent(destination);
+        } else {
+            fsio::sync_install(destination)?;
+        }
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
@@ -697,7 +701,7 @@ pub fn atomic_replace(
                 return Err(error);
             }
             fsync_path(backup);
-            fsio::sync_parent(destination);
+            fsio::sync_install(destination)?;
             return Ok(Replaced { lost_rights, stamp });
         }
         retry_before_displacement(

@@ -210,9 +210,10 @@ pub struct Opening(pub Option<u32>);
 /// unsaved, and a bookmark tree can be large.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Metadata {
+    // Derived equality checks the opening page before walking an unchanged outline.
+    pub opening: Option<Opening>,
     pub labels: Option<Vec<LabelRange>>,
     pub bookmarks: Option<Vec<Value>>,
-    pub opening: Option<Opening>,
 }
 
 impl Metadata {
@@ -493,6 +494,51 @@ mod tests {
             prefix: prefix.into(),
             start_number,
         }
+    }
+
+    #[test]
+    fn hidden_outline_opening_change_skips_the_bookmarks_in_dirty_checks() {
+        use std::{
+            hint::black_box,
+            time::{Duration, Instant},
+        };
+
+        let mut store = MetadataStore::default();
+        store.read(
+            Metadata {
+                opening: Some(Opening(None)),
+                bookmarks: Some(
+                    (0..20_000)
+                        .map(|i| json!({"title": format!("Title {i}"), "pageIndex": i % 4}))
+                        .collect(),
+                ),
+                ..Default::default()
+            },
+            false,
+        );
+        let mut next = store.current().clone();
+        next.opening = Some(Opening(Some(1)));
+        let change = store.set(next).unwrap();
+        let mut dirty = [Duration::ZERO; 7];
+        let mut walk = dirty;
+        for (elapsed, baseline) in dirty.iter_mut().zip(&mut walk) {
+            let start = Instant::now();
+            for _ in 0..3 {
+                assert!(black_box(&store).dirty());
+            }
+            *elapsed = start.elapsed();
+            let start = Instant::now();
+            assert!(!black_box(&store).bookmarks_dirty());
+            *baseline = start.elapsed();
+        }
+        dirty.sort();
+        walk.sort();
+        eprintln!("three dirty checks 20k {dirty:?}, one bookmark comparison {walk:?}");
+        assert!(dirty[3] < walk[3]);
+        store.replay(&change, true);
+        assert!(!store.dirty());
+        store.replay(&change, false);
+        assert!(store.dirty());
     }
 
     #[test]
