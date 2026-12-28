@@ -3521,6 +3521,21 @@ fn cleaned_pdf_sizes(
     pdf: Vec<u8>,
     extra: serde_json::Value,
 ) -> Checked<(Vec<(f64, f64)>, Summary)> {
+    let (output, summary) = cleaned_pdf(label, pdf, extra)?;
+    let sizes = evb_pdf_page_ops::ScanSource::open(&output)?
+        .outline()?
+        .iter()
+        .map(|page| {
+            (
+                page["widthPoints"].as_f64().unwrap(),
+                page["heightPoints"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    Ok((sizes, summary))
+}
+
+fn cleaned_pdf(label: &str, pdf: Vec<u8>, extra: serde_json::Value) -> Checked<(Vec<u8>, Summary)> {
     let dir = std::env::temp_dir().join(format!("scan-notes-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
@@ -3559,18 +3574,8 @@ fn cleaned_pdf_sizes(
         },
     )?;
     let output = host.scratch("output")?.unwrap();
-    let sizes = evb_pdf_page_ops::ScanSource::open(&output)?
-        .outline()?
-        .iter()
-        .map(|page| {
-            (
-                page["widthPoints"].as_f64().unwrap(),
-                page["heightPoints"].as_f64().unwrap(),
-            )
-        })
-        .collect();
     fs::remove_dir_all(host.dir)?;
-    Ok((sizes, report.summary.unwrap()))
+    Ok((output, report.summary.unwrap()))
 }
 
 const MARGIN_NOTE: &str =
@@ -5868,21 +5873,44 @@ fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
 
 #[test]
 fn cleanup_keeps_blank_sheet_with_page_file() -> Checked<()> {
-    let mut pdf = scan_with_catalog(
-        &["", ""],
-        "/AF [<< /Type /Filespec /F (sheet.bin) /EF << /F 3 0 R >> >>]",
-        "",
-    );
-    let key = b"/Contents 4 0 R";
-    let at = pdf.windows(key.len()).rposition(|w| w == key).unwrap();
-    pdf[at..at + key.len()].fill(b' ');
-    let (sizes, summary) = cleaned_pdf_sizes(
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let mut doc = Document::load_mem(&scan_with_catalog(&["", ""], "", ""))?;
+    let payload = b"Only the second sheet owns this file.";
+    let embedded = doc.add_object(Stream::new(
+        dictionary! { "Type" => "EmbeddedFile" },
+        payload.to_vec(),
+    ));
+    let file = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("sheet.bin"),
+        "EF" => dictionary! { "F" => embedded },
+    });
+    let page_id = doc.get_pages()[&2];
+    let page = doc.get_dictionary_mut(page_id)?;
+    page.remove(b"Contents");
+    page.set("AF", vec![Object::Reference(file)]);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf)?;
+    let (output, summary) = cleaned_pdf(
         "blank-file",
         pdf,
         serde_json::json!({"skipBlankPages":true,"crop":false,"preserveOriginalQuality":false}),
     )?;
-    assert_eq!(sizes.len(), 2);
+    let mut doc = Document::load_mem(&output)?;
+    doc.decompress();
+    let pages = doc.get_pages();
+    assert_eq!(pages.len(), 2);
     assert_eq!(summary.blank_pages_skipped, 0);
     assert!(summary.omitted_attachments.is_none());
+    assert!(!doc.get_dictionary(pages[&1])?.has(b"AF"));
+    let page = doc.get_dictionary(pages[&2])?;
+    let files = page.get_deref(b"AF", &doc)?.as_array()?;
+    assert_eq!(files.len(), 1);
+    let spec = doc.dereference(&files[0])?.1.as_dict()?;
+    assert_eq!(spec.get_deref(b"F", &doc)?.as_str()?, b"sheet.bin");
+    let embedded = spec.get_deref(b"EF", &doc)?.as_dict()?;
+    let stream = embedded.get_deref(b"F", &doc)?.as_stream()?;
+    assert_eq!(stream.content.as_slice(), payload);
     Ok(())
 }
