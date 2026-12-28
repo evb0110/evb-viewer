@@ -5338,3 +5338,23 @@ fn split_subset_refuses_xfa_but_preserves_a_complete_form() {
     let out = Document::load_mem(&split.data).unwrap();
     assert_eq!(crate::conformance::catalog_xfa_form(&out), Some("hybrid"));
 }
+
+#[test]
+fn subset_answers_do_not_select_an_unselected_namesake() {
+    let (mut doc, parent, live, gone) = subset_family();
+    let field = doc.get_dictionary_mut(parent).unwrap();
+    field.set("FT", "Btn");
+    field.set("Ff", 32768);
+    field.set("V", "A");
+    for (id, state) in [(live, "Off"), (gone, "A")] {
+        let on = doc.add_object(Stream::new(Dictionary::new(), b"0 0 m".to_vec()));
+        let widget = doc.get_dictionary_mut(id).unwrap();
+        widget.set("AS", state);
+        widget.set("AP", dictionary! { "N" => dictionary! { "A" => on } });
+    }
+    let bytes = ws09_save(&mut doc);
+    for page in [1, 2] {
+        let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
+        assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).ok(), (page == 2).then_some(b"A".as_slice()));
+    }
+}

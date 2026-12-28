@@ -4904,3 +4904,38 @@ fn split_pages_keeps_notes_in_overlapping_source_clips_on_one_output() {
     let _ = remove_file(output);
     let _ = remove_file(instructions);
 }
+
+#[test]
+fn split_pages_rewrites_a_large_form_when_only_the_right_leaf_is_removed() {
+    let input = path("large-leaf-source", "pdf");
+    let output = path("large-leaf-kept", "pdf");
+    let instructions = path("large-leaf-plan", "json");
+    write_review_large_source(&input);
+    let mut pages = Vec::new();
+    for index in 0..3 {
+        let rect =
+            serde_json::json!({"x":0,"y":0,"width":if index==0 {100} else {200},"height":120});
+        pages.push(
+            serde_json::json!({"sourcePageIndex":index, "rotationQuarterTurns":0,
+            "keptRegion":{"matrix":[1,0,0,1,0,0],"rect":rect}, "outputs":[{"cropRect":rect}]}),
+        );
+    }
+    write(
+        &instructions,
+        serde_json::json!({"pages":pages}).to_string(),
+    )
+    .unwrap();
+    run_split_pages(&input, &output, &instructions);
+    assert!(output.metadata().unwrap().len() < input.metadata().unwrap().len());
+    let pdf = Document::load(&output).unwrap();
+    assert_eq!(pdf.get_pages().len(), 3);
+    assert!(!pdf.trailer.has(b"Prev"));
+    assert!(!pdf.objects.values().any(|o| o.as_dict().is_ok_and(|d| d
+        .get(b"V")
+        .and_then(Object::as_str)
+        .ok()
+        == Some(b"value"))));
+    for file in [input, output, instructions] {
+        remove_file(file).unwrap();
+    }
+}
