@@ -679,14 +679,14 @@ mod tests {
                     call: Some("s".into()),
                     name: "evb_run_action".into(),
                     action: Some("file.save".into()),
-                    target: Some("|t1||".into()),
+                    target: super::super::action_target(&json!({"id":"file.save","tabId":"t1"})),
                     dry_run: false,
                 },
                 Event::Tool {
                     call: Some("b".into()),
                     name: "evb_run_action".into(),
                     action: Some("bookmarks.apply_plan".into()),
-                    target: None,
+                    target: super::super::action_target(&json!({"id":"toc.apply_plan"})),
                     dry_run: false,
                 },
                 Event::Tool {

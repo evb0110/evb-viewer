@@ -22,6 +22,7 @@ use super::{
     shell_environment::{ShellEnvironment, Vars, value},
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -806,30 +807,62 @@ fn role_argument() -> String {
     role_prompt().replace('\n', " ")
 }
 
-fn action_target(args: &serde_json::Value) -> Option<String> {
-    let pick = |k: &str| {
-        args.get(k)
-            .or_else(|| args["input"].get(k))
-            .and_then(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| v.as_u64().map(|n| n.to_string()))
-            })
-            .filter(|s| !s.is_empty())
-    };
-    let parts = [
-        pick("windowId"),
-        pick("tabId"),
-        pick("stableKey"),
-        pick("path"),
-    ];
-    parts.iter().any(Option::is_some).then(|| {
-        parts
-            .into_iter()
-            .map(Option::unwrap_or_default)
-            .collect::<Vec<_>>()
-            .join("|")
-    })
+fn write_canonical_json(out: &mut Vec<u8>, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => {
+            out.push(b'[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                write_canonical_json(out, item);
+            }
+            out.push(b']');
+        }
+        serde_json::Value::Object(map) => {
+            out.push(b'{');
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for (idx, key) in keys.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                let _ = serde_json::to_writer(&mut *out, key);
+                out.push(b':');
+                write_canonical_json(out, &map[key]);
+            }
+            out.push(b'}');
+        }
+        other => {
+            let _ = serde_json::to_writer(&mut *out, other);
+        }
+    }
+}
+
+/// Canonical digest of the action's full arguments (excluding `id`, already
+/// canonicalized in `action`, and `dryRun`). Returns `None` if `args` is not a
+/// JSON object, so an unprovable identity never settles an earlier failure.
+pub(crate) fn action_target(args: &serde_json::Value) -> Option<String> {
+    let map = args.as_object()?;
+    let mut keys: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|&k| k != "id" && k != "dryRun")
+        .collect();
+    keys.sort_unstable();
+    let mut buf = Vec::new();
+    buf.push(b'{');
+    for (idx, key) in keys.into_iter().enumerate() {
+        if idx > 0 {
+            buf.push(b',');
+        }
+        let _ = serde_json::to_writer(&mut buf, key);
+        buf.push(b':');
+        write_canonical_json(&mut buf, &map[key]);
+    }
+    buf.push(b'}');
+    let digest = Sha256::digest(&buf);
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub(crate) fn tool_event(call: Option<&str>, raw: &str, args: &serde_json::Value) -> Event {

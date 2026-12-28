@@ -210,27 +210,47 @@ pub(super) fn describe_work_item(item: &WorkItem) -> WorkPresentation {
     present(work_kind(item), work_state(item.status), label)
 }
 
+pub(super) type Settlements<'a> = std::collections::HashMap<(u64, &'a str, &'a str), u64>;
+
+/// Records, in a single O(n) pass over a conversation's work items, the highest
+/// completed `WorkItem.id` for each `(turn, action, target)` non-dry-run write.
+pub(super) fn write_settlements(items: &[WorkItem]) -> Settlements<'_> {
+    let mut map = Settlements::new();
+    for item in items {
+        if !item.dry_run
+            && item.status == WorkItemStatus::Completed
+            && write_label_key(item).is_some()
+            && let (Some(action), Some(target)) = (item.action.as_deref(), item.target.as_deref())
+        {
+            map.entry((item.turn, action, target))
+                .and_modify(|last| *last = (*last).max(item.id))
+                .or_insert(item.id);
+        }
+    }
+    map
+}
+
 pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
     items: &[T],
     turn_outcome: Option<WorkItemStatus>,
+    settlements: &Settlements<'_>,
 ) -> WorkPresentation {
-    use WorkItemStatus::{Completed, Failed, Interrupted, Streaming, Unconfirmed};
+    use WorkItemStatus::{Failed, Interrupted, Streaming, Unconfirmed};
     let all = || items.iter().map(std::borrow::Borrow::borrow);
     if let Some(running) = all().rfind(|i| i.status == Streaming) {
         return describe_work_item(running);
     }
-    if let Some((_, w)) = all().enumerate().rfind(|&(idx, i)| {
+    if let Some(w) = all().rfind(|i| {
         write_label_key(i).is_some()
             && (i.status == Unconfirmed
                 || (matches!(i.status, Failed | Interrupted)
-                    && i.action.as_deref().is_none_or(|id| {
-                        !all().skip(idx + 1).any(|n| {
-                            !n.dry_run
-                                && n.status == Completed
-                                && n.action.as_deref() == Some(id)
-                                && n.target == i.target
-                        })
-                    })))
+                    && !matches!(
+                        (i.action.as_deref(), i.target.as_deref()),
+                        (Some(id), Some(target))
+                            if settlements
+                                .get(&(i.turn, id, target))
+                                .is_some_and(|&last| last > i.id)
+                    )))
     }) {
         return describe_work_item(w);
     }
@@ -368,6 +388,7 @@ pub(super) fn render_work_group(
     group_id: u64,
     items: &[&WorkItem],
     turn_outcome: Option<WorkItemStatus>,
+    settlements: &Settlements<'_>,
     open: bool,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     panel_copied: Option<CopiedTarget>,
@@ -375,7 +396,7 @@ pub(super) fn render_work_group(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let summary = summarize_work(items, turn_outcome);
+    let summary = summarize_work(items, turn_outcome, settlements);
     let summary_label = strings.text(summary.label_key).to_owned();
     let summary_status = summary
         .status_key
@@ -589,7 +610,13 @@ mod tests {
     fn action_item(id: u64, action: &str, status: WorkItemStatus) -> WorkItem {
         let mut item = tool_item(id, "evb_run_action", status);
         item.action = Some(action.to_owned());
+        item.target = Some("canonical-default".into());
         item
+    }
+
+    fn summarize(items: &[WorkItem], turn_outcome: Option<WorkItemStatus>) -> WorkPresentation {
+        let settlements = write_settlements(items);
+        summarize_work(items, turn_outcome, &settlements)
     }
 
     fn reasoning_item(id: u64, status: WorkItemStatus, text: &str) -> WorkItem {
@@ -668,7 +695,7 @@ mod tests {
             tool_item(1, "evb_read_action", WorkItemStatus::Failed),
             tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
         ];
-        let summary = summarize_work(&read_retry, Some(WorkItemStatus::Completed));
+        let summary = summarize(&read_retry, Some(WorkItemStatus::Completed));
         assert_eq!(summary.state, WorkState::Completed);
         assert_eq!(summary.label_key, "assistant.work.readDone");
         assert_eq!(summary.status_key, None);
@@ -679,7 +706,7 @@ mod tests {
             action_item(1, "bookmarks.apply_plan", WorkItemStatus::Completed),
             tool_item(2, "evb_inspect_document_text", WorkItemStatus::Failed),
         ];
-        let done_summary = summarize_work(&trailing_failed_read, Some(WorkItemStatus::Completed));
+        let done_summary = summarize(&trailing_failed_read, Some(WorkItemStatus::Completed));
         assert_eq!(done_summary.state, WorkState::Completed);
         assert_eq!(done_summary.label_key, "assistant.work.actionDone");
         assert_eq!(
@@ -694,7 +721,7 @@ mod tests {
             action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
         ];
         assert_eq!(
-            summarize_work(&retried_write, Some(WorkItemStatus::Completed)),
+            summarize(&retried_write, Some(WorkItemStatus::Completed)),
             WorkPresentation {
                 state: WorkState::Completed,
                 label_key: "assistant.work.actionDone",
@@ -715,7 +742,7 @@ mod tests {
             action_item(2, "bookmarks.apply_plan", WorkItemStatus::Failed),
         ];
         assert_eq!(
-            summarize_work(&failed_after_ok, Some(WorkItemStatus::Completed)).state,
+            summarize(&failed_after_ok, Some(WorkItemStatus::Completed)).state,
             WorkState::Failed
         );
 
@@ -729,7 +756,7 @@ mod tests {
                 later,
             ];
             assert_eq!(
-                summarize_work(&steps, Some(WorkItemStatus::Completed)),
+                summarize(&steps, Some(WorkItemStatus::Completed)),
                 WorkPresentation {
                     state: WorkState::Unconfirmed,
                     label_key: "toolbar.save",
@@ -744,7 +771,7 @@ mod tests {
             action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
         ];
         assert_eq!(
-            summarize_work(&other_action, Some(WorkItemStatus::Completed)),
+            summarize(&other_action, Some(WorkItemStatus::Completed)),
             WorkPresentation {
                 state: WorkState::Failed,
                 label_key: "toolbar.save",
@@ -752,7 +779,8 @@ mod tests {
             }
         );
 
-        // 4. A write step WITHOUT an action id is settled by nothing (even another action without id).
+        // 4. A write step WITHOUT a provable identity (missing action id or missing target)
+        // is settled by nothing.
         for later in [
             tool_item(2, "evb_run_action", WorkItemStatus::Completed),
             action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
@@ -762,7 +790,7 @@ mod tests {
                 later,
             ];
             assert_eq!(
-                summarize_work(&steps, Some(WorkItemStatus::Completed)),
+                summarize(&steps, Some(WorkItemStatus::Completed)),
                 WorkPresentation {
                     state: WorkState::Failed,
                     label_key: "assistant.work.actionDone",
@@ -770,28 +798,64 @@ mod tests {
                 }
             );
         }
-
-        // 5. Same action id on a DIFFERENT target does NOT settle an earlier failure.
-        let mut failed_a = action_item(1, "bookmarks.apply_plan", WorkItemStatus::Failed);
-        failed_a.target = Some("|tab-a||".into());
-        let mut ok_b = action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed);
-        ok_b.target = Some("|tab-b||".into());
+        let mut missing_target_fail = action_item(1, "file.save", WorkItemStatus::Failed);
+        missing_target_fail.target = None;
+        let mut missing_target_ok = action_item(2, "file.save", WorkItemStatus::Completed);
+        missing_target_ok.target = None;
         assert_eq!(
-            summarize_work(&[failed_a.clone(), ok_b], Some(WorkItemStatus::Completed)).state,
+            summarize(
+                &[missing_target_fail, missing_target_ok],
+                Some(WorkItemStatus::Completed)
+            )
+            .state,
             WorkState::Failed
         );
-        let mut ok_a = action_item(3, "bookmarks.apply_plan", WorkItemStatus::Completed);
-        ok_a.target = Some("|tab-a||".into());
+
+        // 5. Same action id with a DIFFERENT canonical target (e.g. bookmark path [0] vs [1])
+        // does NOT settle an earlier failure.
+        let del_0_target = crate::assistant::providers::action_target(
+            &serde_json::json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [0]}}),
+        );
+        let del_1_target = crate::assistant::providers::action_target(
+            &serde_json::json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [1]}}),
+        );
+        let mut failed_a = action_item(1, "bookmarks.delete", WorkItemStatus::Failed);
+        failed_a.target = del_0_target.clone();
+        let mut ok_b = action_item(2, "bookmarks.delete", WorkItemStatus::Completed);
+        ok_b.target = del_1_target;
         assert_eq!(
-            summarize_work(&[failed_a, ok_a], Some(WorkItemStatus::Completed)).state,
+            summarize(&[failed_a.clone(), ok_b], Some(WorkItemStatus::Completed)).state,
+            WorkState::Failed
+        );
+        let mut ok_a = action_item(3, "bookmarks.delete", WorkItemStatus::Completed);
+        ok_a.target = del_0_target;
+        assert_eq!(
+            summarize(&[failed_a, ok_a], Some(WorkItemStatus::Completed)).state,
             WorkState::Completed
         );
 
-        // 6. Refused OCR start (Failed) and stopped OCR run (Interrupted) are NEVER completed,
+        // 6. Retry in a LATER work group of the same turn (after commentary splits the groups)
+        // settles the earlier group's heading via turn-wide write_settlements.
+        let mut group1_save = action_item(10, "file.save", WorkItemStatus::Failed);
+        group1_save.before_message = 1;
+        let mut group2_save = action_item(11, "file.save", WorkItemStatus::Completed);
+        group2_save.before_message = 2;
+        let turn_items = [group1_save.clone(), group2_save];
+        let settlements = write_settlements(&turn_items);
+        let group1_summary = summarize_work(
+            &[&group1_save],
+            Some(WorkItemStatus::Completed),
+            &settlements,
+        );
+        assert_eq!(group1_summary.state, WorkState::Completed);
+        assert_eq!(group1_summary.status_key, None);
+        assert_eq!(describe_work_item(&group1_save).state, WorkState::Failed);
+
+        // 7. Refused OCR start (Failed) and stopped OCR run (Interrupted) are NEVER completed,
         // even when the turn ends Done.
         let refused_ocr = [action_item(1, "ocr.start", WorkItemStatus::Failed)];
         assert_eq!(
-            summarize_work(&refused_ocr, Some(WorkItemStatus::Completed)),
+            summarize(&refused_ocr, Some(WorkItemStatus::Completed)),
             WorkPresentation {
                 state: WorkState::Failed,
                 label_key: "assistant.work.actionDone",
@@ -800,7 +864,7 @@ mod tests {
         );
         let stopped_ocr = [action_item(1, "ocr.start", WorkItemStatus::Interrupted)];
         assert_eq!(
-            summarize_work(&stopped_ocr, Some(WorkItemStatus::Completed)),
+            summarize(&stopped_ocr, Some(WorkItemStatus::Completed)),
             WorkPresentation {
                 state: WorkState::Interrupted,
                 label_key: "assistant.work.actionDone",
@@ -808,7 +872,7 @@ mod tests {
             }
         );
 
-        // 7. Read action uses ordinary read wording (not "Prepared a preview") and never counts
+        // 8. Read action uses ordinary read wording (not "Prepared a preview") and never counts
         // as a write even if a write capability id was passed.
         let mut read_action = tool_item(1, "evb_read_action", WorkItemStatus::Completed);
         assert_eq!(
@@ -822,11 +886,11 @@ mod tests {
         read_action.status = WorkItemStatus::Failed;
         read_action.action = Some("file.save".into());
         assert_eq!(
-            summarize_work(&[read_action], Some(WorkItemStatus::Completed)).state,
+            summarize(&[read_action], Some(WorkItemStatus::Completed)).state,
             WorkState::Completed
         );
 
-        // 8. Dry-run Save is a preview, never a failed write, and never settles a real failed Save.
+        // 9. Dry-run Save is a preview, never a failed write, and never settles a real failed Save.
         let mut dry_save = tool_item(1, "evb_run_action", WorkItemStatus::Failed);
         dry_save.dry_run = true;
         assert_eq!(
@@ -834,14 +898,15 @@ mod tests {
             "assistant.work.previewDone"
         );
         assert_eq!(
-            summarize_work(&[dry_save.clone()], Some(WorkItemStatus::Completed)).state,
+            summarize(&[dry_save.clone()], Some(WorkItemStatus::Completed)).state,
             WorkState::Completed
         );
         dry_save.status = WorkItemStatus::Completed;
         dry_save.action = Some("file.save".into());
+        dry_save.target = Some("canonical-default".into());
         let failed_save = action_item(1, "file.save", WorkItemStatus::Failed);
         assert_eq!(
-            summarize_work(&[failed_save, dry_save], Some(WorkItemStatus::Completed)),
+            summarize(&[failed_save, dry_save], Some(WorkItemStatus::Completed)),
             WorkPresentation {
                 state: WorkState::Failed,
                 label_key: "toolbar.save",
@@ -853,7 +918,7 @@ mod tests {
     #[test]
     fn summarize_work_prefers_running_then_terminal_outcome_and_priority_order() {
         // Running overrides completed high-priority action and failed items.
-        let running = summarize_work(
+        let running = summarize(
             &[
                 tool_item(1, "evb_run_action", WorkItemStatus::Failed),
                 tool_item(2, "evb_read_document_pages", WorkItemStatus::Streaming),
@@ -870,7 +935,7 @@ mod tests {
         );
 
         // Terminal Failed event marks the heading Failed.
-        let failed = summarize_work(
+        let failed = summarize(
             &[
                 tool_item(1, "evb_read_document_pages", WorkItemStatus::Completed),
                 tool_item(2, "evb_inspect_document_text", WorkItemStatus::Failed),
@@ -887,7 +952,7 @@ mod tests {
         );
 
         // Finished group uses SUMMARY_PRIORITY: action > search > read > reasoning.
-        let priority = summarize_work(
+        let priority = summarize(
             &[
                 reasoning_item(1, WorkItemStatus::Completed, "Plan"),
                 tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
@@ -906,7 +971,7 @@ mod tests {
         );
 
         // Interrupted propagates on finished groups while preserving priority verb.
-        let interrupted = summarize_work(
+        let interrupted = summarize(
             &[
                 tool_item(1, "evb_workspace_snapshot", WorkItemStatus::Completed),
                 tool_item(2, "evb_go_to_page", WorkItemStatus::Interrupted),
@@ -970,12 +1035,14 @@ mod tests {
             };
             let strings = cx.global::<Settings>().active.strings.clone();
             let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let settlements = write_settlements(&self.items);
             let refs: Vec<&WorkItem> = self.items.iter().collect();
             div().p(px(12.)).w(px(340.)).child(render_work_group(
                 &owner,
                 1,
                 &refs,
                 None,
+                &settlements,
                 self.open,
                 move |next, _, cx| {
                     view.update(cx, |this, cx| {

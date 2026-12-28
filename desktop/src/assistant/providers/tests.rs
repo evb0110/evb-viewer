@@ -775,3 +775,32 @@ fn tool_done_event_classifies_refused_stopped_partial_and_unknown_across_shapes(
         }
     );
 }
+
+#[test]
+fn canonical_action_target_distinguishes_array_paths_and_selections() {
+    use serde_json::json;
+    // Deleting bookmark [0] vs [1] in the same tab must produce distinct identities.
+    let del_0 =
+        action_target(&json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [0]}}));
+    let del_1 =
+        action_target(&json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [1]}}));
+    assert!(del_0.is_some() && del_1.is_some());
+    assert_ne!(del_0, del_1);
+
+    // Page/annotation selections must produce distinct identities.
+    let ann_a =
+        action_target(&json!({"id": "annotation.delete", "input": {"page": 1, "id": "a1"}}));
+    let ann_b =
+        action_target(&json!({"id": "annotation.delete", "input": {"page": 2, "id": "a2"}}));
+    assert_ne!(ann_a, ann_b);
+
+    // Key order, alias id, and dryRun flag do not change the canonical identity.
+    let ann_a_reordered = action_target(
+        &json!({"dryRun": false, "input": {"id": "a1", "page": 1}, "id": "annotation.delete"}),
+    );
+    assert_eq!(ann_a, ann_a_reordered);
+
+    // Non-object args cannot prove identity -> None.
+    assert_eq!(action_target(&json!(null)), None);
+    assert_eq!(action_target(&json!("raw")), None);
+}
