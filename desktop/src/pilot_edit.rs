@@ -1957,6 +1957,11 @@ impl PilotEdit {
         }
     }
 
+    /// A checkpoint must have a lasting opening witness or compare the whole held content.
+    pub fn scan_opening_proven(&self, version: &str) -> bool {
+        self.document.trusted(version) || self.document.content.get().is_some()
+    }
+
     /// What was read of the file as it opened, if that was `version`.
     pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
         // The metadata fact leads each kind of version.

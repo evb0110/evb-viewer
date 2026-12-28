@@ -649,15 +649,18 @@ impl SharedDocument {
         if self.importing.is_some() {
             return;
         }
-        if self.edits.as_ref().is_none_or(PilotEdit::ready) {
-            self.refresh_previews(cx);
-            return;
-        }
-        if let Some(edits) = self.edits.clone() {
+        let ready = self.edits.as_ref().is_none_or(PilotEdit::ready);
+        if (!ready || self.pending_scan.is_some())
+            && let Some(edits) = self.edits.clone()
+        {
             files::run_detached(self.destination(), cx.background_executor(), move || {
                 edits.remember_content(CONTENT_AT_OPEN_BYTES);
                 edits.remember_sample(CONTENT_AT_OPEN_BYTES);
             });
+        }
+        if ready {
+            self.refresh_previews(cx);
+            return;
         }
         let (path, lease) = self.view_source();
         // The application wrote this page itself. Reading it back would only show a new
