@@ -612,6 +612,49 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
     });
 }
 
+#[gpui::test]
+fn recovered_export_is_named_until_its_notice_is_dismissed(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let out = root.path().join("out");
+    crate::output::Cut::new(out.clone(), &profile, "export-installed");
+    std::fs::remove_file(out.join("old.tif")).unwrap();
+    std::fs::write(out.join("old.tif"), b"other program").unwrap();
+    for launch in 0..3 {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            use_profile(Some(profile.clone()), cx);
+            options
+        });
+        app.spawn(async move |mut cx| start(options, None, &mut cx).await)
+            .detach();
+        app.run_until_parked();
+        app.update(|cx| {
+            let window = workspaces(cx)[0];
+            let texts = window.read(cx).unwrap().notice_texts();
+            let index = texts
+                .iter()
+                .position(|text| text.contains("old (original).tif"));
+            assert_eq!(index.is_some(), launch < 2, "launch {launch}: {texts:?}");
+            if launch == 1 {
+                window
+                    .update(cx, |w, _, cx| w.dismiss_notice(index.unwrap(), cx))
+                    .unwrap();
+            }
+        });
+        app.run_until_parked();
+    }
+    assert_eq!(
+        std::fs::read(out.join("old (original).tif")).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        std::fs::read(out.join("old.tif")).unwrap(),
+        b"other program"
+    );
+}
+
 /// A diagnostic run can have the store of the real profile, but does not own it. The records of
 /// interrupted exports wait for the app that does.
 #[gpui::test]

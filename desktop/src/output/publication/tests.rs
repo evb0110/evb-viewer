@@ -1886,6 +1886,52 @@ fn a_replaced_file_written_during_its_check_is_kept() {
     }
 }
 
+#[test]
+fn successful_promotion_survives_an_unreadable_marker() {
+    let b = Batch::new();
+    let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+    fs::write(b.path("old.png"), b"original").unwrap();
+    let files = ["new.png", "old.png"].map(|name| {
+        let mut entry = Entry::reserve(b.select(name)).unwrap();
+        entry.write(|file| file.write_all(b"export")).unwrap();
+        entry
+    });
+    record(journal.path(), &files).unwrap();
+    let promoted = promote(
+        &files,
+        journal.path(),
+        CancelUntil::CommitRecord,
+        &|| Ok(()),
+    );
+    assert!(promoted.is_ok());
+    // Make the marker unreadable even when tests run as root.
+    let marker = journal.path().join(COMMIT);
+    fs::rename(&marker, journal.path().join("offline")).unwrap();
+    fs::create_dir(&marker).unwrap();
+    let paths = finish(&files, journal.path(), promoted).unwrap();
+    assert_eq!(paths, [b.path("new.png"), b.path("old.png")]);
+    assert_eq!(
+        paths.iter().map(|p| fs::read(p).ok()).collect::<Vec<_>>(),
+        [Some(b"export".to_vec()), Some(b"export".to_vec())]
+    );
+}
+
+#[test]
+fn an_uncertain_export_with_an_invalid_marker_waits_for_recovery() {
+    let b = Batch::new();
+    let (journal, files) = b.prepare();
+    files[0].install().unwrap();
+    fs::write(journal.path().join(COMMIT), b"?").unwrap();
+    let result = finish(
+        &files,
+        journal.path(),
+        Err(io::Error::other("lost acknowledgement")),
+    );
+    assert!(matches!(result, Err(Failure::Recovery(..))));
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
+}
+
 /// The files of one export wait for the clock together.
 #[test]
 fn an_export_of_many_files_waits_once_for_the_clock() {
