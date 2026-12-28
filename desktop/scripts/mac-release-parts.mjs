@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { hostPackagePlan, reserveOutput, verifyBuild } from './package-plan.mjs';
 
 export function macPartDigest(directory, part, plan, env) {
-    const names = part === 'app' ? ['evb-viewer-next', plan.helper, plan.legacyLauncher] : ['evb-engine', 'pdf-print-dialog'];
+    const names =
+        part === 'app'
+            ? ['evb-viewer-next', plan.helper, plan.legacyLauncher, 'THIRD-PARTY-NOTICES.txt']
+            : ['evb-engine', 'pdf-print-dialog'];
     const files = readdirSync(directory).sort();
     if (!['app', 'engine'].includes(part) || JSON.stringify(files) !== JSON.stringify(names.sort())) {
         throw new Error('Unexpected Mac payload contents for ' + part);
@@ -54,7 +57,7 @@ export function assembleMacParts(root, output, plan, env) {
         for (const name of readdirSync(directory)) {
             const file = path.join(output, name);
             copyFileSync(path.join(directory, name), file);
-            chmodSync(file, 0o755);
+            chmodSync(file, name === 'THIRD-PARTY-NOTICES.txt' ? 0o644 : 0o755);
         }
     }
 }

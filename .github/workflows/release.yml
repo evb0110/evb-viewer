@@ -266,6 +266,11 @@ jobs:
             echo '::error::Release tag commit is not reachable from protected main.'
             exit 1
           fi
+          if [[ "$EVB_RELEASE_CHANNEL" == stable && "$desktop" == native ]] &&
+             ! git diff --quiet "$TARGET_SHA" "$GITHUB_SHA" -- desktop/scripts/mac-release-parts.mjs desktop/scripts/build-payload.mjs; then
+            echo '::error::The candidate lacks the current Mac split-build contract. Select a tested commit with matching builder and part binding scripts.'
+            exit 1
+          fi
           if [[ "$complete" == true && "$drill" != true ]]; then
             node --input-type=module -e 'import {requireFullCiForDesktopFocus} from "./scripts/release/wait-for-exact-sha-ci.mjs"; requireFullCiForDesktopFocus(process.argv[1]);' "$TARGET_SHA"
           fi
@@ -1490,6 +1495,12 @@ jobs:
             exit 1
           fi
           node desktop/scripts/build-payload.mjs --identity stable --version "$EVB_RELEASE_VERSION" --part "$PART" --bin "$RUNNER_TEMP/part"
+      - name: Generate and check notices from the candidate checkout
+        if: matrix.part == 'app'
+        run: |
+          (cd desktop && cargo fetch --locked)
+          node desktop/scripts/notices.mjs "$RUNNER_TEMP/part/THIRD-PARTY-NOTICES.txt"
+          node desktop/scripts/notices.mjs --check "$RUNNER_TEMP/part/THIRD-PARTY-NOTICES.txt"
       - name: Bind the exact binaries to this build
         id: bind
         run: node desktop/scripts/mac-release-parts.mjs "${{ matrix.part }}" "$RUNNER_TEMP/part"
@@ -1526,8 +1537,6 @@ jobs:
           git diff --exit-code --quiet "$EVB_RELEASE_TARGET_SHA" HEAD -- desktop/Cargo.lock native/Cargo.lock pnpm-lock.yaml resources public/fonts/annotation electron-builder.yml
       - *native_setup
       - *native_toolchains
-      - name: Fetch the locked sources for the notices check
-        run: cd desktop && cargo fetch --locked
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: mac-app-${{ github.run_attempt }}

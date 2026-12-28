@@ -68,7 +68,7 @@ test('Mac signing accepts exactly the two selected parts from this attempt and c
     };
     const plan = packagePlan({ identity: 'stable', version: build.EVB_RELEASE_VERSION, platform: 'darwin', arch: 'arm64', env: build });
     for (const [part, files] of [
-        ['app', ['evb-viewer-next', 'evb-update-helper', 'evb-shipit']],
+        ['app', ['evb-viewer-next', 'evb-update-helper', 'evb-shipit', 'THIRD-PARTY-NOTICES.txt']],
         ['engine', ['evb-engine', 'pdf-print-dialog']],
     ]) {
         const dir = path.join(root, part);
@@ -88,6 +88,15 @@ test('Mac signing accepts exactly the two selected parts from this attempt and c
     ]) {
         assert.throws(() => assemble(overrides), /Mismatched/u);
     }
+    const notices = path.join(root, 'app', 'THIRD-PARTY-NOTICES.txt');
+    const output = path.join(scratch(t), 'verified');
+    assembleMacParts(root, output, plan, build);
+    assert.deepEqual(readFileSync(path.join(output, path.basename(notices))), readFileSync(notices));
+    writeFileSync(notices, 'wrong font');
+    assert.throws(() => assemble(), /Mismatched/u);
+    rmSync(notices);
+    assert.throws(() => assemble(), /Unexpected/u);
+    writeFileSync(notices, path.basename(notices));
     const engine = path.join(root, 'engine', 'evb-engine');
     writeFileSync(engine, 'changed');
     assert.throws(() => assemble(), /Mismatched/u);
