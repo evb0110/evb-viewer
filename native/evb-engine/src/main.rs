@@ -36,9 +36,6 @@ fn execute(json: &[u8]) -> io::Result<ExitCode> {
 }
 
 fn main() -> io::Result<ExitCode> {
-    // Install once for the screen, previews and engine-rendered jobs.
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    system_fonts::install();
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [command] if command == "--version" => {
@@ -47,6 +44,8 @@ fn main() -> io::Result<ExitCode> {
         }
         [command, path] if command == "run" => execute(&fs::read(path)?),
         [command] if command == "run" || command == "serve" => {
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            system_fonts::install(std::sync::Arc::new(|_| {}));
             for line in io::stdin().lock().split(b'\n') {
                 let status = execute(&line?)?;
                 if command == "run" {
@@ -57,7 +56,16 @@ fn main() -> io::Result<ExitCode> {
         }
         [command] if command == "view" => {
             evb_native_support::allocator::return_freed_buffers();
-            evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout().lock())?;
+            evb_engine::view::serve_with_fonts(
+                io::BufReader::new(io::stdin()),
+                io::stdout().lock(),
+                |notify| {
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    system_fonts::install(notify);
+                    #[cfg(any(target_family = "wasm", target_os = "android"))]
+                    drop(notify);
+                },
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         _ => {

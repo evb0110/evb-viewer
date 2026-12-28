@@ -52,6 +52,8 @@ const PICTURE_HOLD: Duration = Duration::from_millis(250);
 )]
 enum Request {
     Open {
+        #[serde(default)]
+        watch_fonts: bool,
         path: String,
         revision: String,
         /// Available memory at open. Older clients use the job protocol's default.
@@ -135,6 +137,11 @@ enum Reply {
         /// Some text on this page could not be drawn.
         missing_text: bool,
         substituted: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provisional: Option<u64>,
+    },
+    FontsChanged {
+        generation: u64,
     },
     Data {
         generation: u64,
@@ -312,6 +319,7 @@ impl View {
     fn respond(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
         match request {
             Request::Open {
+                watch_fonts: _,
                 path,
                 revision,
                 memory_mb,
@@ -424,6 +432,7 @@ impl View {
                         partial,
                         missing_text,
                         substituted: host.substituted.get(),
+                        provisional: host.provisional.get(),
                     },
                     pixels,
                 ))
@@ -583,6 +592,7 @@ struct Host<'a> {
     partial: Cell<bool>,
     missing_text: Cell<bool>,
     substituted: Cell<bool>,
+    provisional: Cell<Option<u64>>,
 }
 
 impl<'a> Host<'a> {
@@ -603,6 +613,7 @@ impl<'a> Host<'a> {
             partial: Cell::new(false),
             missing_text: Cell::new(false),
             substituted: Cell::new(false),
+            provisional: Cell::new(None),
         }
     }
 
@@ -640,7 +651,8 @@ impl FileRequestIo for &Host<'_> {
         true
     }
 
-    fn note_text(&self, missing: bool, substituted: bool) {
+    fn note_text(&self, missing: bool, substituted: bool, provisional: Option<u64>) {
+        self.provisional.set(provisional);
         self.missing_text.set(missing);
         self.substituted.set(substituted);
     }
@@ -703,6 +715,7 @@ impl FileRequestIo for &Host<'_> {
 }
 
 enum Incoming {
+    FontsChanged(u64),
     Request(
         std::result::Result<Request, String>,
         Option<mpsc::SyncSender<()>>,
@@ -719,12 +732,38 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
 pub fn serve_with_idle_hook(
     input: impl BufRead + Send,
     output: impl Write,
+    on_idle_release: impl FnMut(),
+) -> io::Result<()> {
+    serve_inner(input, output, on_idle_release, |_| {})
+}
+
+/// Installs the process font resolver with a wakeup for the view reply writer.
+pub fn serve_with_fonts(
+    input: impl BufRead + Send,
+    output: impl Write,
+    install: impl FnOnce(Arc<dyn Fn(u64) + Send + Sync>),
+) -> io::Result<()> {
+    serve_inner(input, output, || {}, install)
+}
+
+fn serve_inner(
+    input: impl BufRead + Send,
+    output: impl Write,
     mut on_idle_release: impl FnMut(),
+    install: impl FnOnce(Arc<dyn Fn(u64) + Send + Sync>),
 ) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
+    let tx = Arc::new(tx);
+    let wake = Arc::downgrade(&tx);
+    install(Arc::new(move |generation| {
+        if let Some(tx) = wake.upgrade() {
+            let _ = tx.send(Incoming::FontsChanged(generation));
+        }
+    }));
+    let mut watch_fonts = false;
     thread::scope(|scope| {
         let cancelled = &cancelled_before;
         scope.spawn(move || {
@@ -783,9 +822,30 @@ pub fn serve_with_idle_hook(
             };
             let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
+                Incoming::FontsChanged(generation) => {
+                    if watch_fonts {
+                        serde_json::to_writer(
+                            &mut output,
+                            &Header {
+                                reply: Reply::FontsChanged { generation },
+                                bytes: 0,
+                            },
+                        )?;
+                        output.write_all(b"\n")?;
+                        output.flush()?;
+                    }
+                    continue;
+                }
                 Incoming::IoError(error) => return Err(error),
                 Incoming::Request(request, ack) => (request, ack),
             };
+            if let Ok(Request::Open {
+                watch_fonts: enabled,
+                ..
+            }) = &request
+            {
+                watch_fonts = *enabled;
+            }
             let generation = match &request {
                 Ok(
                     Request::Render { generation, .. }
@@ -862,6 +922,7 @@ fn view_read_reuses_persistent_pdf_reader_session() {
 
     let (reply, _) = view
         .respond(Request::Open {
+            watch_fonts: false,
             path: pdf.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
@@ -912,6 +973,7 @@ fn djvu_render_cancels_cooperatively_on_live_view_session() {
 
     let (reply, _) = view
         .respond(Request::Open {
+            watch_fonts: false,
             path: djvu_path.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
@@ -960,4 +1022,46 @@ fn djvu_render_cancels_cooperatively_on_live_view_session() {
     assert!(tile.present);
     assert_eq!(serde_json::to_value(&tile.counters).unwrap()["decodes"], 1);
     assert_eq!(pixels.len(), 32 * 24 * 4);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn font_arrival_wakes_an_idle_view_without_a_tile_request() {
+    use std::os::unix::net::UnixStream;
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (send, receive) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        serve_with_fonts(
+            io::BufReader::new(server.try_clone().unwrap()),
+            server,
+            |notify| send.send(notify).unwrap(),
+        )
+        .unwrap();
+    });
+    let mut input = io::BufReader::new(client.try_clone().unwrap());
+    let mut next = || {
+        let mut line = String::new();
+        input.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/pdf-raster/policy.pdf");
+    writeln!(
+        client,
+        "{}",
+        serde_json::json!({"open":{"path":pdf,"revision":"r","watchFonts":true}})
+    )
+    .unwrap();
+    assert_eq!(next()["type"], "opened");
+    receive.recv().unwrap()(7);
+    assert_eq!(
+        next(),
+        serde_json::json!({"type":"fonts-changed","generation":7,"bytes":0})
+    );
+    writeln!(client, "\"close\"").unwrap();
+    assert_eq!(next()["type"], "closed");
+    worker.join().unwrap();
 }

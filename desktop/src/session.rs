@@ -196,6 +196,7 @@ impl Session {
     fn send_open(&mut self) -> Result<(), Error> {
         self.appearances.clear();
         let request = Request::Open {
+            watch_fonts: true,
             path: self.path.clone(),
             revision: self.revision.clone(),
             memory_mb: crate::engine::job_budget(1).memory_mb,
@@ -558,6 +559,7 @@ mod tests {
             height: 1,
             reused: false,
             substituted: false,
+            font_change: None,
             pixels: vec![0; 4],
         }))
     }

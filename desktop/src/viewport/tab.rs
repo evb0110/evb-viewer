@@ -3583,6 +3583,7 @@ pub(super) mod tests {
                 height,
                 reused: false,
                 substituted: false,
+                font_change: None,
                 pixels: vec![200; (width * height * 4) as usize],
             };
             viewer.reply(

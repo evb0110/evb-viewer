@@ -3,7 +3,9 @@
 //! The engine resolves missing forms lazily, outside the desktop process.
 //! Only the filenames below can be opened.
 
-use evb_pdf_tile::{set_system_fonts, CjkCollection, SystemFont, SystemFontQuery, SystemGlyph};
+use evb_pdf_tile::{
+    set_system_fonts, CjkCollection, SystemFont, SystemFontMatch, SystemFontQuery, SystemGlyph,
+};
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -12,14 +14,13 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
-    task::Poll,
 };
 use CjkCollection::{Japanese, Korean, SimplifiedChinese, TraditionalChinese};
 use Script::{Alphabetic, Any, Regional};
 
 /// Lends the installed fonts to every page that this process draws.
-pub fn install() {
-    let cache = LazyLock::new(|| Mutex::new(Resolver::new(folders())));
+pub fn install(notify: Arc<dyn Fn(u64) + Send + Sync>) {
+    let cache = LazyLock::new(move || Mutex::new(Resolver::watch(folders(), notify)));
     set_system_fonts(Arc::new(move |query| {
         cache
             .lock()
@@ -231,15 +232,22 @@ struct Resolver {
 }
 
 impl Resolver {
+    #[cfg(test)]
     fn new(roots: Vec<PathBuf>) -> Self {
+        Self::watch(roots, Arc::new(|_| {}))
+    }
+
+    fn watch(roots: Vec<PathBuf>, notify: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
         let arrivals = Arc::new(AtomicU64::new(0));
         let (tx, scanning) = mpsc::channel();
         for (i, root) in roots.iter().cloned().enumerate() {
             let tx = tx.clone();
             let clock = arrivals.clone();
+            let notify = notify.clone();
             let _ = std::thread::Builder::new().spawn(move || {
                 let _ = tx.send((i, discover(vec![root], 20_000)));
-                clock.fetch_add(1, Ordering::Release);
+                drop(tx);
+                notify(clock.fetch_add(1, Ordering::Release) + 1);
             });
         }
         let (reads, requests) = mpsc::channel();
@@ -250,7 +258,7 @@ impl Resolver {
                 if send.send(read_font(path, LIMIT)).is_err() {
                     break;
                 }
-                clock.fetch_add(1, Ordering::Release);
+                notify(clock.fetch_add(1, Ordering::Release) + 1);
             }
         });
         Self {
@@ -293,7 +301,7 @@ fn style_key(query: &SystemFontQuery) -> Style {
 }
 
 impl Resolver {
-    fn lookup(&mut self, query: &SystemFontQuery) -> Poll<Option<SystemGlyph>> {
+    fn lookup(&mut self, query: &SystemFontQuery) -> SystemFontMatch {
         use std::time::{Duration, Instant};
         // Snapshot before polling so a completion racing this lookup cannot be lost.
         let seen = self.arrivals.load(Ordering::Acquire);
@@ -338,7 +346,10 @@ impl Resolver {
         });
         let form = (query.character, query.selector, query.vertical);
         if let Some(hit) = forms.get(&form) {
-            return Poll::Ready(hit.clone());
+            return SystemFontMatch {
+                glyph: hit.clone(),
+                provisional: None,
+            };
         }
         let mut found = None;
         let mut skipped = incomplete;
@@ -355,7 +366,7 @@ impl Resolver {
                     self.orders.clear();
                 }
                 if self.reads.send(path.clone()).is_err() {
-                    return Poll::Pending;
+                    return SystemFontMatch::default();
                 }
                 let Ok(data) = self.results.recv_timeout(Duration::from_millis(100)) else {
                     self.pending = Some(path.clone());
@@ -372,15 +383,15 @@ impl Resolver {
                 .or_insert_with(|| SystemFont::new(self.files[path].clone()?, face.1, weight));
             if let Some(mut glyph) = font.as_ref().and_then(|f| f.resolve(query)) {
                 glyph.uncertain = uncertain || skipped;
-                if skipped {
-                    glyph.provisional = Some((self.arrivals.clone(), seen));
-                }
                 found = Some(glyph);
                 break;
             }
         }
         if skipped {
-            return found.map_or(Poll::Pending, |glyph| Poll::Ready(Some(glyph)));
+            return SystemFontMatch {
+                glyph: found,
+                provisional: Some((self.arrivals.clone(), seen)),
+            };
         }
         if let Some((_, forms)) = self.orders.get_mut(&key) {
             if forms.len() >= 512 {
@@ -388,7 +399,10 @@ impl Resolver {
             }
             forms.insert(form, found.clone());
         }
-        Poll::Ready(found)
+        SystemFontMatch {
+            glyph: found,
+            provisional: None,
+        }
     }
 }
 
@@ -728,11 +742,8 @@ mod tests {
             Some(CjkCollection::SimplifiedChinese)
         );
     }
-    fn resolved(result: Poll<Option<SystemGlyph>>) -> SystemGlyph {
-        let Poll::Ready(Some(glyph)) = result else {
-            panic!("expected a resident glyph")
-        };
-        glyph
+    fn resolved(result: SystemFontMatch) -> SystemGlyph {
+        result.glyph.expect("expected a resident glyph")
     }
 
     fn fixture() -> PathBuf {
@@ -774,7 +785,8 @@ mod tests {
         assert!(resolved(resolver.lookup(&slow)).uncertain);
         assert!(resolver
             .lookup(&query(b"MS-Mincho", '本', None))
-            .is_pending());
+            .provisional
+            .is_some());
         assert_eq!(rx.try_recv().unwrap(), PathBuf::from("slow"));
         resolved(resolver.lookup(&local));
         resolved(resolver.lookup(&query(b"Arial", '日', None)));

@@ -1734,6 +1734,7 @@ mod tests {
             height: 1,
             reused: false,
             substituted: false,
+            font_change: None,
             pixels: vec![55, 44, 33, 255],
         }))
     }

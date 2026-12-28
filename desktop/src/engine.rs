@@ -1146,6 +1146,7 @@ pub struct ComponentGrant {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Request {
     Open {
+        watch_fonts: bool,
         path: PathBuf,
         revision: String,
         memory_mb: u64,
@@ -1249,6 +1250,7 @@ pub struct Tile {
     /// The engine reused its prepared page instead of preparing one.
     pub reused: bool,
     pub substituted: bool,
+    pub font_change: Option<FontChange>,
     pub pixels: Vec<u8>,
 }
 
@@ -1324,6 +1326,10 @@ enum WireReply {
         missing_text: bool,
         #[serde(default)]
         substituted: bool,
+        provisional: Option<u64>,
+    },
+    FontsChanged {
+        generation: u64,
     },
     Data {
         generation: u64,
@@ -1356,24 +1362,77 @@ fn tile_bytes(width: u32, height: u32) -> Option<usize> {
     admitted.then(|| pixels as usize * 4)
 }
 
+type FontChange = futures::future::Shared<futures::channel::oneshot::Receiver<()>>;
+
+/// One wakeup shared by the tiles waiting on this process's font generation.
+/// Dropping the process also releases waiters on its obsolete outlines.
+#[derive(Default)]
+struct FontEvents {
+    generation: u64,
+    waiting: Option<(futures::channel::oneshot::Sender<()>, FontChange)>,
+}
+
+impl FontEvents {
+    fn advance(&mut self, generation: u64) {
+        if generation > self.generation {
+            self.generation = generation;
+            if let Some((send, _)) = self.waiting.take() {
+                let _ = send.send(());
+            }
+        }
+    }
+
+    fn changed_after(&mut self, seen: u64) -> FontChange {
+        use futures::FutureExt;
+        self.advance(seen);
+        if seen < self.generation {
+            let (send, receive) = futures::channel::oneshot::channel();
+            let _ = send.send(());
+            return receive.shared();
+        }
+        self.waiting
+            .get_or_insert_with(|| {
+                let (send, receive) = futures::channel::oneshot::channel();
+                (send, receive.shared())
+            })
+            .1
+            .clone()
+    }
+}
+
+#[cfg(test)]
+fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
+    read_view_reply(reader, &mut FontEvents::default())
+}
+
 /// The trust boundary for view replies (W2): the header, the declared
 /// payload length against the tile size and limits, and the payload itself
 /// are checked here once. A failure leaves the stream unusable.
-fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
+fn read_view_reply(reader: &mut impl BufRead, fonts: &mut FontEvents) -> Result<Reply, Error> {
     let protocol = |message: String| Error::new("protocol", message);
-    let mut line = Vec::new();
-    reader
-        .by_ref()
-        .take(MAX_REPLY_BYTES)
-        .read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Err(Error::new("exited", "the view process ended"));
-    }
-    if line.pop() != Some(b'\n') {
-        return Err(protocol("a reply header is truncated or too long".into()));
-    }
-    let Header { reply, bytes } =
-        serde_json::from_slice(&line).map_err(|error| protocol(error.to_string()))?;
+    let Header { reply, bytes } = loop {
+        let mut line = Vec::new();
+        reader
+            .by_ref()
+            .take(MAX_REPLY_BYTES)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            return Err(Error::new("exited", "the view process ended"));
+        }
+        if line.pop() != Some(b'\n') {
+            return Err(protocol("a reply header is truncated or too long".into()));
+        }
+        let frame: Header =
+            serde_json::from_slice(&line).map_err(|error| protocol(error.to_string()))?;
+        if let WireReply::FontsChanged { generation } = frame.reply {
+            if frame.bytes != 0 {
+                return Err(protocol("font notification has a payload".into()));
+            }
+            fonts.advance(generation);
+        } else {
+            break frame;
+        }
+    };
     let admitted = match &reply {
         WireReply::Tile { width, height, .. } => tile_bytes(*width, *height) == Some(bytes),
         WireReply::DjvuTile {
@@ -1401,6 +1460,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             _ => error.into(),
         })?;
     Ok(match reply {
+        WireReply::FontsChanged { .. } => unreachable!(),
         WireReply::Opened { djvu: None } => Reply::Opened,
         WireReply::Interned { digest } => Reply::Interned(digest),
         WireReply::Opened {
@@ -1424,6 +1484,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             partial,
             missing_text,
             substituted,
+            provisional,
         } => {
             let tile = Tile {
                 generation,
@@ -1431,6 +1492,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
                 height,
                 reused,
                 substituted,
+                font_change: provisional.map(|seen| fonts.changed_after(seen)),
                 pixels: payload,
             };
             if partial {
@@ -1504,8 +1566,9 @@ impl ViewProcess {
             .name("evb-view-replies".into())
             .spawn(move || {
                 let mut reader = BufReader::with_capacity(1 << 16, stdout);
+                let mut fonts = FontEvents::default();
                 loop {
-                    let reply = read_reply(&mut reader);
+                    let reply = read_view_reply(&mut reader, &mut fonts);
                     if reply.is_ok() {
                         ANSWERED.store(true, Ordering::Relaxed);
                     }
@@ -2085,6 +2148,27 @@ mod tests {
             r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"partial":false,"missingText":false,"bytes":{bytes}}}"#
         );
         frame(&header, payload)
+    }
+
+    #[test]
+    fn font_arrivals_do_not_consume_a_request_reply() {
+        let mut bytes = br#"{"type":"fonts-changed","generation":4,"bytes":0}
+{"type":"released","bytes":0}
+"#
+        .as_slice();
+        let mut fonts = FontEvents::default();
+        let waiting = fonts.changed_after(3);
+        let neighbour = waiting.clone();
+        assert!(waiting.peek().is_none());
+        assert!(matches!(
+            read_view_reply(&mut bytes, &mut fonts),
+            Ok(Reply::Released)
+        ));
+        use futures::FutureExt;
+        assert!(waiting.now_or_never().is_some());
+        assert!(neighbour.now_or_never().is_some());
+        assert!(fonts.changed_after(3).now_or_never().is_some());
+        assert!(fonts.changed_after(4).now_or_never().is_none());
     }
 
     #[test]

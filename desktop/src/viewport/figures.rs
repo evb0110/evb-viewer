@@ -1253,6 +1253,7 @@ mod tests {
                     height: 2,
                     reused: false,
                     substituted: false,
+                    font_change: None,
                     pixels: vec![200; 4 * 2 * 4],
                 },
                 crate::engine::Flaw::Damaged,

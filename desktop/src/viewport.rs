@@ -2145,6 +2145,8 @@ impl Viewer {
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
         let flaw = match &reply {
+            // A provisional warning belongs to this image and leaves with it.
+            Ok(Reply::PartialTile(tile, Flaw::MissingText)) if tile.font_change.is_some() => None,
             Ok(Reply::PartialTile(_, flaw)) => Some(*flaw),
             _ => None,
         };
@@ -2163,6 +2165,23 @@ impl Viewer {
                         &mut self.ledger,
                     )
                     .map(|key| {
+                        if let (Some(key), Some(change)) = (&key, tile.font_change) {
+                            let stale = key.clone();
+                            document.tiles.watch_font(
+                                key,
+                                cx.spawn(async move |this, cx| {
+                                    let _ = change.await;
+                                    let _ = this.update(cx, |viewer, cx| {
+                                        if let Some(doc) =
+                                            viewer.document.as_mut().filter(|doc| doc.id == id)
+                                        {
+                                            doc.tiles.font_changed(&stale, &mut viewer.ledger);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                            );
+                        }
                         uploaded_tile = key;
                     })
             }
@@ -7381,6 +7400,7 @@ impl Viewer {
                 pixels: vec![0xff; 4 * 4 * 4],
                 reused: false,
                 substituted: false,
+                font_change: None,
             };
             self.reply(
                 doc_id,
@@ -8694,6 +8714,7 @@ mod tests {
                     height,
                     reused: false,
                     substituted: false,
+                    font_change: None,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
                 viewer.reply(
@@ -12270,6 +12291,7 @@ mod tests {
                     height: 192,
                     reused: false,
                     substituted: false,
+                    font_change: None,
                     pixels: lossless_bgra.clone(),
                 })),
                 None,
@@ -12374,6 +12396,7 @@ mod tests {
                         height: 166,
                         reused: false,
                         substituted: false,
+                        font_change: None,
                         pixels: bgra.clone(),
                     })),
                     None,
@@ -12439,6 +12462,7 @@ mod tests {
                     height: 166,
                     reused: false,
                     substituted: true,
+                    font_change: None,
                     pixels: bgra.clone(),
                 };
                 viewer.reply(
@@ -12472,6 +12496,7 @@ mod tests {
                     height: 166,
                     reused: false,
                     substituted: false,
+                    font_change: None,
                     pixels: bgra.clone(),
                 };
                 viewer.reply(
@@ -12524,6 +12549,7 @@ mod tests {
                         height: 166,
                         reused: false,
                         substituted: false,
+                        font_change: None,
                         pixels: bgra.clone(),
                     })),
                     None,
@@ -12565,6 +12591,7 @@ mod tests {
                         height: 166,
                         reused: false,
                         substituted: false,
+                        font_change: None,
                         pixels: bgra.clone(),
                     })),
                     None,

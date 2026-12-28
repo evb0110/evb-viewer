@@ -332,6 +332,7 @@ enum State<I> {
 
 #[derive(Debug)]
 struct Entry<I> {
+    font_change: Option<gpui::Task<()>>,
     state: State<I>,
     lease: Lease,
     wanted: bool,
@@ -843,6 +844,7 @@ impl<I> Tiles<I> {
             self.entries.insert(
                 key.clone(),
                 Entry {
+                    font_change: None,
                     state: State::Reserved,
                     lease,
                     wanted: true,
@@ -912,6 +914,7 @@ impl<I> Tiles<I> {
             self.entries.insert(
                 key,
                 Entry {
+                    font_change: None,
                     state: State::Reserved,
                     lease,
                     wanted: true,
@@ -989,6 +992,7 @@ impl<I> Tiles<I> {
             self.entries.insert(
                 key.clone(),
                 Entry {
+                    font_change: None,
                     state: State::Reserved,
                     lease,
                     wanted: true,
@@ -1052,6 +1056,7 @@ impl<I> Tiles<I> {
                 self.entries.insert(
                     key.clone(),
                     Entry {
+                        font_change: None,
                         state: State::Reserved,
                         lease,
                         wanted: true,
@@ -1208,6 +1213,7 @@ impl<I> Tiles<I> {
                     self.entries.insert(
                         key.clone(),
                         Entry {
+                            font_change: None,
                             state: State::Reserved,
                             lease,
                             wanted: true,
@@ -1511,6 +1517,24 @@ impl<I> Tiles<I> {
             self.draining
                 .push((Some(entry.image), entry.lease, self.frame));
             None
+        }
+    }
+
+    /// Evicting an image cancels its wait, even if its key is later reused.
+    pub fn watch_font(&mut self, key: &TileKey, task: gpui::Task<()>) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.font_change = Some(task);
+        }
+    }
+
+    pub fn font_changed(&mut self, key: &TileKey, ledger: &mut Ledger) {
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.font_change.is_some())
+        {
+            let _ = self.retire(key, ledger);
+            self.replan = true;
         }
     }
 
@@ -1859,9 +1883,21 @@ impl<I> Tiles<I> {
 
     /// What this page does not show although it is painted.
     pub fn flaw(&self, key: &TileKey) -> Option<Flaw> {
-        let known = self.flaws.get(&key.page)?;
-        let (_, flaw) = known.iter().find(|(old, _)| old.same_picture(key))?;
-        Some(*flaw)
+        self.flaws
+            .get(&key.page)
+            .and_then(|known| {
+                known
+                    .iter()
+                    .find(|(old, _)| old.same_picture(key))
+                    .map(|(_, flaw)| *flaw)
+            })
+            .or_else(|| {
+                self.entries
+                    .get(key)?
+                    .font_change
+                    .as_ref()
+                    .map(|_| Flaw::MissingText)
+            })
     }
 
     /// Damage found by one tile outweighs missing text found by another.
@@ -2932,6 +2968,7 @@ impl<I> Tiles<I> {
         let mut covered_pages = std::collections::HashSet::new();
         for key in &self.plan[..self.viewport_plan_len] {
             if let Some(entry) = self.entries.get(key)
+                && entry.font_change.is_none()
                 && !entry.thumbnail
                 && let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
                     &entry.state
@@ -2941,7 +2978,8 @@ impl<I> Tiles<I> {
             }
         }
         for (key, entry) in &self.entries {
-            if entry.thumbnail
+            if entry.font_change.is_some()
+                || entry.thumbnail
                 || entry.base
                 || !nearby_pages.contains(&key.page)
                 || covered_pages.contains(&key.page)
@@ -2982,6 +3020,7 @@ impl<I> Tiles<I> {
             self.entries.insert(
                 key,
                 Entry {
+                    font_change: None,
                     state: State::UploadPending(image),
                     lease,
                     wanted: false,
@@ -3019,10 +3058,11 @@ impl<I> Tiles<I> {
         let keys: Vec<TileKey> = previous.entries.keys().cloned().collect();
         for key in keys {
             let can_adopt = previous.entries.get(&key).is_some_and(|entry| {
-                matches!(
-                    entry.state,
-                    State::Visible(_) | State::Retained(_) | State::UploadPending(_)
-                )
+                entry.font_change.is_none()
+                    && matches!(
+                        entry.state,
+                        State::Visible(_) | State::Retained(_) | State::UploadPending(_)
+                    )
             });
             let mapped_page = if !can_adopt || key.page == 0 {
                 None
@@ -3058,6 +3098,7 @@ impl<I> Tiles<I> {
             if let Some(replaced) = self.entries.insert(
                 adopted_key,
                 Entry {
+                    font_change: None,
                     state: State::Retained(image),
                     lease: entry.lease,
                     wanted: false,
@@ -3612,6 +3653,36 @@ mod tests {
             raster: (1536, 2048),
             rect: [x, 0, 512, 512],
         }
+    }
+
+    #[test]
+    fn a_font_arrival_renews_only_the_provisional_tile() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let first = key(1, 1, 1.0, 0);
+        let second = key(1, 1, 1.0, 512);
+        let wanted = vec![first.clone(), second.clone()];
+        tiles.plan(wanted.clone(), &mut ledger);
+        for generation in 1..=2 {
+            let key = tiles.next_request(generation, &ledger).unwrap();
+            assert_eq!(
+                tiles.delivered(generation, true, &mut ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 1, &mut ledger);
+        }
+        tiles.watch_font(&first, gpui::Task::ready(()));
+        assert_eq!(tiles.flaw(&first), Some(Flaw::MissingText));
+        assert_eq!(tiles.flaw(&second), None);
+        tiles.font_changed(&second, &mut ledger);
+        assert!(!tiles.needs_plan());
+        tiles.font_changed(&first, &mut ledger);
+        assert_eq!(tiles.flaw(&first), None);
+        assert!(tiles.needs_plan());
+        tiles.plan(wanted, &mut ledger);
+        assert_eq!(tiles.next_request(3, &ledger), Some(first));
+        assert!(tiles.image(&second).is_some());
+        assert!(tiles.next_request(4, &ledger).is_none());
     }
 
     #[test]
