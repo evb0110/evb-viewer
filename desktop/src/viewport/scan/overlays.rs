@@ -1770,8 +1770,7 @@ impl Viewer {
         };
         // A press inside the box is mostly just a click.
         let travel = event.position - drag.start;
-        if drag.grip == Grip::Move
-            && drag.now == drag.from
+        if drag.now == drag.from
             && f32::from(travel.x).hypot(f32::from(travel.y)) < PLACEMENT_DRAG_THRESHOLD
         {
             return;
