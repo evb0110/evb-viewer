@@ -286,12 +286,6 @@ impl SharedDocument {
                 .collect(),
         };
         review::Review::measure_folds(&mut options, &records);
-        if run_pages
-            .iter()
-            .any(|&n| options.page_ref(n).waiting_for_fold())
-        {
-            return Err("scanCleanup.pages.checkCrop");
-        }
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
         let profile = session::profile(cx);
@@ -4631,117 +4625,128 @@ mod tests {
         });
     }
 
+    fn single_record(p: u32) -> job::PageRecord {
+        job::PageRecord {
+            page: p,
+            layout: job::Layout::Single,
+            confidence: 0.95,
+            recommended: None,
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: None,
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+            alternate_view: false,
+        }
+    }
+
     #[gpui::test]
-    fn turn_restore_frozen_run_needs_a_fold_only_on_the_crops_axis(cx: &mut gpui::TestAppContext) {
+    fn turn_restore_single_runs_whole_and_identifies_only_the_pages_own_crop(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::scan::{
-            job::{Layout, PageRecord, Records},
-            settings::Rect,
+            findings::{SizeWarnings, flagged_pages},
+            job::Records,
+            settings::{CopyScope, Rect},
         };
         let dir = tempfile::tempdir().unwrap();
-        let pdf = dir.path().join("fold.pdf");
-        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let pdf = dir.path().join("cover.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
         let page = crate::layout::PageBox {
             view_box: [0., 0., 595., 842.],
             rotation: 0,
             user_unit: 1.,
         };
-        cx.update(|cx| install_test_session(dir.path().into(), cx));
-        for (queued, rotation, cut) in [
-            (false, 180, None),
-            (true, 180, None),
-            (true, 90, None),
-            (false, 180, Some(0.55)),
-        ] {
-            cx.update(|cx| {
-                opened(&pdf, cx).update(cx, |doc, cx| {
-                    doc.edits = Some(PilotEdit::new(pdf.clone(), None));
-                    doc.scan.load_state = LoadState::Loaded;
-                    let defaults = &mut doc.scan.options.page_override_defaults;
-                    defaults.manual_content_boxes.left = Some(Rect {
+        cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            opened(&pdf, cx).update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(pdf.clone(), None));
+                doc.scan.load_state = LoadState::Loaded;
+                let o = &mut doc.scan.options;
+                o.edit_page(1, |p| {
+                    p.manual_content_boxes.left = Some(Rect {
                         rotation_degrees: 0,
                         x_normalized: 0.05,
                         y_normalized: 0.1,
                         width_normalized: 0.2,
                         height_normalized: 0.8,
-                    });
-                    defaults.rotate_to(rotation);
-                    let (basis, _) = doc.scan_basis().unwrap();
-                    let serial = doc.scan.begin(basis.clone(), 1).serial;
-                    let records = Records::for_test(
-                        dir.path(),
-                        basis,
-                        doc.scan.options.detection_signature(),
-                        vec![PageRecord {
-                            page: 1,
-                            layout: if cut.is_some() {
-                                Layout::Spread
-                            } else {
-                                Layout::Single
-                            },
-                            confidence: 0.95,
-                            recommended: None,
-                            reason: None,
-                            rotation,
-                            content: Default::default(),
-                            cut,
-                            conflict: false,
-                            cohort_conflict: None,
-                            decision_basis: None,
-                            text_axis_sideways: false,
-                            suggested_keep_half: None,
-                            alternate_view: false,
-                        }],
-                    );
-                    let start = |doc: &mut SharedDocument, cx: &mut Context<SharedDocument>| {
-                        doc.start_scan_run(
-                            None,
-                            [page].into(),
-                            gpui::WeakEntity::new_invalid(),
-                            None,
-                            cx,
-                        )
-                    };
-                    if queued {
-                        start(doc, cx).unwrap();
-                        doc.scan.options = Options::default();
-                        assert!(doc.finish_scan_detection(serial, Ok(records), cx));
-                    } else {
-                        assert!(doc.scan.settle(serial, Ok(records)));
-                        let result = start(doc, cx);
-                        if cut.is_none() {
-                            assert_eq!(result, Err("scanCleanup.pages.checkCrop"));
-                        } else {
-                            result.unwrap();
-                        }
-                    }
-                    if rotation == 180 && cut.is_none() {
-                        assert!(doc.scan.run.is_none());
-                        if queued {
-                            assert_eq!(
-                                doc.scan.ran,
-                                Some(RunEnd::Failed("scanCleanup.pages.checkCrop", None))
-                            );
-                        }
-                    } else {
-                        let run = doc.scan.run.as_ref().unwrap();
-                        if let Some(x) = cut {
-                            let crop = run.options.page(1).manual_content_boxes.right.unwrap();
-                            assert!((x + crop.x_normalized - 0.75).abs() < 1e-12);
-                        }
-                        doc.stop_scan_run(cx);
-                    }
-                    doc.stop_scan_detection(cx);
-                })
+                    })
+                });
+                o.copy_page_to_scope(1, 2, &[], CopyScope::All);
+                o.edit_page(2, |p| {
+                    p.manual_content_boxes.left.as_mut().unwrap().x_normalized = 0.08
+                });
+                o.edit_all_pages(|p| p.rotate_to(180));
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 2).serial;
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    (1..=2)
+                        .map(|p| job::PageRecord {
+                            rotation: 180,
+                            ..single_record(p)
+                        })
+                        .collect(),
+                );
+                doc.start_scan_run(
+                    None,
+                    [page; 2].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    None,
+                    cx,
+                )
+                .unwrap();
+                assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+                let run = doc
+                    .scan
+                    .run
+                    .as_ref()
+                    .expect("a single cover cannot block the book");
+                assert_eq!(run.pages, vec![1, 2]);
+                assert!(run.options.page(2).manual_content_boxes.is_empty());
+                let records = doc.scan.current(doc.generation).unwrap();
+                assert_eq!(
+                    flagged_pages(2, Some(records), &run.options, &SizeWarnings::default()),
+                    vec![2]
+                );
+                let mut uncropped = run.options.clone();
+                uncropped.crop = false;
+                assert!(
+                    flagged_pages(2, Some(records), &uncropped, &SizeWarnings::default())
+                        .is_empty()
+                );
+                doc.stop_scan_run(cx);
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 2).serial;
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    (1..=2)
+                        .map(|p| job::PageRecord {
+                            rotation: 180,
+                            layout: job::Layout::Spread,
+                            cut: Some(0.4),
+                            ..single_record(p)
+                        })
+                        .collect(),
+                );
+                assert!(doc.scan.settle(serial, Ok(records)));
+                let crop = doc.scan.options.page(2).manual_content_boxes.right.unwrap();
+                assert!((crop.x_normalized - 0.32).abs() < 1e-12);
             });
-        }
+        });
     }
 
     #[gpui::test]
     fn queued_run_freezes_settings_across_edits_while_waiting(cx: &mut gpui::TestAppContext) {
-        use crate::{
-            layout::PageBox,
-            scan::job::{Layout, PageRecord, Records},
-        };
+        use crate::{layout::PageBox, scan::job::Records};
 
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("queued-freeze.pdf");
@@ -4758,23 +4763,6 @@ mod tests {
             let edits = PilotEdit::new(pdf.clone(), Some(store));
             cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
         });
-
-        let sample_record = |p: u32| PageRecord {
-            page: p,
-            layout: Layout::Single,
-            confidence: 0.95,
-            recommended: None,
-            reason: None,
-            rotation: 0,
-            content: Default::default(),
-            cut: None,
-            conflict: false,
-            cohort_conflict: None,
-            decision_basis: None,
-            text_axis_sideways: false,
-            suggested_keep_half: None,
-            alternate_view: false,
-        };
 
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
@@ -4837,7 +4825,7 @@ mod tests {
                         dir.path(),
                         basis.clone(),
                         frozen_options.detection_signature(),
-                        vec![sample_record(1), sample_record(2)],
+                        vec![single_record(1), single_record(2)],
                     )
                 };
                 let queued = doc.running_jobs()[0].0;

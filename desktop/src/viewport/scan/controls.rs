@@ -4027,9 +4027,10 @@ impl Viewer {
 
         // --- 2. Page Findings (ScanCleanupPageFindings) ---
         if !is_multi {
-            let current_findings = findings::page_findings(
+            let current_findings = findings::for_page(
+                options,
+                page,
                 current_record.as_ref(),
-                &page_override,
                 current_size.as_ref(),
             );
             if !current_findings.is_empty() {

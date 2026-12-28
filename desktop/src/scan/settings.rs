@@ -445,16 +445,18 @@ impl PageOverride {
     }
 
     /// Only the opposite angle has a crop to apply now. The other axis stays parked.
-    pub fn waiting_for_fold(&self) -> bool {
-        let opposite = usize::from(self.rotation_degrees / 90) ^ 2;
-        self.manual_content_boxes.left.is_none()
-            && self.manual_content_boxes.right.is_none()
-            && self.turns.as_ref().is_some_and(|turns| {
-                let source = &turns.spreads[opposite];
-                source.split.is_none()
-                    && source.seam.is_none()
-                    && source.boxes.iter().any(Option::is_some)
-            })
+    pub(super) fn turned_crop(&self) -> Option<[Option<Rect>; 2]> {
+        let source = &self.turns.as_ref()?.spreads[usize::from(self.rotation_degrees / 90) ^ 2];
+        let boxes = &self.manual_content_boxes;
+        let pending = source.split.is_none() && source.seam.is_none();
+        (source.boxes.iter().any(Option::is_some)
+            && (pending || boxes.left.is_some() || boxes.right.is_some()))
+        .then_some(source.boxes)
+    }
+
+    pub(super) fn waiting_for_fold(&self) -> bool {
+        let boxes = &self.manual_content_boxes;
+        boxes.left.is_none() && boxes.right.is_none() && self.turned_crop().is_some()
     }
 
     pub(super) fn measured_fold(&mut self, seam: f64) {

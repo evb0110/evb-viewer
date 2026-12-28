@@ -1308,11 +1308,14 @@ impl Review {
     }
 
     pub(crate) fn measure_folds(options: &mut Options, records: &Records) {
-        if records.detection != options.detection_signature() {
+        if !options.crop || records.detection != options.detection_signature() {
             return;
         }
+        let mode = options.layout_mode;
         let fold = |page: &PageOverride, record: &super::job::PageRecord| {
-            if record.rotation != page.rotation_degrees {
+            if record.rotation != page.rotation_degrees
+                || !super::findings::uses_halves(mode, page, record)
+            {
                 return None;
             }
             page.manual_split
