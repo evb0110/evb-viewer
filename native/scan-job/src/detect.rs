@@ -73,17 +73,15 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             continue;
         };
         let region = &out["sourceRegion"];
-        let annotated = annotations.iter().any(|&[l, t, r, b]| {
-            let x = num(&region["xPx"]);
-            let y = num(&region["yPx"]);
-            l * w < x + num(&region["widthPx"])
-                && r * w > x
-                && t * h < y + num(&region["heightPx"])
-                && b * h > y
-        });
-        let verdict = if annotated {
-            "kept"
-        } else if !boxes {
+        if w > 0. && h > 0. {
+            plan["outputs"][half]["leaf"] = json!([
+                num(&region["xPx"]) / w,
+                num(&region["yPx"]) / h,
+                num(&region["widthPx"]) / w,
+                num(&region["heightPx"]) / h
+            ]);
+        }
+        let verdict = if !boxes {
             "unknown"
         } else {
             out["blankVerdict"].as_str().unwrap_or("unknown")
@@ -114,26 +112,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             if r > l && b > t {
                 let area = |[l, t, r, b]: [f64; 4]| json!({"rotationDegrees":rotation,"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t});
                 let printed = [l, t, r, b];
-                // The crop the pages get (`CleanupOptions::content_over_annotations`).
-                let leaf = [num(&region["xPx"]) / w, num(&region["yPx"]) / h];
-                let size = [num(&region["widthPx"]) / w, num(&region["heightPx"]) / h];
-                let whole = annotations.iter().fold(printed, |whole, mark| {
-                    let on_leaf = |i: usize| (mark[i] - leaf[i % 2]).clamp(0., size[i % 2]);
-                    let [l, t, r, b] = [0, 1, 2, 3].map(on_leaf);
-                    if r <= l || b <= t {
-                        return whole;
-                    }
-                    [
-                        whole[0].min(l),
-                        whole[1].min(t),
-                        whole[2].max(r),
-                        whole[3].max(b),
-                    ]
-                });
-                plan["outputs"][half]["contentBox"] = area(whole);
-                if whole != printed {
-                    plan["outputs"][half]["printedContentBox"] = area(printed);
-                }
+                plan["outputs"][half]["contentBox"] = area(printed);
                 let diag = &out["contentDiagnostics"];
                 let (sv, sh) = (&diag["sizeVotingBounds"], &diag["shippedBounds"]);
                 let (sv_w, sv_h, sh_w, sh_h) = (
@@ -187,6 +166,9 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     }
     if !m["sourceCleanupGeometry"].is_null() {
         plan["sourceCleanupGeometry"] = m["sourceCleanupGeometry"].clone();
+    }
+    if !annotations.is_empty() {
+        plan["marks"] = json!(annotations);
     }
     record["pagePlanEvidence"] = plan;
     record
@@ -302,7 +284,8 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             let bytes = host
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
-            let record: V = serde_json::from_slice(&bytes)?;
+            let mut record: V = serde_json::from_slice(&bytes)?;
+            sheets[i as usize].protect(&mut record)?;
             if spreads.last().is_none_or(|(n, _)| *n < i + 1)
                 && record["classification"] == "two-page-spread"
                 && record["sourcePageMetadata"]["rotation"] == 0
@@ -423,9 +406,32 @@ mod tests {
             "sourceRegion":{"xPx":x,"yPx":0,"widthPx":300,"heightPx":800},"blankVerdict":"blank"})
         };
         let m = json!({"rotationDegrees":0,"outputs":[leaf("left",0),leaf("right",300)]});
-        let record = project(&m, &sheet, 2, true);
+        let mut record = project(&m, &sheet, 2, true);
+        assert_eq!(
+            record["pagePlanEvidence"]["outputs"]["right"]["blankVerdict"],
+            "blank"
+        );
+        sheet.protect(&mut record).unwrap();
         let plan = &record["pagePlanEvidence"]["outputs"];
         assert_eq!(plan["left"]["blankVerdict"], "blank");
         assert_eq!(plan["right"]["blankVerdict"], "kept");
+
+        // Existing reviews used both the expanded + printed pair and, before
+        // that, just a content box. Neither needs another detection pass.
+        let mut clean = sheet;
+        clean.annotated = false;
+        clean.annotations.clear();
+        let rect = |x: f64| {
+            json!({"rotationDegrees":0,"xNormalized":x,"yNormalized":0.2,
+            "widthNormalized":0.8-x,"heightNormalized":0.6})
+        };
+        let mut legacy = json!({"pagePlanEvidence":{"rotationDegrees":0,"outputs":{
+            "left":{"contentBox":rect(0.03),"printedContentBox":rect(0.2)},
+            "right":{"contentBox":rect(0.05)}
+        }}});
+        clean.protect(&mut legacy).unwrap();
+        let output = &legacy["pagePlanEvidence"]["outputs"];
+        assert_eq!(output["left"]["contentBox"], rect(0.2));
+        assert_eq!(output["right"]["contentBox"], rect(0.05));
     }
 }

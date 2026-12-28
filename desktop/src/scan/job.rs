@@ -497,6 +497,11 @@ impl Records {
         if self.calibration == options.calibration_signature() {
             review["placementAnchorSummary"] = self.summary.clone();
         }
+        self.supply_size(&mut review, &matched_size_signature(options));
+        review
+    }
+
+    fn supply_size(&self, review: &mut Value, signature: &str) {
         // A preview then reads its own page's record only. A run measures every page anyway.
         if let Some(MatchedSizeReview {
             target_width_points: Some(width),
@@ -504,7 +509,7 @@ impl Records {
             cropped_margin_scale,
             original_papers,
             ..
-        }) = self.matched_size_for(&matched_size_signature(options))
+        }) = self.matched_size_for(signature)
         {
             let mut size = json!({"widthPoints": width, "heightPoints": height});
             if let Some(scale) = cropped_margin_scale {
@@ -515,7 +520,6 @@ impl Records {
             }
             review["matchedPageSize"] = size;
         }
-        review
     }
 
     #[cfg(test)]
@@ -984,6 +988,7 @@ pub fn preview_cleaned(
     supervisor: &Supervisor,
     owner: OwnerId,
     request: &PreviewRequest<'_>,
+    edits: Option<&crate::pilot_edit::OutputEdits>,
     stop: &Stop,
 ) -> Result<CleanedPreview, Option<engine::Error>> {
     let records = request
@@ -997,16 +1002,30 @@ pub fn preview_cleaned(
             format!("scan preview: {what}"),
         ))
     };
+    let mut job = preview_job_with_detail(
+        request.options,
+        records,
+        request.page,
+        "cleaned",
+        request.detail,
+    );
+    let review = &mut job["options"]["review"];
+    let _sources = edits
+        .map(|edits| edits.scan_input(&mut inputs, review, stop))
+        .transpose()
+        .map_err(Some)?;
+    let mut signature = matched_size_signature(request.options);
+    if let Some(batches) = review.get("editBatches") {
+        signature.push_str(&jobs::checkpoint::key(batches, &[]));
+        review.as_object_mut().unwrap().remove("matchedPageSize");
+        if let Some(records) = records {
+            records.supply_size(review, &signature);
+        }
+    }
     let (cleaned, report) = supervisor.run_short(
         Spec {
             owner,
-            job: preview_job_with_detail(
-                request.options,
-                records,
-                request.page,
-                "cleaned",
-                request.detail,
-            ),
+            job,
             inputs,
             storage: crate::jobs::Storage::Scratch,
         },
@@ -1036,7 +1055,6 @@ pub fn preview_cleaned(
         return Err(None);
     }
     let matched_size_review = if request.detail.is_none() {
-        let signature = matched_size_signature(request.options);
         match MatchedSizeReview::from_value(&report["matchedSizeReview"]) {
             Some(review) => {
                 if let Some(records) = records {
@@ -1077,7 +1095,7 @@ pub fn preview(
         detail: None,
     };
     let original = preview_raw(supervisor, owner, &request, stop)?;
-    let cleaned = preview_cleaned(supervisor, owner, &request, stop)?;
+    let cleaned = preview_cleaned(supervisor, owner, &request, None, stop)?;
     Ok(Preview {
         original,
         page_metadata: cleaned.page_metadata,
@@ -1198,15 +1216,17 @@ pub fn convert(
         .map_err(unless_stopped)?;
     #[cfg(test)]
     crate::store::drill::point("scan-input-checked").unwrap();
-    let (_edited, input) = match output_edits {
-        Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
-        None => (None, input),
-    };
+    let mut inputs = vec![input, records.path().to_path_buf()];
+    let mut job = convert_job(options, records, pages);
+    let _sources = output_edits
+        .map(|edits| edits.scan_input(&mut inputs, &mut job["options"]["review"], stop))
+        .transpose()
+        .map_err(unless_stopped)?;
     let (output, report) = supervisor.run_with_progress(
         Spec {
             owner,
-            job: convert_job(options, records, pages),
-            inputs: vec![input, records.path().to_path_buf()],
+            job,
+            inputs,
             storage: profile.map_or(jobs::Storage::Resume, |(root, action)| {
                 jobs::Storage::Result(root, action)
             }),

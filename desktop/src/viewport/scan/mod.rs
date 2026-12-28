@@ -209,6 +209,7 @@ pub(super) struct Shown {
 /// What a preview was rendered from: a newer key replaces it, an older never does.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Key {
+    pub(super) edits: u64,
     pub(super) page: u32,
     pub(super) settings: String,
     /// The records it read, by identity: none while detection had none for these choices.
@@ -278,7 +279,7 @@ pub(super) struct Rendered {
 /// painted even when a later key fails, alongside the error for the current key.
 pub(super) struct ScanPreview {
     pub(super) rendered: Option<Arc<Rendered>>,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<(String, &'static str)>,
 }
 
 impl Rendered {
@@ -613,7 +614,11 @@ impl Workspace {
         );
     }
 
-    pub(super) fn shown_error(&self, page: u32, generation: Option<u64>) -> Option<String> {
+    pub(super) fn shown_error(
+        &self,
+        page: u32,
+        generation: Option<u64>,
+    ) -> Option<(String, &'static str)> {
         self.preview.shown_entry().and_then(|((k, _), s)| {
             (k.page == page && Some(k.generation) == generation)
                 .then(|| s.error.clone())
@@ -1966,18 +1971,21 @@ mod tests {
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-kept-retire", cx);
         let key_a = Key {
+            edits: 0,
             page: 1,
             settings: "{\"a\":1}".into(),
             records: 1,
             generation: 1,
         };
         let key_b = Key {
+            edits: 0,
             page: 1,
             settings: "{\"a\":2}".into(),
             records: 1,
             generation: 1,
         };
         let key_c = Key {
+            edits: 0,
             page: 2,
             settings: "{\"a\":1}".into(),
             records: 1,
@@ -2030,7 +2038,7 @@ mod tests {
                     (key_b.clone(), ws.preview_retry),
                     ScanPreview {
                         rendered: ws.shown_rendered().cloned(),
-                        error: Some("native".into()),
+                        error: Some(("native".into(), "scanCleanup.errors.nativeFailure")),
                     },
                 ));
                 assert!(ws.shown_error(1, Some(1)).is_none());
@@ -2081,6 +2089,7 @@ mod tests {
     #[test]
     fn an_unturned_preview_shares_the_cached_original() {
         let key = Key {
+            edits: 0,
             page: 1,
             settings: String::new(),
             records: 0,
@@ -2114,6 +2123,7 @@ mod tests {
     fn a_hidden_scan_tab_keeps_only_the_shown_preview(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
             let key = Key {
+                edits: 0,
                 page: 1,
                 settings: String::new(),
                 records: 0,
@@ -2888,6 +2898,7 @@ mod tests {
         let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
         let rendered = Rendered::from_turned_parts(
             Key {
+                edits: 0,
                 page: 1,
                 settings: String::new(),
                 records: 0,
@@ -2961,6 +2972,7 @@ mod tests {
                 let shown = Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -3401,6 +3413,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 let key = Key {
+                    edits: 0,
                     page: 1,
                     settings: String::new(),
                     records: 0,
@@ -3516,6 +3529,7 @@ mod tests {
         let make_rendered = |mode: OutputMode| Rendered {
             source: None,
             key: Key {
+                edits: 0,
                 page: 1,
                 settings: String::new(),
                 records: 0,
@@ -3896,6 +3910,7 @@ mod tests {
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -4159,6 +4174,7 @@ mod tests {
                 v.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -4250,6 +4266,7 @@ mod tests {
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page: 1,
                     settings: String::new(),
                     records: 0,
@@ -4654,6 +4671,7 @@ mod tests {
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -4764,7 +4782,11 @@ mod tests {
                     "missing source must clear pending instead of endless loading"
                 );
                 assert_eq!(
-                    viewer.scan.shown_error(1, Some(0)).as_deref(),
+                    viewer
+                        .scan
+                        .shown_error(1, Some(0))
+                        .as_ref()
+                        .map(|e| e.0.as_str()),
                     Some("missing-source"),
                     "missing source must settle as retryable failure"
                 );
@@ -4828,6 +4850,7 @@ mod tests {
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -5617,6 +5640,7 @@ mod tests {
             Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page,
                     settings: settings.to_owned(),
                     records: 0,
@@ -5741,6 +5765,7 @@ mod tests {
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -5779,6 +5804,7 @@ mod tests {
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings: String::new(),
                         records: 0,
@@ -5933,12 +5959,14 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
                 let key1 = Key {
+                    edits: 0,
                     page: 1,
                     settings: settings.clone(),
                     records: 0,
                     generation,
                 };
                 let key2 = Key {
+                    edits: 0,
                     page: 2,
                     settings,
                     records: 0,
@@ -6120,6 +6148,7 @@ mod tests {
                 let shown = Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings,
                         records: 0,
@@ -6494,6 +6523,7 @@ mod tests {
                 };
                 ws.cache_original(raw_key.clone(), source_raw, &turned, degrees, limit);
                 let key = Key {
+                    edits: 0,
                     page: 1,
                     settings: format!("variant-{variant}"),
                     records: 0,
@@ -6556,12 +6586,14 @@ mod tests {
             let raw_extra = preview::image_of(image::RgbaImage::new(20, 10), 0);
             let detail_img = preview::image_of(image::RgbaImage::new(30, 10), 0);
             let shown_key = Key {
+                edits: 0,
                 page: 1,
                 settings: "shown".to_owned(),
                 records: 0,
                 generation: 1,
             };
             let extra_key = Key {
+                edits: 0,
                 page: 2,
                 settings: "extra".to_owned(),
                 records: 0,

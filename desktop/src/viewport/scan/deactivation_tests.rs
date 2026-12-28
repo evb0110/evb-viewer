@@ -53,6 +53,7 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page: 1,
                     settings: String::new(),
                     records: 0,

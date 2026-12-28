@@ -4953,22 +4953,15 @@ fn write_all(
     let first = batches
         .next()
         .ok_or_else(|| Error::new("save", "There are no pending edits to save"))?;
-    let mut payload = kinds::payload(first.written, first.deletes, pages)?;
-    if let Value::Object(map) = &mut payload {
-        map.extend(first.metadata);
-    }
-    let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, first.written))?;
+    let save = |input: &Path, batch: kinds::Batch<'_>| {
+        let entities = batch.written;
+        write_batch(input, batch, pages, slot, stop).map_err(|error| named(error, entities))
+    };
+    let (mut scratch, mut output, mut bindings) = save(input, first)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
-        let mut payload = kinds::payload(batch.written, batch.deletes, pages)?;
-        if let Value::Object(map) = &mut payload {
-            map.extend(batch.metadata);
-        }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, batch.written))?;
+        let (next, path, created) = save(&output, batch)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -5009,15 +5002,17 @@ fn unwritable_picture(written: &[Entity]) -> Option<Error> {
     )
 }
 
-fn write_batch(
-    input: &Path,
-    written: &[Entity],
-    mut payload: Value,
+fn batch_payload(
+    batch: kinds::Batch<'_>,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
-) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let scratch = Scratch::create()?;
+    scratch: &Scratch,
+) -> Result<(Value, Option<PathBuf>), Error> {
+    let written = batch.written;
+    let mut payload = kinds::payload(written, batch.deletes, pages)?;
+    if let Value::Object(map) = &mut payload {
+        map.extend(batch.metadata);
+    }
     let source = match (
         slot,
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
@@ -5028,10 +5023,23 @@ fn write_batch(
                 .iter_mut()
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
             |index| pages.get(index as usize).copied(),
-            &scratch,
+            scratch,
         )?,
         _ => None,
     };
+    Ok((payload, source))
+}
+
+fn write_batch(
+    input: &Path,
+    batch: kinds::Batch<'_>,
+    pages: &[PageBox],
+    slot: Option<(&Slot, &DocumentHistory)>,
+    stop: Option<&Stop>,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let scratch = Scratch::create()?;
+    let written = batch.written;
+    let (mut payload, source) = batch_payload(batch, pages, slot, &scratch)?;
     let mut inputs = vec![input];
     inputs.extend(source.as_deref());
     payload["modifiedAt"] = modified_at().into();

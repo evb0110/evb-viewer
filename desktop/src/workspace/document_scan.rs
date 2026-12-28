@@ -137,7 +137,7 @@ fn start_error(error: &std::io::Error) -> &'static str {
 }
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
-fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
+pub(crate) fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
     if let Some(key) = crate::shell::catalog::disk_full_key(error) {
         return key;
     }
@@ -576,6 +576,25 @@ impl SharedDocument {
             );
             cx.notify();
         }
+    }
+
+    pub fn scan_edit_generation(&self) -> u64 {
+        self.edits.as_ref().map_or(0, |e| e.generation())
+    }
+
+    pub fn scan_preview_input(
+        &self,
+        edits: u64,
+    ) -> Option<(Basis, OcrBasis, crate::pilot_edit::OutputEdits)> {
+        if self.scan_edit_generation() != edits {
+            return None;
+        }
+        let (basis, lease) = self.scan_basis()?;
+        Some((
+            basis,
+            lease,
+            self.edits.as_ref()?.output_edits(self.pages.clone()),
+        ))
     }
 
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
@@ -1936,6 +1955,84 @@ mod tests {
         let document = opened(path, cx);
         document.update(cx, |doc, _| doc.scan_review = "continuing".into());
         document
+    }
+
+    #[gpui::test]
+    fn pending_scan_inputs_freeze_accepted_notes_and_separate_resume_slots(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::pilot_edit::NoteDraft;
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("notes.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let mut edits = PilotEdit::new(pdf.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = "accepted".into();
+        edits.accept_sticky(note).unwrap();
+        let mut typing = NoteDraft::sticky(1, page, [40., 160.], "#ffd400").unwrap();
+        typing.text = "still typing".into();
+        let prepare = |snapshot: crate::pilot_edit::OutputEdits| {
+            let mut inputs = vec![pdf.clone()];
+            let mut job = json!({"kind":"scan-convert","options":{"review":{}}});
+            let scratch = snapshot
+                .scan_input(
+                    &mut inputs,
+                    &mut job["options"]["review"],
+                    &crate::jobs::Stop::default(),
+                )
+                .unwrap();
+            assert!(scratch.is_empty());
+            assert_eq!(inputs, [pdf.clone()]);
+            (jobs::checkpoint::key(&job, &inputs), job)
+        };
+        cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let document = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
+            document.update(cx, |doc, cx| {
+                doc.set_pages([page, page].into());
+                doc.set_note("typing", Some(typing.clone()), cx);
+                let first = doc
+                    .scan_preview_input(doc.scan_edit_generation())
+                    .unwrap()
+                    .2;
+                let run = doc
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .output_edits([page, page].into());
+                let before = doc.scan_edit_generation();
+                doc.edits.as_mut().unwrap().accept_sticky(typing).unwrap();
+                assert_ne!(before, doc.scan_edit_generation());
+                assert!(doc.scan_preview_input(before).is_none());
+                let preview = prepare(first);
+                assert_eq!(preview, prepare(run));
+                assert_eq!(
+                    preview.1["options"]["review"]["editedPages"],
+                    json!({"1":true})
+                );
+                assert_eq!(
+                    preview.1["options"]["review"]["editBatches"][0]["payload"]["notes"][0]["text"],
+                    "accepted"
+                );
+                let changed = prepare(
+                    doc.scan_preview_input(doc.scan_edit_generation())
+                        .unwrap()
+                        .2,
+                );
+                assert_ne!(preview.0, changed.0);
+                assert_eq!(
+                    changed.1["options"]["review"]["editedPages"],
+                    json!({"1":true,"2":true})
+                );
+            });
+        });
     }
 
     #[gpui::test]

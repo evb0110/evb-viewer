@@ -5919,6 +5919,7 @@ mod tests {
                 v.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 2,
                         settings: String::new(),
                         records: 0,

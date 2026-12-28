@@ -3562,6 +3562,45 @@ const MARGIN_NOTE: &str =
     "<< /Type /Annot /Subtype /Square /Rect [20 400 60 430] /C [1 0 0] /F 4 >>";
 
 #[test]
+fn removing_a_margin_note_releases_the_crop_without_new_detection() -> Checked<()> {
+    let dir = std::env::temp_dir().join(format!("scan-remove-note-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let host = Files {
+        src: dir.join("input.pdf"),
+        dir,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "auto", "outputMode": "grayscale", "crop": true,
+        "matchPageSize": false,
+        "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+        "pageOverrides": {},
+    });
+    fs::write(&host.src, annotated_scan_pdf(&[MARGIN_NOTE, ""]))?;
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    fs::write(&host.src, annotated_scan_pdf(&["", ""]))?;
+    convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let output = host.scratch("output")?.unwrap();
+    let pages = evb_pdf_page_ops::ScanSource::open(&output)?.outline()?;
+    assert_eq!(pages[0]["widthPoints"], pages[1]["widthPoints"]);
+    assert!(pages[0]["widthPoints"].as_f64().unwrap() < 345.);
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
 fn automatic_crop_keeps_margin_annotations() -> Checked<()> {
     let plain = cleaned_sizes("plain", &[""], serde_json::json!({}))?.0[0];
     assert!(plain.0 < 345., "the crop follows the print: {plain:?}");
@@ -3984,6 +4023,123 @@ fn curved_and_flat_annotated_pdf(pages: &[(bool, &str)]) -> Vec<u8> {
         format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
     ));
     write_pdf_objects(&objects, 1)
+}
+
+#[test]
+fn pending_note_freezes_the_same_curve_for_cleaned_detail_and_run() -> Checked<()> {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("scan-pending-note-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir,
+    };
+    let original = curved_and_flat_annotated_pdf(&[(true, ""), (true, "")]);
+    fs::write(&host.src, &original)?;
+    let settings = json!({
+        "layoutMode":"force-single","outputMode":"grayscale","crop":true,
+        "matchPageSize":false,"autoDewarp":true,
+        "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0},"pageOverrides":{}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let records = host.scratch("records")?.unwrap();
+    let review = json!({"layoutDetectionComplete":true,"editedPages":{"1":true},
+        "editBatches":[{"payload":{"notes":[{"pageIndex":0,"stableKey":"first","text":"note",
+        "markerRect":{"left":0.3,"top":0.4,"width":0.04,"height":0.04}}]}}]});
+    let preview = |page, review| -> Checked<_> {
+        let result = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(page),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review,
+                ..Default::default()
+            },
+        )?;
+        Ok((
+            result.preview.unwrap()["outputs"][0]["metadata"].clone(),
+            host.scratch("output")?.unwrap(),
+        ))
+    };
+    let plain = preview(2, None)?;
+    assert!(!plain.0["dewarpMapping"].is_null());
+    assert_eq!(plain, preview(2, Some(review.clone()))?);
+    let mut detail = review.clone();
+    detail["detail"] = json!({"outputMode":"grayscale","viewports":{"full":{
+        "rotationDegrees":0,"xNormalized":0.25,"yNormalized":0.25,"widthNormalized":0.5,"heightNormalized":0.5}}});
+    for request in [review.clone(), detail] {
+        let (metadata, image) = preview(1, Some(request))?;
+        assert!(!image.is_empty());
+        assert!(metadata["dewarpMapping"].is_null(), "{metadata}");
+        assert!(metadata["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("flattening")));
+    }
+    let run = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            review: Some(review),
+            diagnostics: Some(true),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        run.summary.unwrap().flattening_skipped,
+        Some(json!({"count":1,"pages":[1]}))
+    );
+    assert_eq!(
+        run.per_page_stream_sizes[0]["renderGeometry"]["dewarped"],
+        false
+    );
+    assert_eq!(
+        run.per_page_stream_sizes[1]["renderGeometry"]["dewarped"],
+        true
+    );
+    assert_eq!(fs::read(&host.src)?, original);
+    assert_eq!(host.scratch("records")?.unwrap(), records);
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_refused_pending_edit_fails_cleaned_and_run_identically() -> Checked<()> {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("scan-invalid-edit-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir,
+    };
+    fs::write(&host.src, annotated_scan_pdf(&[""]))?;
+    let note = json!({"pageIndex":20, "stableKey":"outside","text":"note",
+        "markerRect":{"left":0.3,"top":0.4,"width":0.04,"height":0.04}});
+    let refusal = |preview| {
+        let options = ConvertOptions {
+            settings: json!({"layoutMode":"force-single","outputMode":"grayscale","pageOverrides":{}}),
+            review: Some(json!({"editBatches":[{"payload":{"notes":[note]}}]})),
+            preview,
+            ..Default::default()
+        };
+        convert(&host, &options)
+            .expect_err("the writer must refuse the missing page")
+            .to_string()
+    };
+    assert_eq!(refusal(Some(1)), refusal(None));
+    assert!(host.scratch("output")?.is_none());
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
 }
 
 #[test]

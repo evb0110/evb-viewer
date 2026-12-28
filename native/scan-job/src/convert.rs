@@ -1054,7 +1054,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     } else {
         options
     };
-    let mut source = ScanSource::snapshot(host)?;
+    let review = options.review.as_ref().unwrap_or(&V::Null);
+    let mut tail = Vec::new();
+    let mut source = ScanSource::edited(host, &mut tail, review)?;
     let count = source.page_count();
     if options.pages.is_some() && options.range.is_some() {
         return Err("Specify one scan page selection".into());
@@ -1099,7 +1101,6 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         Some(number) => inspect_one(&mut source, number)?,
         None => inspect(&mut source)?,
     };
-    let review = options.review.as_ref().unwrap_or(&V::Null);
     let raw_only = options.preview.is_some() && options.preview_stage == Some(PreviewStage::Raw);
     // The original of one page depends on no other page. What the document
     // decides together (anchors, matched size) shapes a cleaned page, and the
@@ -1145,6 +1146,10 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let index = n as usize - 1;
         let s = &mut sheets[index];
         let mut record = load_record(host, options, review, count, n)?;
+        if !s.inspected && review["editedPages"].get(n.to_string()).is_some() {
+            s.inspect(&mut source, n)?;
+        }
+        s.protect(&mut record)?;
         if keep {
             if let Some(summary) = &anchor_summary {
                 let fallback = s.view(record["alternateView"] == true);

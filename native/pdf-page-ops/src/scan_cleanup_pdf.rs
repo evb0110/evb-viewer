@@ -9895,12 +9895,20 @@ mod tests {
 enum ScanInput<'a> {
     Bytes(&'a [u8]),
     Snapshot(&'a dyn evb_native_support::job::Host),
+    Edited(&'a dyn evb_native_support::job::Host, u64, &'a [u8]),
 }
 impl ByteSource for ScanInput<'_> {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
         match self {
             Self::Bytes(bytes) => ByteSource::read_at(bytes, offset, buffer),
             Self::Snapshot(host) => host.read_at(0, offset, buffer),
+            Self::Edited(host, len, tail) => crate::job_source::ChainedSource {
+                base: Self::Snapshot(*host),
+                base_len: *len,
+                tail: *tail,
+                tail_len: tail.len() as u64,
+            }
+            .read_at(offset, buffer),
         }
     }
     fn copy_range(
@@ -9984,6 +9992,42 @@ impl<'a> ScanSource<'a> {
     }
     pub fn snapshot(host: &'a impl evb_native_support::job::Host) -> Result<Self> {
         Self::new(ScanInput::Snapshot(host), host.input_len(0)?)
+    }
+    /// Apply the frozen save batches to the immutable snapshot. Only the incremental
+    /// revisions live in memory. Every scan path reads through this same source.
+    pub fn edited(
+        host: &'a impl evb_native_support::job::Host,
+        tail: &'a mut Vec<u8>,
+        review: &serde_json::Value,
+    ) -> Result<Self> {
+        let Some(batches) = review.get("editBatches") else {
+            return Self::snapshot(host);
+        };
+        let len = host.input_len(0)?;
+        for batch in batches.as_array().ok_or("Invalid scan edits")? {
+            let (mut edits, date) =
+                crate::parse_mutation_payload(&serde_json::to_vec(&batch["payload"])?)?;
+            if let Some(index) = batch["appearances"].as_u64() {
+                let i = usize::try_from(index)?;
+                crate::hydrate_text_box_original_appearances_from_source(
+                    &mut edits.text_boxes,
+                    crate::SourcePdf::open(crate::job_source(host, i), host.input_len(i)?)?,
+                )?;
+            }
+            let mut revision = Vec::new();
+            crate::append_native_mutations_to_source(
+                ScanInput::Edited(host, len, tail),
+                len + tail.len() as u64,
+                &edits,
+                &date,
+                |bytes| {
+                    revision.extend_from_slice(bytes);
+                    Ok(revision.clone())
+                },
+            )?;
+            tail.append(&mut revision);
+        }
+        Self::new(ScanInput::Edited(host, len, tail), len + tail.len() as u64)
     }
     fn new(data: ScanInput<'a>, len: u64) -> Result<Self> {
         Ok(Self {

@@ -42,6 +42,7 @@ pub use pages::Forgotten;
 pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
+pub(crate) use scan::failure as scan_failure;
 
 /// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
 /// local files also get a whole read when their change time is too recent to trust.

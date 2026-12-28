@@ -411,7 +411,7 @@ impl Sheet {
         }
         Ok(!stop())
     }
-    fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
+    pub fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
         let facing = self.facing;
         *self = inspect_range(source, number, number)?
             .pop()
@@ -446,6 +446,65 @@ impl Sheet {
             &self.view
         }
     }
+    /// Prepare transient sizing evidence. Persisted detection keeps the print
+    /// alone, so moving or deleting a mark can shrink the automatic crop.
+    pub fn protect(&self, record: &mut V) -> Result<()> {
+        if !record["pagePlanEvidence"].is_object() {
+            return Ok(());
+        }
+        let view = self.view(record["alternateView"] == true);
+        let plan = &mut record["pagePlanEvidence"];
+        let marks = if self.inspected {
+            self.normalized_annotations(view, &plan["rotationDegrees"])
+        } else if let Some(m) = plan.get("marks") {
+            serde_json::from_value(m.clone())?
+        } else {
+            return Ok(());
+        };
+        let cut = plan["automaticSplit"]["xNormalized"]
+            .as_f64()
+            .unwrap_or(0.5);
+        for (half, out) in plan["outputs"].as_object_mut().into_iter().flatten() {
+            // Older records kept the expanded box beside its original.
+            if let Some(printed) = out.get("printedContentBox").cloned() {
+                out["contentBox"] = printed;
+            }
+            if self.annotated && out["paperTurn"].as_f64().is_some_and(|a| a != 0.) {
+                out["paperTurn"] = json!("held");
+            }
+            if marks.is_empty() {
+                continue;
+            }
+            let leaf = match out.get("leaf") {
+                Some(area) => serde_json::from_value(area.clone())?,
+                None => match half.as_str() {
+                    "left" => [0., 0., cut, 1.],
+                    "right" => [cut, 0., 1. - cut, 1.],
+                    _ => [0., 0., 1., 1.],
+                },
+            };
+            let b = &out["contentBox"];
+            let (x, y) = (num(&b["xNormalized"]), num(&b["yNormalized"]));
+            let printed = [
+                x,
+                y,
+                x + num(&b["widthNormalized"]),
+                y + num(&b["heightNormalized"]),
+            ];
+            if let Some([l, t, r, bottom]) =
+                evb_scan_cleanup::annotation_bounds(printed, leaf, marks.iter().copied())
+            {
+                if b.is_object() && [l, t, r, bottom] != printed {
+                    let rotation = b["rotationDegrees"].clone();
+                    out["printedContentBox"] = b.clone();
+                    out["contentBox"] = json!({"rotationDegrees":rotation,"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":bottom-t});
+                }
+                out["blankVerdict"] = json!("kept");
+            }
+        }
+        Ok(())
+    }
+
     /// The annotations inside `view`, as `[left, top, right, bottom]` fractions
     /// of the page shown under `rotation`.
     pub fn normalized_annotations(&self, view: &V, rotation: &V) -> Vec<[f64; 4]> {
@@ -526,7 +585,14 @@ impl Sheet {
                 if let Some(outputs) = evidence["outputs"].as_object() {
                     for (half, out) in outputs {
                         for (src, dst) in [
-                            ("contentBox", "automaticContentBoxes"),
+                            (
+                                if out["printedContentBox"].is_object() {
+                                    "printedContentBox"
+                                } else {
+                                    "contentBox"
+                                },
+                                "automaticContentBoxes",
+                            ),
                             ("sizeVotingContentBox", "sizeVotingContentBoxes"),
                             ("detectedSkewDegrees", "automaticSkewDegrees"),
                             ("textToneDiagnostics", "resolvedTextToneDiagnostics"),

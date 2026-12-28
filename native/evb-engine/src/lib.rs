@@ -323,7 +323,18 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
             Outcome::ScanDetect(evb_scan_job::detect(&host, options)?)
         }
         Job::ScanConvert(options) => {
-            if request.inputs.len() != 1 + usize::from(options.detection.unwrap_or_default()) {
+            let mut expected = 1 + usize::from(options.detection.unwrap_or_default());
+            if let Some(review) = &options.review {
+                for batch in review["editBatches"].as_array().into_iter().flatten() {
+                    if let Some(index) = batch.get("appearances") {
+                        if index != expected {
+                            return Err("Invalid appearance source".into());
+                        }
+                        expected += 1;
+                    }
+                }
+            }
+            if request.inputs.len() != expected {
                 return Err(
                     "Scan conversion requires a PDF and any selected detection records".into(),
                 );
