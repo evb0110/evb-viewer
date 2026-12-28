@@ -18,7 +18,7 @@ use windows::Win32::{
 };
 use windows::core::{Owned, PCWSTR};
 
-use crate::clipboard_data::{convert_dib_to_bmp, retried};
+use crate::clipboard_data::{convert_dib_to_bmp, paste_formats, retried};
 use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
 };
@@ -99,10 +99,11 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
     let mut have_files = false;
 
     let count = unsafe { CountClipboardFormats() };
-    let mut format = 0;
-    for _ in 0..count {
-        format = unsafe { EnumClipboardFormats(format) };
-
+    for format in paste_formats(
+        count,
+        |last| unsafe { EnumClipboardFormats(last) },
+        CF_UNICODETEXT.0 as u32,
+    ) {
         if !have_text && format == CF_UNICODETEXT.0 as u32 {
             if let Some(entry) = read_string() {
                 entries.push(entry);
@@ -122,7 +123,9 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
     }
 
     if entries.is_empty() {
-        log_unsupported_clipboard_formats();
+        if evb_pointer::clipboard::wanted() != evb_pointer::clipboard::Wanted::Text {
+            log_unsupported_clipboard_formats();
+        }
         return None;
     }
     Some(ClipboardItem { entries })
