@@ -186,24 +186,69 @@ fn same_version(left: &str, right: &str) -> bool {
     }
 }
 
-/// The version at `target`, if exactly that bundle has reported its own start.
-fn reported_start(dir: &Path, target: &Path) -> Result<Option<String>, Error> {
+enum Start {
+    Reported(String),
+    Absent,
+    Unknown(String),
+}
+
+fn reported_start(dir: &Path, target: &Path) -> Start {
     let path = dir.join(ACK_FILE);
+    let unknown = |why: String| Start::Unknown(format!("{}: {why}", path.display()));
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !is_left(&path)? => return Ok(None),
-        Err(e) => return Err(Error::io("reading launch acknowledgement", e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(is_left(&path), Ok(false)) => {
+            return Start::Absent;
+        }
+        Err(e) => return unknown(e.to_string()),
     };
-    let (Ok(ack), Some(installed)) = (
-        serde_json::from_slice::<Ack>(&bytes),
-        installed_version(target),
-    ) else {
-        return Ok(None);
+    let ack = match serde_json::from_slice::<Ack>(&bytes) {
+        Ok(ack) if ReleaseTag::parse_version(&ack.version).is_some() => ack,
+        Ok(_) => return unknown("invalid version".into()),
+        Err(e) => return unknown(e.to_string()),
     };
-    Ok((same_version(&ack.version, &installed)
-        && ack.code_hash.is_some()
-        && ack.code_hash == code_hash(target))
-    .then_some(installed))
+    let Some(installed) = installed_version(target) else {
+        return unknown("cannot read installed version".into());
+    };
+    if !same_version(&ack.version, &installed) {
+        return Start::Absent;
+    }
+    match (ack.code_hash, code_hash(target)) {
+        (Some(given), Some(found)) if given == found => Start::Reported(installed),
+        (Some(given), Some(found))
+            if given.len() == found.len() && given.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            Start::Absent
+        }
+        _ => unknown("code hash unavailable".into()),
+    }
+}
+
+/// Tool failures and access errors are not evidence of damage.
+fn broken(target: &Path) -> bool {
+    match fs::read(target.join("Contents/Info.plist")) {
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+        Ok(_) => {
+            if let Err(e) = bundle::info(target) {
+                return e.reason == Reason::Invalid;
+            }
+        }
+    }
+    let flags = ["--verify", "--verbose=1", "--strict", "--deep"].map(std::ffi::OsStr::new);
+    let args = [flags.as_slice(), &[target.as_os_str()]].concat();
+    run_tool("/usr/bin/codesign", &args, Duration::from_secs(120)).is_ok_and(|output| {
+        output.status.code() == Some(1)
+            && output.stderr.lines().any(|line| {
+                matches!(
+                    line.rsplit_once(": ").map(|(_, reason)| reason),
+                    Some(
+                        "a sealed resource is missing or invalid"
+                            | "invalid signature (code or signature have been modified)"
+                            | "code object is not signed at all"
+                    )
+                )
+            })
+    })
 }
 
 fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -313,7 +358,7 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
     match fs::remove_file(dir.join(ACK_FILE)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(Error::io("clearing the old launch acknowledgement", error)),
+        Err(error) => Err(Error::io(&dir.join(ACK_FILE).display().to_string(), error)),
     }
 }
 
@@ -777,15 +822,16 @@ impl Session {
             // First whether it has ended: it can leave its word right before that.
             let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
             let started = match reported_start(&self.dir, &target) {
-                Ok(started) => started,
-                Err(error) => {
+                Start::Reported(version) => same_version(&version, &self.journal.new_version),
+                Start::Absent => false,
+                Start::Unknown(detail) => {
                     return Outcome::Pending {
                         phase: self.journal.phase,
-                        detail: error.detail,
+                        detail,
                     };
                 }
             };
-            if started.is_some_and(|started| same_version(&started, &self.journal.new_version))
+            if started
                 || electron
                     .as_mut()
                     .is_some_and(|process| process.has_run_for(timeouts.stays_up))
@@ -892,6 +938,8 @@ pub enum Recovery {
     HelperRunning,
     /// The new version is not confirmed yet; nothing was moved.
     Pending { phase: Phase },
+    /// Pending without a live helper. Retry after the evidence becomes available.
+    Obstructed(String),
     /// The transaction is finished, now or earlier. Discard the directory.
     Resolved(Outcome),
 }
@@ -1062,11 +1110,14 @@ fn recover_with(
             let (settled, other) = settled_versions(journal);
             let version = match installed_version(&journal.target) {
                 Some(found) if !same_version(&found, settled) => {
-                    if reported_start(dir, &journal.target).ok().flatten().as_ref() != Some(&found)
-                    {
-                        return Ok(Recovery::Pending {
-                            phase: journal.phase,
-                        });
+                    match reported_start(dir, &journal.target) {
+                        Start::Reported(version) if version == found => {}
+                        Start::Unknown(detail) => return Ok(Recovery::Obstructed(detail)),
+                        _ => {
+                            return Ok(Recovery::Pending {
+                                phase: journal.phase,
+                            });
+                        }
                     }
                     found
                 }
@@ -1106,32 +1157,32 @@ fn recover_with(
     // The installed version itself says that it runs, so the previous one is no
     // longer needed once the whole bundle has passed its check too. It may be
     // another version than this transaction brought. In doubt both stay.
-    let started = if matches!(journal.phase, Phase::Verified | Phase::Committed)
-        || is(&at_target, &journal.old_version)
+    if !matches!(journal.phase, Phase::Verified | Phase::Committed)
+        && !is(&at_target, &journal.old_version)
     {
-        None
-    } else {
         match reported_start(dir, &journal.target) {
-            Ok(started) => started,
-            Err(_) => {
+            Start::Reported(started)
+                if policy()
+                    .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
+                    .is_ok() =>
+            {
+                journal.new_version = started;
+                return resolve(
+                    &mut journal,
+                    Phase::Installed,
+                    None,
+                    "the installed version acknowledged its launch",
+                );
+            }
+            Start::Absent if at_target.is_some() => {}
+            _ if broken(&journal.target) => {}
+            Start::Unknown(detail) => return Ok(Recovery::Obstructed(detail)),
+            _ => {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
             }
         }
-    };
-    if let Some(started) = started
-        && policy()
-            .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
-            .is_ok()
-    {
-        journal.new_version = started;
-        return resolve(
-            &mut journal,
-            Phase::Installed,
-            None,
-            "the installed version acknowledged its launch",
-        );
     }
     match journal.phase {
         Phase::Verified | Phase::Committed => resolve(
@@ -1312,7 +1363,7 @@ pub fn report_launch(dir: &Path, own_bundle: &Path, own_version: &str) -> Result
         })
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)
-            .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
+            .map_err(|error| Error::io(&dir.join(ACK_FILE).display().to_string(), error))?;
         return Ok(true);
     }
     Ok(false)
@@ -1444,6 +1495,14 @@ pub mod fixture {
             }
             Ok(())
         }
+    }
+
+    pub fn recover_with_codesign_timeout(dir: &Path, operation: &'static str) -> super::Recovery {
+        let fault = &super::super::process::TIMEOUT;
+        fault.set(Some(operation));
+        let result = recover(dir);
+        assert_eq!(fault.take(), None, "codesign was never called");
+        result.unwrap()
     }
 
     pub fn recover(dir: &Path) -> Result<super::Recovery, super::Error> {

@@ -1149,7 +1149,7 @@ fn a_native_version_after_electron_starts_clean_and_can_update_again() {
         None,
         Some(r#"{"version":"0.1.2","code_hash":"00"}"#),
         Some(r#"{"version":"0.1.3"}"#),
-        Some(r#"{"version":"0.1.3","code_hash":"00"}"#),
+        Some(r#"{"version":"0.1.3","code_hash":"0000000000000000000000000000000000000000"}"#),
     ] {
         if let Some(receipt) = receipt {
             fs::write(&ack, receipt).unwrap();
