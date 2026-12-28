@@ -769,7 +769,7 @@ describe('release policy', () => {
                 [
                     '-c',
                     `
-          git() { if [[ "$1" == rev-parse ]]; then echo "$GITHUB_SHA"; elif [[ "$1" == diff && "$OLD_BUILDER" == true ]]; then return 1; fi; }
+          git() { if [[ "$1" == rev-parse ]]; then echo "$GITHUB_SHA"; fi; }
           node() { :; }
           : > "$GITHUB_OUTPUT"
           ${resolve?.run}
@@ -864,14 +864,21 @@ describe('release policy', () => {
         // version an installed app is offered and never reaches publication.
         expect(workflow.on.workflow_dispatch.inputs.desktop).toMatchObject({ default: 'electron', options: ['electron', 'native'] });
         const stable = {
-            OLD_BUILDER: 'false',
             EVB_RELEASE_CHANNEL: 'stable',
             GITHUB_REF: 'refs/heads/main',
             NATIVE_DRILL: 'false',
             STABLE_DESKTOP: 'native',
             INPUT_VERSION: '1.2.4',
         };
-        expect(run({ ...stable, OLD_BUILDER: 'true' }).stdout).toContain('lacks the current Mac split-build contract');
+        const contract = gate.steps.find((step) => step.name === 'Require compatible Mac builders for a new Stable package');
+        expect(gate.steps.findIndex((step) => step.id === 'published')).toBeLessThan(gate.steps.findIndex((step) => step === contract));
+        expect(contract?.if).toBe(
+            "${{ steps.published.outputs.public != 'true' && steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.desktop == 'native' }}",
+        );
+        expect(resolve?.run).not.toContain('mac-release-parts.mjs');
+        const mismatch = spawnSync('bash', ['-c', 'git() { return 1; }\n' + contract?.run], { encoding: 'utf8' });
+        expect(mismatch.status).toBe(1);
+        expect(mismatch.stdout).toContain('lacks the current Mac split-build contract');
         const outputs = (patch: Record<string, string>) => {
             const { status, stdout } = run({ ...stable, ...patch });
             return status === 0

@@ -266,11 +266,6 @@ jobs:
             echo '::error::Release tag commit is not reachable from protected main.'
             exit 1
           fi
-          if [[ "$EVB_RELEASE_CHANNEL" == stable && "$desktop" == native ]] &&
-             ! git diff --quiet "$TARGET_SHA" "$GITHUB_SHA" -- desktop/scripts/mac-release-parts.mjs desktop/scripts/build-payload.mjs; then
-            echo '::error::The candidate lacks the current Mac split-build contract. Select a tested commit with matching builder and part binding scripts.'
-            exit 1
-          fi
           if [[ "$complete" == true && "$drill" != true ]]; then
             node --input-type=module -e 'import {requireFullCiForDesktopFocus} from "./scripts/release/wait-for-exact-sha-ci.mjs"; requireFullCiForDesktopFocus(process.argv[1]);' "$TARGET_SHA"
           fi
@@ -316,6 +311,15 @@ jobs:
             fi
           fi
           echo "public=$public" >> "$GITHUB_OUTPUT"
+      - name: Require compatible Mac builders for a new Stable package
+        if: ${{ steps.published.outputs.public != 'true' && steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.desktop == 'native' }}
+        env:
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+        run: |
+          if ! git diff --quiet "$TARGET_SHA" "$GITHUB_SHA" -- desktop/scripts/mac-release-parts.mjs desktop/scripts/build-payload.mjs; then
+            echo '::error::The candidate lacks the current Mac split-build contract. Select a tested commit with matching builder and part binding scripts.'
+            exit 1
+          fi
       - name: Validate signing credentials
         # A public release is only resumed here: its packages are not rebuilt or re-signed.
         if: ${{ steps.published.outputs.public != 'true' }}
