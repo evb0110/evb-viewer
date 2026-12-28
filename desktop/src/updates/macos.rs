@@ -223,6 +223,7 @@ impl Installer for Mac {
                 Channel::Stable => HandoffChannel::Stable,
                 Channel::Nightly => HandoffChannel::Nightly,
             },
+            native_nightly: request.native_nightly,
             cohort: request.cohort.map(str::to_owned),
             app: self.own_copy.as_ref().map(|_| std::process::id()),
         };

@@ -270,6 +270,7 @@ impl Installer for Windows {
             "schema": HANDOFF_SCHEMA, "app_pid": std::process::id(), "install_dir": self.install,
             "version": stage.tag().version(),
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
+            "native_nightly": request.native_nightly,
             "cohort": request.cohort,
         });
         let copy = || -> io::Result<File> {

@@ -88,6 +88,7 @@ fn request(tag: &str, size: usize) -> Vec<u8> {
     let mut line = serde_json::to_vec(&Request {
         schema: 1,
         tag: tag.into(),
+        native_nightly: None,
         cohort: None,
         proxy: None,
         size: size as u64,

@@ -904,7 +904,10 @@ impl Preferences {
 }
 
 #[derive(Clone)]
-pub struct UpdateEdit(pub ReleaseTag);
+pub enum UpdateEdit {
+    Skip(ReleaseTag),
+    Nightly(bool),
+}
 
 /// Typed edits for preferences Next keeps in `settings.json` (C8 storage PR,
 /// handoff 4). Excludes `clientDiagnosticsPreference`
@@ -946,7 +949,12 @@ pub enum PreferenceEdit {
 impl UpdateEdit {
     fn apply(&self, data: &mut Value) {
         Preferences::migrate(data);
-        data["skippedUpdateVersion"] = self.0.version().into();
+        match self {
+            Self::Skip(tag) => data["skippedUpdateVersion"] = tag.version().into(),
+            Self::Nightly(on) => {
+                data["updateChannel"] = if *on { "nightly" } else { "stable" }.into()
+            }
+        }
     }
 }
 
@@ -1360,6 +1368,14 @@ impl Settings {
         self.data["skippedUpdateVersion"]
             .as_str()
             .map(evb_updater::health::normalize_version)
+    }
+
+    pub fn native_nightly(&self) -> Option<bool> {
+        match self.data["updateChannel"].as_str()? {
+            "nightly" => Some(true),
+            "stable" => Some(false),
+            _ => None,
+        }
     }
 
     pub fn cohort(&self) -> Option<&str> {
@@ -1826,13 +1842,13 @@ mod tests {
         let tag = ReleaseTag::parse_version("0.1.630-nightly.20261220.2").unwrap();
         let mut data = json!({"version":1, "locale":"pt-BR", "future":{"key":7},
             "nativeUpdateCohort":"1111-abcd-3456-7890"});
-        UpdateEdit(tag.clone()).apply(&mut data);
+        UpdateEdit::Skip(tag.clone()).apply(&mut data);
         let bytes = serde_json::to_vec(&data).unwrap();
         write(&file, None, &bytes).unwrap();
         let before = Settings::load(Some(&dir));
         assert!(before.skipped(&tag));
         let newer = ReleaseTag::parse_version("0.1.630-nightly.20261220.3").unwrap();
-        UpdateEdit(newer.clone()).apply(&mut data);
+        UpdateEdit::Skip(newer.clone()).apply(&mut data);
         let next = serde_json::to_vec(&data).unwrap();
         write(&file, Some(&bytes), &next).unwrap();
         let after = Settings::load(Some(&dir));
@@ -1853,7 +1869,7 @@ mod tests {
             cx.set_global(Settings::load(Some(dir.path())));
             Settings::change(1, 1, cx);
             let done = Settings::save_update(
-                UpdateEdit(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
+                UpdateEdit::Skip(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
                 cx,
             )
             .unwrap();
@@ -1890,7 +1906,7 @@ mod tests {
             cx.set_global(Settings::load(Some(dir.path())));
             fs::write(&file, b"foreign write").unwrap();
             Settings::save_update(
-                UpdateEdit(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
+                UpdateEdit::Skip(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
                 cx,
             )
             .unwrap()

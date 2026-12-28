@@ -110,6 +110,8 @@ pub struct Handoff {
     /// The persisted rollout cohort, as the selector returned it.
     #[serde(default)]
     pub cohort: Option<String>,
+    #[serde(default)]
+    pub native_nightly: Option<bool>,
 }
 
 /// A staged installer that passed the handoff recheck. Dropping it releases
@@ -167,6 +169,7 @@ impl Recheck for Updater {
         let request = CheckRequest {
             running: &running,
             channel,
+            native_nightly: handoff.native_nightly,
             cohort: handoff.cohort.as_deref(),
         };
         Ok(Box::new(self.recheck(&request, staging, verifier)?))

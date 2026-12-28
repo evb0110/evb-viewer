@@ -195,6 +195,7 @@ impl Case {
             target: target.clone(),
             version: new.to_owned(),
             channel: HandoffChannel::Stable,
+            native_nightly: Some(true),
             cohort: None,
             app: None,
         };
@@ -205,6 +206,7 @@ impl Case {
             &fixture::POLICY,
         )
         .unwrap();
+        assert_eq!(HandoffManifest::load(&stage).unwrap(), manifest);
         Self {
             _root: root,
             stage,
@@ -230,6 +232,7 @@ impl Case {
             target: case.target.clone(),
             version: NEW.to_owned(),
             channel: HandoffChannel::Stable,
+            native_nightly: Some(true),
             cohort: None,
             app: None,
         };
@@ -1181,6 +1184,7 @@ fn a_native_version_after_electron_starts_clean_and_can_update_again() {
         target: case.target.clone(),
         version: "0.1.4".to_owned(),
         channel: HandoffChannel::Stable,
+        native_nightly: Some(true),
         cohort: None,
         app: None,
     };
