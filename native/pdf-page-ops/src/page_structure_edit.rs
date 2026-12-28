@@ -2295,19 +2295,10 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool, unique: bool
         let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
             continue;
         };
-        let mut pending = kids.as_array()?.clone();
         let mut widgets = Vec::new();
         let mut used = false;
         let mut unknown = false;
-        while let Some(item) = pending.pop() {
-            let child = doc.resolved(&item)?.as_dict()?;
-            if child.has(key) {
-                continue;
-            }
-            if let Ok(next) = child.get(b"Kids") {
-                pending.extend_from_slice(next.as_array()?);
-                continue;
-            }
+        for (item, child) in split_forms::inheriting_leaves(doc, kids.as_array()?, key)? {
             if !radio {
                 used = true;
                 break;

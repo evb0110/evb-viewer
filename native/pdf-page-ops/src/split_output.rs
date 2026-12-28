@@ -231,15 +231,6 @@ pub(crate) fn build_split_output(
     }
 
     let annotations = transform_split_annotations(source, target, &mut pages, &page_index)?;
-    if matches!(instructions.catalog, SplitCatalog::Source) {
-        for copies in annotations.values() {
-            for (_, id) in copies {
-                target
-                    .get_dictionary_mut(*id)?
-                    .remove(SOURCE_ANNOTATION_SLOT);
-            }
-        }
-    }
     let kids = pages
         .iter()
         .map(|page| Object::Reference(page.id))
@@ -255,7 +246,7 @@ pub(crate) fn build_split_output(
     );
 
     let catalog_id = source.trailer.get(b"Root")?.as_reference()?;
-    let (catalog, fields) = split_catalog(
+    let (catalog, mut fields) = split_catalog(
         source,
         target,
         catalog_id,
@@ -264,6 +255,51 @@ pub(crate) fn build_split_output(
         &mut pages,
         &annotations,
     )?;
+    if matches!(instructions.catalog, SplitCatalog::Source) {
+        // /Fields can omit widgets. Match by source slot as direct annotations
+        // have no object id, and a spread can keep either or both copies.
+        let mut retained = HashSet::new();
+        for page in &pages {
+            for entry in page
+                .page
+                .get(b"Annots")
+                .and_then(Object::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Ok(id) = entry.as_reference() else {
+                    continue;
+                };
+                if let Ok(copy) = target.get_dictionary_mut(id) {
+                    if let Some(Object::Integer(slot)) = copy.remove(SOURCE_ANNOTATION_SLOT) {
+                        retained.insert((page.source_id, slot as usize));
+                    }
+                }
+            }
+        }
+        for &page in source_pages.values() {
+            for (slot, entry) in page_annotation_array(source, source.get_dictionary(page)?)?
+                .iter()
+                .enumerate()
+            {
+                if retained.contains(&(page, slot)) {
+                    continue;
+                }
+                let Ok((id, Object::Dictionary(widget))) = source.dereference(entry) else {
+                    continue;
+                };
+                if widget
+                    .get_deref(b"Subtype", source)
+                    .and_then(Object::as_name)
+                    .ok()
+                    == Some(b"Widget")
+                {
+                    fields.dropped += 1;
+                    fields.original.extend(id);
+                }
+            }
+        }
+    }
     for page in pages {
         target.set_object(page.id, page.page);
     }
