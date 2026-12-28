@@ -186,6 +186,16 @@ console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 
             const ghOut = path.join(tmp, 'gh.out');
             execFileSync(process.execPath, [script, 'plan', desktopDir, stageDir, ghOut, jsonFile]);
 
+            const env = { ...process.env, RUNNER_TEMP: tmp };
+            const runner = [script, 'cargo-runner'];
+            execFileSync(process.execPath, [...runner, mainExe], { env, cwd: desktopDir });
+            const parts = path.join(tmp, 'desktop-parts');
+            execFileSync(process.execPath, [script, 'plan-main', parts, 'x86_64-unknown-linux-gnu'], { cwd: desktopDir });
+            expect(readFileSync(path.join(parts, 'plan', 'all.txt'), 'utf8')).toEqual(
+                readFileSync(path.join(stageDir, 'plan', 'all.txt'), 'utf8'),
+            );
+            // Other Cargo targets still execute and propagate failures.
+            expect(() => execFileSync(process.execPath, [...runner, process.execPath, '-e', 'process.exit(1)'], { env })).toThrow();
             const mainSha = sha256File(mainExe);
             expect(readFileSync(ghOut, 'utf8')).toContain(`test_binary_sha256=${mainSha}`);
 

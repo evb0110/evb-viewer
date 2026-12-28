@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
+/** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for desktop CI. */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -145,8 +145,14 @@ export function verifyReceipts({ allTests, mainSha256, receipts, expectedMainSha
 }
 
 /** @param {string} exe @param {readonly string[]} names @param {string} cwd @param {number | undefined} th @returns {Promise<string[]>} */
-const runLibtest = (exe, names, cwd, th) =>
-    new Promise((resolve, reject) => {
+async function runLibtest(exe, names, cwd, th) {
+    // CreateProcess limits the entire command line to 32,767 UTF-16 units.
+    if (process.platform === 'win32' && names.join(' ').length > 24000) {
+        ok(names.length > 1, 'Test name exceeds the Windows command line limit');
+        const mid = Math.floor(names.length / 2);
+        return [...(await runLibtest(exe, names.slice(0, mid), cwd, th)), ...(await runLibtest(exe, names.slice(mid), cwd, th))];
+    }
+    return new Promise((resolve, reject) => {
         const c = spawn(exe, ['--exact', ...(th ? [`--test-threads=${th}`] : []), ...names], {
             cwd,
             env: process.env,
@@ -166,6 +172,49 @@ const runLibtest = (exe, names, cwd, th) =>
                 : resolve([...names].sort());
         });
     });
+}
+
+// Cargo still selects and runs every other target, including integration and
+// doc tests. Only the large application test binary moves to separate runners.
+/** @param {string[]} args */
+function cargoRunner([exe = '', ...args]) {
+    if (!/^evb_viewer_next-[a-f0-9]+(?:\.exe)?$/u.test(path.basename(exe))) {
+        const result = spawnSync(exe, args, { stdio: 'inherit' });
+        if (result.error) {
+            throw result.error;
+        }
+        process.exitCode = result.status ?? 1;
+        return;
+    }
+    ok(args.length === 0, 'Cannot shard a filtered application test run');
+    const stage = path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'desktop-parts');
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'main'), path.resolve(exe));
+}
+
+/** @param {string[]} args */
+function planMain([stage = '', target = '']) {
+    const desktop = process.cwd();
+    const exe = fs.readFileSync(path.join(stage, 'main'), 'utf8');
+    const helper = path.join(
+        desktop,
+        'target',
+        target,
+        'debug',
+        'examples',
+        process.platform === 'win32' ? 'fake-provider.exe' : 'fake-provider',
+    );
+    const entries = [
+        { id: MAIN_BIN_ID, kind: 'bin', name: 'evb-viewer-next', abs: exe, test: true },
+        { id: 'evb-desktop:example:fake-provider', kind: 'example', name: 'fake-provider', abs: helper, test: false },
+    ];
+    stageTests(
+        desktop,
+        stage,
+        '',
+        entries.map((b) => ({ ...b, rel: path.relative(desktop, b.abs).replaceAll('\\', '/') })),
+    );
+}
 
 /** @param {string[]} args */
 function cmdPlan(args) {
@@ -183,6 +232,12 @@ function cmdPlan(args) {
             bins.set(`${test}:${pkg}:${kind}:${name}`, { id: `${pkg}:${kind}:${name}`, kind, name, abs, rel, test });
         }
     }
+    stageTests(desktopDir, stageDir, ghOut, [...bins.values()]);
+}
+
+/** @param {string} desktopDir @param {string} stageDir @param {string} ghOut
+ * @param {Array<{id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} bins */
+function stageTests(desktopDir, stageDir, ghOut, bins) {
     /** @type {Record<string, string[]>} */
     const testsByBinary = {};
     let totalIgnored = 0;
@@ -191,7 +246,7 @@ function cmdPlan(args) {
         ok(r.status === 0, `Failed to list ${exe}`);
         return parseTestList(r.stdout);
     };
-    const vals = [...bins.values()].sort((x, y) => x.id.localeCompare(y.id));
+    const vals = bins.sort((x, y) => x.id.localeCompare(y.id));
     const binaries = vals
         .filter((b) => b.test)
         .map((b) => {
@@ -300,7 +355,7 @@ function cmdVerify(args) {
         return `| ${l} | ${l === ROUNDTRIP_LANE ? s.roundtripScenarios : s.perLaneCounts[l]} | ${t.setupSeconds ?? 0}s | ${t.downloadSeconds ?? 0}s | ${t.compileSeconds ?? 0}s | ${t.runSeconds ?? 0}s |`;
     });
     const out = [
-        `## Desktop Linux Gate (${s.uniquePassed}/${s.total} tests exact-once, ${meta.totalIgnored} ignored, ${s.roundtripScenarios} roundtrip, sha256=${s.mainSha256.slice(0, 12)})`,
+        `## Desktop ${process.env.DESKTOP_PLATFORM ?? 'Linux'} Gate (${s.uniquePassed}/${s.total} tests exact-once, ${meta.totalIgnored} ignored, ${s.roundtripScenarios} roundtrip, sha256=${s.mainSha256.slice(0, 12)})`,
         '| Lane | Count | Setup | Transfer | Compile | Run |',
         '|---|---:|---:|---:|---:|---:|',
         ...rows,
@@ -314,7 +369,7 @@ function cmdVerify(args) {
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const [cmd, ...rest] = process.argv.slice(2);
     /** @type {Record<string, (a: string[]) => unknown>} */
-    const fns = { plan: cmdPlan, run: cmdRun, verify: cmdVerify };
+    const fns = { plan: cmdPlan, run: cmdRun, verify: cmdVerify, 'cargo-runner': cargoRunner, 'plan-main': planMain };
     Promise.resolve(fns[cmd ?? ''] ? fns[cmd ?? '']?.(rest) : ok(false, 'Usage: plan | run | verify')).catch((e) => {
         process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
         process.exitCode = 1;

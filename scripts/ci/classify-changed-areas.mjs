@@ -1006,7 +1006,7 @@ export function requireWorkflowGates(needs, event) {
                     failures.push(`${companion}: ${companionResult}`);
                 }
             }
-            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests']) {
+            for (const companion of ['desktop_native_windows_exe', 'desktop_native_results', 'desktop_engine_tests']) {
                 const companionResult = needs[companion]?.result ?? 'missing';
                 if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
                     failures.push(`${companion}: ${companionResult}`);

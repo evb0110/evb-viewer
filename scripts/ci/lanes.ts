@@ -244,6 +244,8 @@ export const CI_LANES = [
         id: 'desktop_native_macos',
         workflows: [
             { file: 'ci.yml', jobId: 'desktop_native' },
+            { file: 'ci.yml', jobId: 'desktop_native_parts' },
+            { file: 'ci.yml', jobId: 'desktop_native_results' },
             { file: 'platform-breakpoint.yml', jobId: 'macos_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
@@ -262,6 +264,8 @@ export const CI_LANES = [
         id: 'desktop_native_windows',
         workflows: [
             { file: 'ci.yml', jobId: 'desktop_native' },
+            { file: 'ci.yml', jobId: 'desktop_native_parts' },
+            { file: 'ci.yml', jobId: 'desktop_native_results' },
             { file: 'platform-breakpoint.yml', jobId: 'windows_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },

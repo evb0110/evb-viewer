@@ -1143,7 +1143,7 @@ jobs:
   # thin-LTO release builds for all 5 targets run nightly in ci-nightly.yml and
   # release.yml.
   desktop_native:
-    name: ${{ matrix.label }}
+    name: ${{ matrix.mode == 'full' && format('{0} build and unsharded tests', matrix.label) || matrix.label }}
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && fromJSON(needs.changed_areas.outputs.desktop_matrix)[0] != null }}
     needs: changed_areas
     runs-on: ${{ matrix.os }}
@@ -1184,6 +1184,7 @@ jobs:
             /packages/contracts/
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
+            /scripts/ci/desktop-test-shards.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
             /scripts/lib/cli-error.mjs
@@ -1295,6 +1296,9 @@ jobs:
         env:
           DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
         run: |
+          runner="node $GITHUB_WORKSPACE/scripts/ci/desktop-test-shards.mjs cargo-runner"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$runner"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER="$runner"
           crates=()
           while IFS= read -r crate; do
             [ -n "$crate" ] && crates+=("$crate")
@@ -1344,8 +1348,8 @@ jobs:
         if: ${{ !cancelled() && matrix.mode == 'full' }}
         id: test_program
         run: |
-          program="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
+          node ../scripts/ci/desktop-test-shards.mjs plan-main "$RUNNER_TEMP/desktop-parts" "$TARGET"
+          program="$RUNNER_TEMP/desktop-parts/program/desktop-tests"
           mkdir -p "$RUNNER_TEMP/test-program"
           cp "$program" "$RUNNER_TEMP/test-program/desktop-tests"
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
@@ -1408,6 +1412,24 @@ jobs:
           cd ..
           node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
 
+          stage="$RUNNER_TEMP/desktop-parts"
+          mkdir -p "$stage/receipts"
+          jq -nc --slurpfile meta "$stage/plan/meta.json" --slurpfile rep .devkit/roundtrip/report.json \
+            '{lane:"roundtrip",mainSha256:$meta[0].mainSha256,scenarios:($rep[0].runs|length),failedCount:([$rep[0].runs[]|select(.status=="fail")]|length)}' > "$stage/receipts/roundtrip.json"
+
+      - name: Share the application tests and round trip receipt
+        if: ${{ matrix.mode == 'full' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-parts-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/desktop-parts/program
+            ${{ runner.temp }}/desktop-parts/plan
+            ${{ runner.temp }}/desktop-parts/receipts
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload the round trip report
         if: ${{ failure() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -1417,6 +1439,62 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 3
+
+  desktop_native_parts:
+    name: Desktop Native Tests (${{ matrix.target }}, ${{ matrix.lane }})
+    needs: [changed_areas, desktop_native]
+    if: ${{ needs.changed_areas.outputs.complete_set == 'true' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: &part_targets [aarch64-apple-darwin, x86_64-pc-windows-msvc]
+        lane: [shard-1, shard-2, shard-3, shard-4, layout]
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && 'macos-15' || 'windows-2025' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/
+            /scripts/ci/desktop-test-shards.mjs
+            /build/shipped-names.nsh
+      - &download_parts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with: { name: 'desktop-parts-${{ matrix.target }}', path: '${{ runner.temp }}/parts' }
+      - shell: bash
+        run: |
+          root="$RUNNER_TEMP/parts"
+          node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$root/plan" desktop "$root/program/desktop-tests" "$root/receipts/${{ matrix.lane }}.json" "$(jq -r .mainSha256 "$root/plan/meta.json")"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with: { name: 'desktop-part-result-${{ matrix.target }}-${{ matrix.lane }}', path: '${{ runner.temp }}/parts/receipts/${{ matrix.lane }}.json', if-no-files-found: error, retention-days: 1 }
+
+  # Mac Nightly accepts the original job name only after every receipt is green.
+  desktop_native_results:
+    name: Desktop Native (${{ matrix.target }})
+    needs: [changed_areas, desktop_native_parts]
+    if: ${{ needs.desktop_native_parts.result == 'success' }}
+    strategy: { fail-fast: false, matrix: { target: *part_targets } }
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, filter: blob:none, sparse-checkout: scripts/ci }
+      - *download_parts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with: { pattern: 'desktop-part-result-${{ matrix.target }}-*', path: '${{ runner.temp }}/parts/receipts' }
+      - env:
+          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
+          DESKTOP_PLATFORM: ${{ matrix.target }}
+        run: |
+          root="$RUNNER_TEMP/parts"
+          node scripts/ci/desktop-test-shards.mjs verify "$root/plan" "$root/receipts" "$(sha256sum "$root/program/desktop-tests" | cut -d' ' -f1)"
 
   desktop_native_linux_build:
     name: Desktop Native Build (x86_64-unknown-linux-gnu)
@@ -2868,6 +2946,7 @@ jobs:
       - desktop_native_linux_tests
       - desktop_native_linux_roundtrip
       - desktop_native_windows_exe
+      - desktop_native_results
       - desktop_engine_tests
       - packaging_scripts
       - scan_cleanup_catastrophe
@@ -2980,7 +3059,7 @@ jobs:
         run: |
           passed_json="$(node -e '
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
-            const excluded = new Set(["changed_areas","browser_integration_esbuild","desktop_native_linux_build","desktop_native_linux_tests","desktop_native_linux_roundtrip","desktop_native_windows_exe","packaging_scripts","desktop_engine_tests"]);
+            const excluded = new Set(["changed_areas","browser_integration_esbuild","desktop_native_linux_build","desktop_native_linux_tests","desktop_native_linux_roundtrip","desktop_native_windows_exe","desktop_native_results","packaging_scripts","desktop_engine_tests"]);
             const passed = new Set(
               Object.entries(needs)
                 .filter(([k, v]) => !excluded.has(k) && v?.result === "success")
