@@ -22,7 +22,7 @@ pub struct Grant {
     real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
-    lasting: bool,
+    pub(crate) lasting: bool,
     pub(crate) explicit: bool,
     /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
     /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
@@ -105,7 +105,7 @@ impl Grant {
     pub(crate) fn needs_proof(&self, next: &Grant) -> bool {
         next.explicit
             && !Arc::ptr_eq(&self.handle, &next.handle)
-            && (!self.lasting || self.version != next.version)
+            && (!self.lasting || !next.lasting || self.version != next.version)
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {

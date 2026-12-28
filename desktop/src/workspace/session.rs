@@ -1827,39 +1827,33 @@ pub(crate) fn present_in(
     cx: &mut App,
 ) {
     let grant = opened.grant();
-    if let Some((owner, content)) = documents(cx).find_map(|owner| {
+    if documents(cx).any(|owner| {
         let doc = owner.read(cx);
-        if !doc.shows(grant) || !doc.changed_on_disk(grant) {
-            return None;
-        }
-        Some((owner.clone(), doc.reopen_content(grant)?))
+        doc.shows(grant) && doc.changed_on_disk(grant) && doc.reopen_content(grant).is_some()
     }) {
-        let original = grant.clone();
         let readers = cx.global::<Session>().readers.clone();
         let path = grant.path.clone();
         let check = files::run(path.clone(), cx.background_executor(), move || {
-            let verify = |o: &Opened| {
-                let g = o.grant();
-                let same = crate::store::witness::holds(&g.path, &content).ok()?;
-                (crate::store::witness::approval(&g.path).ok()?? == g.version()).then_some(same)
-            };
-            if let Some(same) = verify(&opened) {
-                return Some((opened, same, content));
+            use crate::store::witness;
+            let g = opened.grant();
+            let (content, stamp) = witness::read_once(&g.path, witness::content_of_file).ok()??;
+            if g.lasting && stamp.as_deref() == Some(g.version()) {
+                return Some((opened, content));
             }
-            let mut grant = Grant::acquire(opened.grant().path.clone()).ok()?;
-            grant.explicit = opened.grant().explicit;
+            // A coarse stamp cannot bind the already prepared reader to this read.
+            // Prepare once between matching whole-file reads instead.
+            let mut grant = Grant::acquire(g.path.clone()).ok()?;
+            grant.explicit = g.explicit;
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
-            let same = verify(&fresh)?;
-            Some((fresh, same, content))
+            let (after, approval) =
+                witness::read_approved(&g.path, witness::content_of_file).ok()??;
+            (content == after && approval == fresh.grant().version()).then_some((fresh, content))
         });
         cx.spawn(async move |cx| {
             let result = check.await;
             cx.update(|cx| {
-                if let Some((opened, same, content)) = result
-                    && owner.read(cx).shows(opened.grant())
-                    && owner.read(cx).reopen_content(&original) == Some(content.clone())
-                {
-                    present_checked(opened, new_tab, target, same.then_some(content), cx);
+                if let Some((opened, content)) = result {
+                    present_checked(opened, new_tab, target, Some(content), cx);
                 } else {
                     show_error_in("errors.file.changedWhileOpening", Some(path), target, cx);
                 }
@@ -1890,6 +1884,7 @@ fn present_checked(
     // Check the whole linked document before a dirty split can request a
     // separate disk view. A draft in any pane keeps all its views together.
     let mut changed = Vec::new();
+    let mut equal = Vec::new();
     for window in workspaces(cx) {
         let Ok(workspace) = window.read(cx) else {
             continue;
@@ -1900,24 +1895,36 @@ fn present_checked(
                 if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
                     let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
-                    changed.push((window, tab.clone(), viewer.clone(), preferred, dirty));
+                    let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
+                    if identical.is_some() && doc.reopen_content(opened.grant()) == identical {
+                        equal.push(entry);
+                    } else {
+                        changed.push(entry);
+                    }
                 }
             }
         }
     }
-    if !changed.is_empty() {
-        changed.sort_by_key(|entry| (!entry.4, !entry.3));
-        let (window, tab, viewer, _, dirty) = &changed[0];
-        if let Some(content) = identical {
-            for (_, _, view, ..) in &changed {
-                view.update(cx, |v, cx| {
-                    v.shared()
-                        .unwrap()
-                        .update(cx, |doc, _| doc.touched(opened.grant(), &content));
-                    v.refresh_reader(&opened, cx);
-                });
-            }
-        } else if *dirty {
+    // Classify all linked views before updating their shared grant.
+    if let Some(content) = identical {
+        for (_, _, view, ..) in &equal {
+            view.update(cx, |v, cx| {
+                v.shared()
+                    .unwrap()
+                    .update(cx, |doc, _| doc.touched(opened.grant(), &content));
+                v.refresh_reader(&opened, cx);
+            });
+        }
+    }
+    if !changed.is_empty() || !equal.is_empty() {
+        let candidates = if changed.is_empty() {
+            &mut equal
+        } else {
+            &mut changed
+        };
+        candidates.sort_by_key(|entry| (!entry.4, !entry.3));
+        let (window, tab, viewer, _, dirty) = candidates[0].clone();
+        if dirty && !changed.is_empty() {
             viewer.update(cx, Viewer::disk_conflict);
         } else if !changed
             .iter()
@@ -1932,7 +1939,7 @@ fn present_checked(
             }
         }
         let _ = window.update(cx, |w, window, cx| {
-            w.activate(tab, window, cx);
+            w.activate(&tab, window, cx);
             window.activate_window();
         });
         return;

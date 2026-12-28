@@ -781,7 +781,7 @@ impl SharedDocument {
         let version = self.grant.as_ref().map(Grant::version).or(self.version());
         self.grant
             .as_ref()
-            .is_some_and(|old| old.needs_proof(grant))
+            .map_or(grant.explicit, |old| old.needs_proof(grant))
             || version.is_some()
                 && !crate::store::witness::same_version(version, Some(grant.version()))
     }
