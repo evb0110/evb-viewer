@@ -19,6 +19,7 @@ use crate::{
     },
     shell::{
         settings::Settings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{self, Popover, PopoverAlign, PopoverSide, TooltipExt as _, popover, tokens},
@@ -1318,6 +1319,7 @@ fn render_picker_content(
         .overflow_y_scroll()
         .track_scroll(&panel.picker_state.list_scroll);
 
+    let mut announcement = None;
     let hide_star_until_hover = snapshot.tab == FAVORITES_TAB && !snapshot.is_searching;
     for (index, row) in snapshot.rows.iter().enumerate() {
         let is_highlighted = snapshot.highlighted.as_deref() == Some(row.key());
@@ -1357,14 +1359,15 @@ fn render_picker_content(
                     &cx.global::<Assistant>().statuses,
                     false,
                 );
+                let label = format!("{}, {}", item.model.label, inst_name);
+                if search_focused && is_highlighted {
+                    announcement = Some(label.clone());
+                }
                 list_box = list_box.child(
                     div()
                         .id(("assistant-picker-row", index))
                         .role(A11y::ListBoxOption)
-                        .aria_label(SharedString::from(format!(
-                            "{}, {}",
-                            item.model.label, inst_name
-                        )))
+                        .aria_label(SharedString::from(label))
                         .aria_selected(is_active)
                         .flex_none()
                         .min_h(px(tokens::ASSISTANT_PICKER_ROW_HEIGHT))
@@ -1375,9 +1378,6 @@ fn render_picker_content(
                         .gap(px(tokens::SPACE_3XL))
                         .text_size(px(tokens::TEXT_SIZE_BODY))
                         .text_color(theme.text)
-                        .when(search_focused && is_highlighted, |el| {
-                            el.aria_active_descendant()
-                        })
                         .when(is_highlighted, |el| el.bg(theme.raised.hover))
                         .control_states(theme.raised, false)
                         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
@@ -1484,6 +1484,9 @@ fn render_picker_content(
                         "assistant.showMore"
                     },
                 );
+                if search_focused && is_highlighted {
+                    announcement = Some(label.clone());
+                }
                 let toggle_owner = owner.clone();
                 let toggle_inst = instance_id.clone();
                 let hover_owner = owner.clone();
@@ -1505,9 +1508,6 @@ fn render_picker_content(
                             theme.text
                         } else {
                             theme.muted
-                        })
-                        .when(search_focused && is_highlighted, |el| {
-                            el.aria_active_descendant()
                         })
                         .when(is_highlighted, |el| el.bg(theme.raised.hover))
                         .control_states(theme.raised.lifting(theme.text), false)
@@ -1679,7 +1679,16 @@ fn render_picker_content(
         .flex_col()
         .bg(bg_column)
         .when(show_rail, |el| el.border_l_1().border_color(theme.border))
-        .child(search_row)
+        // Options are siblings of the focused input, outside GPUI's active-descendant scope.
+        .child(search_row.when_some(announcement, |row, label| {
+            row.child(
+                div()
+                    .id("assistant-picker-highlight")
+                    .absolute()
+                    .inset_0()
+                    .message(Voice::Status, label),
+            )
+        }))
         .child(list_box);
 
     let list_and_rail = div()

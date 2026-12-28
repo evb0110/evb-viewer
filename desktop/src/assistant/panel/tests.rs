@@ -2332,15 +2332,16 @@ fn chooser_arrows_announce_the_model_enter_will_pick(cx: &mut gpui::TestAppConte
         window.draw(cx).clear(cx);
         let tree: serde_json::Value =
             serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-        let id = tree["active_descendant_focus"]
-            .as_str()
-            .expect("highlighted option");
-        assert!(
-            tree["nodes"][id]["aria"]["label"]
-                .as_str()
-                .unwrap()
-                .starts_with("Second,")
-        );
+        let focus = tree["gpui_focus"].as_str().expect("search focus");
+        assert_eq!(tree["nodes"][focus]["aria"]["role"], "TextInput");
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "Status"
+                && aria["label"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Second,"))
+                && aria["value"] == aria["label"]
+        }));
         assert_ne!(
             runtime::choice_for(&owner, "codex", cx).model.as_deref(),
             Some("second")
@@ -2379,7 +2380,7 @@ fn chooser_tab_paints_the_unhighlighted_favorite_button(cx: &mut gpui::TestAppCo
                 .any(|q| q.bounds == rect && q.background.as_solid().is_some_and(|c| c.a > 0.))
         );
     });
-    visual.simulate_keystrokes("space");
+    crate::ui::switch::tests::activate_key(visual, "space");
     visual.update(|_, cx| assert!(runtime::is_favorite("codex", "second", cx)));
 }
 
