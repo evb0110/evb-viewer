@@ -533,7 +533,7 @@ impl Slot {
         witness::holds_version(path, &fact).then_some(fact)
     }
 
-    fn scan_hash(&self, file: &mut File, revision: &str) -> Option<String> {
+    fn scan_hash(&self, file: &mut File, revision: &str, checkpoint: bool) -> Option<String> {
         let before = witness::approval_of_file(file).ok()?;
         if engine::handle_revision(file).ok()? != revision {
             return None;
@@ -546,12 +546,19 @@ impl Slot {
             proof.update(bytes);
         })
         .ok()?;
-        match self.check_opening(file, Some(&proof.finish()), None).ok()? {
-            Evidence::Same => (),
-            Evidence::Unknown if witness::approved_fact(&before) == self.fact.as_deref() => (),
+        let evidence = self.check_opening(file, Some(&proof.finish()), None).ok()?;
+        let after = witness::approval_of_file(file).ok()?;
+        if before != after {
+            return None;
+        }
+        match evidence {
+            Evidence::Same => {}
+            Evidence::Unknown if self.trusted(&after) => {}
+            Evidence::Unknown
+                if !checkpoint && witness::approved_fact(&after) == self.fact.as_deref() => {}
             _ => return None,
         }
-        (witness::approval_of_file(file).ok()? == before).then(|| witness::hex(&hash.finalize()))
+        Some(witness::hex(&hash.finalize()))
     }
 
     /// The destination and its fact, while it holds the version the edits were made on. Another program can
@@ -602,11 +609,8 @@ impl Slot {
         let renumbered = held && !witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
         let found = if self.recovery_file == RecoveryFile::Changed {
-            if held {
-                Some(baseline)
-            } else {
-                witness::path_fact(&path)?
-            }
+            // Even when size and time match, the old file id need not name the reopened PDF.
+            witness::path_fact(&path)?
         } else if differs && !by_content {
             None
         } else if held && !by_content && !renumbered {
@@ -748,7 +752,17 @@ impl Slot {
                 return Err(changed());
             }
             self.describe_opened(directory, proof)?;
-            let known = self.opened_content(directory);
+            let known = if self.recovery_file == RecoveryFile::Changed {
+                // The manifest still protects the pre-crash destination from overwrite.
+                // The edits were reconciled against the file opened at recovery.
+                let recovered = self.content.get().ok_or_else(changed)?;
+                if self.unchanged(&path).as_deref() != Some(before.fact()) {
+                    return Err(changed());
+                }
+                Some(recovered.clone())
+            } else {
+                self.opened_content(directory)
+            };
             return Ok(Base {
                 path,
                 kept: Kept::Destination(before, known),
@@ -1970,15 +1984,27 @@ impl PilotEdit {
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
     /// put another one in its place. Reads the whole file: call it on a worker.
-    pub fn opened_sha256(&self) -> impl Fn(&str) -> Option<String> + Send + use<> {
+    pub fn opened_sha256(
+        &self,
+        checkpoint: bool,
+    ) -> impl Fn(&str) -> Option<String> + Send + use<> {
         let slot = self.document.clone();
-        move |revision| slot.scan_hash(&mut *slot.opened.as_ref()?.bytes().ok()?, revision)
+        move |revision| {
+            slot.scan_hash(
+                &mut *slot.opened.as_ref()?.bytes().ok()?,
+                revision,
+                checkpoint,
+            )
+        }
     }
 
     /// A separate cursor so the Save need not wait for Scan Cleanup.
-    pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
+    pub fn sha256_beside_save(
+        &self,
+        checkpoint: bool,
+    ) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
         let (path, slot) = (self.source.clone(), self.document.clone());
-        move |revision| slot.scan_hash(&mut File::open(path).ok()?, revision)
+        move |revision| slot.scan_hash(&mut File::open(path).ok()?, revision, checkpoint)
     }
 
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
@@ -2449,6 +2475,9 @@ impl PilotEdit {
             if recovered.unread {
                 keep_draft_copies(store, &directory)?;
             }
+        }
+        if edits.changed_since_crash() {
+            edits.remember_content(u64::MAX);
         }
         directory
             .finish_recovery()

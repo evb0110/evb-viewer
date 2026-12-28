@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Utiliser la sortie mixte',
             delete: 'Supprimer la zone sélectionnée',
             resizeHandle: 'Redimensionner la zone depuis le {direction}',
+            added: 'Zone ajoutée. Utilisez les flèches pour la déplacer.',
             zoneLabel: 'Zone {number} : {kind}',
             corners: {
                 nw: 'coin supérieur gauche',
@@ -924,6 +925,7 @@ export default {
         copyMessageCopied: 'Copié',
         working: 'En cours',
         toolPhaseFailed: 'Échec',
+        toolPhaseUnconfirmed: 'Non confirmé',
         turnRetry: 'Réessayer',
         changeModel: 'Changer de modèle',
         work: {
@@ -2423,6 +2425,7 @@ export default {
             other: 'Supprimer {count} signets sélectionnés',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Signets déplacés',
         removed: 'Signet supprimé',
         removedMany: plural({
             one: '{count} signet supprimé',

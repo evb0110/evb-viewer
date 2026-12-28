@@ -2776,8 +2776,8 @@ fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
     file.set_modified(modified).unwrap();
     drop(file);
     let handle = edits.document.opened_bytes().is_err();
-    let beside = edits.sha256_beside_save()(&revision);
-    let opened = edits.opened_sha256()(&revision);
+    let beside = edits.sha256_beside_save(false)(&revision);
+    let opened = edits.opened_sha256(false)(&revision);
     testing::clear();
     assert!(handle && beside.is_none() && opened.is_none());
 }
@@ -2793,9 +2793,9 @@ fn opening_scan_hash_and_content_check_share_one_large_read() {
     let revision = engine::file_revision(&source).unwrap();
     edits.remember_content(u64::MAX);
     testing::take_read();
-    let hash = edits.sha256_beside_save()(&revision).unwrap();
+    let hash = edits.sha256_beside_save(false)(&revision).unwrap();
     assert_eq!(testing::take_read(), length);
-    assert_eq!(edits.opened_sha256()(&revision), Some(hash));
+    assert_eq!(edits.opened_sha256(false)(&revision), Some(hash));
     assert_eq!(testing::take_read(), length);
 }
 
@@ -4184,10 +4184,14 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     note.text = "Mine".into();
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
+    // A private clone would restore the original PDF instead of reconciling with the replacement.
+    store::fsio::NO_CLONE.set(true);
     edits
         .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    assert!(!copied(&edits));
     let id = edits.directory_id().unwrap();
     drop(edits);
     let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
@@ -6031,7 +6035,8 @@ fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
     }
 }
 
-#[cfg(unix)]
+// APFS refuses such a name itself.
+#[cfg(target_os = "linux")]
 #[test]
 fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -6039,10 +6044,15 @@ fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let path = root.path().join(OsStr::from_bytes(b"bad\xff.png"));
-    std::fs::write(&path, b"original").unwrap();
+    // macOS can reject the name at creation. The grant must still reject it before lookup.
+    let version = match std::fs::write(&path, b"original") {
+        Ok(()) => crate::store::witness::path_fact(&path).unwrap(),
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => None,
+        Err(error) => panic!("{error}"),
+    };
     let original = crate::workspace::document::Original {
         protected_pdf: false,
-        version: crate::store::witness::path_fact(&path).unwrap(),
+        version,
         path,
     };
     assert!(serde_json::to_value(&original).is_err());

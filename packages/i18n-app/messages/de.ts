@@ -148,6 +148,7 @@ export default {
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
             resizeHandle: 'Bereich skalieren ({direction})',
+            added: 'Bereich hinzugefügt. Mit den Pfeiltasten verschieben.',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',
@@ -928,6 +929,7 @@ export default {
         copyMessageCopied: 'Kopiert',
         working: 'Arbeitet',
         toolPhaseFailed: 'Fehlgeschlagen',
+        toolPhaseUnconfirmed: 'Unbestätigt',
         turnRetry: 'Erneut versuchen',
         changeModel: 'Modell wechseln',
         work: {
@@ -2431,6 +2433,7 @@ export default {
             other: '{count} ausgewählte Lesezeichen löschen',
         }),
         defaultPageTitle: 'Seite {page}',
+        moved: 'Lesezeichen verschoben',
         removed: 'Lesezeichen entfernt',
         removedMany: plural({
             one: '{count} Lesezeichen entfernt',

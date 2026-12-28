@@ -811,6 +811,7 @@ fn render_timeline_contents(
             })
             .flatten();
 
+        let settlements = work::write_settlements(&conversation.work_items);
         for (row_index, row) in rows.iter().enumerate() {
             if conversation.busy() && active_turn_first_row == Some(row_index) {
                 content = content.child(render_working_status(
@@ -823,7 +824,7 @@ fn render_timeline_contents(
                 ));
             }
             match row {
-                TimelineRow::Work { id, items, .. } => {
+                TimelineRow::Work { id, turn, items } => {
                     let group_id = *id;
                     let is_open = open_work_groups.contains(&group_id);
                     let toggle_state = timeline_state.clone();
@@ -831,6 +832,8 @@ fn render_timeline_contents(
                         owner,
                         group_id,
                         items,
+                        conversation.turn_outcomes.get(turn).copied(),
+                        &settlements,
                         is_open,
                         move |next, _, cx| {
                             toggle_state.update(cx, |state, cx| {
@@ -1486,6 +1489,9 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_workspace_snapshot".into()),
+                action: None,
+                target: None,
+                dry_run: false,
                 detail: None,
                 text: String::new(),
             },
@@ -1497,6 +1503,9 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_search_document".into()),
+                action: None,
+                target: None,
+                dry_run: false,
                 detail: None,
                 text: String::new(),
             },
@@ -1508,6 +1517,9 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_go_to_page".into()),
+                action: None,
+                target: None,
+                dry_run: false,
                 detail: None,
                 text: String::new(),
             },
@@ -1852,6 +1864,9 @@ mod tests {
                     status: WorkItemStatus::Completed,
                     call: None,
                     tool_name: Some("evb_read_document_pages".into()),
+                    action: None,
+                    target: None,
+                    dry_run: false,
                     detail: Some("pages 1-2".into()),
                     text: String::new(),
                 }],
@@ -2415,5 +2430,147 @@ mod tests {
         assert!(!spoken(&mut visual).contains("Completed answer"));
         send(&mut visual, Event::Done);
         assert!(spoken(&mut visual).contains("Completed answer"));
+    }
+
+    #[test]
+    fn retry_after_commentary_splits_groups_but_settles_earlier_group_heading() {
+        use crate::assistant::chat::{WorkItem, WorkItemKind, WorkItemStatus};
+        use crate::assistant::providers::action_target;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let env = Arc::new(Environment {
+            secrets: secrets::Store::open(dir.path(), Box::new(secrets::double::Memory::new())),
+            profile: Some(dir.path().to_path_buf()),
+            cwd: dir.path().to_path_buf(),
+            shell: Arc::new(ShellEnvironment::new(Vec::new())),
+            server_url: Box::new(|| Err("unused".into())),
+        });
+        let (send, _recv) = mpsc::unbounded();
+        let mut chats = Chats::new(Scopes::default(), env, send);
+        let key = Key {
+            instance: "codex".into(),
+            owner: DocumentTab {
+                tab: "retry-split".into(),
+                document: Some(1),
+            },
+        };
+        let save_target = action_target("file.save", &json!({"id": "file.save", "tabId": "t1"}));
+        let del_target = action_target(
+            "page_ops.delete_selected",
+            &json!({"id": "page_ops.delete_selected", "tabId": "t1"}),
+        );
+
+        let conversation = chats.open_for_test(&key, Driver::Codex);
+        conversation.messages = vec![
+            test_message(Role::User, "Save it", None),
+            test_message(Role::Assistant, "I'll try again.", None),
+            test_message(Role::Assistant, "Saved.", None),
+            test_message(Role::User, "Delete selected page", None),
+            test_message(Role::Assistant, "Trying again on page 2.", None),
+            test_message(Role::Assistant, "Done.", None),
+        ];
+        conversation.work_items = vec![
+            WorkItem {
+                id: 1,
+                turn: 1,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Failed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("file.save".into()),
+                target: save_target.clone(),
+                dry_run: false,
+                call: Some("s1".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 2,
+                turn: 1,
+                before_message: 2,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("file.save".into()),
+                target: save_target,
+                dry_run: false,
+                call: Some("s2".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 3,
+                turn: 2,
+                before_message: 4,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Failed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("page_ops.delete_selected".into()),
+                target: del_target.clone(),
+                dry_run: false,
+                call: Some("d0".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 4,
+                turn: 2,
+                before_message: 5,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("page_ops.delete_selected".into()),
+                target: del_target,
+                dry_run: false,
+                call: Some("d1".into()),
+                detail: None,
+                text: String::new(),
+            },
+        ];
+        conversation
+            .turn_outcomes
+            .insert(1, WorkItemStatus::Completed);
+        conversation
+            .turn_outcomes
+            .insert(2, WorkItemStatus::Completed);
+
+        let rows = build_timeline_rows(conversation);
+        let work_groups: Vec<(u64, &[&WorkItem])> = rows
+            .iter()
+            .filter_map(|row| match row {
+                TimelineRow::Work { turn, items, .. } => Some((*turn, items.as_slice())),
+                TimelineRow::Message { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            work_groups.len(),
+            4,
+            "commentary splits each turn into two groups"
+        );
+        let settlements = work::write_settlements(&conversation.work_items);
+
+        // Turn 1 group 1: Save retried in group 2 -> heading is neutral, inner row stays Failed.
+        let save_g1 = work::summarize_work(
+            work_groups[0].1,
+            conversation.turn_outcomes.get(&1).copied(),
+            &settlements,
+        );
+        assert_eq!(save_g1.state, work::WorkState::Completed);
+        assert_eq!(save_g1.status_key, None);
+        assert_eq!(
+            work::describe_work_item(work_groups[0].1[0]).state,
+            work::WorkState::Failed
+        );
+
+        // Turn 2 group 1: Delete Selected failed on page 1, succeeded on page 2 -> heading stays Failed!
+        let del_g1 = work::summarize_work(
+            work_groups[2].1,
+            conversation.turn_outcomes.get(&2).copied(),
+            &settlements,
+        );
+        assert_eq!(del_g1.state, work::WorkState::Failed);
+        assert_eq!(del_g1.label_key, "assistant.work.actionDone");
+        assert_eq!(del_g1.status_key, Some("assistant.toolPhaseFailed"));
     }
 }
