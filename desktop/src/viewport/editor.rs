@@ -586,7 +586,10 @@ impl Editor {
     }
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        self.foreground(Draft::new(note, cx));
+        // A repeated restore must keep the live text and its Undo stack together.
+        if !self.raise_card(note.id()) {
+            self.foreground(Draft::new(note, cx));
+        }
     }
 }
 

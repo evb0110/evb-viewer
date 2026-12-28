@@ -5187,6 +5187,13 @@ fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::Tes
     cx.simulate_input("Erste");
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
+            let mut stale = v.editor.note_draft(cx).unwrap();
+            let field = v.editor.active().unwrap().id();
+            stale.text.clear();
+            v.editor.restore_note(stale, cx);
+            assert_eq!(v.editor.cards.len(), 1);
+            assert_eq!(v.editor.active().unwrap().id(), field);
+            assert_eq!(v.editor.note_draft(cx).unwrap().text, "Erste");
             v.open_draft(
                 NoteDraft::sticky(0, PAGE, [400., 300.], "#ffd400"),
                 window,
