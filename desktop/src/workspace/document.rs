@@ -204,6 +204,7 @@ pub struct SharedDocument {
     pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub scan_review: String,
     pub(super) scan_run: Option<files::Cancel>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
@@ -398,6 +399,7 @@ impl SharedDocument {
             correction: None,
             correction_seq: 0,
             scan: Review::of_file(on_disk),
+            scan_review: super::model::new_id("review"),
             scan_run: None,
             scan_progress: Default::default(),
             paging: false,
@@ -1960,7 +1962,7 @@ impl SharedDocument {
 pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
-        (!from_disk || !document.dirty()) && document.shows(grant)
+        document.views() > 0 && (!from_disk || !document.dirty()) && document.shows(grant)
     })
 }
 

@@ -96,6 +96,8 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_review: Option<serde_json::Value>,
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,

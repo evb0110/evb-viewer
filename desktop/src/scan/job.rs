@@ -682,11 +682,11 @@ pub fn detect(
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
         summary: report["placementAnchorSummary"].clone(),
-        matched_size: Records::size_from_report(&report, size_signature.clone()),
+        matched_size: Records::size_from_report(&report, size_signature),
         pages,
     };
     if let Some(cache) = cache {
-        cache.keep(&records, report, size_signature);
+        cache.keep(&records, report, options);
     }
     if stop.stopped() {
         Err(None)

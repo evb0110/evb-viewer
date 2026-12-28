@@ -721,6 +721,7 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         options.page_overrides.insert(3, page);
         options.page_override_defaults.manual_skew_degrees = Some(1.5);
         let document = DocumentWrite {
+            review: "test".into(),
             path: book.clone(),
             file: FileId::of(&book).unwrap(),
             sha256: None,

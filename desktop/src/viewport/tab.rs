@@ -222,6 +222,7 @@ pub struct ViewState {
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
+    scan_review: Option<serde_json::Value>,
 }
 
 impl super::HeldView {
@@ -311,6 +312,7 @@ impl ViewState {
             history: History::default(),
             sidebar: None,
             search: None,
+            scan_review: tab.scan_review.clone(),
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
@@ -327,6 +329,7 @@ impl ViewState {
             sidebar: None,
             search: None,
             scan: false,
+            scan_review: None,
         }
     }
 }
@@ -348,6 +351,7 @@ pub(crate) fn opening_state(
             .map(|name| shown(&name.to_string_lossy()).into_owned()),
         requires_save_as_on_first_save: owner.filter(|owner| owner.requires_save_as).map(|_| true),
         was_encrypted: owner.map(|owner| owner.protected),
+        scan_review: view.and_then(|v| v.scan_review.clone()),
         current_page: view.map(|v| v.page as u64),
         zoom: view.map(|v| match v.zoom {
             Zoom::Manual(z) => z,
@@ -1294,6 +1298,7 @@ impl Viewer {
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
+            scan_review: None,
         }
     }
 
@@ -1359,7 +1364,7 @@ impl Viewer {
         if shared.is_some_and(|s| s.requires_save_as) {
             return None;
         }
-        let (path, view) = if let Some(document) = &self.document {
+        let (path, mut view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
             (path, self.persisted_view(false).0)
@@ -1388,6 +1393,7 @@ impl Viewer {
                 shown
             }
         };
+        view.scan_review = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1457,6 +1463,19 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
+        state.scan_review = match self.shared() {
+            Some(owner) => {
+                let o = &owner.read(cx).scan.options;
+                (!o.page_overrides.is_empty() || !o.page_override_defaults.is_default()).then(|| json!({
+                    "pageOverrideDefaults": o.page_override_defaults, "overrides": o.page_overrides
+                }))
+            }
+            None => self
+                .tab
+                .restoring
+                .as_ref()
+                .and_then(|t| t.scan_review.clone()),
+        };
         state.holders = self.tab.holders;
         state.lost_directory = self
             .tab
@@ -1626,6 +1645,18 @@ impl Viewer {
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
             let joins_at = self.tab.joins_at;
             shared.update(cx, |shared, cx| {
+                if shared.views() == 0
+                    && !replaced
+                    && let Some(data) = self
+                        .tab
+                        .pending_view
+                        .as_ref()
+                        .and_then(|v| v.scan_review.as_ref())
+                    && let Some(restored) =
+                        crate::scan::preferences::Saved::pages(data, Default::default())
+                {
+                    shared.scan.options = restored;
+                }
                 shared.adopt_grant(&grant);
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
@@ -6249,17 +6280,26 @@ pub(super) mod tests {
             (serde_json::to_vec(&cp).unwrap(), linked)
         });
         cx.run_until_parked();
-        let (resume, fresh) = cx.update(|_, cx| {
+        let (resume, upgraded, fresh) = cx.update(|_, cx| {
             let shared = linked.read(cx).shared().unwrap().read(cx);
             assert!(shared.scan.options.page(2).excluded);
             let cp: TabState = serde_json::from_slice(&checkpoint).unwrap();
             let resume = ViewState::from_checkpoint(&cp);
+            let mut legacy: serde_json::Value = serde_json::from_slice(&checkpoint).unwrap();
+            legacy.as_object_mut().unwrap().remove("scanReview");
+            let upgraded = ViewState::from_checkpoint(&serde_json::from_value(legacy).unwrap());
             let fresh = linked.read(cx).closed_tab_record(cx).unwrap().view;
             linked.update(cx, |v, cx| v.detach(false, cx));
-            (resume, fresh)
+            (resume, upgraded, fresh)
         });
         cx.run_until_parked();
-        for (view, expected) in [(resume, true), (fresh, false)] {
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        let settings = crate::scan::preferences::path(&dir);
+        fs::write(&settings, json!({"schemaVersion":2,"settings":{},"documentOverrides":{
+            hash: {"lastUsedAtMs":1, "overrides":{"2":{"rotationDegrees":0,"layoutOverride":"auto",
+                "excluded":true, "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}}
+        }}).to_string()).unwrap();
+        for (view, expected) in [(upgraded, false), (resume, true), (fresh, false)] {
             let tab = cx.update(|window, cx| {
                 let seed = TabSeed {
                     initial: Some(Ok(viewer.read(cx).opened_clone().unwrap())),

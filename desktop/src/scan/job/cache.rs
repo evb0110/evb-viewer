@@ -24,9 +24,7 @@ const MAX_EXPANDED: u64 = 16 * 1024 * 1024;
 struct Header {
     document: String,
     engine: String,
-    detection: String,
-    calibration: String,
-    matched_size: String,
+    settings: String,
     report: Value,
 }
 
@@ -90,7 +88,7 @@ impl<'a> Cache<'a> {
         let header: Header = serde_json::from_slice(&decoded[..split]).ok()?;
         if header.document != self.document
             || header.engine != self.engine
-            || header.detection != options.detection_signature()
+            || header.settings != serde_json::to_string(options).ok()?
             || header.report["pageCount"].as_u64()? != u64::from(self.count)
         {
             return None;
@@ -101,15 +99,18 @@ impl<'a> Cache<'a> {
             book_order,
             output,
             basis: basis.clone(),
-            detection: header.detection,
-            calibration: header.calibration,
+            detection: options.detection_signature(),
+            calibration: options.calibration_signature(),
             summary: header.report["placementAnchorSummary"].clone(),
-            matched_size: Records::size_from_report(&header.report, header.matched_size),
+            matched_size: Records::size_from_report(
+                &header.report,
+                super::matched_size_signature(options),
+            ),
             pages,
         })
     }
 
-    pub fn keep(&self, records: &Records, report: Value, size_signature: String) -> Option<()> {
+    pub fn keep(&self, records: &Records, report: Value, options: &Options) -> Option<()> {
         if records.pages.len() != self.count as usize || !self.unchanged(&records.basis) {
             return None;
         }
@@ -121,9 +122,7 @@ impl<'a> Cache<'a> {
         let header = serde_json::to_vec(&Header {
             document: self.document.clone(),
             engine: self.engine.clone(),
-            detection: records.detection.clone(),
-            calibration: records.calibration.clone(),
-            matched_size: size_signature,
+            settings: serde_json::to_string(options).ok()?,
             report,
         })
         .ok()?;
@@ -205,9 +204,7 @@ mod tests {
             records.pages = read_records(records.path(), 1).unwrap().0;
             records.calibration = options.calibration_signature();
             let save = |report| {
-                cache
-                    .keep(&records, report, job::matched_size_signature(&options))
-                    .unwrap();
+                cache.keep(&records, report, &options).unwrap();
             };
             // A missing or provisional measurement still leaves reusable page records.
             let mut report = json!({"pageCount":1,"placementAnchorSummary":{"test":1}});
@@ -232,7 +229,7 @@ mod tests {
             &next,
             1,
             basis.clone(),
-            &gray,
+            &options,
             &jobs::Stop::default(),
             Some(source(&basis, 1)),
             &mut |_, _| {},
@@ -264,6 +261,7 @@ mod tests {
             },
             1,
         );
+        miss(&basis, &gray, 1);
         miss(&basis, &options, 2);
         fs::write(&engine, b"two").unwrap();
         miss(&basis, &options, 1);
@@ -343,7 +341,7 @@ mod tests {
             records.calibration = options.calibration_signature();
             let report = json!({"pageCount": 1, "placementAnchorSummary": {"ok": true}});
             cache
-                .keep(&records, report, job::matched_size_signature(&options))
+                .keep(&records, report, &options)
                 .expect("detection must store even when 50 document choices exist");
         }
 

@@ -2760,16 +2760,10 @@ impl Viewer {
             }
         };
 
-        if self.pane_visible
-            && !self.scan.settings_reset_shown
-            && let Some(profile) = crate::workspace::session::profile(cx)
-        {
-            self.scan.settings_reset_shown = crate::scan::preferences::take_reset(&profile);
-        }
-
-        let not_stored = self
-            .shared()
-            .and_then(|shared| shared.read(cx).scan.not_stored);
+        let scan = self.shared().map(|shared| &shared.read(cx).scan);
+        let failed =
+            scan.is_some_and(|scan| scan.load_state == crate::scan::review::LoadState::Failed);
+        let not_stored = scan.and_then(|scan| scan.not_stored);
 
         let scroll_body = div()
             .id("scan-settings-scroll")
@@ -2819,7 +2813,7 @@ impl Viewer {
                 }
             })
             .child(tab_bar)
-            .when(self.scan.settings_reset_shown, |el| {
+            .when(failed, |el| {
                 let notice = strings.text("scanCleanup.settingsReset").to_owned();
                 el.child(
                     column
@@ -5444,6 +5438,7 @@ mod tests {
         }
         let path = dir.join("sample.pdf");
         let document = DocumentWrite {
+            review: "test".into(),
             file: FileId::of(&path).unwrap(),
             path,
             sha256: None,
@@ -7121,9 +7116,8 @@ mod reset_tests {
                 window_cx.run_until_parked();
                 window_cx.refresh().unwrap();
                 let tree = window_cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-                assert_eq!(
+                assert!(
                     tree.contains("We used the defaults"),
-                    pane == "first" && opening == 0,
                     "{pane} opening {opening}"
                 );
                 window_cx.update(|window, cx| {
@@ -7131,6 +7125,6 @@ mod reset_tests {
                 });
             }
         }
-        assert!(!preferences::path(dir.path()).exists());
+        assert_eq!(std::fs::read(preferences::path(dir.path())).unwrap(), b"{");
     }
 }
