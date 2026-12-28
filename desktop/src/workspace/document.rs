@@ -1589,7 +1589,9 @@ impl SharedDocument {
                 self.drafts.retry = None;
                 if self.directory.is_some() && self.drafts.copy.is_none() {
                     self.drafts.copy = Some(cx.spawn(async move |this, cx| {
-                        let mut progress = Default::default();
+                        let lifetime = std::sync::Arc::new(());
+                        let mut progress = crate::pilot_edit::CopyProgress::default();
+                        progress.permits = Some([permit, std::sync::Arc::downgrade(&lifetime)]);
                         while let Ok(Some((path, edits))) = this.read_with(cx, |doc, _| {
                             doc.edits.clone().map(|edits| (doc.destination(), edits))
                         }) {

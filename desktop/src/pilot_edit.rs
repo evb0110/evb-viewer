@@ -640,55 +640,6 @@ impl Slot {
             kept: Kept::Opened(scratch),
         })
     }
-
-    /// Gives the directory the private copy a disk that cannot share bytes did not give it at once, if
-    /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
-    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<CopyAttempt, Error> {
-        let (id, destination, baseline, copy) = {
-            let slot = self.hold();
-            let Some(directory) = slot.as_ref().filter(|d| d.snapshot().current.is_none()) else {
-                return Ok(CopyAttempt::Stopped);
-            };
-            let manifest = directory.snapshot();
-            let (Some(destination), Some(baseline)) =
-                (manifest.destination.clone(), manifest.baseline.clone())
-            else {
-                return Ok(CopyAttempt::Stopped);
-            };
-            (
-                directory.id().to_owned(),
-                destination,
-                baseline,
-                directory.copy_path(),
-            )
-        };
-        let mine = |slot: &Option<DocumentDirectory>| {
-            slot.as_ref().is_some_and(|directory| {
-                directory.id() == id
-                    && directory.snapshot().current.is_none()
-                    && directory.snapshot().baseline.as_ref() == Some(&baseline)
-            })
-        };
-        // A close removes the directory, and a Save leaves a copy of its own: both end this one.
-        let wanted = || match self.directory.try_lock() {
-            Ok(slot) => mine(&slot),
-            Err(_) => true,
-        };
-        let kept = (|| {
-            let attempt = copy_version(Path::new(&destination), &baseline, &copy, room, wanted)?;
-            if attempt == CopyAttempt::Copied {
-                let mut slot = self.hold();
-                if mine(&slot)
-                    && let Some(directory) = slot.as_mut()
-                {
-                    directory.adopt_copy(&copy).map_err(store_error)?;
-                }
-            }
-            Ok(attempt)
-        })();
-        let _ = store::fsio::remove(&copy);
-        kept
-    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -703,19 +654,30 @@ enum CopyAttempt {
 /// description, never another pass over the PDF.
 #[derive(Default)]
 pub struct CopyProgress {
+    pub permits: Option<[std::sync::Weak<()>; 2]>,
+    owner: Option<(String, String)>,
     description_only: bool,
     reads: u8,
     pending: Option<(Option<String>, Option<String>)>,
+}
+
+impl CopyProgress {
+    fn live(&self) -> bool {
+        self.permits
+            .as_ref()
+            .is_none_or(|permits| permits.iter().all(|p| p.strong_count() != 0))
+    }
 }
 
 /// Only a capacity refusal before the first byte is worth trying again.
 fn copy_version(
     source: &Path,
     baseline: &str,
+    known: Option<&str>,
     target: &Path,
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
-) -> Result<CopyAttempt, Error> {
+) -> std::io::Result<CopyAttempt> {
     use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
@@ -725,7 +687,7 @@ fn copy_version(
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     if !same(&source) {
-        return Err(changed());
+        return Ok(CopyAttempt::Interrupted);
     }
     let folder = target.parent().unwrap_or(target);
     let mut left = source.metadata()?.len();
@@ -733,6 +695,7 @@ fn copy_version(
         return Ok(CopyAttempt::NoRoom);
     };
     let mut target = File::create_new(target)?;
+    let mut digest = known.map(|_| store::witness::ContentHasher::default());
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
     loop {
@@ -744,10 +707,13 @@ fn copy_version(
             break;
         }
         let Some(remaining) = left.checked_sub(read as u64) else {
-            return Ok(CopyAttempt::Stopped);
+            return Ok(CopyAttempt::Interrupted);
         };
         left = remaining;
         space.write(&mut target, &buffer[..read])?;
+        if let Some(hash) = &mut digest {
+            hash.update(&buffer[..read]);
+        }
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
@@ -758,8 +724,13 @@ fn copy_version(
         }
     }
     store::fsio::sync_file(&target)?;
-    if left != 0 || !same(&source) {
-        return Err(changed());
+    if left != 0
+        || !same(&source)
+        || digest
+            .zip(known)
+            .is_some_and(|(hash, expected)| hash.finish() != expected)
+    {
+        return Ok(CopyAttempt::Interrupted);
     }
     Ok(CopyAttempt::Copied)
 }
@@ -1819,36 +1790,91 @@ impl PilotEdit {
         room: fn(&Path, u64) -> bool,
         page: impl Fn(u32) -> Option<PageBox>,
     ) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
         let slot = &self.document;
-        if slot.changed_since_crash {
+        let held = slot.hold();
+        let Some(dir) = held.as_ref().filter(|d| d.snapshot().current.is_none()) else {
+            return false;
+        };
+        let manifest = dir.snapshot();
+        let (Some(path), Some(baseline)) =
+            (manifest.destination.clone(), manifest.baseline.clone())
+        else {
+            return false;
+        };
+        let id = dir.id().to_owned();
+        let known = store::witness::content_fact(&baseline)
+            .map(str::to_owned)
+            .or_else(|| slot.opened_content(dir));
+        progress.description_only |= progress.owner.is_some() && known.is_none();
+        let described = manifest.opened_pages().is_some();
+        let copy = dir.copy_path();
+        drop(held);
+        let owner = progress
+            .owner
+            .get_or_insert_with(|| (id.clone(), baseline.clone()));
+        if slot.changed_since_crash || owner.0 != id || owner.1 != baseline {
             return false;
         }
-        if !progress.description_only {
-            match slot.keep_copy(room) {
-                Ok(CopyAttempt::NoRoom) => {}
-                Ok(CopyAttempt::Interrupted) => progress.description_only = true,
-                Ok(CopyAttempt::Stopped | CopyAttempt::Copied) => return false,
+        let mine = |dir: &DocumentDirectory| {
+            dir.id() == id
+                && dir.snapshot().current.is_none()
+                && dir.snapshot().baseline.as_ref() == Some(&baseline)
+        };
+        if !progress.description_only && progress.pending.is_none() {
+            let wanted = || {
+                progress.live()
+                    && slot
+                        .directory
+                        .try_lock()
+                        .map_or(true, |held| held.as_ref().is_some_and(mine))
+            };
+            let result = copy_version(
+                Path::new(&path),
+                &baseline,
+                known.as_deref(),
+                &copy,
+                room,
+                wanted,
+            );
+            let attempt = match result {
+                Ok(attempt) => attempt,
+                Err(e)
+                    if matches!(e.kind(), StorageFull | QuotaExceeded)
+                        && !copy.metadata().is_ok_and(|m| m.len() > 0) =>
+                {
+                    CopyAttempt::NoRoom
+                }
                 Err(error) => {
                     stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-                    progress.description_only = true;
+                    CopyAttempt::Interrupted
+                }
+            };
+            if attempt == CopyAttempt::Copied
+                && let Some(dir) = slot.hold().as_mut()
+                && mine(dir)
+                && progress.live()
+                && let Err(error) = dir.adopt_copy(&copy)
+            {
+                stderr_line!("evb-viewer-next: cannot keep private copy: {error}");
+                progress.description_only = true;
+            }
+            let _ = store::fsio::remove(&copy);
+            if !progress.description_only {
+                match attempt {
+                    CopyAttempt::NoRoom => (),
+                    CopyAttempt::Interrupted => progress.description_only = true,
+                    _ => return false,
                 }
             }
         }
         let retry = !progress.description_only;
-        let (id, baseline, known) = {
-            let held = slot.hold();
-            let Some(directory) = held.as_ref().filter(|d| d.snapshot().current.is_none()) else {
-                return false;
-            };
-            if directory.snapshot().opened_pages().is_some() {
-                return retry;
-            }
-            (
-                directory.id().to_owned(),
-                directory.snapshot().baseline.clone(),
-                slot.opened_content(directory),
-            )
-        };
+        if !progress.live() {
+            return false;
+        }
+        if progress.pending.is_none() && described {
+            return retry;
+        }
         if progress.pending.is_none() {
             if progress.reads >= 2 {
                 return retry;
@@ -1859,8 +1885,10 @@ impl PilotEdit {
             }
         }
         let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
-            return retry;
+            progress.description_only = true;
+            return progress.reads < 2;
         };
+        let recommit = progress.pending.is_some();
         let (pages, marks) = progress.pending.take().unwrap_or_else(|| {
             // The engine reads by name. A replacement must not describe the opened pages.
             let mut reader = Some(page);
@@ -1881,10 +1909,9 @@ impl PilotEdit {
             .unwrap_or_default()
         });
         if let Some(directory) = slot.hold().as_mut()
-            && directory.id() == id
-            && directory.snapshot().current.is_none()
-            && directory.snapshot().baseline == baseline
-            && (pages.is_some() || directory.snapshot().opened_content().is_none())
+            && mine(directory)
+            && progress.live()
+            && (recommit || pages.is_some() || directory.snapshot().opened_content().is_none())
             && let Err(error) =
                 directory.describe_opened(content, pages.as_deref(), marks.as_deref())
         {

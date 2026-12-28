@@ -1950,10 +1950,10 @@ fn two_fitting_copies_do_not_pay_for_allocated_bytes_twice() {
     let fact = store::witness::path_fact(&source).unwrap().unwrap();
     let one = dir.join("one");
     let two = dir.join("two");
-    let first = copy_version(&source, &fact, &one, room, || {
+    let first = copy_version(&source, &fact, None, &one, room, || {
         if one.metadata().unwrap().len() == 8 << 20 {
             assert_eq!(
-                copy_version(&source, &fact, &two, room, || true).unwrap(),
+                copy_version(&source, &fact, None, &two, room, || true).unwrap(),
                 CopyAttempt::Copied
             );
         }
@@ -1978,6 +1978,7 @@ fn a_private_copy_stops_if_another_writer_uses_the_reserve() {
     let copied = copy_version(
         &source,
         &baseline,
+        None,
         &target,
         |dir, _| !dir.join("private.pdf").exists(),
         || true,
@@ -1998,8 +1999,9 @@ fn a_private_copy_stops_if_two_files_would_spend_the_same_space() {
     std::fs::write(&source, b"123456").unwrap();
     let baseline = store::witness::path_fact(&source).unwrap().unwrap();
     let room = |_: &Path, bytes| bytes <= 10;
-    let second = || copy_version(&source, &baseline, &other.join("two"), room, || true).unwrap();
-    let first = copy_version(&source, &baseline, &dir.join("one"), room, || {
+    let second =
+        || copy_version(&source, &baseline, None, &other.join("two"), room, || true).unwrap();
+    let first = copy_version(&source, &baseline, None, &dir.join("one"), room, || {
         assert_eq!(
             second(),
             CopyAttempt::NoRoom,
@@ -2065,15 +2067,10 @@ fn stored_note_with_size(
         .unwrap();
     if copy != Copy::Cloned {
         assert!(!copied(&edits));
-        // Without room only the reading of the file is left, which the caller leaves out here.
-        edits
-            .document
-            .keep_copy(if copy == Copy::Background {
-                |_, _| true
-            } else {
-                |_, _| false
-            })
-            .unwrap();
+        if copy == Copy::Background {
+            edits.keep_copy_with(&mut Default::default(), |_, _| true, |_| None);
+            assert!(copied(&edits));
+        }
     }
     crate::store::fsio::NO_CLONE.set(false);
     (source, store, edits)
@@ -2258,6 +2255,23 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
 }
 
 #[test]
+fn a_draft_cancelled_on_admission_never_installs_the_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    let permit = Arc::new(());
+    let mut progress = CopyProgress {
+        permits: Some([Arc::downgrade(&permit), std::sync::Weak::new()]),
+        ..Default::default()
+    };
+    assert!(!edits.keep_copy_with(
+        &mut progress,
+        |_, _| true,
+        |_| panic!("obsolete description")
+    ));
+    assert!(!copied(&edits));
+}
+
+#[test]
 fn disk_retry_mid_copy_capacity_loss_keeps_the_note_and_its_pages_after_a_crash() {
     let root = tempfile::tempdir().unwrap();
     let (source, store, edits) = stored_note_with_size(root.path(), Copy::Absent, Some(18 << 20));
@@ -2293,8 +2307,10 @@ fn disk_retry_recommits_a_description_that_landed_without_a_directory_flush() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
     let (_, _, edits) = with_stored_note(root.path(), Copy::Absent);
-    let mut progress = CopyProgress::default();
-    progress.description_only = true;
+    let mut progress = CopyProgress {
+        description_only: true,
+        ..Default::default()
+    };
     testing::on("atomic-directory-sync", || {
         Err(std::io::ErrorKind::StorageFull.into())
     });
