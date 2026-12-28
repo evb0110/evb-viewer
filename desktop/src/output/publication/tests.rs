@@ -215,6 +215,71 @@ fn a_cancelled_verification_stops_reading_and_cleans_the_stage() {
 }
 
 #[test]
+fn stopping_during_staging_does_not_reread_the_original() {
+    let b = Batch::new();
+    let path = b.path("report.pdf");
+    fs::write(&path, b"original").unwrap();
+    let stop = crate::jobs::Stop::default();
+    let result =
+        b.select("report.pdf")
+            .write(&b.store, &|| crate::output::snapshot::check(&stop), |out| {
+                out.write_all(b"partial")?;
+                testing::take_read();
+                stop.stop();
+                Ok(())
+            });
+    assert!(matches!(result, Err(Failure::Failed(e)) if e.kind() == io::ErrorKind::Interrupted));
+    assert_eq!(testing::take_read(), 0);
+    assert_eq!(fs::read(path).unwrap(), b"original");
+    assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn stopping_after_a_failed_create_prevents_the_next_attempt() {
+    let attempts = [
+        #[cfg(windows)]
+        "move-write-through",
+        "move-hard-link",
+        "move-exclusive-rename",
+        "move-reserved",
+    ];
+    for (index, point) in attempts.into_iter().enumerate() {
+        let b = Batch::new();
+        let stop = crate::jobs::Stop::default();
+        let unsupported = || Err(io::ErrorKind::Unsupported.into());
+        for step in &attempts[..index] {
+            testing::on(step, unsupported);
+        }
+        let cancel = stop.clone();
+        testing::on(point, move || {
+            cancel.stop();
+            if point == "move-reserved" {
+                Ok(())
+            } else {
+                unsupported()
+            }
+        });
+        let result = b.select("report.pdf").write(
+            &b.store,
+            &|| crate::output::snapshot::check(&stop),
+            |out| out.write_all(b"complete"),
+        );
+        assert!(stop.stopped(), "missed {point}");
+        let path = b.path("report.pdf");
+        if point == "move-reserved" {
+            result.unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"complete");
+        } else {
+            assert!(
+                matches!(result, Err(Failure::Failed(e)) if e.kind() == io::ErrorKind::Interrupted),
+                "{point}"
+            );
+            assert!(!path.exists());
+        }
+    }
+}
+
+#[test]
 fn a_stream_accepts_cancel_only_before_replacement_starts() {
     for (point, saved) in [
         ("export-promote", false),

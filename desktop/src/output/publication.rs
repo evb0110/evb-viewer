@@ -356,7 +356,10 @@ struct Looks(HashMap<PathBuf, witness::Look<String>>);
 
 impl Looks {
     fn at(files: &[&Entry]) -> Self {
-        let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
+        let paths = files
+            .iter()
+            .filter(|file| file.staged.is_some())
+            .flat_map(|file| [&file.target, &file.backup]);
         let mut looks: HashMap<_, _> = paths
             .filter_map(|path| {
                 #[cfg(test)]
@@ -561,8 +564,7 @@ impl Entry {
             current()?;
             #[cfg(test)]
             drill::point("export-create")?;
-            check()?;
-            fsio::move_to_new(&self.temp, &self.target)?;
+            fsio::move_to_new_checked(&self.temp, &self.target, check)?;
             fsio::sync_install(&self.target)?;
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
