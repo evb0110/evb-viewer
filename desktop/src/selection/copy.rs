@@ -166,10 +166,11 @@ impl CopyText {
     }
 
     pub(super) fn append(&mut self, raw: &str, collapse: bool, max_bytes: usize) -> bool {
-        let output = &mut self.output;
         if raw.is_empty() {
+            self.gap();
             return true;
         }
+        let output = &mut self.output;
         if !collapse {
             let separator = if output.is_empty() { "" } else { "\n" };
             if output

@@ -2457,17 +2457,13 @@ fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
         .text
     };
     for (middle, expected) in [
-        ("", "tail head"),
+        ("", "tail\n\nhead"),
         ("\n", "tail\n\nhead"),
         ("page-", "tail pagehead"),
         ("page-\n", "tail page-\n\nhead"),
         ("in-\r\nside", "tail inside head"),
     ] {
-        let resident = ["tail", middle, "head"]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let resident = ["tail", middle, "head"].join("\n");
         assert_eq!(copy::collapse_paragraphs(&resident), expected);
         assert_eq!(copy(middle, true), expected);
     }
@@ -3453,6 +3449,15 @@ fn partial_painted_cluster_is_not_a_whole_selection() {
 fn line_break_copy_keeps_attested_compounds_names_and_ranges() {
     for (raw, expected) in [
         ("Well-\nknown or well-known.", "Well-known or well-known."),
+        ("vis-à-vis vis-à-\nvis", "vis-à-vis vis-à-vis"),
+        (
+            "mother-in-\nlaw mother-in-law",
+            "mother-in-law mother-in-law",
+        ),
+        (
+            "E-Mail-Adresse E-Mail-\nadresse",
+            "E-Mail-Adresse E-Mail-adresse",
+        ),
         (
             "multi-\ncolumn: multi-column, multicolumn",
             "multicolumn: multi-column, multicolumn",
@@ -3513,4 +3518,50 @@ fn line_break_resident_copy_stops_at_a_failed_page() {
     assert_eq!(result.problems.runs, [(2, 2)]);
     assert_eq!(result.text_pages, Some((1, 3)));
     assert_eq!(result.text, "hy-\n\nphen");
+}
+
+#[test]
+fn empty_middle_page_separates_resident_and_streamed_words() {
+    let mut layer = layer::Layer::default();
+    layer.place((1..=3).map(placed));
+    for (page, text) in [(1, "exam-"), (2, ""), (3, "ple")] {
+        let _ = layer.request(page, 1);
+        let inv = if text.is_empty() {
+            inventory("empty")
+        } else {
+            let mut data = corpus()["emoji"].take();
+            data["content"]["items"][0]["str"] = json!(text);
+            Inventory::from_data(data).unwrap()
+        };
+        layer.receive(page, Some(layer::PageData::Text(inv)));
+    }
+    assert!(layer.select_all());
+    let layer::CopyPlan::Immediate(resident) = layer.copy_plan(true) else {
+        panic!()
+    };
+    assert_eq!(resident.text, "exam-\n\nple");
+    assert_eq!(resident.problems.count, 0);
+    let request = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 0,
+        last_page: 3,
+        last_offset: None,
+        first_text: Some(complete("exam-")),
+        last_text: Some(complete("ple")),
+    };
+    for incomplete in [true, false] {
+        let streamed = copy::copy_in_portions(&request, true, 100, |_, emit| {
+            emit(
+                2,
+                Ok(copy::CopyPage {
+                    text: String::new(),
+                    incomplete,
+                }),
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(streamed.text, resident.text);
+        assert_eq!(streamed.problems.count, usize::from(incomplete));
+    }
 }
