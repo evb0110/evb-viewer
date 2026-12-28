@@ -866,36 +866,40 @@ impl SharedDocument {
         preferences::Saved::pages(&serde_json::from_str(text).ok()?, base)
     }
 
-    fn scan_stamp(&self) -> Option<String> {
-        match self.working.as_ref() {
-            Some(lease) => Some(lease.path.to_str()?.to_owned()),
-            None => self.scan.on_disk.as_ref()?.file.version.clone(),
-        }
-    }
-
     pub fn scan_checkpoint(&self) -> Option<ScanCheckpoint> {
-        let Some(pages) = self.scan.checkpoint() else {
-            return self.pending_scan.clone();
+        if let Some(pending) = &self.pending_scan {
+            return Some(pending.clone());
+        }
+        let pages = self.scan.checkpoint()?;
+        let identity = match &self.working {
+            Some(lease) => lease.path.to_str()?.to_owned(),
+            None => self.scan.on_disk.as_ref()?.sha256.clone()?,
         };
-        let digest = self
-            .scan
-            .on_disk
-            .as_ref()
-            .filter(|_| self.working.is_none())
-            .and_then(|d| d.sha256.clone());
-        Some((self.scan_stamp()?, digest, pages))
+        Some((identity, pages))
     }
 
-    pub fn start_scan_review(&mut self, data: Option<ScanCheckpoint>) {
+    pub fn start_scan_review(&mut self, data: Option<ScanCheckpoint>, revision: &str) {
         self.scan_review = crate::workspace::model::new_id("review");
         self.scan.clear_page_choices();
         self.scan.options = Options::default();
         self.pending_scan = data;
-        if let Some((stamp, _, text)) = &self.pending_scan
-            && self.scan_stamp().as_ref() == Some(stamp)
+        if let Some(lease) = &self.working {
+            if let Some((path, text)) = self.pending_scan.take()
+                && lease.path == std::path::Path::new(&path)
+            {
+                self.scan.options =
+                    Self::decode_scan(&text, Options::default()).unwrap_or_default();
+            }
+        } else if self.scan.on_disk.is_none()
+            && let Some(grant) = &self.grant
         {
-            self.scan.options = Self::decode_scan(text, Options::default()).unwrap_or_default();
-            self.pending_scan = None;
+            self.scan.on_disk = Some(OnDisk::new(
+                self.generation,
+                FileId {
+                    revision: revision.to_owned(),
+                    version: Some(grant.version().to_owned()),
+                },
+            ));
         }
     }
 
@@ -942,40 +946,28 @@ impl SharedDocument {
         let place = self.work_lane(on_disk.is_none() && lease.is_some());
         let current_review = self.scan_review.clone();
         let review = current_review.clone();
-        let pending = self.pending_scan.is_some();
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
                 .map(|profile| preferences::load(&profile, now))
                 .transpose()?;
-            let found = saved
-                .as_ref()
-                // A file too large to be read at open is read here, while it still shows no change.
-                .filter(|saved| {
-                    let is_read = matches!(content, Some(OpenedContent::Whole(_)));
-                    pending
-                        || saved.has_documents()
-                        || on_disk
-                            .as_ref()
-                            .is_some_and(|file| !is_read || file.before_edits.get().is_some())
-                })
-                .and_then(|saved| {
-                    let (file, sha256) = match &on_disk {
-                        Some(known) => {
-                            let sha256 = known.sha256.as_ref();
-                            let (file, sha256) = preferences::hash_unchanged(
-                                &file,
-                                &known.file,
-                                sha256,
-                                content.as_ref(),
-                            )?;
-                            (Some(file), sha256)
-                        }
-                        None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
-                    };
-                    let own = saved.review_options(&sha256, &review);
-                    Some((own, file.map(|file| (file, sha256))))
-                });
+            let found = saved.as_ref().and_then(|saved| {
+                let (file, sha256) = match &on_disk {
+                    Some(known) => {
+                        let sha256 = known.sha256.as_ref();
+                        let (file, sha256) = preferences::hash_unchanged(
+                            &file,
+                            &known.file,
+                            sha256,
+                            content.as_ref(),
+                        )?;
+                        (Some(file), sha256)
+                    }
+                    None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
+                };
+                let own = saved.review_options(&sha256, &review);
+                Some((own, file.map(|file| (file, sha256))))
+            });
             drop(lease);
             let (own, found) = found.unzip();
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
@@ -1011,10 +1003,10 @@ impl SharedDocument {
                     return;
                 }
                 let read = read.map(|(general, mut own, hashed)| {
-                    if let Some((_, hash, text)) = document.pending_scan.take() {
+                    if let Some((hash, text)) = document.pending_scan.take() {
                         let found = hashed.as_ref().and_then(|(_, f)| f.as_ref());
                         if let Some((_, actual)) = found
-                            && Some(actual) == hash.as_ref()
+                            && *actual == hash
                         {
                             let base = own.or_else(|| general.clone()).unwrap_or_default();
                             own = Self::decode_scan(&text, base);
@@ -1732,7 +1724,7 @@ impl SharedDocument {
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) -> bool {
-        if crate::application::update::sealed(cx) {
+        if self.pending_scan.is_some() || crate::application::update::sealed(cx) {
             return false;
         }
         let held = self.scan_geometry_held(cx);
@@ -1908,7 +1900,7 @@ mod tests {
                 let doc = opened(&pdf, cx);
                 doc.update(cx, |doc, cx| {
                     doc.working = lease;
-                    doc.start_scan_review(Some(checkpoint.clone()));
+                    doc.start_scan_review(Some(checkpoint.clone()), "");
                     doc.open_scan(3, cx);
                     if doc.working.is_none() {
                         assert!(!doc.scan.options.page(2).excluded);

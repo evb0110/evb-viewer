@@ -24,8 +24,8 @@
 //!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
 
-/// Open-file witness or immutable working revision, optional digest, and page choices.
-pub type ScanCheckpoint = (String, Option<String>, String);
+/// SHA-256 or immutable working revision and page choices.
+pub type ScanCheckpoint = (String, String);
 use crate::{
     bounded_json,
     layout::Anchor,

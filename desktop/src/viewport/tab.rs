@@ -1644,7 +1644,10 @@ impl Viewer {
                 shared.adopt_grant(&grant);
                 if shared.views() == 0 {
                     let pending = self.tab.pending_view.as_ref().filter(|_| !replaced);
-                    shared.start_scan_review(pending.and_then(|v| v.scan_review.clone()));
+                    shared.start_scan_review(
+                        pending.and_then(|v| v.scan_review.clone()),
+                        &document.revision,
+                    );
                 }
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);

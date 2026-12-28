@@ -2787,13 +2787,14 @@ fn scan_choices_survive_restart_and_a_second_crash(
             cx.global_mut::<Session>().profile = Some(profile.root.clone());
             let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
             assert_eq!(tabs.len(), 2);
-            tabs.into_iter()
-                .map(|tab| {
-                    let doc = tab.3.read(cx).shared().unwrap().clone();
-                    doc.update(cx, |d, cx| d.open_scan(1, cx));
-                    doc
-                })
-                .collect::<Vec<_>>()
+            let docs = tabs
+                .into_iter()
+                .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+                .collect::<Vec<_>>();
+            for doc in &docs {
+                doc.update(cx, |d, cx| d.open_scan(1, cx));
+            }
+            docs
         });
         settle(&writes, &profile.checkpoints, app);
         app.read(|cx| {
