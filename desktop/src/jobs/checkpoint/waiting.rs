@@ -70,19 +70,21 @@ impl Slot {
             fsio::sync_file(&fs::File::options().write(true).open(path)?)?;
             fsio::sync_dir(path.parent().unwrap())
         };
-        if let Err(e) = finish() {
-            crate::app_log::error(&format!("scan handoff: {e}"));
+        match finish() {
+            Ok(()) => self.prune(path),
+            Err(e) => crate::app_log::error(&format!("scan handoff: {e}")),
         }
     }
 }
 
 fn read(dir: &Path) -> io::Result<Value> {
-    let file = if dir.join(WAITING).try_exists()? {
-        WAITING
+    let waiting = dir.join(WAITING);
+    let file = if waiting.try_exists()? {
+        waiting
     } else {
-        PREPARED
+        dir.join(PREPARED)
     };
-    let mut receipt: Value = serde_json::from_slice(&fs::read(dir.join(file))?)?;
+    let mut receipt: Value = serde_json::from_slice(&fs::read(file)?)?;
     let id = receipt["id"].as_str().unwrap_or_default();
     if !id.starts_with("finished-") || !manifest::is_store_id(id) {
         return Err(fsio::invalid("bad result id"));
@@ -101,9 +103,7 @@ impl Output {
         receipt["summary"] = summary;
         receipt["content"] =
             witness::content_of_path(&self.path, self.path.metadata()?.len())?.into();
-        fsio::write_private(&slot.dir.join(WAITING), &serde_json::to_vec(&receipt)?)?;
-        slot.prune(&self.path);
-        Ok(())
+        fsio::write_private(&slot.dir.join(WAITING), &serde_json::to_vec(&receipt)?)
     }
 
     pub fn retire(&self) -> io::Result<()> {
@@ -135,9 +135,10 @@ impl Output {
                             return Ok(Some(r));
                         }
                         let m = meanwhile::read_manifest(&doc)?;
-                        if let Some(rev) = m.current
-                            && doc.join(rev.file).metadata()?.len() != rev.length
-                        {
+                        if match m.current.as_ref() {
+                            Some(rev) => doc.join(&rev.file).metadata()?.len() != rev.length,
+                            None => m.destination.is_none() && !m.is_discarded(),
+                        } {
                             return Err(fsio::invalid("incomplete result"));
                         }
                         fsio::sync_dir(&docs)?;

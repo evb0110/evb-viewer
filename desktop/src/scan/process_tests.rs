@@ -1527,6 +1527,15 @@ fn finished_scan_restarts_once() {
         let store = Store::open(&root.join("store")).unwrap();
         let slots = profile.join("finished-v1/engine-checkpoints");
         for entry in fs::read_dir(&slots).into_iter().flatten().flatten() {
+            if case == "full" {
+                assert!(!entry.path().join(".evb-checkpoint.json").exists());
+                fs::File::options()
+                    .write(true)
+                    .open(entry.path().join(jobs::checkpoint::waiting::WAITING))
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
             if let Ok(record) = fs::File::options()
                 .write(true)
                 .open(entry.path().join(".evb-checkpoint.json"))

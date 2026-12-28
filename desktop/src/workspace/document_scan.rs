@@ -302,14 +302,14 @@ impl SharedDocument {
         let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
             let progress = tx.clone();
-            let id = format!("finished-{}",crate::store::fsio::random_uuid());
-            let action=json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
+            let id = format!("finished-{}", crate::store::fsio::random_uuid());
+            let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
                 "generation":generation,"copyOf":basis.copy_of});
             let cleaned = job::convert(
                 &supervisor,
                 owner,
                 job::Cleanup {
-                    profile: profile.map(|root|(root,action)),
+                    profile: profile.map(|root| (root, action)),
                     basis: &basis,
                     output_edits: Some(&output_edits),
                     options: &options,
@@ -327,12 +327,14 @@ impl SharedDocument {
                     if let Err(error) = cleaned.output.validated(json!(cleaned.summary)) {
                         crate::app_log::error(&format!("scan result receipt: {error}"));
                     }
-                    edits.adopt_scan(name.clone(),&cleaned.output.path,id).map(|made|{
-                        if let Err(error)=cleaned.output.retire(){crate::app_log::error(&format!("scan result retirement: {error}"));}
-                        (made,cleaned.summary,name)
-                    }).map_err(|error|{
+                    edits.adopt_scan(name.clone(), &cleaned.output.path, id).map(|made| {
+                        if let Err(error) = cleaned.output.retire() {
+                            crate::app_log::error(&format!("scan result retirement: {error}"));
+                        }
+                        (made, cleaned.summary, name)
+                    }).map_err(|error| {
                         crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));
-                        RunEnd::Failed(store_failure_key(&error),None)
+                        RunEnd::Failed(store_failure_key(&error), None)
                     })
                 }
                 Ok(_) | Err(None) => Err(RunEnd::Stopped),

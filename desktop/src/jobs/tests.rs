@@ -1335,16 +1335,9 @@ fn finished_run(fixture: &Fixture, profile: &Path) -> Output {
     else {
         panic!("expected a finished result")
     };
-    assert!(
-        output
-            .path
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("done-0")
-            .exists()
-    );
+    let dir = output.path.parent().unwrap().parent().unwrap();
+    assert!(dir.join(checkpoint::waiting::WAITING).is_file());
+    assert!(!dir.join("done-0").exists());
     output
 }
 
@@ -1396,7 +1389,7 @@ fn crash_recovery_distinguishes_finalizing_and_waiting() {
         assert_eq!(receipt["content"].is_string(), validated);
         assert_eq!(dir.join(receipt["file"].as_str().unwrap()), path);
         assert_eq!(fs::read(&path).unwrap(), b"pages 1");
-        assert_eq!(dir.join("done-0").exists(), !validated);
+        assert!(!dir.join("done-0").exists());
         assert_eq!(Output::recover(&profile, &store).len(), 1);
     }
 }
@@ -1434,4 +1427,34 @@ fn identical_results_survive_sweep_and_retire_independently() {
     assert_eq!(damaged.len(), 2);
     assert!(damaged.iter().all(|(_, result)| result.is_err()));
     assert_eq!(store.sweep(Duration::ZERO), 0);
+}
+
+#[test]
+fn waiting_result_never_replaces_an_incomplete_document() {
+    let fixture = Fixture::new("incomplete-adoption");
+    let profile = &fixture.root;
+    let output = finished_run(&fixture, profile);
+    let path = output.path.clone();
+    drop(output);
+    cleanup_done();
+    let store = crate::store::Store::open(&profile.join("store")).unwrap();
+    let (_, entry) = Output::recover(profile, &store).pop().unwrap();
+    let id = entry.unwrap()["id"].as_str().unwrap().to_owned();
+    let dir = store
+        .root()
+        .join(crate::store::manifest::DOCUMENTS_DIR)
+        .join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    assert!(
+        crate::pilot_edit::PilotEdit::generated_as(
+            &store,
+            profile.join("result.pdf"),
+            &path,
+            Some(id)
+        )
+        .is_err()
+    );
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    assert!(Output::recover(profile, &store).pop().unwrap().1.is_err());
+    assert!(path.is_file());
 }
