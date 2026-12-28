@@ -124,6 +124,9 @@ enum Case {
     Clean,
     SecondOpen,
     SilentDrive,
+    SilentReplaced,
+    MissingRoot,
+    Weak,
     Windows,
     Reverse,
 }
@@ -131,12 +134,16 @@ enum Case {
 fn check(case: Case, cx: &mut TestAppContext) {
     // A just-created file has a weak change time. These opens use a stable local file
     // so the revision check permits sharing and the dirty-owner rule is exercised.
-    crate::store::drill::testing::let_time_pass();
-    check_stable_file(case, cx);
+    if case == Case::Weak {
+        crate::store::drill::testing::no_file_ids();
+    } else {
+        crate::store::drill::testing::let_time_pass();
+    }
+    check_file(case, cx);
     crate::store::drill::testing::clear();
 }
 
-fn check_stable_file(case: Case, cx: &mut TestAppContext) {
+fn check_file(case: Case, cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap().join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
@@ -158,8 +165,11 @@ fn check_stable_file(case: Case, cx: &mut TestAppContext) {
         tab_id: id.into(),
         pane_id: Some("pane".into()),
         source_ref: Some(path.to_string_lossy().into_owned()),
-        linked_to_tab_id: (id == "b" && !matches!(case, Case::Independent | Case::Clean))
-            .then(|| "a".into()),
+        linked_to_tab_id: if case == Case::MissingRoot {
+            Some("outside".into())
+        } else {
+            (id == "b" && !matches!(case, Case::Independent | Case::Clean)).then(|| "a".into())
+        },
         current_page: Some(if id == front { 1 } else { 3 }),
         zoom: Some(1.25),
         zoom_mode: Some("custom".into()),
@@ -188,7 +198,8 @@ fn check_stable_file(case: Case, cx: &mut TestAppContext) {
     if case == Case::Windows {
         return check_windows(&options, stored, cx);
     }
-    let mut home = restore(&options, vec![stored], case == Case::SilentDrive, cx);
+    let silent = matches!(case, Case::SilentDrive | Case::SilentReplaced);
+    let mut home = restore(&options, vec![stored], silent, cx);
     if case == Case::Restart {
         let bytes = home
             .update(cx, |w, window, cx| {
@@ -220,7 +231,7 @@ fn check_stable_file(case: Case, cx: &mut TestAppContext) {
                 .inert_pdf_pages(renamed.clone(), vec![PAGE; 4])
         })
     });
-    if case != Case::SilentDrive {
+    if !silent {
         cx.read(|cx| assert!(home.read(cx).unwrap().tabs[asleep].read(cx).is_cold()));
     }
     if case == Case::SecondOpen {
@@ -271,6 +282,11 @@ fn check_stable_file(case: Case, cx: &mut TestAppContext) {
                 let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = "Keep this".into();
                 edits.accept_sticky(note).unwrap();
+                if matches!(case, Case::SilentReplaced | Case::Weak) {
+                    assert!(doc.dirty());
+                    cx.notify();
+                    return;
+                }
                 // The page operation supplies the complete inventory parsed from the
                 // reordered bytes. An empty inventory would erase the note before wake.
                 let map = PageMap::reorder(&[3, 0, 1, 2]).unwrap();
@@ -286,6 +302,50 @@ fn check_stable_file(case: Case, cx: &mut TestAppContext) {
             });
         });
         cx.run_until_parked();
+        if matches!(case, Case::SilentReplaced | Case::Weak) {
+            let replacement = (case == Case::SilentReplaced).then(|| {
+                std::fs::write(&path, b"%PDF-1.4\nreplacement bytes\n").unwrap();
+                cx.update(|cx| {
+                    cx.global::<session::Session>()
+                        .readers
+                        .inert_pdf_pages(path.clone(), vec![PAGE; 2])
+                })
+            });
+            home.update(cx, |w, window, cx| {
+                if replacement.is_some() {
+                    w.tabs[asleep].update(cx, |v, cx| v.drive_answered(None, cx));
+                }
+                assert!(w.activate_tab(asleep, window, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let w = home.read(cx).unwrap();
+                let peer = w.tabs[asleep].read(cx);
+                let sibling = w.tabs[front].read(cx);
+                assert_eq!(peer.shared(), sibling.shared());
+                let owner = sibling.shared().unwrap().read(cx);
+                assert!(owner.dirty());
+                assert!(
+                    owner
+                        .edits
+                        .as_ref()
+                        .unwrap()
+                        .live()
+                        .any(|item| item.fields["contents"] == "Keep this")
+                );
+                assert_eq!(sibling.page_count(), 4);
+                if replacement.is_some() {
+                    assert!(!peer.has_document_or_cold());
+                    assert!(peer.has_editor_feedback_for_test());
+                    assert!(peer.silent().is_some());
+                } else {
+                    assert_eq!(peer.page_count(), 4);
+                    assert!(peer.opened_ok());
+                }
+            });
+            return;
+        }
         home.update(cx, |w, window, cx| {
             let sibling = w.tabs[front].read(cx).shared().unwrap().read(cx);
             assert!(
@@ -401,4 +461,19 @@ fn silent_peer_follows_the_new_destination_and_page_order(cx: &mut TestAppContex
 #[gpui::test]
 fn surviving_tabs_share_one_root_across_windows_and_two_restarts(cx: &mut TestAppContext) {
     check(Case::Windows, cx);
+}
+
+#[gpui::test]
+fn retry_never_projects_notes_onto_replaced_bytes(cx: &mut TestAppContext) {
+    check(Case::SilentReplaced, cx);
+}
+
+#[gpui::test]
+fn siblings_restore_together_without_the_root_window(cx: &mut TestAppContext) {
+    check(Case::MissingRoot, cx);
+}
+
+#[gpui::test]
+fn unchanged_weak_file_keeps_the_linked_edit_on_wake(cx: &mut TestAppContext) {
+    check(Case::Weak, cx);
 }
