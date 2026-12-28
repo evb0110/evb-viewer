@@ -226,3 +226,53 @@ fn family(kind: usize) {
         "{}/{cases} faults (dpi, tilt, kind, sparse, shift, print lost, debris, size changed): {faults:?}",
         faults.len());
 }
+
+#[test]
+fn isolated_dot_beside_binding_survives_displaced_hand_cut() {
+    use evb_scan_cleanup::{
+        engine::render::{analyze_page, clean_page},
+        io::raster::decode_gray_bytes,
+        CleanupOptions,
+    };
+    let mut ppm = b"P6\n1500 1050\n255\n".to_vec();
+    ppm.resize(ppm.len() + 3 * 1500 * 1050, 248);
+    let mut image = decode_gray_bytes(&ppm, 2_000_000, 2000).unwrap();
+    let mut fill = |x, y, w, h| {
+        for a in x..x + w {
+            for b in y..y + h {
+                image.set(a, b, 0);
+            }
+        }
+    };
+    for side in [150, 900] {
+        for row in 0..24 {
+            for col in 0..30 {
+                fill(side + col * 15, 150 + row * 30, 7, 18);
+            }
+        }
+    }
+    fill(750, 0, 3, 1050);
+    fill(757, 525, 2, 2);
+    let mut input = json!({
+        "dpi":150,
+        "options":{"layoutMode":"auto","outputMode":"mixed","despeckle":false,"crop":false,"matchPageSize":false},
+        "pageOverride":{"rotationDegrees":0,"manualSkewDegrees":0.0}
+    });
+    let options = |i: &V| serde_json::from_value::<CleanupOptions>(effective(i)).unwrap();
+    let plan = analyze_page(&image, &options(&input)).unwrap();
+    input["observedLayout"] = json!("two-page-spread");
+    input["automaticSplit"] =
+        json!({"xNormalized":plan.cutter_x.unwrap()/1500.,"rotationDegrees":0});
+    input["sourceCleanupGeometry"] = json!(plan.source_cleanup_geometry);
+    input["pageOverride"]["manualSplit"] = json!({"xNormalized":0.55,"rotationDegrees":0});
+    let page = clean_page(&image, &options(&input), 0).unwrap();
+    assert_eq!(page.cutter_x, Some(0.55 * 1500.));
+    let left = &page.outputs[0].image;
+    assert_eq!(left.width(), 825);
+    assert!(left.get(751, 525) > 128, "binding survived");
+    for x in 757..759 {
+        for y in 525..527 {
+            assert!(left.get(x, y) < 128, "dot erased at {x},{y}");
+        }
+    }
+}

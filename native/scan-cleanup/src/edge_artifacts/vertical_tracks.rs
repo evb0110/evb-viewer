@@ -3141,26 +3141,13 @@ fn protect_rows(
         .filter(|run| !joined[run.y])
         .map(|run| (run.y, run.left, run.right + 1))
         .collect();
-    // Include only isolated flecks adjoining a confirmed long binding.
-    // Near print, punctuation and accents are already marked authored.
-    let binding = owned.track.long_binding(search);
     let rows = runs
         .into_iter()
         .map(|run| {
             if protected[run.y] {
                 (run.y, None)
             } else {
-                let (a, b) = shoulder(run);
-                let mut span = (a, b);
-                if binding {
-                    for x in a.saturating_sub(halo)..(b + halo).min(raw.width()) {
-                        let id = components.label_at(x, run.y) as usize;
-                        if id != 0 && !authored[id] && !is_track_label[id] {
-                            span = (span.0.min(x), span.1.max(x + 1));
-                        }
-                    }
-                }
-                (run.y, Some(span))
+                (run.y, Some(shoulder(run)))
             }
         })
         .collect();
