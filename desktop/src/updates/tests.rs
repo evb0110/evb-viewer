@@ -2702,6 +2702,25 @@ fn an_installed_native_evb_viewer_is_only_started() {
 }
 
 #[test]
+fn next_does_not_offer_or_replace_a_newer_native_nightly() {
+    let nightly = "0.3.0-nightly.20261228.1";
+    let mut moving = Moving::new(true);
+    moving.computer.put(nightly, Start::Works);
+    assert_eq!(moving.check(), Event::Available);
+    assert_eq!(moving.app.obstacle().unwrap().problem, Problem::Changed);
+    assert!(moving.app.download(|_| {}).is_none());
+    assert_eq!(moving.starts(), 0);
+
+    // The other copy may also arrive after the download.
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.computer.put(nightly, Start::Works);
+    assert!(matches!(moving.install(), Event::InstallBlocked(Problem::Changed, _)));
+    assert_eq!(moving.starts(), 0);
+    assert_eq!(moving.computer.native().unwrap().version, Some(release(nightly)));
+}
+
+#[test]
 fn a_newer_personal_successor_is_still_opened_in_its_own_folder() {
     let mut moving = Moving::new(true);
     let own = Arc::new(Computer {

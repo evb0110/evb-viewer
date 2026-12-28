@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{Blocked, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{Blocked, Channel, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 /// An installed EVB Viewer that is the native app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +15,15 @@ pub struct Native {
     pub app: PathBuf,
     /// Its registered version, if it is one of ours.
     pub version: Option<ReleaseTag>,
+}
+
+impl Native {
+    /// Next can hand over only to a Stable release.
+    pub fn stable_at_least(&self, tag: &ReleaseTag) -> bool {
+        self.version.as_ref().is_some_and(|version| {
+            version.channel() == Channel::Stable && version >= tag
+        })
+    }
 }
 
 /// Starts the app that was installed. It only asks the system to: the answer
