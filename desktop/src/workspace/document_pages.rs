@@ -1358,12 +1358,9 @@ mod draft_receipts {
         });
         cx.run_until_parked();
         cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while (run.outcome().is_none() || path.exists()) && std::time::Instant::now() < until {
-            cx.run_until_parked();
-            std::thread::yield_now();
-        }
+        cx.run_until_parked();
         assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
+        crate::jobs::cleanup_done();
         assert!(!path.exists());
         assert!(cx.read(|cx| shared.read(cx).during_save.is_none()));
     }
@@ -1399,7 +1396,10 @@ mod draft_receipts {
             std::path::PathBuf::from(child.as_ref().unwrap())
         };
         fs::create_dir_all(&folder).unwrap();
+        cx.executor().allow_parking();
         let shared = open_generated(&folder, cx);
+        cx.run_until_parked();
+        let lane = cx.read(|cx| shared.read(cx).lane());
         let mut guard = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(3600));
         guard.hold(folder.join("one/file.pdf"));
         guard.hold(folder.join("two/file.pdf"));
@@ -1415,12 +1415,12 @@ mod draft_receipts {
                 doc.start_ocr(Pages::All { count: 2 }, cx).unwrap()
             })
         });
-        let until = Instant::now() + Duration::from_secs(5);
-        while guard.waiting_count() == 0 && Instant::now() < until {
-            cx.run_until_parked();
-            std::thread::yield_now();
-        }
-        assert_eq!(guard.waiting_count(), 1);
+        cx.run_until_parked();
+        // Startup and keep-copy requests share the queue. Only one entry
+        // may target this generated document's private store.
+        let adoption = run.adoption.get().expect("OCR requested admission");
+        assert!(adoption.is_queued());
+        assert_eq!(guard.waiting_for(&lane), 1);
         let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "typed while queued".into();
         cx.update(|cx| {
@@ -1434,12 +1434,22 @@ mod draft_receipts {
             process::exit(74);
         }
         cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
+        let until = Instant::now() + Duration::from_secs(5);
         while (run.outcome().is_none() || path.exists()) && Instant::now() < until {
             cx.run_until_parked();
             std::thread::yield_now();
         }
         assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
-        assert_eq!(guard.waiting_count(), 0);
+        assert!(!adoption.is_queued());
+        assert_eq!(guard.waiting_for(&lane), 0);
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(doc.during_save.is_none());
+            assert_eq!(
+                doc.edits.as_ref().unwrap().ocr_basis().unwrap().revision(),
+                1
+            );
+        });
         assert!(!path.exists());
     }
 
@@ -1687,6 +1697,7 @@ mod draft_receipts {
             run,
             session::{Outcome, Status},
         };
+        cx.executor().allow_parking();
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
         let mut png = std::io::Cursor::new(Vec::new());

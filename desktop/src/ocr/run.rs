@@ -300,15 +300,14 @@ pub fn start(
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
     #[cfg(test)]
-    let written = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take());
+    if let Some((candidate, outline)) = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take()) {
+        // Deliver the scripted reply before GPUI polls the receiver.
+        events(Event::Finished(Finish::Written(candidate, outline)));
+        return Ok(handle);
+    }
     thread::Builder::new()
         .name("evb-ocr".into())
         .spawn(move || {
-            #[cfg(test)]
-            if let Some((candidate, outline)) = written {
-                events(Event::Finished(Finish::Written(candidate, outline)));
-                return;
-            }
             #[cfg(test)]
             while held && !run.cancelled() {
                 thread::sleep(std::time::Duration::from_millis(1));

@@ -591,6 +591,15 @@ pub(crate) mod testing {
             self.held.push(end);
         }
 
+        pub(crate) fn waiting_for(&self, lane: &Lane) -> usize {
+            let (Lane::Local(file) | Lane::Folder(file)) = lane;
+            lock(self.lanes)
+                .waiting
+                .iter()
+                .filter(|job| &job.file == file)
+                .count()
+        }
+
         pub(crate) fn waiting_count(&self) -> usize {
             lock(self.lanes).waiting.len()
         }
