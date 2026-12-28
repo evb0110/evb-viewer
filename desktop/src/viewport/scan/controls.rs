@@ -6220,17 +6220,18 @@ mod tests {
         assert!(cx.debug_bounds(content).is_none());
 
         cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::none());
-        for _ in 0..100 {
-            cx.simulate_keystrokes("tab");
-            if cx.update(|window, _| focus.is_focused(window)) {
-                break;
-            }
-        }
+        // Escape restores focus. Leave the trigger before tabbing back to it.
+        cx.simulate_keystrokes("shift-tab");
+        assert!(!cx.update(|window, _| focus.is_focused(window)));
+        cx.simulate_keystrokes("tab");
         assert!(cx.update(|window, _| focus.is_focused(window)));
         redraw(cx);
         assert!(cx.debug_bounds("app-tooltip-body").is_some());
         for key in ["enter", "space"] {
             cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
             redraw(cx);
             assert!(cx.debug_bounds(content).is_some(), "{key}");
             cx.simulate_keystrokes("escape");

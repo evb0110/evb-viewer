@@ -6524,6 +6524,19 @@ fn display_follower() -> impl IntoElement {
     .size_0()
 }
 
+pub(crate) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let m = event.keystroke.modifiers;
+    if event.keystroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
+        crate::ui::arm_tooltips(cx);
+        if m.shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        cx.stop_propagation();
+    }
+}
+
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Before anything of this window reads its size.
@@ -6718,13 +6731,8 @@ impl Render for WorkspaceWindow {
                 }
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
-                if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
-                    if m.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    cx.stop_propagation();
+                if stroke.key == "tab" {
+                    navigate_tab(event, window, cx);
                 } else if stroke.key == "f8"
                     && !m.modified()
                     && workspace
