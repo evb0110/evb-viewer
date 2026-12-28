@@ -826,14 +826,16 @@ mod tests {
             move || tx.send(()).unwrap(),
         );
         rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let start = Instant::now();
-        assert!(matches!(
-            lookup(&query(b"Arial", 'Б', None)),
-            Poll::Ready(None)
-        ));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let (done, result) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            done.send(lookup(&query(b"Arial", 'Б', None))).unwrap();
+        });
+        // The lookup must return before any writer releases the blocked open.
+        let answer = result.recv_timeout(Duration::from_secs(3));
         let _release = File::options().read(true).write(true).open(&pipe).unwrap();
         std::fs::remove_file(pipe).unwrap();
+        caller.join().unwrap();
+        assert!(matches!(answer.unwrap(), Poll::Ready(None)));
     }
 
     #[test]
