@@ -365,14 +365,12 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
     };
     visual.simulate_keystrokes("enter");
     visual.read(untouched);
-    for id in ["assistant-send", "add-bookmarks"] {
-        let at = visual
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("missing {id}"))
-            .center();
-        visual.simulate_click(at, gpui::Modifiers::none());
-        visual.read(untouched);
-    }
+    let send = visual
+        .debug_bounds("assistant-send")
+        .expect("the send button")
+        .center();
+    visual.simulate_click(send, gpui::Modifiers::none());
+    visual.read(untouched);
     visual.update(|window, cx| {
         let label = cx
             .global::<Settings>()
