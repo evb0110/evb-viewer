@@ -295,6 +295,7 @@ pub struct Field {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     typing: bool,
+    pub(crate) local_history: bool,
     pub(crate) width: f32,
     pub(crate) direction: BaseDirection,
     layout: Option<Rc<Layout<Piece>>>,
@@ -385,6 +386,15 @@ impl Field {
         self.composition
             .as_ref()
             .map_or(&self.text, |c| &c.before.text)
+    }
+
+    /// A newer draft of this field must leave the previous text reachable by Undo.
+    pub(crate) fn restore_draft_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.entry().is_some_and(|old| old != text) {
+            self.undo.push(self.snapshot());
+            self.redo.clear();
+            self.sync_text(text, false, None, cx);
+        }
     }
 
     /// Replaces the field's text without pushing an undo step.
@@ -822,6 +832,10 @@ impl Field {
         self
     }
 
+    pub(crate) fn set_accessible_label(&mut self, label: String) {
+        self.label = Some(label);
+    }
+
     /// The 12 px text of Stable's `size="xs"` inputs.
     pub fn compact(mut self) -> Self {
         self.font_size = tokens::FONT_SIZE_XS;
@@ -953,6 +967,7 @@ impl Field {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            local_history: false,
             width,
             direction: BaseDirection::Auto,
             layout: None,
@@ -1682,10 +1697,9 @@ impl Field {
         self.typing = false;
     }
 
-    /// With nothing left of its own typing, only a note or text box passes Undo and Redo on to the
-    /// document it belongs to. In any other field they never reach the pages.
+    /// Only an inline label can hand history back to the page.
     fn pass_history_on(&self, cx: &mut Context<Self>) {
-        if self.mode == Mode::Draft {
+        if self.mode == Mode::Draft && !self.local_history {
             cx.propagate();
         }
     }
@@ -2136,6 +2150,15 @@ impl EntityInputHandler for Field {
         }
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime unmark marked={:?}", self.marked().map(|m| self.range_utf16(m)));
+        }
+        // Clicking away can accept the preedit without a final replacement.
+        // Apply the same byte budget and undo semantics as a typed commit.
+        if self.max_bytes.is_some_and(|max| self.text.len() > max)
+            && let Some(marked) = self.marked().cloned()
+        {
+            let value = self.text[marked.clone()].to_owned();
+            self.edit(marked, &value, window, cx);
+            return;
         }
         self.commit_composition();
         window.notify_text_input_changed(&self.focus_handle);

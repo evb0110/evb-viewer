@@ -150,16 +150,21 @@ impl RenameState {
     }
 }
 
-/// Pending Undo offer shown in the window toast stack after deleting bookmark(s).
+/// Pending Undo offer for the last bookmark move or deletion.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct RemovalToast {
+struct BookmarkToast {
     owner: gpui::EntityId,
     seq: u64,
-    count: usize,
-    title: Option<String>,
-    /// `(document_id, edits_generation)` produced by the removal; any later edit or Undo clears
+    change: BookmarkChange,
+    /// `(document_id, edits_generation)` produced by the edit; any later edit or Undo clears
     /// the offer automatically so clicking Undo never undoes an unrelated change.
     source_key: (u64, u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BookmarkChange {
+    Moved,
+    Removed(usize, Option<String>),
 }
 
 /// Drag handle icon colour: full-opacity muted ink so contrast stays >= 3:1 across light, dark,
@@ -406,7 +411,7 @@ pub(super) struct Outline {
     local_source_key: Option<(u64, u64)>,
     drag: Option<BookmarkDrag>,
     suppress_next_click: bool,
-    removal_toast: Option<RemovalToast>,
+    bookmark_edit_toast: Option<BookmarkToast>,
     toast_seq: u64,
     /// Monotonic id for each pending `RenameKind::New` so row interactions can tell whether it
     /// actually committed into `cache.tree`.
@@ -461,7 +466,7 @@ impl Default for Outline {
             row_height: 0.,
             drag: None,
             suppress_next_click: false,
-            removal_toast: None,
+            bookmark_edit_toast: None,
             toast_seq: 0,
             next_pending_id: 0,
             last_committed_new: None,
@@ -1636,7 +1641,7 @@ impl Viewer {
                 outline.active = None;
                 outline.marked = None;
                 outline.drag = None;
-                outline.removal_toast = None;
+                outline.bookmark_edit_toast = None;
                 outline.last_committed_new = None;
                 outline.press_override = None;
                 outline.expanded.clear();
@@ -1905,15 +1910,16 @@ impl Viewer {
                     if let Some(path) = &outcome.selected {
                         outline.expanded.extend(ancestors(path));
                     }
-                    if name != "remove" {
-                        outline.removal_toast = None;
-                    }
+                    outline.bookmark_edit_toast = None;
                     outline.last_committed_new = None;
                     outline.local_source_key = Some((doc_id, new_gen));
                 }
                 // An inline insertion scrolls after its preview has left the tree.
                 if !self.has_pending_new_bookmark() {
                     self.scroll_selected_bookmark_into_view();
+                }
+                if matches!(outcome.ops.first(), Some(EditOp::Move { .. })) {
+                    self.offer_bookmark_undo(BookmarkChange::Moved, cx);
                 }
                 self.record(json!({"event": "bookmarks-edited", "edit": name}));
                 true
@@ -2474,33 +2480,40 @@ impl Viewer {
         } else {
             None
         };
-        if self.edit_outline("remove", cx, |items| edit::remove_many(items, targets))
-            && let Some(owner) = self.shared().map(gpui::Entity::entity_id)
+        if self.edit_outline("remove", cx, |items| edit::remove_many(items, targets)) {
+            self.offer_bookmark_undo(BookmarkChange::Removed(count, title), cx);
+        }
+    }
+
+    fn offer_bookmark_undo(&mut self, change: BookmarkChange, cx: &mut Context<Self>) {
+        if let Some(owner) = self.shared().map(gpui::Entity::entity_id)
             && let Some(source_key) = self.current_outline_source_key()
             && let Some(outline) = self.outline()
         {
             outline.toast_seq = outline.toast_seq.wrapping_add(1).max(1);
-            outline.removal_toast = Some(RemovalToast {
+            outline.bookmark_edit_toast = Some(BookmarkToast {
                 owner,
                 seq: outline.toast_seq,
-                count,
-                title,
+                change,
                 source_key,
             });
             cx.notify();
         }
     }
 
-    fn clear_removal_toast(&mut self, seq: u64, cx: &mut Context<Self>) {
+    fn clear_bookmark_edit_toast(&mut self, seq: u64, cx: &mut Context<Self>) {
         if let Some(outline) = self.outline()
-            && outline.removal_toast.as_ref().is_some_and(|t| t.seq == seq)
+            && outline
+                .bookmark_edit_toast
+                .as_ref()
+                .is_some_and(|t| t.seq == seq)
         {
-            outline.removal_toast = None;
+            outline.bookmark_edit_toast = None;
             cx.notify();
         }
     }
 
-    fn can_undo_bookmark_removal(&self, toast: &RemovalToast, cx: &gpui::App) -> bool {
+    fn can_undo_bookmark_edit(&self, toast: &BookmarkToast, cx: &gpui::App) -> bool {
         self.current_outline_source_key() == Some(toast.source_key)
             && self
                 .shared()
@@ -2509,46 +2522,51 @@ impl Viewer {
                 .is_some_and(|edits| edits.generation() == toast.source_key.1 && edits.can_undo())
     }
 
-    fn undo_bookmark_removal(&mut self, toast: &RemovalToast, cx: &mut Context<Self>) {
+    fn undo_bookmark_edit(&mut self, toast: &BookmarkToast, cx: &mut Context<Self>) {
         if self
             .tab
             .sidebar
             .as_ref()
-            .and_then(|s| s.outline.removal_toast.as_ref())
+            .and_then(|s| s.outline.bookmark_edit_toast.as_ref())
             != Some(toast)
         {
             return;
         }
-        if self.can_undo_bookmark_removal(toast, cx)
+        if self.can_undo_bookmark_edit(toast, cx)
             && !self.shared().is_some_and(|shared| shared.read(cx).paging)
         {
             self.history(false, cx);
         }
-        if !self.can_undo_bookmark_removal(toast, cx) {
-            self.clear_removal_toast(toast.seq, cx);
+        if !self.can_undo_bookmark_edit(toast, cx) {
+            self.clear_bookmark_edit_toast(toast.seq, cx);
         }
     }
 
-    /// Emits an Undo offer into the window toast stack after deleting bookmark(s).
+    /// Emits the active bookmark Undo offer into the window toast stack.
     pub(super) fn bookmark_toast(
         &self,
         tab_id: &str,
         viewer: &gpui::Entity<Viewer>,
         cx: &gpui::App,
     ) -> Option<crate::ui::ToastItem> {
-        let toast = self.tab.sidebar.as_ref()?.outline.removal_toast.as_ref()?;
-        if !self.can_undo_bookmark_removal(toast, cx) {
+        let toast = self
+            .tab
+            .sidebar
+            .as_ref()?
+            .outline
+            .bookmark_edit_toast
+            .as_ref()?;
+        if !self.can_undo_bookmark_edit(toast, cx) {
             return None;
         }
         let strings = &cx.global::<Settings>().active.strings;
-        let title = if toast.count == 1 {
-            let removed = strings.text("bookmarks.removed");
-            toast
-                .title
-                .as_ref()
-                .map_or_else(|| removed.to_owned(), |name| format!("{removed} · {name}"))
-        } else {
-            strings.count("bookmarks.removedMany", toast.count)
+        let title = match &toast.change {
+            BookmarkChange::Moved => strings.text("bookmarks.moved").to_owned(),
+            BookmarkChange::Removed(1, Some(name)) => {
+                format!("{} · {name}", strings.text("bookmarks.removed"))
+            }
+            BookmarkChange::Removed(1, None) => strings.text("bookmarks.removed").to_owned(),
+            BookmarkChange::Removed(count, _) => strings.count("bookmarks.removedMany", *count),
         };
         let undo_label = strings.text("menu.undo").to_owned();
         let seq = toast.seq;
@@ -2558,7 +2576,7 @@ impl Viewer {
         let expire_viewer = viewer.downgrade();
         Some(
             crate::ui::ToastItem::new(
-                format!("bookmark-removed-{tab_id}"),
+                format!("bookmark-edit-{tab_id}"),
                 crate::ui::ToastTone::Info,
                 title,
             )
@@ -2569,18 +2587,18 @@ impl Viewer {
                 undo_label,
                 move |_, cx| {
                     let _ = undo_viewer.update(cx, |viewer, cx| {
-                        viewer.undo_bookmark_removal(&toast, cx);
+                        viewer.undo_bookmark_edit(&toast, cx);
                     });
                 },
             ))
             .on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    viewer.clear_removal_toast(seq, cx);
+                    viewer.clear_bookmark_edit_toast(seq, cx);
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
-                    viewer.clear_removal_toast(seq, cx);
+                    viewer.clear_bookmark_edit_toast(seq, cx);
                 });
             }),
         )
@@ -2769,6 +2787,28 @@ impl Viewer {
         let path = self.resolve_click_target(target, event, window, cx)?;
         let (shown, _, _) = self.sync_outline()?;
         shown.iter().find(|row| row.path == path).cloned()
+    }
+
+    fn bookmark_press(
+        viewer: gpui::Entity<Self>,
+        target: RowTarget,
+        focus: gpui::FocusHandle,
+        grip: bool,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) {
+        move |event, window, cx| {
+            if grip {
+                cx.stop_propagation();
+            }
+            viewer.update(cx, |viewer, cx| {
+                if let Some(path) = viewer.begin_bookmark_press(&target, window, cx) {
+                    window.focus(&focus, cx);
+                    viewer.bookmark_row_press(path, event.position, grip, cx);
+                } else if viewer.has_pending_new_bookmark() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        }
     }
 
     fn bookmark_row_press(
@@ -3930,6 +3970,22 @@ impl Viewer {
                     }),
             )
         });
+        // The pressed control goes first and can open a different field.
+        let leave = |viewer: gpui::Entity<Self>, field: gpui::Entity<Field>| {
+            move |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
+                let (viewer, field) = (viewer.clone(), field.clone());
+                window.defer(cx, move |window, cx| {
+                    viewer.update(cx, |v, cx| {
+                        if v.outline()
+                            .and_then(|o| o.rename.as_ref())
+                            .is_some_and(|r| r.field == field)
+                        {
+                            v.commit_rename_on_leave(window, cx);
+                        }
+                    });
+                });
+            }
+        };
         let first = rename.as_ref().filter(|draft| {
             matches!(draft.kind, RenameKind::New { .. })
                 && !draft.path.is_empty()
@@ -3980,6 +4036,7 @@ impl Viewer {
                         .rounded_md()
                         .border_1()
                         .border_color(theme.primary)
+                        .on_mouse_down_out(leave(cx.entity(), draft.field.clone()))
                         .child(draft.field.clone())
                 } else {
                     slot.child(
@@ -4024,6 +4081,9 @@ impl Viewer {
                         .filter(|path| shown.iter().any(|row| &row.path == path))
                 })
                 .or_else(|| shown.first().map(|row| row.path.clone()));
+            let edited_row = rename
+                .as_ref()
+                .and_then(|r| shown.binary_search_by(|row| row.path.cmp(&r.path)).ok());
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
@@ -4035,6 +4095,8 @@ impl Viewer {
                 let drag_source = drag_source.clone();
                 let drop_target = drop_target.clone();
                 move |range, window, _| {
+                    let first = range.start;
+                    let offscreen = edited_row.is_some_and(|i| !range.contains(&i));
                     range
                         .filter_map(|index| {
                             let row = shown.get(index)?;
@@ -4134,20 +4196,25 @@ impl Viewer {
                                 );
                             }
                             let click_target = row_target.clone();
-                            let drag_target = row_target.clone();
+                            let press = |grip| {
+                                Self::bookmark_press(
+                                    entity.clone(),
+                                    row_target.clone(),
+                                    focus.clone(),
+                                    grip,
+                                )
+                            };
                             let right_target = row_target.clone();
                             let menu_down_target = row_target.clone();
                             let menu_target = row_target.clone();
                             let toggle_down_target = row_target.clone();
                             let toggle_target = row_target.clone();
                             let entity_click = entity.clone();
-                            let entity_drag = entity.clone();
                             let entity_right = entity.clone();
                             let entity_menu_down = entity.clone();
                             let entity_menu = entity.clone();
                             let entity_toggle_down = entity.clone();
                             let entity_toggle = entity.clone();
-                            let focus_down = focus.clone();
                             let focus_right = focus.clone();
                             let focus_menu = focus.clone();
                             let row_group = SharedString::from(format!("bookmark-row-{index}"));
@@ -4275,31 +4342,7 @@ impl Viewer {
                                             .bg(theme.primary),
                                     )
                                 })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    move |event: &MouseDownEvent, window, cx| {
-                                        let target = drag_target.clone();
-                                        let pos = event.position;
-                                        entity_drag.update(cx, |viewer, cx| {
-                                            let Some(path) =
-                                                viewer.begin_bookmark_press(&target, window, cx)
-                                            else {
-                                                if viewer.has_pending_new_bookmark() {
-                                                    window.prevent_default();
-                                                    cx.stop_propagation();
-                                                }
-                                                return;
-                                            };
-                                            window.focus(&focus_down, cx);
-                                            viewer.bookmark_row_press(
-                                                path,
-                                                pos,
-                                                can_edit && !is_renaming,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                )
+                                .on_mouse_down(MouseButton::Left, press(false))
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     move |event: &MouseDownEvent, window, cx| {
@@ -4351,6 +4394,10 @@ impl Viewer {
                                 entry = entry.child(
                                     div()
                                         .id(("bookmark-drag-grip", index))
+                                        .debug_selector(move || format!("bookmark-grip-{index}"))
+                                        .when(!is_renaming, |d| {
+                                            d.on_mouse_down(MouseButton::Left, press(true))
+                                        })
                                         .w(px(14. * scale))
                                         .h(px(25.6 * scale))
                                         .flex_none()
@@ -4380,6 +4427,7 @@ impl Viewer {
                                         .border_1()
                                         .border_color(theme.primary)
                                         .bg(input_bg)
+                                        .on_mouse_down_out(leave(entity.clone(), field.clone()))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -4536,6 +4584,17 @@ impl Viewer {
                                     .pl(px((15. + indent) * scale))
                                     .pr(px(15. * scale))
                                     .child(entry)
+                                    .when_some(
+                                        rename.as_ref().filter(|_| offscreen && index == first),
+                                        |row, r| {
+                                            // A virtualized editor has no hitbox: every press is outside.
+                                            row.child(
+                                                div().absolute().size(px(0.)).on_mouse_down_out(
+                                                    leave(entity.clone(), r.field.clone()),
+                                                ),
+                                            )
+                                        },
+                                    )
                                     .into_any_element(),
                             )
                         })
@@ -5201,6 +5260,48 @@ mod tests {
         assert!(bookmark_drag_edge_delta(105.0, 100.0, 300.0) < 0.0);
         assert_eq!(bookmark_drag_edge_delta(250.0, 100.0, 300.0), 0.0);
         assert!(bookmark_drag_edge_delta(395.0, 100.0, 300.0) > 0.0);
+    }
+
+    #[gpui::test]
+    fn only_a_press_on_the_grip_moves_a_bookmark(cx: &mut gpui::TestAppContext) {
+        let initial = vec![new_entry("A", 0), new_entry("B", 1), new_entry("C", 2)];
+        let (dir, view, cx) = outline_tab("bookmark-grip", initial.clone(), cx);
+        let drag = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            let mut start = bounds.center();
+            start.y += px(6.);
+            assert!(start.y < bounds.bottom());
+            let end = point(start.x, start.y + px(30.));
+            let mods = gpui::Modifiers::none();
+            cx.simulate_mouse_down(start, MouseButton::Left, mods);
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+            cx.simulate_mouse_up(end, MouseButton::Left, mods);
+            cx.run_until_parked();
+        };
+        let check_unchanged = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let edits = view.read(cx).edit_snapshot().unwrap().1;
+                assert_eq!(edits.metadata().bookmarks.as_ref(), Some(&initial));
+                assert!(!edits.can_undo());
+                assert!(view.read(cx).bookmark_toast("tab", &view, cx).is_none());
+            });
+        };
+        drag("bookmark-title-0", cx);
+        check_unchanged(cx);
+        drag("bookmark-grip-0", cx);
+        cx.update(|window, cx| {
+            let edits = view.read(cx).edit_snapshot().unwrap().1;
+            let items = edits.metadata().bookmarks.as_ref().unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0]["title"], "B");
+            assert_eq!(items[0]["items"], json!([initial[0]]));
+            let toast = view.read(cx).bookmark_toast("tab", &view, cx).unwrap();
+            assert_eq!(toast.title.as_ref(), text(cx, "bookmarks.moved"));
+            (toast.actions[0].on_click)(window, cx);
+        });
+        cx.run_until_parked();
+        check_unchanged(cx);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -6537,6 +6638,23 @@ mod tests {
             view.update(cx, |viewer, cx| viewer.finish_rename(true, window, cx));
         });
         assert_eq!(title_of(0, cx), "я€".repeat(819));
+        // A click during native preedit unmarks the text before blur.
+        cx.update(|window, cx| {
+            let long = "a".repeat(MAX_TITLE_BYTES - 1);
+            let field = cx.new(|cx| {
+                Field::inline_search(&long, "Name".into(), cx).with_max_bytes(MAX_TITLE_BYTES)
+            });
+            field.update(cx, |field, cx| {
+                let end = long.len();
+                field.replace_and_mark_text_in_range(Some(end..end), "語", None, window, cx);
+                field.unmark_text(window, cx);
+                assert_eq!(field.text().len(), long.len());
+                field.replace_and_mark_text_in_range(Some(end - 1..end), "a語", None, window, cx);
+                field.unmark_text(window, cx);
+                assert_eq!(field.text(), long);
+            });
+        });
+
         // Where nothing more fits, typing over a selection deletes nothing.
         cx.update(|window, cx| {
             let long = "a".repeat(5_000);
@@ -6617,6 +6735,54 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(title_of(0, cx), "After Save");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_rename_ends_on_header_and_toolbar_presses(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmark-rename-outside", five(), cx);
+        cx.update(|window, _| window.activate_window());
+        let start = |cx: &mut gpui::VisualTestContext| {
+            select_path(&view, &[0], cx);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.start_rename(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.read(|cx| view.read(cx).is_typing_bookmark_title()));
+        };
+        for (selector, changed) in [("bookmark-controls", false), ("reader-toolbar", true)] {
+            start(cx);
+            if changed {
+                cx.simulate_input("New title");
+            }
+            // The top padding in the header and the left padding in the toolbar hold no control.
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            let at = bounds.origin + point(px(1.), px(1.));
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let v = view.read(cx);
+                assert!(!v.is_typing_bookmark_title(), "{selector}: closes on press");
+                let (_, edits) = v.edit_snapshot().unwrap();
+                assert_eq!(edits.can_undo(), changed);
+                let title = &edits.metadata().bookmarks.as_ref().unwrap()[0]["title"];
+                assert_eq!(
+                    title.as_str(),
+                    Some(if changed { "New title" } else { "A" })
+                );
+            });
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        }
+        start(cx);
+        press_on("icon-button:bookmark-expand-all", cx);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(!v.is_typing_bookmark_title());
+            assert_eq!(
+                v.tab.sidebar.as_ref().unwrap().outline.display,
+                DisplayMode::ExpandAll
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -8908,8 +9074,14 @@ mod tests {
             let toast = view.read(cx).bookmark_toast("tab", &view, cx).unwrap();
             let undo = toast.actions[0].on_click.clone();
             view.update(cx, |v, cx| {
-                let seq = v.outline().unwrap().removal_toast.as_ref().unwrap().seq;
-                v.clear_removal_toast(seq, cx);
+                let seq = v
+                    .outline()
+                    .unwrap()
+                    .bookmark_edit_toast
+                    .as_ref()
+                    .unwrap()
+                    .seq;
+                v.clear_bookmark_edit_toast(seq, cx);
             });
             undo(window, cx);
             assert_eq!(

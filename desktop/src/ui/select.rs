@@ -275,6 +275,13 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         }
     }
 
+    pub fn cycle(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(delta, cx);
+        if let Some(index) = self.highlighted {
+            self.choose_index(index, window, cx);
+        }
+    }
+
     fn choose_index(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(option) = self.options.get(ix) else {
             return;

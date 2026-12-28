@@ -81,15 +81,67 @@ pub struct Spec {
     /// The engine `job` value, such as `{"kind": "ocr", "options": …}`.
     pub job: Value,
     pub inputs: Vec<PathBuf>,
-    /// Runs in a checkpoint slot so a retry resumes where it stopped.
-    pub resumable: bool,
+    pub storage: Storage,
 }
 
-/// A finished job's output file. It lives in scratch of its own until this
-/// is dropped, so the caller publishes it before that.
+pub enum Storage {
+    Scratch,
+    Resume,
+    /// Hold checkpoints through validation and adoption under the claimed profile.
+    Result(PathBuf, Value),
+}
+
+/// The finished file keeps its original workspace locked until the caller is done.
 pub struct Output {
     pub path: PathBuf,
-    _holder: OwnedScratch,
+    holder: Option<Workspace>,
+}
+
+impl Output {
+    pub(crate) fn snapshot(folder: OwnedScratch, edits: Option<crate::engine::Scratch>) -> Self {
+        Self {
+            path: folder.path().to_owned(),
+            holder: Some(Workspace::Scratch(folder, edits)),
+        }
+    }
+}
+
+enum Workspace {
+    Scratch(OwnedScratch, Option<crate::engine::Scratch>),
+    Checkpoint(Arc<dyn CheckpointStore>, Slot),
+    #[cfg(test)]
+    Barrier(mpsc::SyncSender<()>),
+}
+
+// The last report can disappear in a window callback or under the supervisor
+// mutex. Never walk its directory there, even if earlier pruning failed.
+static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLock::new(|| {
+    let (send, receive) = mpsc::channel::<Workspace>();
+    let _ = crate::worker::builder("evb-result-cleanup").spawn(move || {
+        for workspace in receive {
+            workspace.release(false, true);
+        }
+    });
+    send
+});
+
+/// Wait for the cleanup worker to finish all previously released outputs.
+#[cfg(test)]
+pub(crate) fn cleanup_done() {
+    let (tx, rx) = mpsc::sync_channel(0);
+    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some(workspace) = self.holder.take()
+            && let Err(mpsc::SendError(workspace)) = CLEANUP.send(workspace)
+        {
+            // With no cleanup thread, leave locked files to the next startup.
+            workspace.release(false, false);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -99,7 +151,7 @@ impl Output {
         let path = holder.path().join("output");
         Self {
             path,
-            _holder: holder,
+            holder: Some(Workspace::Scratch(holder, None)),
         }
     }
 }
@@ -415,7 +467,7 @@ struct Shared {
     #[cfg(test)]
     capacity_override: Option<Arc<std::sync::atomic::AtomicUsize>>,
     engine_identity: String,
-    checkpoints: Box<dyn CheckpointStore>,
+    checkpoints: Arc<dyn CheckpointStore>,
     state: Mutex<State>,
     settled: Condvar,
     #[cfg(test)]
@@ -501,7 +553,7 @@ impl Supervisor {
                 recheck_interval: QUEUED_ADMISSION_RECHECK_INTERVAL,
                 #[cfg(test)]
                 capacity_override: None,
-                checkpoints,
+                checkpoints: checkpoints.into(),
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
                 #[cfg(test)]
@@ -524,7 +576,7 @@ impl Supervisor {
         capacity: Arc<std::sync::atomic::AtomicUsize>,
         recheck_interval: Duration,
     ) -> Self {
-        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        let checkpoints = Arc::new(DirCheckpoints::new(&config.root));
         Self {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
@@ -557,7 +609,7 @@ impl Supervisor {
         fs::write(&path, bytes)?;
         Ok(Output {
             path,
-            _holder: holder,
+            holder: Some(Workspace::Scratch(holder, None)),
         })
     }
 
@@ -894,7 +946,7 @@ impl Default for Stop {
 }
 
 /// Whether work has been stopped, and the job running now.
-type StopSlot = (bool, Option<(Supervisor, JobId)>);
+type StopSlot = (bool, Option<(Supervisor, JobId)>, Option<files::Cancel>);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -906,9 +958,26 @@ impl Stop {
     pub fn stop(&self) {
         let mut slot = self.lock();
         slot.0 = true;
+        if let Some(queued) = slot.2.take() {
+            queued.cancel();
+        }
         if let Some((supervisor, id)) = &slot.1 {
             supervisor.cancel(*id);
         }
+    }
+
+    pub(crate) async fn file<T>(&self, answer: files::Answer<T>) -> Option<T> {
+        let (cancel, work) = answer.cancellable();
+        {
+            let mut slot = self.lock();
+            if slot.0 {
+                return None;
+            }
+            slot.2 = Some(cancel);
+        }
+        let result = work.await;
+        self.lock().2 = None;
+        result
     }
 
     pub fn stopped(&self) -> bool {
@@ -1138,16 +1207,21 @@ impl Shared {
         }
     }
 
-    /// Ends an attempt. A stop asked for before the worker ended wins over
-    /// whatever the engine did meanwhile: its output is dropped.
+    /// A completed retained result wins over a late stop.
     fn end(self: &Arc<Self>, id: JobId, attempt: AttemptId, ending: Ending) {
         let mut state = self.lock();
         state.running -= 1;
         if let Some(job) = state.jobs.get_mut(&id).filter(|job| job.attempt == attempt) {
-            let report = match (job.phase, ending) {
-                (Phase::Stopping, _) | (_, Ending::Stopped) => Report::Cancelled,
-                (_, Ending::Completed { output, report }) => Report::Completed { output, report },
-                (_, Ending::Failed { error, retryable }) => Report::Failed { error, retryable },
+            let stopped = job.phase == Phase::Stopping;
+            let retained = matches!(job.spec.storage, Storage::Result(..));
+            let report = match ending {
+                Ending::Completed { output, report } if !stopped || retained => {
+                    Report::Completed { output, report }
+                }
+                Ending::Failed { error, retryable } if !stopped => {
+                    Report::Failed { error, retryable }
+                }
+                _ => Report::Cancelled,
             };
             job.phase = Phase::Ended;
             job.granted_mb = 0;
@@ -1181,35 +1255,41 @@ impl Shared {
             Ending::Failed { error, retryable }
         };
         // A resumable job runs in its checkpoint slot when it can claim it.
-        let slot = match spec.resumable {
-            true => {
-                let identity = Identity {
-                    key: checkpoint::key(&spec.job, &spec.inputs),
-                    engine: self.engine_identity.clone(),
-                };
-                self.checkpoints.claim(&identity, attempt).ok().flatten()
+        let resumable = !matches!(spec.storage, Storage::Scratch);
+        let identity = || Identity {
+            key: checkpoint::key(&spec.job, &spec.inputs),
+            engine: self.engine_identity.clone(),
+        };
+        let claim = || -> io::Result<Workspace> {
+            if let Storage::Result(profile, action) = &spec.storage {
+                match Workspace::prepare(profile, identity(), attempt, action) {
+                    Ok(work) => return Ok(work),
+                    Err(e) => {
+                        crate::app_log::error(&format!("using temporary result storage: {e}"))
+                    }
+                }
             }
-            false => None,
+            if resumable && let Ok(Some(slot)) = self.checkpoints.claim(&identity(), attempt) {
+                return Ok(Workspace::Checkpoint(self.checkpoints.clone(), slot));
+            }
+            OwnedScratch::create(root).map(|folder| Workspace::Scratch(folder, None))
         };
-        let scratch = match slot {
-            Some(_) => None,
-            None => match OwnedScratch::create(root) {
-                Ok(scratch) => Some(scratch),
-                Err(error) => return failed(error.into(), true),
-            },
+        let holder = match claim() {
+            Ok(holder) => holder,
+            Err(e) => return failed(e.into(), true),
         };
-        let dir = match (&slot, &scratch) {
-            (Some(slot), _) => slot.dir.clone(),
-            (None, Some(scratch)) => scratch.path().to_owned(),
-            (None, None) => unreachable!("a slot or scratch"),
+        let (dir, resumed) = match &holder {
+            Workspace::Checkpoint(_, slot) => (slot.dir.as_path(), slot.resumed),
+            Workspace::Scratch(folder, _) => (folder.path(), false),
+            #[cfg(test)]
+            Workspace::Barrier(_) => unreachable!(),
         };
-        let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
         let mut process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,
-            &dir,
+            dir,
             &spec.job,
             budget,
             move |event| {
@@ -1219,7 +1299,7 @@ impl Shared {
             Ok(process) => process,
             Err(error) => {
                 // Nothing ran: a slot keeps what an earlier attempt left.
-                self.settle(slot, true);
+                holder.release(true, true);
                 return failed(error, false);
             }
         };
@@ -1236,7 +1316,7 @@ impl Shared {
                     let asked = Instant::now();
                     let proven = process.kill().is_ok();
                     let gone = asked.elapsed();
-                    self.release(slot, scratch, keep_checkpoint, proven);
+                    holder.release(keep_checkpoint, proven);
                     let cleaned = asked.elapsed() - gone;
                     crate::app_log::info(&format!(
                         "Engine job {} stopped: process {gone:?}, scratch {cleaned:?}",
@@ -1247,13 +1327,13 @@ impl Shared {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // PR-P07: kill stalled engine after inactivity timeout.
                     let proven = process.kill().is_ok();
-                    self.release(slot, scratch, spec.resumable, proven);
+                    holder.release(resumable, proven);
                     return failed(
                         Error::new(
                             "timeout",
                             "The background job stopped reporting progress and timed out.",
                         ),
-                        spec.resumable,
+                        resumable,
                     );
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1264,21 +1344,25 @@ impl Shared {
         match result {
             Ok(result) => {
                 let proven = process.finish(RUN_EXIT_TIMEOUT).is_ok();
-                let output = match result.output {
-                    Some(name) if proven => match keep_output(root, &dir.join(name)) {
-                        Ok(output) => Some(output),
-                        Err(error) => {
-                            self.release(slot, scratch, true, proven);
-                            return failed(error.into(), true);
-                        }
-                    },
-                    _ => None,
-                };
                 if !proven {
-                    self.release(slot, scratch, true, false);
+                    holder.release(true, false);
                     return failed(Error::new("exit", "the engine did not exit"), true);
                 }
-                self.release(slot, scratch, false, true);
+                let output = if let Some(name) = result.output {
+                    let path = dir.join(name);
+                    if let Workspace::Checkpoint(_, slot) = &holder {
+                        slot.finish(&path);
+                    } else {
+                        scratch::keep_result(dir, &path);
+                    }
+                    Some(Output {
+                        path,
+                        holder: Some(holder),
+                    })
+                } else {
+                    holder.release(false, true);
+                    None
+                };
                 Ending::Completed {
                     output,
                     report: result.report,
@@ -1288,52 +1372,31 @@ impl Shared {
                 process.report_failure(&crate::engine::job_name(&spec.job), &error);
                 // A failed or crashed engine keeps its checkpoint for a retry.
                 let proven = process.kill().is_ok();
-                self.release(slot, scratch, true, proven);
-                failed(error, spec.resumable)
+                holder.release(true, proven);
+                failed(error, resumable)
             }
         }
-    }
-
-    fn settle(&self, slot: Option<Slot>, keep: bool) {
-        if let Some(slot) = slot {
-            self.checkpoints.settle(slot, keep);
-        }
-    }
-
-    /// Settles an attempt's workspace once its engine is gone. When its
-    /// exit is not proven, everything stays locked until this process ends.
-    fn release(
-        &self,
-        slot: Option<Slot>,
-        scratch: Option<OwnedScratch>,
-        keep_checkpoint: bool,
-        proven: bool,
-    ) {
-        if !proven {
-            if let Some(slot) = slot {
-                slot.hold_until_exit();
-            }
-            if let Some(scratch) = scratch {
-                scratch.retain();
-            }
-            return;
-        }
-        self.settle(slot, keep_checkpoint);
-        drop(scratch);
     }
 }
 
-/// Moves a finished output out of the attempt's workspace into scratch of
-/// its own, so the workspace can go now and the output when it is used.
-fn keep_output(root: &Path, source: &Path) -> io::Result<Output> {
-    let holder = OwnedScratch::create(root)?;
-    let name = source.file_name().unwrap_or("output".as_ref());
-    let path = holder.path().join(name);
-    fs::rename(source, &path)?;
-    Ok(Output {
-        path,
-        _holder: holder,
-    })
+impl Workspace {
+    fn release(self, keep: bool, proven: bool) {
+        match self {
+            Self::Checkpoint(store, slot) if proven => store.settle(slot, keep),
+            Self::Checkpoint(_, slot) => slot.hold_until_exit(),
+            Self::Scratch(folder, edits) if !proven => {
+                folder.retain();
+                if let Some(edits) = edits {
+                    edits.keep();
+                }
+            }
+            Self::Scratch(folder, edits) => drop((edits, folder)),
+            #[cfg(test)]
+            Self::Barrier(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
 }
 
 #[cfg(test)]

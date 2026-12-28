@@ -17,7 +17,7 @@ use crate::{
 };
 use std::{
     io::{self, BufWriter},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const WINDOW: u32 = 64;
@@ -32,7 +32,10 @@ pub struct Request {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Saved { unavailable: Vec<u32> },
+    Saved {
+        unavailable: Vec<u32>,
+        path: PathBuf,
+    },
     NoText,
     Cancelled,
 }
@@ -69,7 +72,8 @@ impl Request {
                 strings.text("errors.ocr.exportDocx").to_owned(),
             ));
         }
-        Destination::select(path, &self.source.protected(), self.source.store.root())
+        self.source
+            .approve(path)
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
@@ -96,24 +100,16 @@ impl Request {
                 return Err(OutputNotice::diagnostic(title.to_owned(), error).with_receipt(receipt));
             }
         };
-        match self.export(&snapshot.inputs[0], destination, stop, progress) {
-            Ok(outcome) => Ok(outcome),
-            Err(Failure::Failed(error))
+        let input = &snapshot.inputs[0];
+        let failed = |failure| match failure {
+            Failure::Failed(error)
                 if stop.stopped() && error.kind() == io::ErrorKind::Interrupted =>
             {
                 Ok(Outcome::Cancelled)
             }
-            Err(failure) => Err(failure.report(strings)),
-        }
-    }
-
-    fn export(
-        &self,
-        input: &Path,
-        destination: Destination,
-        stop: &Stop,
-        progress: &dyn Fn(u32, u32),
-    ) -> Result<Outcome, Failure> {
+            failure => Err(failure.report(strings)),
+        };
+        let mut unreadable = 0usize;
         let target_pages: Vec<u32> = match &self.pages {
             Some(pages) => pages.clone(),
             None => (1..=self.source.total).collect(),
@@ -133,42 +129,52 @@ impl Request {
                 }
                 let end = (offset + WINDOW as usize).min(target_pages.len());
                 let numbers = &target_pages[offset..end];
-                let read = catalog::read_pages(input, numbers)
-                    .map_err(|error| io::Error::other(error.to_string()))?;
-                for (number, page) in read {
+                let read =
+                    catalog::read_pages(input, numbers, &|| stop.stopped()).map_err(|error| {
+                        if error.code == "cancelled" {
+                            io::ErrorKind::Interrupted.into()
+                        } else {
+                            io::Error::other(error.to_string())
+                        }
+                    })?;
+                for (number, page) in requested_pages(numbers, read) {
                     snapshot::check(stop)?;
                     drill::delay_at("docx-page");
-                    match page {
-                        Read::Page(page) => {
-                            if page.incomplete && unavailable.len() <= 5 {
-                                unavailable.push(number);
-                            }
-                            let docx = to_docx(&page, &self.reviewed);
-                            if !docx.text.trim().is_empty() {
-                                queued.push_back(docx);
-                            }
+                    if matches!(&page, Read::Unavailable)
+                        || matches!(&page, Read::Page(p) if p.incomplete)
+                    {
+                        unreadable += 1;
+                        if unavailable.len() <= 5 {
+                            unavailable.push(number);
                         }
-                        Read::Unavailable => {
-                            if unavailable.len() <= 5 {
-                                unavailable.push(number);
-                            }
+                    }
+                    if let Read::Page(page) = page {
+                        let docx = to_docx(&page, &self.reviewed);
+                        if !docx.text.trim().is_empty() {
+                            queued.push_back(docx);
                         }
-                        Read::Empty => {}
                     }
                 }
                 offset = end;
                 progress(offset as u32, total);
             }
         };
-        let Some(first) = next_page(&mut unavailable)? else {
-            return Ok(if stop.stopped() {
-                Outcome::Cancelled
-            } else {
-                Outcome::NoText
-            });
+        let mut pending = match next_page(&mut unavailable) {
+            Ok(None) => {
+                if stop.stopped() {
+                    return Ok(Outcome::Cancelled);
+                }
+                if unreadable > 0 {
+                    return Err(OutputNotice::plain(
+                        strings.count("errors.copy.unreadable", unreadable),
+                    ));
+                }
+                return Ok(Outcome::NoText);
+            }
+            Ok(Some(page)) => Some(page),
+            Err(error) => return failed(error.into()),
         };
-        let mut pending = Some(first);
-        destination.write(
+        match destination.write_document(
             self.source.store.root(),
             &|| snapshot::check(stop),
             |file| {
@@ -178,9 +184,37 @@ impl Request {
                 });
                 docx::write(BufWriter::new(file), pages, self.fallback_rtl, &|| {
                     stop.stopped()
-                })
+                })?;
+                Ok(!unavailable.is_empty())
             },
-        )?;
-        Ok(Outcome::Saved { unavailable })
+        ) {
+            Ok((_, path)) => Ok(Outcome::Saved { unavailable, path }),
+            Err(error) => failed(error),
+        }
     }
+}
+
+fn requested_pages(
+    numbers: &[u32],
+    read: Vec<(u32, Read)>,
+) -> impl Iterator<Item = (u32, Read)> + '_ {
+    let mut replies: std::collections::BTreeMap<_, _> = read.into_iter().collect();
+    numbers
+        .iter()
+        .map(move |&n| (n, replies.remove(&n).unwrap_or(Read::Unavailable)))
+}
+
+#[test]
+fn a_short_catalog_marks_missing_requested_pages_unavailable() {
+    let replies = vec![(1, Read::Empty), (3, Read::Empty)];
+    let pages: Vec<_> = requested_pages(&[1, 2, 3, 5], replies).collect();
+    assert!(matches!(
+        &pages[..],
+        [
+            (1, Read::Empty),
+            (2, Read::Unavailable),
+            (3, Read::Empty),
+            (5, Read::Unavailable)
+        ]
+    ));
 }

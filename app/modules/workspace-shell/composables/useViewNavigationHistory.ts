@@ -19,17 +19,27 @@ const FAR_NAVIGATION_ROW_THRESHOLD = 3;
 
 export type TNavigationHistoryDistance = 'far' | 'any';
 
+interface IHistoryEntry {
+    readonly anchor: IPdfSemanticAnchor;
+    readonly distance: TNavigationHistoryDistance;
+}
+
 export interface IViewNavigationHistoryState {
     readonly sessionKey: string | null;
-    readonly back: readonly IPdfSemanticAnchor[];
-    readonly forward: readonly IPdfSemanticAnchor[];
+    readonly back: readonly IHistoryEntry[];
+    readonly forward: readonly IHistoryEntry[];
     readonly rest: IPdfSemanticAnchor | null;
     readonly minDistance: TNavigationHistoryDistance;
 }
 
 export type TNavigationHistoryPeek =
     | { readonly kind: 'rest'; readonly anchor: IPdfSemanticAnchor }
-    | { readonly kind: 'stack'; readonly index: number; readonly anchor: IPdfSemanticAnchor };
+    | {
+          readonly kind: 'stack';
+          readonly index: number;
+          readonly anchor: IPdfSemanticAnchor;
+          readonly distance: TNavigationHistoryDistance;
+      };
 
 export function createEmptyViewNavigationHistoryState(sessionKey: string | null = null): IViewNavigationHistoryState {
     return Object.freeze({
@@ -84,97 +94,94 @@ export function isSameNavigationRow(pageA: number, pageB: number, viewMode: TPdf
     );
 }
 
+function samePosition(a: IPdfSemanticAnchor, b: IPdfSemanticAnchor) {
+    return a.page === b.page && Math.abs(a.pageXFraction - b.pageXFraction) < 1e-7 && Math.abs(a.pageYFraction - b.pageYFraction) < 1e-7;
+}
+
 export function shouldRecordNavigationJump(
-    fromPage: number,
-    toPage: number,
+    from: IPdfSemanticAnchor,
+    to: IPdfSemanticAnchor,
     minDistance: TNavigationHistoryDistance,
     viewMode: TPdfViewMode,
     totalPages: number,
 ) {
-    if (isSameNavigationRow(fromPage, toPage, viewMode, totalPages)) {
-        return false;
-    }
     if (minDistance === 'any') {
-        return true;
+        return !samePosition(from, to);
     }
     return (
-        Math.abs(getRowIndex(toPage, viewMode, totalPages) - getRowIndex(fromPage, viewMode, totalPages)) >= FAR_NAVIGATION_ROW_THRESHOLD
+        Math.abs(getRowIndex(to.page, viewMode, totalPages) - getRowIndex(from.page, viewMode, totalPages)) >= FAR_NAVIGATION_ROW_THRESHOLD
     );
 }
 
 function pushHistoryAnchor(
-    stack: readonly IPdfSemanticAnchor[],
-    anchor: IPdfSemanticAnchor,
+    stack: readonly IHistoryEntry[],
+    entry: IHistoryEntry,
     viewMode: TPdfViewMode,
     totalPages: number,
-): readonly IPdfSemanticAnchor[] {
-    const top = stack[stack.length - 1];
-    if (top && isSameNavigationRow(top.page, anchor.page, viewMode, totalPages)) {
-        return Object.freeze([...stack.slice(0, -1), anchor]);
+): readonly IHistoryEntry[] {
+    const top = stack.at(-1);
+    if (
+        top?.distance === 'far' &&
+        entry.distance === 'far' &&
+        isSameNavigationRow(top.anchor.page, entry.anchor.page, viewMode, totalPages)
+    ) {
+        return Object.freeze([...stack.slice(0, -1), entry]);
     }
-    const next = [...stack, anchor];
-    if (next.length > MAX_VIEW_NAVIGATION_HISTORY_ENTRIES) {
-        next.splice(0, next.length - MAX_VIEW_NAVIGATION_HISTORY_ENTRIES);
-    }
-    return Object.freeze(next);
+    return Object.freeze([...stack, entry].slice(-MAX_VIEW_NAVIGATION_HISTORY_ENTRIES));
 }
 
-function findTopNonSameRowIndex(stack: readonly IPdfSemanticAnchor[], herePage: number, viewMode: TPdfViewMode, totalPages: number) {
-    for (let index = stack.length - 1; index >= 0; index -= 1) {
-        const entry = stack[index];
-        if (entry && !isSameNavigationRow(entry.page, herePage, viewMode, totalPages)) {
-            return index;
-        }
-    }
-    return -1;
+function findPrior(stack: readonly IHistoryEntry[], here: IPdfSemanticAnchor, viewMode: TPdfViewMode, totalPages: number) {
+    return stack.findLastIndex(({ anchor, distance }) =>
+        distance === 'any' ? !samePosition(anchor, here) : !isSameNavigationRow(anchor.page, here.page, viewMode, totalPages),
+    );
 }
 
 export function peekNavigationBack(
     state: IViewNavigationHistoryState,
-    herePage: number,
+    here: IPdfSemanticAnchor,
     viewMode: TPdfViewMode,
     totalPages: number,
 ): TNavigationHistoryPeek | null {
     if (totalPages < 1) {
         return null;
     }
-    if (state.rest && shouldRecordNavigationJump(state.rest.page, herePage, state.minDistance, viewMode, totalPages)) {
+    if (state.rest && shouldRecordNavigationJump(state.rest, here, state.minDistance, viewMode, totalPages)) {
         return {
             kind: 'rest',
             anchor: state.rest,
         };
     }
-    const index = findTopNonSameRowIndex(state.back, herePage, viewMode, totalPages);
+    const index = findPrior(state.back, here, viewMode, totalPages);
     if (index < 0) {
         return null;
     }
     return {
         kind: 'stack',
         index,
-        anchor: state.back[index]!,
+        ...state.back[index]!,
     };
 }
 
 export function peekNavigationForward(
     state: IViewNavigationHistoryState,
-    herePage: number,
+    here: IPdfSemanticAnchor,
     viewMode: TPdfViewMode,
     totalPages: number,
 ): Extract<TNavigationHistoryPeek, { kind: 'stack' }> | null {
     if (totalPages < 1) {
         return null;
     }
-    if (state.rest && shouldRecordNavigationJump(state.rest.page, herePage, state.minDistance, viewMode, totalPages)) {
+    if (state.rest && shouldRecordNavigationJump(state.rest, here, state.minDistance, viewMode, totalPages)) {
         return null;
     }
-    const index = findTopNonSameRowIndex(state.forward, herePage, viewMode, totalPages);
+    const index = findPrior(state.forward, here, viewMode, totalPages);
     if (index < 0) {
         return null;
     }
     return {
         kind: 'stack',
         index,
-        anchor: state.forward[index]!,
+        ...state.forward[index]!,
     };
 }
 
@@ -187,10 +194,10 @@ export function settleViewNavigationHistoryState(
     nextMinDistance: TNavigationHistoryDistance = 'far',
 ): IViewNavigationHistoryState {
     const current = resolveSessionHistoryState(state, sessionKey);
-    if (current.rest && shouldRecordNavigationJump(current.rest.page, live.page, current.minDistance, viewMode, totalPages)) {
+    if (current.rest && shouldRecordNavigationJump(current.rest, live, current.minDistance, viewMode, totalPages)) {
         return Object.freeze({
             sessionKey,
-            back: pushHistoryAnchor(current.back, current.rest, viewMode, totalPages),
+            back: pushHistoryAnchor(current.back, { anchor: current.rest, distance: current.minDistance }, viewMode, totalPages),
             forward: Object.freeze([]),
             rest: live,
             minDistance: nextMinDistance,
@@ -205,16 +212,16 @@ export function settleViewNavigationHistoryState(
     });
 }
 
-function remapHistoryStack(stack: readonly IPdfSemanticAnchor[], delta: IPageIdentityDelta): readonly IPdfSemanticAnchor[] {
-    const remapped: IPdfSemanticAnchor[] = [];
+function remapHistoryStack(stack: readonly IHistoryEntry[], delta: IPageIdentityDelta): readonly IHistoryEntry[] {
+    const remapped: IHistoryEntry[] = [];
     for (const entry of stack) {
-        const nextPage = mapPageNumberThroughPageIdentityDelta(delta, requirePageNumber(entry.page));
+        const nextPage = mapPageNumberThroughPageIdentityDelta(delta, requirePageNumber(entry.anchor.page));
         if (nextPage === null) {
             continue;
         }
-        const mappedEntry = nextPage === entry.page ? entry : { ...entry, page: nextPage };
+        const mappedEntry = nextPage === entry.anchor.page ? entry : { ...entry, anchor: { ...entry.anchor, page: nextPage } };
         const previous = remapped[remapped.length - 1];
-        if (previous && previous.page === nextPage) {
+        if (previous && samePosition(previous.anchor, mappedEntry.anchor)) {
             remapped[remapped.length - 1] = mappedEntry;
             continue;
         }
@@ -415,28 +422,31 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
         { debounce: VIEW_NAVIGATION_HISTORY_SETTLE_MS },
     );
 
-    const effectiveHerePage = computed(() => {
-        const total = Math.trunc(deps.totalPages.value);
-        if (total < 1) {
-            return deps.navigationPage.value;
-        }
+    // The indicator may advance before the captured reading point leaves the sheet.
+    const here = computed(() => {
         const ticket = deps.openSurface.navigationTicket.value;
-        const inFlightHistoryAnchor = ticket ? getTicketHistoryAnchor(ticket) : null;
-        return inFlightHistoryAnchor ? clampPage(inFlightHistoryAnchor.page, total) : deps.navigationPage.value;
+        if (ticket) {
+            const target = getTicketHistoryAnchor(ticket);
+            return target ? clampAnchorToDocument(target, deps.totalPages.value) : createPageTopAnchor(deps.navigationPage.value);
+        }
+        // Capture also depends on scrolling within a single page.
+        void readerInteractionEpoch.value;
+        void deps.currentPage.value;
+        return readLiveAnchor() ?? createPageTopAnchor(deps.navigationPage.value);
     });
 
     const canNavigateBack = computed(() => {
         if (!isInteractive.value) {
             return false;
         }
-        return peekNavigationBack(currentState.value, effectiveHerePage.value, deps.viewMode.value, deps.totalPages.value) !== null;
+        return peekNavigationBack(currentState.value, here.value, deps.viewMode.value, deps.totalPages.value) !== null;
     });
 
     const canNavigateForward = computed(() => {
         if (!isInteractive.value) {
             return false;
         }
-        return peekNavigationForward(currentState.value, effectiveHerePage.value, deps.viewMode.value, deps.totalPages.value) !== null;
+        return peekNavigationForward(currentState.value, here.value, deps.viewMode.value, deps.totalPages.value) !== null;
     });
 
     function step(direction: 'back' | 'forward'): boolean {
@@ -448,35 +458,30 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
         const viewMode = deps.viewMode.value;
         const state = resolveSessionHistoryState(deps.state.value, sessionKey);
         const ticket = deps.openSurface.navigationTicket.value;
-        const inFlightHistoryAnchor = ticket ? getTicketHistoryAnchor(ticket) : null;
-        const herePage = inFlightHistoryAnchor ? clampPage(inFlightHistoryAnchor.page, total) : deps.navigationPage.value;
         const hit =
             direction === 'back'
-                ? peekNavigationBack(state, herePage, viewMode, total)
-                : peekNavigationForward(state, herePage, viewMode, total);
+                ? peekNavigationBack(state, here.value, viewMode, total)
+                : peekNavigationForward(state, here.value, viewMode, total);
         if (!hit) {
             return false;
         }
 
-        const isNonHistoryTicketInFlight = ticket !== null && inFlightHistoryAnchor === null;
-        const live = inFlightHistoryAnchor
-            ? clampAnchorToDocument(inFlightHistoryAnchor, total)
-            : isNonHistoryTicketInFlight
-              ? null
-              : readLiveAnchor();
+        const live = ticket && !getTicketHistoryAnchor(ticket) ? null : here.value;
 
         let nextBack = state.back;
         let nextForward = state.forward;
         if (direction === 'back') {
             if (hit.kind === 'rest') {
-                nextForward = live ? Object.freeze([live]) : Object.freeze([]);
+                nextForward = live ? Object.freeze([{ anchor: live, distance: state.minDistance }]) : Object.freeze([]);
             } else {
                 nextBack = Object.freeze(state.back.slice(0, hit.index));
-                nextForward = live ? pushHistoryAnchor(state.forward, live, viewMode, total) : state.forward;
+                nextForward = live
+                    ? pushHistoryAnchor(state.forward, { anchor: live, distance: hit.distance }, viewMode, total)
+                    : state.forward;
             }
         } else if (hit.kind === 'stack') {
             nextForward = Object.freeze(state.forward.slice(0, hit.index));
-            nextBack = live ? pushHistoryAnchor(state.back, live, viewMode, total) : state.back;
+            nextBack = live ? pushHistoryAnchor(state.back, { anchor: live, distance: hit.distance }, viewMode, total) : state.back;
         }
 
         const previousState = deps.state.value;

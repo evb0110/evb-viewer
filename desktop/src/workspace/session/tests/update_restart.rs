@@ -194,8 +194,120 @@ fn settle(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints, cx: &mut gpui
 fn ask_restart(cx: &mut gpui::TestAppContext) -> Rc<Cell<Option<bool>>> {
     let ready = Rc::new(Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
     ready
+}
+
+#[gpui::test]
+fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::runtime::Assistant;
+    let (_root, mut view, owner, field) = assistant_with_attachment(cx);
+    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 }));
+    let image = cx.read(can_restart);
+    assert_eq!(cx.read(restart_hold_key), "updates.draftPending");
+    view.simulate_input("Keep this");
+    cx.update(|cx| {
+        let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
+        assert_eq!(panel.images.len(), 1);
+        panel.images.clear();
+        panel.open = false;
+    });
+    let hidden_text = cx.read(can_restart);
+    cx.update(|cx| {
+        use crate::shell::settings::PreferenceEdit;
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(false), cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(can_restart));
+    assert_eq!(cx.read(restart_hold_key), "updates.draftOff");
+    cx.update(|cx| {
+        assert_eq!(field.read(cx).text(), "Keep this");
+        field.update(cx, |field, cx| field.clear_text(cx));
+    });
+    assert_eq!(
+        [image, hidden_text, cx.read(can_restart)],
+        [false, false, true]
+    );
+    view.update(|window, cx| {
+        field.update(cx, |field, cx| field.set_text(" ", window, cx));
+    });
+    assert!(cx.read(can_restart), "a blank message cannot be sent");
+}
+
+#[gpui::test]
+fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, Command, StateSummary, test_support};
+    use crate::assistant::runtime::Assistant;
+    use crate::shell::settings::PreferenceEdit::AssistantPanelEnabled;
+    let (root, mut view, owner, field) = assistant_with_attachment(cx);
+    view.simulate_input("Keep this");
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        // Restart drains the preference writes made when Assistant is toggled.
+        cx.set_global(Settings::load(Some(root.path())));
+        Settings::set_preference(AssistantPanelEnabled(false), cx);
+    });
+    view.dispatch_action(crate::shell::commands::CombineFiles);
+    view.run_until_parked();
+    let combine = cx.read(|cx| first.read(cx).unwrap().active_viewer().unwrap().clone());
+    cx.update(|cx| {
+        combine.update(cx, |v, cx| {
+            v.queue_combine_for_test(vec![root.path().join("document.pdf")], cx)
+        });
+    });
+    move_shown_tab(first, cx);
+    cx.update(|cx| {
+        assert_eq!(workspaces(cx).len(), 2);
+        let session = cx.global_mut::<Session>();
+        session.settled = false;
+        session.inspected = None;
+    });
+    let answer = Rc::new(Cell::new(None));
+    let held = answer.clone();
+    cx.update(|cx| begin_update_restart(move |result, _| held.set(Some(result)), cx));
+    let key = answer.get().unwrap().unwrap_err();
+    assert_eq!(key, "updates.draftOff");
+    cx.update(|cx| {
+        test_support::install_mock(
+            StateSummary::Held {
+                version: "0.2.2".into(),
+                key,
+            },
+            cx,
+        );
+        Settings::set_preference(AssistantPanelEnabled(true), cx);
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .images
+            .clear();
+        field.update(cx, |field, cx| field.clear_text(cx));
+    });
+    assert_eq!(cx.read(restart_hold_key), "updates.combinePending");
+    cx.update(|cx| {
+        let moved = workspaces(cx).into_iter().find(|w| *w != first).unwrap();
+        let list = moved.read(cx).unwrap().active_viewer().unwrap().clone();
+        list.update(cx, |v, _| v.clear_combine_for_test());
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 });
+        assert_eq!(
+            update::dialog_presentation(cx).description,
+            cx.global::<Settings>().active.strings.text(key)
+        );
+        update::perform(Command::Cancel, cx);
+        assert!(matches!(
+            test_support::summary(cx),
+            StateSummary::Ready { .. }
+        ));
+        update::perform(Command::Install, cx);
+        assert!(matches!(
+            test_support::summary(cx),
+            StateSummary::Preserving { .. }
+        ));
+    });
+    let retry = ask_restart(cx);
+    cx.run_until_parked();
+    assert_eq!(retry.get(), Some(true));
 }
 
 fn dialogs(cx: &mut gpui::TestAppContext) -> usize {
@@ -276,7 +388,9 @@ fn only_the_document_whose_draft_was_not_written_asks(cx: &mut gpui::TestAppCont
     cx.run_until_parked();
 
     // Without the windows' checkpoints no answer helps: refused, no question.
-    let refused = ask_restart(cx);
+    let refused = Rc::new(Cell::new(None));
+    let answer = refused.clone();
+    cx.update(|cx| begin_update_restart(move |result, _| answer.set(Some(result)), cx));
     for _ in 0..10 {
         cx.run_until_parked();
         for job in writes.try_iter() {
@@ -285,7 +399,8 @@ fn only_the_document_whose_draft_was_not_written_asks(cx: &mut gpui::TestAppCont
             }
         }
     }
-    assert_eq!((refused.get(), dialogs(cx)), (Some(false), 0));
+    assert_eq!(refused.get(), Some(Err("updates.draftNotKept")));
+    assert_eq!(dialogs(cx), 0);
 
     let window = cx.read(|cx| workspaces(cx)[1]);
     let cancelled = ask_restart(cx);
@@ -636,7 +751,7 @@ fn the_restart_keeps_work_on_a_private_copy_when_the_file_changed(cx: &mut gpui:
     settle(&writes, &profile.checkpoints, cx);
     assert!(futures::executor::block_on(first));
     cx.read(|cx| shared.read(cx).edits.clone().unwrap())
-        .keep_copy();
+        .keep_copy(&mut Default::default());
 
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(b"\n% another program\n");
@@ -874,7 +989,7 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
         },
         StateSummary::Held {
             version: "0.2.1".into(),
-            refusal: false,
+            key: "updates.restartHeldDescription",
         },
     ] {
         cx.update(|cx| test_support::set_state(unsealed.clone(), cx));
@@ -1277,7 +1392,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     view.update(|window, cx| {
@@ -1553,7 +1668,7 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     assert_eq!(
@@ -1603,7 +1718,7 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
     let ready2 = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -1665,7 +1780,7 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
@@ -1695,7 +1810,7 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
     let ready2 = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -1797,7 +1912,7 @@ fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -1932,7 +2047,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     assert_eq!(
@@ -2003,7 +2118,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
     let ready2 = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2098,7 +2213,7 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
     let held = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2170,7 +2285,7 @@ fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2328,7 +2443,7 @@ fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2415,7 +2530,7 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2561,7 +2676,7 @@ fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_co
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        begin_update_restart(move |ok, _| done.set(Some(ok.is_ok())), cx);
         ready
     });
     for _ in 0..10 {
@@ -2634,4 +2749,60 @@ fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_co
         );
     });
     std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Restore a stored working revision and a source with draft-only edits through real claims.
+#[gpui::test]
+fn scan_choices_survive_restart_and_a_second_crash(
+    cx: &mut gpui::TestAppContext,
+    next: &mut gpui::TestAppContext,
+    later: &mut gpui::TestAppContext,
+) {
+    let profile = Profile::new("scan-bound-restart");
+    let (writes, documents) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        cx.global_mut::<Session>().profile = Some(profile.root.clone());
+        let (shared, seed) = profile.unnamed("Combined.pdf", cx);
+        let (source, other) = profile.changed("book.pdf", cx);
+        window::open(options, vec![seed, other], None, cx);
+        (writes, [shared, source])
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    cx.update(|cx| {
+        for doc in documents {
+            doc.update(cx, |d, cx| {
+                assert!(d.edit_scan(1, |o| o.edit_page(1, |p| p.excluded = true), cx))
+            });
+        }
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    cx.update(finish_update_restart);
+    settle(&writes, &profile.checkpoints, cx);
+    for app in [next, later] {
+        let (writes, _open) = profile.reopen(app);
+        let docs = app.update(|cx| {
+            cx.global_mut::<Session>().profile = Some(profile.root.clone());
+            let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            let docs = tabs
+                .into_iter()
+                .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+                .collect::<Vec<_>>();
+            for doc in &docs {
+                doc.update(cx, |d, cx| d.open_scan(1, cx));
+            }
+            docs
+        });
+        settle(&writes, &profile.checkpoints, app);
+        app.read(|cx| {
+            for doc in docs {
+                let doc = doc.read(cx);
+                assert!(doc.scan.options.page(1).excluded, "lost {}", doc.name());
+            }
+        });
+    }
+    std::fs::remove_dir_all(profile.root).unwrap();
 }

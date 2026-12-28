@@ -148,7 +148,9 @@ pub fn recognizes(
     languages: &[String],
 ) -> bool {
     let class = classify(text, v, languages);
-    if class.should_ocr(policy, v, text, languages) {
+    if class.should_ocr(policy, v, text, languages)
+        || policy == Policy::ReplaceAll && v.hidden_text && v.uncertain.is_none()
+    {
         return true;
     }
     let Some(unreadable) = unreadable.filter(|_| !v.evb_ocr_layer) else {
@@ -230,7 +232,14 @@ pub fn select(mut input: SelectionInput) -> Selection {
             |reason: &str| format!("its existing text cannot be replaced safely ({reason})");
         let detail = if let Some(text) = input.texts.get(&n) {
             let unreadable = input.unreadable.get(&n).copied();
-            if !recognizes(policy, v, text, unreadable, &page.languages) {
+            // A damaged font or unresolved form can leave neither words nor
+            // boxes. Only counted unmapped glyphs establish what OCR can add.
+            if policy == Policy::MissingOnly
+                && text.trim().is_empty()
+                && (unreadable == Some(0) || v.uncertain.is_some())
+            {
+                unsupported("the page could not be inspected completely")
+            } else if !recognizes(policy, v, text, unreadable, &page.languages) {
                 if unreadable.is_some() && !v.evb_ocr_layer {
                     format!("part of its existing text cannot be read, and the readable part was kept under {name} policy")
                 } else {

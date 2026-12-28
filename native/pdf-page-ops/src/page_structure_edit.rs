@@ -898,6 +898,7 @@ fn page_subset<S: ByteSource>(
             outline_trees.push((source_index, tree));
         }
     }
+    let mut omitted = HashSet::new();
     if sources.len() == 1 {
         let source = sources[0];
         let mut annotations = crate::split_output::SplitAnnotationMap::new();
@@ -917,12 +918,15 @@ fn page_subset<S: ByteSource>(
             }
         }
         let identities = &clone_context.object_map;
+        let mut fields = crate::split_catalog::split_forms::FieldWalk::default();
         let form = crate::split_catalog::split_forms::split_form_with_copy(
             source,
             &mut clone_context.target,
             &annotations,
+            &mut fields,
             &mut |object| {
                 map_page_object_references(object, None, &mut |id| {
+                    let id = source.dereference(&Object::Reference(id))?.0.unwrap_or(id);
                     if let Some(copy) = identities.get(&(0, id)) {
                         return Ok(Object::Reference(*copy));
                     }
@@ -945,6 +949,40 @@ fn page_subset<S: ByteSource>(
         )?;
         if let Some(form) = form {
             catalog.set("AcroForm", form);
+            if page_sequence.len() < source_page_lists[0].len() {
+                let form = catalog.get(b"AcroForm")?.as_dict()?;
+                if form.has(b"XFA")
+                    && !matches!(form.get_deref(b"XFA", &clone_context.target)?, Object::Null)
+                {
+                    return Err("Cannot omit form answers from XFA".into());
+                }
+                let nodes = fields.original;
+                let original = answer_objects(source, nodes.iter().copied())?;
+                // Check ancestors before clearing any child overrides.
+                for (id, radio) in fields.affected.into_iter().rev() {
+                    reconcile_answers(&mut clone_context.target, id, radio)?;
+                }
+                let fields = fields.kept;
+                let retained = answer_objects(&clone_context.target, fields.values().copied())?;
+                omitted.extend(
+                    nodes
+                        .into_iter()
+                        .filter(|id| !fields.contains_key(id))
+                        .chain(original)
+                        .filter_map(|id| identities.get(&(0, id)).copied())
+                        .filter(|id| !retained.contains(id)),
+                );
+                if !omitted.is_empty() {
+                    disabled_actions = form_actions::scope_actions(
+                        &mut clone_context,
+                        &mut catalog,
+                        &mut outline_trees,
+                        &HashMap::new(),
+                        Vec::new(),
+                        Some(&omitted),
+                    )?;
+                }
+            }
         } else {
             catalog.remove(b"AcroForm");
         }
@@ -1070,6 +1108,12 @@ fn page_subset<S: ByteSource>(
         },
     );
     clone_context.target.prune_objects();
+    if omitted
+        .iter()
+        .any(|id| clone_context.target.objects.contains_key(id))
+    {
+        return Err("Cannot omit form answers linked elsewhere".into());
+    }
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
         // annotation or another catalog entry owns the same stream. Check
@@ -1514,6 +1558,7 @@ fn add_imported_fields(
             outlines,
             &renames_by_source,
             disabled,
+            None,
         );
     }
 
@@ -1804,6 +1849,7 @@ fn add_imported_fields(
         outlines,
         &renames_by_source,
         disabled,
+        None,
     )
 }
 
@@ -2227,6 +2273,97 @@ pub(crate) fn rewrite_da_font_names<'a>(
     Some(out)
 }
 
+fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()> {
+    for key in [b"V".as_slice(), b"DV", b"RV"] {
+        let field = doc.get_dictionary(id)?;
+        let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
+            continue;
+        };
+        let mut pending = kids.as_array()?.clone();
+        let mut widgets = Vec::new();
+        let mut used = false;
+        while let Some(item) = pending.pop() {
+            let child = doc.resolved(&item)?.as_dict()?;
+            if child.has(key) {
+                continue;
+            }
+            if let Ok(next) = child.get(b"Kids") {
+                pending.extend_from_slice(next.as_array()?);
+                continue;
+            }
+            if !radio {
+                used = true;
+                break;
+            }
+            if child
+                .get_deref(b"Subtype", doc)
+                .and_then(Object::as_name)
+                .ok()
+                != Some(b"Widget")
+            {
+                continue;
+            }
+            let normal = action_dictionary(doc, child, b"AP")
+                .and_then(|ap| action_dictionary(doc, ap, b"N"))
+                .ok_or("Cannot omit form answers with unknown radio options")?;
+            if normal.has(doc.resolved(value)?.as_name()?) {
+                used = true;
+                break;
+            }
+            widgets.push(item.as_reference()?);
+        }
+        if !used {
+            if key == b"V" {
+                for widget in widgets {
+                    doc.get_dictionary_mut(widget)?.set("AS", "Off");
+                }
+            }
+            let ancestors = std::iter::successors(
+                action_dictionary(doc, doc.get_dictionary(id)?, b"Parent"),
+                |p| action_dictionary(doc, p, b"Parent"),
+            );
+            if radio && key != b"RV" && ancestors.take(256).any(|p| p.has(key)) {
+                doc.get_dictionary_mut(id)?.set(key.to_vec(), "Off");
+            } else {
+                doc.get_dictionary_mut(id)?.remove(key);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Follow the answers and appearance states, stopping at streams. Their
+// resource dictionaries (fonts, images, etc.) can be shared by other pages.
+fn answer_objects(
+    doc: &Document,
+    fields: impl Iterator<Item = ObjectId>,
+) -> Result<HashSet<ObjectId>> {
+    let mut owned = HashSet::new();
+    let mut pending = Vec::new();
+    for id in fields {
+        let field = doc.get_dictionary(id)?;
+        for key in [b"V".as_slice(), b"DV", b"RV", b"AP"] {
+            pending.extend(field.get(key).ok());
+        }
+    }
+    let mut remaining = crate::catalog::CATALOG_WALK_NODE_LIMIT;
+    while let Some(item) = pending.pop() {
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or("Cannot omit form answers beyond traversal limit")?;
+        let (id, value) = doc.dereference(item)?;
+        if id.is_some_and(|id| !owned.insert(id)) {
+            continue;
+        }
+        match value {
+            Object::Array(items) => pending.extend(items),
+            Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, v)| v)),
+            _ => {}
+        }
+    }
+    Ok(owned)
+}
+
 /// Select field nodes in catalog order, visiting shared children only once.
 fn form_nodes(source: &Document, select: impl Fn(&Dictionary, bool) -> bool) -> Vec<ObjectId> {
     let Some(roots) = source
@@ -2549,6 +2686,12 @@ impl PageCloneContext<'_> {
     // worklist, so a long chain such as an outline's /Next links cannot
     // exhaust the stack the way recursing through each link did.
     fn map_indirect_object(&mut self, source_index: usize, object_id: ObjectId) -> ObjectId {
+        // A selector and the field it names must resolve to the same copy.
+        let object_id = self.sources[source_index]
+            .dereference(&Object::Reference(object_id))
+            .ok()
+            .and_then(|(id, _)| id)
+            .unwrap_or(object_id);
         if let Some(new_id) = self.object_map.get(&(source_index, object_id)) {
             return *new_id;
         }

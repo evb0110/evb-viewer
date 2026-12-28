@@ -53,8 +53,7 @@ pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str
 pub(crate) enum NoticeText {
     Key(&'static str),
     Limit(&'static str, usize),
-    Count(&'static str, usize),
-    CountTotal(&'static str, usize, usize),
+    CopyPages(&'static str, crate::selection::copy::ProblemPages, usize),
     FileName(&'static str, String),
     /// A page operation that failed, with the word that the document is as it was.
     Unchanged(&'static str),
@@ -74,8 +73,7 @@ impl NoticeText {
         match self {
             Self::Key(key)
             | Self::Limit(key, _)
-            | Self::Count(key, _)
-            | Self::CountTotal(key, _, _)
+            | Self::CopyPages(key, _, _)
             | Self::Page(key, _)
             | Self::Path(key, _)
             | Self::FileName(key, _)
@@ -96,10 +94,26 @@ impl NoticeText {
             Self::Path(key, path) => strings
                 .text(key)
                 .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display())),
-            Self::Count(key, n) => strings.count(key, *n),
-            Self::CountTotal(key, n, total) => strings
-                .count(key, *n)
-                .replace("{total}", &strings.format_uint(*total as u64)),
+            Self::CopyPages(key, pages, total) => {
+                let mut shown = 0;
+                let mut runs = Vec::new();
+                for &(start, end) in &pages.runs {
+                    shown += end - start + 1;
+                    let mut label = strings.format_uint(start as u64);
+                    if start != end {
+                        label.push('–');
+                        label.push_str(&strings.format_uint(end as u64));
+                    }
+                    runs.push(label);
+                }
+                if shown < pages.count {
+                    runs.push("…".into());
+                }
+                strings
+                    .count(key, pages.count)
+                    .replace("{total}", &strings.format_uint(*total as u64))
+                    .replace("{pages}", &runs.join(", "))
+            }
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
@@ -202,6 +216,7 @@ impl NoticeText {
             UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
             UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
+            UserReason::SignedOriginal => Self::Key("errors.save.signedOriginal"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
             UserReason::AnnotationsUnreadable => {
                 Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
@@ -757,6 +772,7 @@ mod tests {
             UserReason::HistoryBusy,
             UserReason::HistoryAfterSave,
             UserReason::HistoryFileChanged,
+            UserReason::SignedOriginal,
             UserReason::SaveReadingAnnotations,
             UserReason::AnnotationsUnreadable,
             UserReason::SaveApplyingOcr,
@@ -771,6 +787,10 @@ mod tests {
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),
         ];
+        let mut pages = crate::selection::copy::ProblemPages::default();
+        for page in [1, 3, 4] {
+            pages.add(page);
+        }
         let notices = reasons
             .iter()
             .map(NoticeText::for_reason)
@@ -822,11 +842,11 @@ mod tests {
                 NoticeText::Key("errors.save.tooLarge"),
                 NoticeText::Key("errors.save.fileChanged"),
                 NoticeText::Key("errors.save.workingCopyGone"),
-                NoticeText::Count("errors.copy.partial", 3),
-                NoticeText::Count("errors.copy.unreadable", 3),
+                NoticeText::CopyPages("errors.copy.partial", pages.clone(), 7),
+                NoticeText::CopyPages("errors.copy.unreadable", pages.clone(), 7),
                 NoticeText::Key("errors.copy.notLoaded"),
                 NoticeText::Key("errors.copy.truncated"),
-                NoticeText::CountTotal("errors.copy.partialTotal", 3, 7),
+                NoticeText::CopyPages("errors.copy.partialTotal", pages, 7),
                 NoticeText::Key("errors.copy.failed"),
                 NoticeText::Key("errors.capture.failed"),
                 NoticeText::Key("errors.search.reopen"),
@@ -853,6 +873,7 @@ mod tests {
                         && !rendered.contains("{limit}")
                         && !rendered.contains("{path}")
                         && !rendered.contains("{page}")
+                        && !rendered.contains("{pages}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),
                     "{code}: {}",

@@ -70,6 +70,8 @@ pub(crate) struct PdfAnnotationParseReply {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PdfAnnotationParseNote {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) generated_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u64,
@@ -145,6 +147,10 @@ pub(crate) enum AnnotationRelationship {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PdfAnnotationParseHighlight {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) generated_name: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u64,
     pub(crate) object_number: u64,
     pub(crate) generation_number: u64,
@@ -437,7 +443,40 @@ struct PreparedAnnotationParseScan {
     unreadable_pages: BTreeSet<u64>,
 }
 
+/// Direct replies have no object number for Undo. Protect their entire chain or refuse.
+pub(crate) fn protect_inline_ancestors<'a>(
+    document: &'a impl PdfObjectSource,
+    mut dict: &'a Dictionary,
+    protected: &mut HashSet<ObjectId>,
+) -> bool {
+    let mut chain = HashSet::new();
+    while dict.has(b"IRT") {
+        let Ok(Some(AnnotationRelationship::Reply(parent))) =
+            classify_annotation_relationship(document, dict)
+        else {
+            return false;
+        };
+        if protected.contains(&parent) {
+            break;
+        }
+        if !chain.insert(parent) || chain.len() > MAX_ANNOTATION_REPLIES {
+            return false;
+        }
+        let Ok(ancestor) = document.dictionary(parent) else {
+            return false;
+        };
+        if annotation_subtype_name(document, ancestor).eq_ignore_ascii_case("Popup") {
+            return false;
+        }
+        dict = ancestor;
+    }
+    protected.extend(chain);
+    true
+}
+
 struct ParsedRelationshipIndex {
+    shared_popups: HashSet<ObjectId>,
+    inline_ancestors: HashSet<ObjectId>,
     /// Ordinary `/R` replies keyed by canonical parent `ObjectId`, storing
     /// `(listed_reply_id, canonical_reply_id, page_index)` in page & array order.
     reply_children: HashMap<ObjectId, Vec<(ObjectId, ObjectId, u64)>>,
@@ -458,7 +497,11 @@ fn prepare_annotation_parse_scan(
 ) -> Result<PreparedAnnotationParseScan> {
     let mut unreadable_pages = initial_unreadable_pages.clone();
     let mut readable_pages = Vec::new();
+    let mut inline_pages = BTreeSet::new();
+    let mut popups = HashSet::new();
     let mut relationship_index = ParsedRelationshipIndex {
+        shared_popups: HashSet::new(),
+        inline_ancestors: HashSet::new(),
         reply_children: HashMap::new(),
         group_primaries: HashSet::new(),
         relationships: HashMap::new(),
@@ -509,10 +552,26 @@ fn prepare_annotation_parse_scan(
             page_rotation,
         });
         for object in annots {
-            let Ok(listed_id) = object.as_reference() else {
-                if !matches!(object, Object::Dictionary(_) | Object::Null)
-                    || matches!(object, Object::Dictionary(dict) if dict.has(b"IRT"))
+            let mut record_popup = |dict: &Dictionary| {
+                if let Some(id) = annotation_related_ref(dict, b"Popup")
+                    .and_then(|id| canonical_indirect_id(document, id))
                 {
+                    if !popups.insert(id) {
+                        relationship_index.shared_popups.insert(id);
+                    }
+                }
+            };
+            let Ok(listed_id) = object.as_reference() else {
+                let protected = &mut relationship_index.inline_ancestors;
+                if let Object::Dictionary(dict) = object {
+                    record_popup(dict);
+                    if dict.has(b"IRT") {
+                        inline_pages.insert(page_index);
+                    }
+                    if !protect_inline_ancestors(document, dict, protected) {
+                        unreadable_pages.insert(page_index);
+                    }
+                } else if !matches!(object, Object::Null) {
                     unreadable_pages.insert(page_index);
                 }
                 continue;
@@ -521,6 +580,7 @@ fn prepare_annotation_parse_scan(
                 unreadable_pages.insert(page_index);
                 continue;
             };
+            record_popup(dict);
             if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
                 continue;
             }
@@ -584,6 +644,25 @@ fn prepare_annotation_parse_scan(
         None => for_each_tolerant_page_with_state(document, visit_page)?,
     };
 
+    // Only inline replies need proof that every ancestor is listed in /Annots.
+    let mut missing = relationship_index.inline_ancestors.clone();
+    for page in &readable_pages {
+        if missing.is_empty() {
+            break;
+        }
+        let list = document
+            .dictionary(page.page_id)
+            .and_then(|p| page_annotation_array(document, p));
+        for item in list.unwrap_or_default() {
+            if let Ok(id) = item.as_reference() {
+                missing.remove(&canonical_indirect_id(document, id).unwrap_or(id));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        unreadable_pages.extend(inline_pages);
+    }
+
     // The header precedes the streamed entries. Verify indexed replies before
     // publishing it, including a reply that became unavailable after indexing.
     for &(listed, _, page) in &relationship_index.relationship_records {
@@ -618,27 +697,17 @@ where
     let mut entry_count = 0_u64;
     let mut locked_reply_parents = Vec::new();
     let mut existing_names = HashSet::new();
-    // One document scan shares the existing raw graph cap (hex output is twice that size).
-    let mut remaining_recovery_bytes = MAX_RECOVERY_BYTES;
-    let mut emit = |mut entry| {
-        if let PdfAnnotationParseEntry::TextBox(parent) = &mut entry {
-            if !parent.read_only {
-                parent.recovery_data = capture_text_box_recovery(
-                    document,
-                    (parent.object_number as u32, parent.generation_number as u16),
-                    &mut remaining_recovery_bytes,
-                )
-                .ok();
-            }
-        }
-        on_entry(entry)
-    };
+    // Independent document allowances in raw bytes. Hex doubles the side-file cost.
+    let mut text_box_bytes = MAX_RECOVERY_BYTES;
+    let mut markup_bytes = 16 * 1024 * 1024;
     let mut visited_replies = HashSet::new();
     for page in &readable_pages {
         scan_page_annotations(
             document,
             page,
-            &mut emit,
+            &mut on_entry,
+            &mut text_box_bytes,
+            &mut markup_bytes,
             &mut entry_count,
             &mut locked_reply_parents,
             &mut existing_names,
@@ -653,7 +722,7 @@ where
         &relationship_index,
         &visited_replies,
         &mut existing_names,
-        &mut emit,
+        &mut on_entry,
         &mut entry_count,
     )?;
     Ok(AnnotationParseScan {
@@ -956,15 +1025,18 @@ fn parse_note_entry(
     if annotation_is_hidden(document, dict)? {
         return Err("Note is hidden".to_string());
     }
-    let read_only = force_read_only || annotation_is_restricted(document, dict)?;
+    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    let read_only = force_read_only
+        || annotation_is_restricted(document, dict)?
+        || rich_only(document, dict, &contents)?;
     let rect = read_annotation_rect(document, dict)?;
     let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
         .map_err(|error| error.to_string())?;
-    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
     let color = read_annotation_color(document, dict);
     let open = read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     Ok(PdfAnnotationParseNote {
+        generated_name: read_annotation_name(dict).as_deref() != Some(name.as_str()),
         recovery_data: None,
         page_index,
         location,
@@ -987,6 +1059,8 @@ fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
     page: &ReadablePage,
     on_entry: &mut F,
+    text_box_bytes: &mut usize,
+    markup_bytes: &mut usize,
     entry_count: &mut u64,
     locked_reply_parents: &mut Vec<String>,
     existing_names: &mut HashSet<String>,
@@ -1181,7 +1255,7 @@ where
         let mut reply_refs = BTreeMap::new();
         let mut reply_canonical_ids = Vec::new();
         let mut unreadable_replies = Vec::new();
-        let mut has_locked_reply = false;
+        let mut has_locked_reply = relationship_index.inline_ancestors.contains(&canonical_id);
         let replies = if entry.is_ok() {
             parse_replies(
                 document,
@@ -1199,15 +1273,39 @@ where
         let entry = entry.and_then(|mut entry| {
             let replies = replies?;
             let target = match &mut entry {
-                PdfAnnotationParseEntry::TextBox(parent) => &mut parent.replies,
-                PdfAnnotationParseEntry::Highlight(parent) => &mut parent.replies,
+                PdfAnnotationParseEntry::TextBox(parent) => {
+                    if !parent.read_only {
+                        parent.recovery_data =
+                            capture_text_box_recovery(document, object_id, text_box_bytes).ok();
+                    }
+                    &mut parent.replies
+                }
+                PdfAnnotationParseEntry::Highlight(parent) => {
+                    if !reply_refs.is_empty() {
+                        parent.recovery_data = capture_markup_thread(
+                            document,
+                            (object_id, page_index),
+                            &reply_refs,
+                            &relationship_index.shared_popups,
+                            markup_bytes,
+                        )
+                        .ok();
+                        has_locked_reply |= parent.recovery_data.is_none();
+                    }
+                    &mut parent.replies
+                }
                 PdfAnnotationParseEntry::Stamp(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Shape(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) if parent.read_only => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) => {
                     parent.recovery_data = Some(
-                        capture_note_recovery(document, (object_id, page_index), &reply_refs)
-                            .map_err(|error| error.to_string())?,
+                        capture_note_recovery(
+                            document,
+                            (object_id, page_index),
+                            &reply_refs,
+                            MAX_RECOVERY_BYTES,
+                        )
+                        .map_err(|error| error.to_string())?,
                     );
                     &mut parent.replies
                 }
@@ -1492,7 +1590,13 @@ fn parse_highlight_entry(
         .to_string()
     });
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
+    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    if rich_only(document, dict, &contents)? {
+        return Err("Text markup has rich text without plain text contents".into());
+    }
     Ok(PdfAnnotationParseHighlight {
+        generated_name: read_annotation_name(dict).as_deref() != Some(name),
+        recovery_data: None,
         replies: Vec::new(),
         page_index,
         object_number: u64::from(object_id.0),
@@ -1506,8 +1610,25 @@ fn parse_highlight_entry(
         quad_points,
         color,
         opacity: read_shape_opacity(document, dict),
-        contents: read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default(),
+        contents,
     })
+}
+
+pub(crate) fn rich_only(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+    text: &str,
+) -> std::result::Result<bool, String> {
+    if !text.is_empty() {
+        return Ok(false);
+    }
+    if resolve_optional(document, dict, b"RC")?.is_some() {
+        return Ok(true);
+    }
+    let Some(Object::Dictionary(popup)) = resolve_optional(document, dict, b"Popup")? else {
+        return Ok(false);
+    };
+    Ok(resolve_optional(document, popup, b"RC")?.is_some())
 }
 
 fn parse_highlight_quad_points(
@@ -3974,6 +4095,9 @@ mod tests {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
+                    written_name: Default::default(),
+                    recovery_data: None,
                     subtype: "Highlight".to_string(),
                     page_index: 0,
                     marker_rect: MarkerRect {
@@ -4644,6 +4768,51 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("replies"));
+    }
+
+    #[test]
+    fn inline_reply_protects_only_its_listed_ancestors_unless_the_chain_is_uncertain() {
+        let (mut doc, page) = single_page_writer_document();
+        let note = dictionary! {"Subtype" => "Text", "Contents" => text("ordinary"), "Rect" => rect(10.,10.,30.,30.)};
+        let other = doc.add_object(note.clone());
+        let parent = doc.add_object(note);
+        let middle = doc.add_object(dictionary! {"Subtype" => "Text", "IRT" => parent});
+        let alias = doc.add_object(Object::Reference(middle));
+        let reply = Object::Dictionary(dictionary! {"Subtype" => "Text", "IRT" => alias});
+        let entries = vec![reply, parent.into(), middle.into(), other.into()];
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", entries.clone());
+        let delete = |doc: &Document, target| {
+            collect_annotation_delete_batch(
+                doc,
+                &AnnotationListing::new(doc),
+                target,
+                &mut DeleteBatch::default(),
+            )
+        };
+        let scan = |doc: &Document| scan_parsed_annotations(doc, "", None, |_| Ok(())).unwrap();
+        let read = scan(&doc);
+        assert!(read.unreadable_pages.is_empty());
+        assert_eq!(read.locked_reply_parents, [format!("{} 0 R", parent.0)]);
+        assert!(delete(&doc, parent).is_err());
+        assert!(delete(&doc, middle).is_err());
+        delete(&doc, other).unwrap();
+
+        // An unlisted parent, a cycle and a dangling reference all leave the scope unknown.
+        let mut unlisted = entries.clone();
+        unlisted.remove(2);
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", unlisted);
+        assert_eq!(scan(&doc).unreadable_pages, [0]);
+        assert!(delete(&doc, other).is_err());
+        doc.get_dictionary_mut(page).unwrap().set("Annots", entries);
+        for target in [middle, (999, 0)] {
+            doc.get_dictionary_mut(middle).unwrap().set("IRT", target);
+            assert_eq!(scan(&doc).unreadable_pages, [0]);
+            assert!(delete(&doc, other).is_err());
+        }
     }
 
     fn single_page_writer_document() -> (Document, ObjectId) {

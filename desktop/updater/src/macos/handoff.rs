@@ -63,12 +63,34 @@ pub struct HandoffManifest {
     pub version: String,
     pub channel: HandoffChannel,
     pub cohort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_nightly: Option<bool>,
     /// The running app, if it is not the one at `target`. That one can be older.
     #[serde(default)]
     pub app: Option<u32>,
 }
 
 impl HandoffManifest {
+    pub fn new(
+        target: PathBuf,
+        version: String,
+        request: crate::CheckRequest<'_>,
+        app: Option<u32>,
+    ) -> Self {
+        Self {
+            schema: HANDOFF_SCHEMA,
+            target,
+            version,
+            channel: match request.channel {
+                Channel::Stable => HandoffChannel::Stable,
+                Channel::Nightly => HandoffChannel::Nightly,
+            },
+            native_nightly: request.handoff_nightly(),
+            cohort: request.cohort.map(str::to_owned),
+            app,
+        }
+    }
+
     pub fn load(dir: &Path) -> Result<Self, Error> {
         let path = dir.join(HANDOFF_FILE);
         let metadata =
@@ -475,6 +497,45 @@ fn end_group(leader: u32) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn inherited_stable_is_readable_by_0_2_1_but_nightly_opt_out_survives() {
+        // v0.2.1 HandoffManifest, including its strict field policy.
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Legacy {
+            schema: u32,
+            target: PathBuf,
+            version: String,
+            channel: HandoffChannel,
+            cohort: Option<String>,
+            #[serde(default)]
+            app: Option<u32>,
+        }
+        let handoff = |version, on| {
+            let running = crate::ReleaseTag::parse_version(version).unwrap();
+            let request = crate::CheckRequest {
+                running: &running,
+                channel: Channel::Stable,
+                native_nightly: Some(on),
+                cohort: None,
+            };
+            serde_json::to_value(HandoffManifest::new(
+                "/Applications/EVB Viewer.app".into(),
+                "0.2.3".into(),
+                request,
+                Some(123),
+            ))
+            .unwrap()
+        };
+        let stable = handoff("0.2.1", false);
+        let legacy: Legacy = serde_json::from_value(stable.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap(), stable);
+        let nightly = "0.2.2-nightly.20261228.1";
+        assert_eq!(handoff(nightly, false)["native_nightly"], false);
+        assert_eq!(handoff("0.2.1", true)["native_nightly"], true);
+        assert!(handoff(nightly, true).get("native_nightly").is_none());
+    }
 
     /// A helper that does what `script` says. It is no app, so macOS shows
     /// nothing about it. What it starts writes its number to `tool`.

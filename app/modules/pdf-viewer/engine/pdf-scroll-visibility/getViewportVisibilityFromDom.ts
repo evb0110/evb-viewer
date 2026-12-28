@@ -14,12 +14,14 @@ import {
     getLayoutRowHeight,
     getLayoutRowTop as getResolvedLayoutRowTop,
     readDocumentNavigationTopInset,
+    pageVisibilityScore,
+    atDocumentEnd,
+    getLayoutContentHeight,
 } from '@app/modules/document-viewer/public';
 
 interface IVisiblePageMetrics {
     range: IVisiblePageRange | null;
     mostVisiblePage: TPageNumber | null;
-    maxVisibleArea: number;
 }
 
 function normalizePageNumber(value: unknown) {
@@ -143,7 +145,7 @@ export function getViewportVisibilityFromLayout(
     let firstVisiblePage: TPageNumber | null = null;
     let lastVisiblePage: TPageNumber | null = null;
     let mostVisiblePage: TPageNumber | null = null;
-    let maxVisibleArea = 0;
+    let bestScore = -1;
     let firstVerticalPage: TPageNumber | null = null;
     let lastVerticalPage: TPageNumber | null = null;
     let mostVerticalPage: TPageNumber | null = null;
@@ -173,8 +175,9 @@ export function getViewportVisibilityFromLayout(
         }
         firstVisiblePage ??= pageNumber;
         lastVisiblePage = pageNumber;
-        if (visibleArea > maxVisibleArea) {
-            maxVisibleArea = visibleArea;
+        const score = pageVisibilityScore(visibleArea, pageWidth * pageHeight, clientWidth * container.clientHeight);
+        if (score > bestScore) {
+            bestScore = score;
             mostVisiblePage = pageNumber;
         }
     }
@@ -183,7 +186,9 @@ export function getViewportVisibilityFromLayout(
     if (resolvedFirst === null || resolvedLast === null) {
         return null;
     }
-    const resolvedMost = maxVisibleArea > 0 && mostVisiblePage !== null ? mostVisiblePage : mostVerticalPage;
+    const resolvedMost = atDocumentEnd(container.scrollTop + physicalScrollOrigin, container.clientHeight, getLayoutContentHeight(metrics))
+        ? requirePageNumber(totalPages)
+        : (mostVisiblePage ?? mostVerticalPage);
     return {
         range: {
             start: requirePageNumber(clamp(resolvedFirst, 1, totalPages), totalPages),
@@ -204,7 +209,7 @@ function collectVisiblePageMetrics(container: HTMLElement): IVisiblePageMetrics 
     let firstVisiblePage: TPageNumber | null = null;
     let lastVisiblePage: TPageNumber | null = null;
     let mostVisiblePage: TPageNumber | null = null;
-    let maxVisibleArea = 0;
+    let bestScore = -1;
 
     for (const pageElement of pageContainers) {
         if (isBufferedPageElement(pageElement)) {
@@ -233,8 +238,13 @@ function collectVisiblePageMetrics(container: HTMLElement): IVisiblePageMetrics 
             firstVisiblePage ??= pageNumber;
             lastVisiblePage = pageNumber;
 
-            if (visibleArea > maxVisibleArea) {
-                maxVisibleArea = visibleArea;
+            const score = pageVisibilityScore(
+                visibleArea,
+                pageElement.offsetWidth * pageElement.offsetHeight,
+                container.clientWidth * (viewportBottom - viewportTop),
+            );
+            if (score > bestScore) {
+                bestScore = score;
                 mostVisiblePage = pageNumber;
             }
         }
@@ -249,11 +259,15 @@ function collectVisiblePageMetrics(container: HTMLElement): IVisiblePageMetrics 
                   }
                 : null,
         mostVisiblePage,
-        maxVisibleArea,
     };
 }
 
-export function getViewportVisibilityFromDom(container: HTMLElement, totalPages: number): IViewportVisibilityResult {
+export function getViewportVisibilityFromDom(
+    container: HTMLElement,
+    totalPages: number,
+    metrics: IPdfPageLayoutMetrics | null = null,
+    physicalScrollOrigin = 0,
+): IViewportVisibilityResult {
     return measureDevPerf(
         'pdf:scroll-visibility',
         () => {
@@ -265,6 +279,16 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
             }
 
             const visible = collectVisiblePageMetrics(container);
+            // During a segment rebase the mounted pages can be empty. Let layout supply the range.
+            const height =
+                metrics?.base.totalPages === totalPages
+                    ? getLayoutContentHeight(metrics)
+                    : physicalScrollOrigin === 0
+                      ? container.scrollHeight
+                      : Infinity;
+            if (visible.range && atDocumentEnd(container.scrollTop + physicalScrollOrigin, container.clientHeight, height)) {
+                visible.mostVisiblePage = requirePageNumber(totalPages);
+            }
             return {
                 range: visible.range
                     ? {
@@ -273,9 +297,7 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
                       }
                     : null,
                 mostVisiblePage:
-                    visible.maxVisibleArea > 0 && visible.mostVisiblePage !== null
-                        ? requirePageNumber(clamp(visible.mostVisiblePage, 1, totalPages), totalPages)
-                        : null,
+                    visible.mostVisiblePage !== null ? requirePageNumber(clamp(visible.mostVisiblePage, 1, totalPages), totalPages) : null,
             };
         },
         {
@@ -310,7 +332,7 @@ export function getViewportVisibility(
             return layoutVisibility;
         }
     }
-    const domVisibility = getViewportVisibilityFromDom(container, totalPages);
+    const domVisibility = getViewportVisibilityFromDom(container, totalPages, metrics, physicalScrollOrigin);
     return domVisibility.range || domVisibility.mostVisiblePage !== null
         ? domVisibility
         : (getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin, options) ?? domVisibility);

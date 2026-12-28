@@ -27,6 +27,12 @@ impl Default for ExtractOptions {
     }
 }
 
+impl ExtractOptions {
+    pub(super) fn requires_extraction(self, count: usize, total: u32) -> bool {
+        count != total as usize || self != Self::default()
+    }
+}
+
 fn failed(error: Error) -> Error {
     Error {
         code: "extract".into(),
@@ -42,8 +48,7 @@ impl Source {
         path: PathBuf,
         strings: &Strings,
     ) -> Result<PdfCopy, Error> {
-        let store = self.store.root();
-        PdfCopy::select_since(closed, path, &self.protected(), store, strings).map_err(failed)
+        PdfCopy::select_since(closed, path, self, strings).map_err(failed)
     }
 
     /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.
@@ -64,33 +69,58 @@ impl Source {
             return Err(Error::new("extract", "Invalid pages"));
         }
         // Whatever step of the preparation the stop reached, it is the same end.
-        let output = self.selected(pages, options, stop).map_err(|error| {
-            if stop.stopped() {
-                Error::new("cancelled", "Job stopped")
-            } else {
-                error
-            }
-        })?;
+        for page in &mut pages {
+            *page += 1;
+        }
+        let ((output, report), signature_warning) = self
+            .snapshot(stop)
+            .and_then(|snapshot| {
+                let warning = snapshot.signature_warning(stop)?;
+                self.selected(&snapshot, &pages, options, stop)
+                    .map(|output| (output, warning))
+            })
+            .map_err(|error| {
+                if stop.stopped() {
+                    Error::new("cancelled", "Job stopped")
+                } else {
+                    error
+                }
+            })?;
         // From here on the answer counts despite a stop: it may say where a replaced file was kept.
-        copy.write_unless(stop, &output.path, strings)
+        let mut written = copy
+            .write_unless(stop, &output.path, strings)
+            .map(|written| Written {
+                signature_warning,
+                ..written
+            })
             .map_err(|error| {
                 if error.code == "cancelled" {
                     error
                 } else {
                     failed(error)
                 }
-            })
+            })?;
+        use crate::pilot_edit::combine::{FileLoss, file_name, pdf_losses};
+        if let Some(file) = file_name(&written.path) {
+            written.losses = pdf_losses(&report["data"])
+                .map(|(_, lost)| FileLoss {
+                    file: file.clone(),
+                    lost,
+                })
+                .collect();
+        }
+        Ok(written)
     }
 
-    /// A PDF of `pages`, in order and without repeats, in the engine's scratch folder.
-    fn selected(
+    /// A PDF of one-based `pages`, in order and without repeats, in the engine's scratch folder.
+    pub(super) fn selected(
         &self,
-        pages: Vec<u32>,
+        snapshot: &super::snapshot::Snapshot,
+        pages: &[u32],
         options: ExtractOptions,
         stop: &Stop,
-    ) -> Result<Output, Error> {
+    ) -> Result<(Output, serde_json::Value), Error> {
         let stopped = || stop.stopped();
-        let snapshot = self.snapshot(stop)?;
         let input = &snapshot.inputs[0];
         if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
             return Err(Error::new(
@@ -99,7 +129,6 @@ impl Source {
             ));
         }
         let count = pages.len() as u32;
-        let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
         let mut job_options = json!({"operation": "extractPages", "pages": pages});
         if !options.include_attachments || !options.include_metadata {
             job_options["payload"] = json!({
@@ -108,7 +137,7 @@ impl Source {
             });
         }
         let job = json!({"kind": "pdf-operation", "options": job_options});
-        let (output, _) =
+        let (output, report) =
             super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
         if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
             return Err(Error::new(
@@ -116,6 +145,6 @@ impl Source {
                 "The new PDF did not reopen as expected",
             ));
         }
-        Ok(output)
+        Ok((output, report))
     }
 }

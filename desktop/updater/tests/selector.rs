@@ -102,6 +102,7 @@ fn tag(text: &str) -> ReleaseTag {
 fn check(running: &ReleaseTag) -> CheckRequest<'_> {
     CheckRequest {
         running,
+        native_nightly: None,
         channel: Channel::Nightly,
         cohort: None,
     }
@@ -1458,10 +1459,10 @@ fn staged(
 
 #[test]
 fn stable_reads_the_electron_feed_of_each_target_from_github() {
-    for (target, policy, signer) in [
-        (WIN, UNSIGNED, ""),
-        (ARM, SIGNED, "Example"),
-        (MAC, APPLE, "TEST000001"),
+    for (target, policy, signer, query) in [
+        (WIN, UNSIGNED, "", "os=windows&arch=x64"),
+        (ARM, SIGNED, "Example", "os=windows&arch=arm64"),
+        (MAC, APPLE, "TEST000001", "os=macos&arch=arm64"),
     ] {
         let release = Release::new(target, LATER);
         let updater = release.updater(target, policy);
@@ -1480,6 +1481,7 @@ fn stable_reads_the_electron_feed_of_each_target_from_github() {
                 .iter()
                 .all(|(path, _)| !path.starts_with("/mirror/") && !path.starts_with(NEXT))
         );
+        assert_eq!(release.server.requests()[0].0, format!("{LATEST}?{query}"));
         // Neither the version that runs nor an older one is offered.
         for running in [tag(LATER), tag("v0.1.640")] {
             assert!(matches!(
@@ -1724,6 +1726,56 @@ const VIEWER_APPLE: PublisherPolicy = PublisherPolicy::MacDeveloperId {
 };
 
 #[test]
+fn native_nightly_choice_survives_stable_without_allowing_a_downgrade() {
+    let nightly = Release::for_product(MAC, "v0.2.2-nightly.20261226.1", true);
+    let release = Release::on(nightly.server, MAC, "v0.2.1", false);
+    landing(&release.server, NATIVE_MAC, &nightly.tag);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1");
+    let request = CheckRequest {
+        native_nightly: Some(true),
+        ..stable(&running)
+    };
+    assert_eq!(
+        available(&updater, &request).tag,
+        tag("v0.2.2-nightly.20261226.1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    assert_eq!(
+        updater
+            .recheck(&request, dir.path(), &Signer("TEST000001"))
+            .unwrap()
+            .tag(),
+        &tag("v0.2.2-nightly.20261226.1")
+    );
+    let newer = tag("v0.2.2");
+    assert!(matches!(
+        updater.check(&CheckRequest {
+            running: &newer,
+            ..request
+        }),
+        Ok(Selection::UpToDate { .. })
+    ));
+    let installed = tag("v0.2.2-nightly.20261226.1");
+    let off = CheckRequest {
+        running: &installed,
+        native_nightly: Some(false),
+        ..request
+    };
+    assert!(matches!(
+        updater.check(&off),
+        Ok(Selection::UpToDate { .. })
+    ));
+    assert!(!off.accepts(&tag("v0.2.3-nightly.20261226.1")));
+    let later = Release::on(release.server, MAC, "v0.2.2", false);
+    assert_eq!(
+        available(&later.updater(MAC, VIEWER_APPLE), &off).tag,
+        newer
+    );
+}
+
+#[test]
 fn native_nightly_still_updates_when_stable_is_down() {
     let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
     release.server.set(LATEST, Response::status(502));
@@ -1824,10 +1876,21 @@ fn native_nightly_outage_keeps_the_staged_update_when_stable_is_older() {
 #[test]
 fn native_nightly_rechecks_both_feeds_and_yields_to_stable() {
     let running = tag("v0.2.1-nightly.20261226.9");
-    let request = stable(&running);
+    let request = CheckRequest {
+        cohort: Some(COHORT),
+        ..stable(&running)
+    };
     let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
     let updater = release.updater(MAC, VIEWER_APPLE);
     let candidate = available(&updater, &request);
+    let requests = release.server.requests();
+    assert!(requests.iter().any(|(path, _)| path == NATIVE_MAC));
+    for (path, headers) in requests {
+        let cookie = headers
+            .to_ascii_lowercase()
+            .contains(&format!("cookie: evb_release_cohort={COHORT}"));
+        assert_eq!(cookie, path == format!("{LATEST}?os=macos&arch=arm64"));
+    }
     assert_eq!(
         candidate.artifact_name(),
         "EVB-Viewer-0.2.1-nightly.20261226.10-arm64.zip"

@@ -1055,16 +1055,23 @@ pub enum BlankVerdict {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PaperTurn {
+    Unknown,
+    Held,
+    #[serde(untagged)]
+    Angle(f64),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisOutputMetadata {
-    /// Measured on the untrimmed sheet, before any paper is removed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub intact_straight_frame: bool,
+    /// A nonzero proposal still needs the output-resolution perimeter check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_turn: Option<PaperTurn>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trim_margin_specks: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub straight_confirmed: bool,
     #[serde(default)]
     pub blank_verdict: BlankVerdict,
     pub half: PageHalf,
@@ -2366,17 +2373,7 @@ fn prepare_render_planes<'a, 'b>(
         }
         OutputMode::Color | OutputMode::Bw | OutputMode::Auto => None,
     };
-    let photo_preservation_alpha = match options.output_mode {
-        OutputMode::Grayscale => analysis_photo_preservation_alpha.as_deref(),
-        OutputMode::Mixed => analysis_photo_preservation_alpha.as_deref(),
-        OutputMode::Color
-            if output_mode_recommendation
-                .is_some_and(|recommendation| recommendation.diagnostics.significant_picture) =>
-        {
-            analysis_photo_preservation_alpha.as_deref()
-        }
-        OutputMode::Color | OutputMode::Bw | OutputMode::Auto => None,
-    };
+    let photo_preservation_alpha = analysis_photo_preservation_alpha.as_deref();
     let rotated_color_source = color_source.map(|image| match options.rotation {
         OrthogonalRotation::None => Cow::Borrowed(image),
         rotation => Cow::Owned(rotate_rgb_orthogonal(image, rotation)),
@@ -4080,286 +4077,116 @@ fn suppress_scanner_edge_bands(
     debug_assert!(text_vicinity_mask
         .is_none_or(|mask| { mask.width() == source.width() && mask.height() == source.height() }));
     let minimum_thickness = (dpi * 0.6 / 25.4).round().max(2.0) as usize;
-    let maximum_thickness = (dpi * 12.0 / 25.4).round().max(3.0) as usize;
     let edge_distance = (dpi * 10.0 / 25.4).round().max(4.0) as usize;
-    let width = source.width();
-    let height = source.height();
-    let wpl = source.words_per_line();
-    let src_words = source.words();
-    let mut row_counts = vec![0usize; height];
-    let mut picture_row_counts = vec![0usize; height];
-    let mut column_counts = vec![0usize; width];
-    let mut picture_column_counts = vec![0usize; width];
-    for (y, row_count) in row_counts.iter_mut().enumerate() {
-        let word_row = &src_words[y * wpl..(y + 1) * wpl];
-        let mut r_sum = 0usize;
-        for (wx, &word) in word_row.iter().enumerate() {
-            if word == 0 {
+    let boundary_contact = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
+    let (w, h) = (source.width(), source.height());
+    let mut removed = BinaryImage::new(w, h);
+    let components = ComponentMap::from_binary(source);
+    let mm = dpi / 25.4;
+    let boundary_depth = (mm * 32.).round() as usize;
+    let text = |x, y| text_vicinity_mask.is_some_and(|mask| mask.get(x, y));
+    // Grouping flush pieces proves coverage, not that each piece is dirt.
+    let mut coverage = vec![[0usize; 2]; w + 1];
+    for c in components.components() {
+        let width = c.right + 1 - c.left;
+        let height = c.bottom + 1 - c.top;
+        if (c.left == 0 || c.right + 1 == w) && c.area == width * height && height >= edge_distance
+        {
+            coverage[width][usize::from(c.left != 0)] += height;
+        }
+    }
+    // Reserve a quarter page per edge, then one page for broad candidates.
+    let mut edges = [w * h / 4; 4];
+    let mut broad = w * h;
+    for narrow in [true, false] {
+        for c in components.components() {
+            let width = c.right + 1 - c.left;
+            let height = c.bottom + 1 - c.top;
+            let x_gap = c.left.min(w - 1 - c.right);
+            let y_gap = c.top.min(h - 1 - c.bottom);
+            let candidate = |length, depth, gap, span| {
+                gap <= edge_distance
+                    && length >= edge_distance
+                    && depth >= minimum_thickness
+                    && (length >= depth * 2 || (gap <= boundary_contact && length * 10 >= span * 9))
+            };
+            let side = candidate(height, width, x_gap, h);
+            let end = candidate(width, height, y_gap, w)
+                && (width * 4 >= w * 3 || y_gap <= boundary_contact);
+            let left_right = side && x_gap + width <= boundary_depth;
+            let top_bottom = end && y_gap + height <= boundary_depth;
+            let budget = if left_right {
+                &mut edges[usize::from(c.left != x_gap)]
+            } else if top_bottom {
+                &mut edges[2 + usize::from(c.top != y_gap)]
+            } else {
+                &mut broad
+            };
+            if narrow != (left_right || top_bottom) || !(side || end) || width * height > *budget {
                 continue;
             }
-            r_sum += word.count_ones() as usize;
-            let base_x = wx * 32;
-            let mut rem = word;
-            while rem != 0 {
-                let bit = rem.leading_zeros() as usize;
-                rem &= !(1u32 << (31 - bit));
-                let x = base_x + bit;
-                if x < width {
-                    column_counts[x] += 1;
-                }
+            *budget -= width * height;
+            let pixels = components.pixels_for(c.label);
+            let (mut pictures, mut owned, mut dark, mut sum, mut rim) = (0, 0, 0, 0, 0);
+            for (x, y) in pixels.clone() {
+                rim += usize::from(x.min(w - 1 - x).min(y).min(h - 1 - y) < boundary_depth);
+                let picture = picture_mask.get(x, y);
+                pictures += usize::from(picture);
+                owned += usize::from(picture || text(x, y));
+                dark += usize::from(gray.get(x, y) <= 96);
+                sum += usize::from(gray.get(x, y));
             }
-        }
-        *row_count = r_sum;
-    }
-    if picture_mask.count_black() > 0 {
-        let pic_words = picture_mask.words();
-        for (y, pic_row_count) in picture_row_counts.iter_mut().enumerate() {
-            let word_row = &pic_words[y * wpl..(y + 1) * wpl];
-            let mut r_sum = 0usize;
-            for (wx, &word) in word_row.iter().enumerate() {
-                if word == 0 {
+            let (major, minor) = (width.max(height), width.min(height));
+            let rule = major >= (mm * 15.).round().max(24.) as usize
+                && minor <= (mm * 2.5).round().max(3.) as usize
+                && major >= minor * 8
+                && c.area as f64 <= major as f64 * mm.max(2.5)
+                && dark * 4 >= c.area;
+            let shadow = left_right
+                && !rule
+                && c.area >= (mm * mm * 12.).round().max(16.) as usize
+                && sum >= c.area * 72;
+            if rim * 4 < c.area * 3 || pictures * 4 >= c.area || (owned * 4 >= c.area && !shadow) {
+                continue;
+            }
+            let grouped = x_gap == 0
+                && c.area == width * height
+                && coverage[width][usize::from(c.left != 0)] * 4 >= h * 3;
+            for (vertical, eligible, length, depth, gap, span) in [
+                (true, side, height, width, x_gap, h),
+                (false, end, width, height, y_gap, w),
+            ] {
+                if !eligible || (rule && gap > boundary_contact) {
                     continue;
                 }
-                r_sum += word.count_ones() as usize;
-                let base_x = wx * 32;
-                let mut rem = word;
-                while rem != 0 {
-                    let bit = rem.leading_zeros() as usize;
-                    rem &= !(1u32 << (31 - bit));
-                    let x = base_x + bit;
-                    if x < width {
-                        picture_column_counts[x] += 1;
+                let allow_dark = depth <= (mm * 12.).round() as usize
+                    && length >= depth * 2
+                    && (length * 4 >= span * 3
+                        || (vertical && grouped)
+                        || (length >= depth * 8 && c.area * 2 < length * depth));
+                crate::engine::scanner_strip::mark_tracks(
+                    &mut removed,
+                    gray,
+                    c,
+                    pixels.clone(),
+                    vertical,
+                    minimum_thickness..=boundary_depth.saturating_sub(gap),
+                    allow_dark,
+                );
+            }
+            if owned > 0 {
+                for (x, y) in pixels {
+                    if removed.get(x, y)
+                        && (picture_mask.get(x, y)
+                            || (text(x, y) && (!shadow || gray.get(x, y) <= 96)))
+                    {
+                        removed.set(x, y, false);
                     }
                 }
             }
-            *pic_row_count = r_sum;
         }
     }
-    let horizontal_bands = dense_edge_band_runs(
-        &row_counts,
-        &picture_row_counts,
-        source.width(),
-        minimum_thickness,
-        maximum_thickness,
-        edge_distance,
-    );
-    let vertical_bands = dense_edge_band_runs(
-        &column_counts,
-        &picture_column_counts,
-        source.height(),
-        minimum_thickness,
-        maximum_thickness,
-        edge_distance,
-    );
-    let mut removed = BinaryImage::new(source.width(), source.height());
-    for (top, bottom) in horizontal_bands {
-        for y in top..=bottom {
-            for x in 0..source.width() {
-                removed.set(x, y, true);
-            }
-        }
-    }
-    for (left, right) in vertical_bands {
-        for y in 0..source.height() {
-            for x in left..=right {
-                removed.set(x, y, true);
-            }
-        }
-    }
-    let mut cleaned = source.subtract(&removed);
-    // Thresholding a scan shadow can produce a long crescent or a broken cloud
-    // rather than a row/column-dense band. Remove those connected components
-    // only when their geometry belongs to the physical scan boundary and the
-    // page's picture/text ownership masks do not claim them. This deliberately
-    // makes ownership, not darkness, the content decision.
-    let components = ComponentMap::from_binary(&cleaned);
-    let mut owned_pixels = vec![0usize; components.components().len() + 1];
-    let mut picture_owned_pixels = vec![0usize; components.components().len() + 1];
-    let mut boundary_pixels = vec![0usize; components.components().len() + 1];
-    let mut luminance_sum = vec![0usize; components.components().len() + 1];
-    let mut dark_core_pixels = vec![0usize; components.components().len() + 1];
-    let boundary_depth = (dpi * 32.0 / 25.4).round().max(8.0) as usize;
-    for y in 0..cleaned.height() {
-        for x in 0..cleaned.width() {
-            if !cleaned.get(x, y) {
-                continue;
-            }
-            let label = components.label_at(x, y) as usize;
-            if label == 0 {
-                continue;
-            }
-            let sample = gray.get(x, y);
-            luminance_sum[label] += usize::from(sample);
-            if sample <= 96 {
-                dark_core_pixels[label] += 1;
-            }
-            if x < boundary_depth
-                || y < boundary_depth
-                || source.width().saturating_sub(x) <= boundary_depth
-                || source.height().saturating_sub(y) <= boundary_depth
-            {
-                boundary_pixels[label] += 1;
-            }
-            if picture_mask.get(x, y) {
-                picture_owned_pixels[label] += 1;
-            }
-            if picture_mask.get(x, y) || text_vicinity_mask.is_some_and(|mask| mask.get(x, y)) {
-                owned_pixels[label] += 1;
-            }
-        }
-    }
-    // "Contacts the scanner boundary" must mean the physical edge, not the
-    // ordinary page margin. A 30 mm contact band treated headings, ornaments,
-    // stamps, and marginal notes as scanner shadows. Broad inset shadows are
-    // still handled by `mostly_boundary_shadow` below.
-    let boundary_contact = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
-    let minimum_boundary_span = (dpi * 3.0 / 25.4).round().max(3.0) as usize;
-    let minimum_boundary_area = ((dpi / 25.4).powi(2) * 12.0).round().max(16.0) as usize;
-    let rule_minimum_span = (dpi * 15.0 / 25.4).round().max(24.0) as usize;
-    let rule_maximum_thickness = (dpi * 2.5 / 25.4).round().max(3.0) as usize;
-    let rule_maximum_mean_stroke = (dpi * 1.0 / 25.4).max(2.5);
-    let remove_component = |component: &scan_primitives::Component| {
-        let width = component.right - component.left + 1;
-        let height = component.bottom - component.top + 1;
-        let major = width.max(height);
-        let minor = width.min(height);
-        // Tight content crops bring printed header rules and table borders
-        // inside the 32 mm boundary-shadow depth. Keep crisp, thin, dark-core
-        // printed rules out of `mostly_boundary_shadow` while still allowing
-        // components that touch the physical scan boundary to be caught by the
-        // explicit boundary-contact branches below.
-        let printed_rule = major >= rule_minimum_span
-            && minor <= rule_maximum_thickness
-            && major >= minor.saturating_mul(8)
-            && (component.area as f64) <= (major as f64) * rule_maximum_mean_stroke
-            && dark_core_pixels[component.label as usize].saturating_mul(4) >= component.area;
-        let left_boundary = component.left <= boundary_contact
-            && component.right <= boundary_depth
-            && height >= minimum_boundary_span
-            && width >= minimum_thickness;
-        let right_boundary = source
-            .width()
-            .saturating_sub(1)
-            .saturating_sub(component.right)
-            <= boundary_contact
-            && source.width().saturating_sub(component.left) <= boundary_depth
-            && height >= minimum_boundary_span
-            && width >= minimum_thickness;
-        let top_boundary = component.top <= boundary_contact
-            && component.bottom <= boundary_depth
-            && width >= minimum_boundary_span
-            && height >= minimum_thickness;
-        let bottom_boundary = source
-            .height()
-            .saturating_sub(1)
-            .saturating_sub(component.bottom)
-            <= boundary_contact
-            && source.height().saturating_sub(component.top) <= boundary_depth
-            && width >= minimum_boundary_span
-            && height >= minimum_thickness;
-        // Keep the ordinary 3 mm contact rule narrow enough for marginal
-        // content, but allow a tall, deep scanner rail to use the existing
-        // 10 mm edge-distance contract. The span/area/depth/thickness gates
-        // and ownership guard keep this bounded to catastrophic rails.
-        let tall_deep_left_boundary = !printed_rule
-            && component.left <= edge_distance
-            && component.right <= boundary_depth
-            && height >= edge_distance
-            && component.area >= minimum_boundary_area
-            && height >= minimum_boundary_span
-            && width >= minimum_thickness;
-        let tall_deep_right_boundary = !printed_rule
-            && source
-                .width()
-                .saturating_sub(1)
-                .saturating_sub(component.right)
-                <= edge_distance
-            && source.width().saturating_sub(component.left) <= boundary_depth
-            && height >= edge_distance
-            && component.area >= minimum_boundary_area
-            && height >= minimum_boundary_span
-            && width >= minimum_thickness;
-        let mostly_boundary_shadow = !printed_rule
-            && component.area >= minimum_boundary_area
-            && boundary_pixels[component.label as usize].saturating_mul(4)
-                >= component.area.saturating_mul(3)
-            && luminance_sum[component.label as usize] >= component.area.saturating_mul(72);
-        let owned = owned_pixels[component.label as usize].saturating_mul(4) >= component.area;
-        let picture_owned =
-            picture_owned_pixels[component.label as usize].saturating_mul(4) >= component.area;
-        // Full-resolution text recall can claim a scanner rail as semantic ink
-        // even when the picture mask correctly excludes it. Let only the
-        // strongest tall/deep shadow geometry override that text-only claim;
-        // picture ownership remains absolute, and dark marginalia does not
-        // satisfy the pale-shadow gate.
-        let text_owned_tall_deep_shadow = !picture_owned
-            && mostly_boundary_shadow
-            && (tall_deep_left_boundary || tall_deep_right_boundary);
-        if owned && !text_owned_tall_deep_shadow {
-            return false;
-        }
-        left_boundary
-            || right_boundary
-            || tall_deep_left_boundary
-            || tall_deep_right_boundary
-            || top_boundary
-            || bottom_boundary
-            || mostly_boundary_shadow
-    };
-    let component_artifacts = components.retain(remove_component);
-    removed = removed.or(&component_artifacts);
-    cleaned = source.subtract(&removed);
-    (cleaned, removed)
-}
-
-fn dense_edge_band_runs(
-    counts: &[usize],
-    picture_counts: &[usize],
-    span: usize,
-    minimum_thickness: usize,
-    maximum_thickness: usize,
-    edge_distance: usize,
-) -> Vec<(usize, usize)> {
-    let mut bands = Vec::new();
-    let mut start = None;
-    for index in 0..=counts.len() {
-        let dense =
-            index < counts.len() && counts[index].saturating_mul(4) >= span.saturating_mul(3);
-        match (start, dense) {
-            (None, true) => start = Some(index),
-            (Some(first), false) => {
-                let last = index - 1;
-                let thickness = last - first + 1;
-                let near_edge = first <= edge_distance
-                    || counts.len().saturating_sub(1).saturating_sub(last) <= edge_distance;
-                let picture_owned = picture_counts[first..=last]
-                    .iter()
-                    .sum::<usize>()
-                    .saturating_mul(4)
-                    >= span.saturating_mul(thickness);
-                if near_edge
-                    && !picture_owned
-                    && (minimum_thickness..=maximum_thickness).contains(&thickness)
-                {
-                    let mut expanded_first = first;
-                    let mut expanded_last = last;
-                    while expanded_first > 0 && counts[expanded_first - 1].saturating_mul(5) >= span
-                    {
-                        expanded_first -= 1;
-                    }
-                    while expanded_last + 1 < counts.len()
-                        && counts[expanded_last + 1].saturating_mul(5) >= span
-                    {
-                        expanded_last += 1;
-                    }
-                    bands.push((expanded_first, expanded_last));
-                }
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    bands
+    (source.subtract(&removed), removed)
 }
 
 fn reserve_gray_endpoint(value: u8) -> u8 {

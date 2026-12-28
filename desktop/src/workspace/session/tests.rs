@@ -389,7 +389,7 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
         test_support::set_state(
             StateSummary::Held {
                 version: "0.2.1".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             cx,
         );
@@ -480,6 +480,59 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         .detach();
     restarted.run_until_parked();
     assert_eq!(eligible.get(), Some(true));
+}
+
+#[gpui::test]
+fn partial_restore_warns_and_keeps_the_unmapped_window(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    let root = tempfile::tempdir().unwrap();
+    let checkpoints = Checkpoints::new(Store::open(root.path()).unwrap());
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints.clone()),
+        });
+        for _ in 0..2 {
+            window::open(options.clone(), vec![Seed::blank()], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 2);
+
+    let restarted = cx.new_app();
+    let (sender, _writes) = mpsc::channel();
+    let options = restarted.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints.clone()),
+        });
+        options
+    });
+    let mut opened = false;
+    hooks::on("open-workspace-window", move || {
+        if std::mem::replace(&mut opened, true) {
+            return Err(std::io::Error::other("no more windows"));
+        }
+        Ok(())
+    });
+    restarted
+        .spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    restarted.run_until_parked();
+    hooks::clear();
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 2);
+    restarted.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let strings = &cx.global::<Settings>().active.strings;
+        let warning = strings.text("errors.workspace.sessionRestoreDescription");
+        assert_eq!(windows[0].read(cx).unwrap().notice_texts(), [warning]);
+    });
 }
 
 /// Starts again after a session whose one file has gone since. The rest must outlive the test.
@@ -647,6 +700,7 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
             false,
             stop.clone(),
             events,
+            None,
             cx,
         );
     });
@@ -728,18 +782,16 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
 #[gpui::test]
 fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("picture-window");
+    cx.executor().allow_parking();
+    let source = root.join("scan.tif");
+    std::fs::write(&source, b"original").unwrap();
     let (reporter, events) = combine_progress::reports(cx.executor());
     let stop = Stop::default();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        follow_image(
-            PathBuf::from("scan.tif"),
-            None,
-            false,
-            stop.clone(),
-            events,
-            cx,
-        );
+        cx.global_mut::<Session>().profile = Some(root.join("profile"));
+        cx.global_mut::<Session>().store = Some(Store::open(&root).unwrap());
+        follow_image(source.clone(), None, false, stop.clone(), events, None, cx);
         options
     });
     cx.run_until_parked();
@@ -777,7 +829,7 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let store = Store::open(&root).unwrap();
     let name = PathBuf::from("scan.pdf");
-    let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &source, &made).unwrap();
     // A live reader answers from its own thread, which the test scheduler refuses.
     let _reader = cx.read(|cx| {
         let page = crate::layout::PageBox {
@@ -796,8 +848,36 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
             assert_eq!(tabs.len(), 1, "the empty tab gave way");
             let opened = tabs[0].3.read(cx).shared().is_some();
             assert_eq!(opened, window == picture);
+            if opened {
+                let viewer = tabs[0].3.read(cx);
+                assert_eq!(viewer.title(cx), "scan.tif");
+                assert_eq!(viewer.agent_tab(cx).file_name.as_deref(), Some("scan.tif"));
+                let export = viewer.output_source_for_test(cx).unwrap();
+                assert_eq!(export.destination, source);
+                assert_eq!(export.originals.len(), 1);
+                let original = &export.originals[0];
+                assert_eq!(original.path, source);
+                assert_eq!(
+                    original.version,
+                    crate::store::witness::path_fact(&source).unwrap()
+                );
+                assert_eq!(
+                    export.snapshot_bytes_for_test().unwrap(),
+                    crate::whiteboard::build_blank_pdf(1)
+                );
+                assert!(!viewer.unsaved(cx));
+                let state = viewer.checkpoint_tab("tab", "pane", cx);
+                assert_eq!(state.source_ref.as_deref(), source.to_str());
+                assert_ne!(state.requires_save_as_on_first_save, Some(true));
+                assert_eq!(
+                    viewer.shared().unwrap().read(cx).save_as_name().as_deref(),
+                    Some("scan.pdf")
+                );
+            }
         }
     });
+    history::drain_recent_for_test(cx);
+    assert_eq!(cx.read(recent_files)[0].1, source);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -887,7 +967,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         note.text = "Captured edit".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         window::open(options, vec![Seed::blank(), seed], None, cx);
     });
     cx.run_until_parked();
@@ -1354,7 +1434,7 @@ fn noted_tab(
     note.text = text.into();
     let mut seed = Seed::opened(Ok(opened));
     seed.tab.shared = Some(shared.clone());
-    seed.tab.note = Some(note);
+    seed.tab.notes.push(note);
     (seed, shared)
 }
 
@@ -1515,12 +1595,114 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {
         match job {
             Job::Write { window, stored, .. } => checkpoints.write(&window, &stored).unwrap(),
-            Job::Remove { window, heir, .. } => checkpoints.hand_over(&window, &[heir]).unwrap(),
+            Job::Remove {
+                window,
+                transfer,
+                done,
+            } => {
+                match transfer {
+                    Some((heir, _)) => checkpoints.hand_over(&window, &[heir]).unwrap(),
+                    None => checkpoints.remove(&window).unwrap(),
+                }
+                let _ = done.send(());
+            }
             Job::Barrier(done) => {
                 let _ = done.send(true);
             }
         }
     }
+}
+
+#[gpui::test]
+fn closing_during_a_checkpoint_keeps_the_other_window_editable(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    use std::time::Duration;
+
+    let root = crate::store::testing::scratch("close-during-write");
+    let ledger = Ledger::new(Checkpoints::new(Store::open(&root).unwrap()));
+    let (sender, writes) = mpsc::channel();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: ledger.clone(),
+        });
+        let (mut seed, _) = noted_tab(&root.join("closing.pdf"), "", false, cx);
+        seed.tab.notes.clear();
+        window::open(options.clone(), vec![seed], None, cx);
+        options
+    });
+    cx.run_until_parked();
+    let closing = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(write_checkpoints);
+    let first = writes.try_recv().unwrap();
+    let Job::Write { window, stored, .. } = &first else {
+        panic!("expected a checkpoint")
+    };
+    let stale = (window.clone(), stored.clone());
+    let book = root.join("remaining.pdf");
+    cx.update(|cx| {
+        let (seed, _) = noted_tab(&book, "Typ", false, cx);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let other = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|w| w.window_id() != closing.window_id())
+            .unwrap()
+    });
+    cx.update(write_checkpoints);
+
+    let (entered, held) = mpsc::channel();
+    let (release, input) = mpsc::sync_channel(0);
+    let writer = std::thread::spawn(move || {
+        hooks::on("manifest-temp-written", move || {
+            entered.send(()).unwrap();
+            // Break the deadlock on a regression so the input assertion can fail.
+            let _ = input.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        });
+        ledger.perform(first);
+        hooks::clear();
+        ledger
+    });
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    closing
+        .update(cx, |workspace, window, cx| {
+            workspace.finish_close(cx);
+            window.remove_window();
+        })
+        .unwrap();
+    cx.simulate_keystrokes(other.window(), "e");
+    cx.read(|cx| {
+        let viewer = other.read(cx).unwrap().agent_tabs().1[0].3;
+        assert_eq!(viewer.read(cx).note_draft(cx).unwrap().text, "Type");
+    });
+    release
+        .send(())
+        .expect("input must arrive before the held write finishes");
+    let ledger = writer.join().unwrap();
+
+    let (failed, failure) = mpsc::channel();
+    hooks::on("workspace-remove", move || {
+        hooks::on("workspace-remove", || Ok(()));
+        failed.send(()).unwrap();
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    });
+    cx.read(|cx| checkpoint(&stale.0, *stale.1, None, None, cx));
+    let drained = cx.update(|cx| checkpoints_written(cx));
+    for job in writes.try_iter() {
+        ledger.perform(job);
+    }
+    hooks::clear();
+    failure.try_recv().expect("the first removal failed");
+    assert!(futures::executor::block_on(drained).unwrap());
+    let restarted = Checkpoints::new(Store::open(&root).unwrap());
+    let mut found = restarted.read_all().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found.pop().unwrap().1.unwrap().unwrap().sources(), [book]);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// A write that failed is not on disk, however often a quit asks, until it was written again.
@@ -1635,7 +1817,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         note.text = "Unsaved at shutdow".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -3232,10 +3414,10 @@ fn a_cancelled_preservation_receipt_cannot_settle_a_new_restart(cx: &mut gpui::T
     let second = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let old = first.clone();
-        begin_update_restart(move |written, _| old.set(Some(written)), cx);
+        begin_update_restart(move |written, _| old.set(Some(written.is_ok())), cx);
         clear_update_restart(cx);
         let new = second.clone();
-        begin_update_restart(move |written, _| new.set(Some(written)), cx);
+        begin_update_restart(move |written, _| new.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(first.get(), None);
@@ -3302,7 +3484,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     for _ in 0..10 {
         cx.run_until_parked();
@@ -3388,13 +3570,27 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::TestAppContext) {
+    deferred_restore(false, cx);
+}
+
+#[gpui::test]
+fn viewed_picture_restores_only_on_activation_even_with_plenty_of_memory(
+    cx: &mut gpui::TestAppContext,
+) {
+    // The picture was replaced by a PDF while the viewer was closed.
+    deferred_restore(true, cx);
+}
+
+fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hidden.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
     let _reader = cx.update(|cx| {
         let mut options = test_session(cx);
-        options.memory = Some(1 << 30);
+        if !picture {
+            options.memory = Some(1 << 30);
+        }
         let stored = Stored {
             directories: BTreeMap::new(),
             workspace: checkpoint::Workspace {
@@ -3412,6 +3608,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
                 tabs: vec![
                     checkpoint::TabState::blank("blank".into(), Some("pane".into())),
                     checkpoint::TabState {
+                        picture,
                         tab_id: "hidden".into(),
                         pane_id: Some("pane".into()),
                         source_ref: Some(path.to_string_lossy().into_owned()),
@@ -3535,7 +3732,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
     assert_eq!(ready.get(), None, "dirty tab must wait on ConfirmClose");
@@ -3559,7 +3756,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     //    while keeping the disk-backed tab clean at page 2 / zoom 1.25.
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
     assert_eq!(
@@ -3617,7 +3814,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let save_ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let save_ready = save_ready.clone();
-        begin_update_restart(move |written, _| save_ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| save_ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
     let gen_viewer = gen_handle
@@ -3668,6 +3865,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         draft.text = "Dirty edit".into();
         edits.accept_sticky(draft).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         window::open(options, vec![seed], None, cx);
@@ -3684,7 +3882,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         let ready = std::rc::Rc::new(std::cell::Cell::new(None));
         cx.update(|cx| {
             let ready = ready.clone();
-            begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+            begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
         });
         cx.run_until_parked();
         assert_eq!(ready.get(), Some(false), "{label}: restart must be refused");
@@ -3703,6 +3901,8 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         });
     });
     assert_refused("running OCR", cx);
+    assert!(cx.read(unsaved));
+    assert_eq!(cx.read(restart_hold_key), "updates.restartHeldDescription");
     cx.update(|cx| {
         shared.update(cx, |doc, _| {
             doc.ocr.status = crate::ocr::session::Status::Idle;
@@ -3747,7 +3947,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
             crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
         note.text = "Composing".into();
         let mut seed = Seed::opened(Ok(opened));
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         let options = cx.global::<Session>().options.clone();
         window::open(options, vec![seed], None, cx);
     });
@@ -4062,7 +4262,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         note.text = "a first line".into();
         let mut seed_b = Seed::opened(Ok(opened_b));
         seed_b.tab.shared = Some(shared);
-        seed_b.tab.note = Some(note);
+        seed_b.tab.notes.push(note);
         window::open(options, vec![seed_a, seed_b], None, cx);
     });
     cx.run_until_parked();
@@ -5582,6 +5782,11 @@ fn open_extracted(
     let path = root.join("chapter.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let written = crate::output::pdf_copy::Written {
+        losses: vec![crate::pilot_edit::combine::FileLoss {
+            file: "chapter.pdf".into(),
+            lost: crate::pilot_edit::combine::Lost::Reset,
+        }],
+        signature_warning: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5628,9 +5833,14 @@ fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppCo
     let (tabs, is_source, notices) = open_extracted("extract-opens", b"%PDF-1.4\n", cx);
     assert_eq!(tabs, 2);
     assert!(!is_source, "the extracted PDF comes to the front");
+    assert!(
+        notices
+            .iter()
+            .any(|(words, _)| words.contains("Some form reset actions were disabled."))
+    );
     let (_, actions) = notices
         .iter()
-        .find(|(words, _)| words.contains("chapter.pdf"))
+        .find(|(words, actions)| words.contains("chapter.pdf") && !actions.is_empty())
         .expect("the notice went away with its tab");
     assert!(actions.contains(&"export-reveal-in-folder".to_owned()));
 }
@@ -5689,6 +5899,8 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         std::fs::write(&staged, format!("%PDF-1.4\n% saved: {saved}\n")).unwrap();
         let length = std::fs::metadata(&staged).unwrap().len();
         let written = crate::output::pdf_copy::Written {
+            losses: Vec::new(),
+            signature_warning: false,
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -5756,6 +5968,8 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let fact = crate::store::witness::path_fact;
     assert_eq!(fact(&same).unwrap(), fact(&path).unwrap());
     let written = crate::output::pdf_copy::Written {
+        losses: Vec::new(),
+        signature_warning: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5810,6 +6024,8 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
             "the worker is held"
         );
         let written = is_written.then(|| Written {
+            losses: Vec::new(),
+            signature_warning: false,
             path: root.join("pages.pdf"),
             content: String::new(),
         });
@@ -5841,7 +6057,7 @@ fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppCont
     view.update(|_, cx| crate::application::present_for_test(cx));
     for path in [root.join("missing.pdf"), unsupported] {
         let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
-        view.update(|_, cx| crate::application::submit_in_new_tab(path.clone(), cx));
+        view.update(|_, cx| crate::application::submit_recent(path.clone(), true, cx));
         // The probe runs on its own thread.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
@@ -7772,7 +7988,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         test_support::set_state(
             StateSummary::Held {
                 version: "0.0.1-nightly.20261222.3".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             cx,
         );
@@ -7832,7 +8048,7 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         if !committed {
-            seed.tab.note = Some(note);
+            seed.tab.notes.push(note);
         }
         (shared, note_id, seed)
     };
@@ -7896,9 +8112,10 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
     cx.simulate_keystrokes(win2.window(), "down enter");
     cx.run_until_parked();
 
-    assert!(
-        cx.read(|cx| viewer2.read(cx).note_draft(cx).is_none()),
-        "Save changes must commit Window 2's open note draft instead of leaving it open"
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).unwrap().text),
+        "Half-typed note",
+        "a failed Save must keep the card open"
     );
     let committed = cx.read(|cx| {
         shared2
@@ -7960,7 +8177,11 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
+        let mut sibling =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [200., 400.], "#ffd400").unwrap();
+        sibling.text = "Same tab".into();
+        seed.tab.notes.push(sibling);
         window::open(options, vec![Seed::blank(), seed], None, cx);
         (shared, note_id)
     });
@@ -7995,10 +8216,20 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
     );
     cx.simulate_keystrokes(tab_win.window(), "down enter");
     cx.run_until_parked();
-    assert!(
-        cx.read(|cx| tab_viewer.read(cx).note_draft(cx).is_none()),
-        "closing a tab with Save changes must commit the open draft"
+    assert_eq!(
+        cx.read(|cx| tab_viewer.read(cx).open_note_texts(cx)),
+        ["Tab close note", "Same tab"],
+        "a failed Save must keep both cards open"
     );
+    assert!(cx.read(|cx| {
+        tab_shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .any(|e| e.fields["contents"] == "Same tab")
+    }));
     assert_eq!(
         cx.read(|cx| {
             tab_shared
@@ -8041,7 +8272,7 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         (shared, note_id, seed)
     };
     let (win_save_shared, win_save_note_id) = cx.update(|cx| {
@@ -8242,7 +8473,7 @@ fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppConte
         let note = crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         window::open(options, vec![Seed::blank(), seed], None, cx);
     });
     cx.run_until_parked();
@@ -8876,6 +9107,49 @@ fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
     (job, stop)
 }
 
+#[gpui::test]
+fn quit_names_both_extractions_alongside_unsaved_changes(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let stops = cx.update(|cx| {
+        let options = test_session(cx);
+        let (_, seed) = seed_dirty_for_restart(root.path(), "edited.pdf", false, cx);
+        window::open(options, vec![seed], None, cx);
+        let (_, first) = extracts_from_closed(cx);
+        let second = Stop::default();
+        let job = close::Job {
+            document: 100,
+            kind: close::JobKind::Export,
+            run: second.run(),
+        };
+        extraction_started(job, "other.pdf".into(), second.clone(), cx);
+        [first, second]
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_accessibility_activation();
+    cx.update(quit);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        let body = nodes
+            .values()
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .find(|label| label.contains("edited.pdf") && label.contains("unsaved changes"))
+            .expect("the unsaved changes question");
+        assert!(
+            body.contains("closed.pdf") && body.contains("other.pdf"),
+            "{body}"
+        );
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!cx.read(is_quitting));
+    assert!(stops.iter().all(|stop| !stop.stopped()));
+}
+
 /// The tab the pages came from is closed: any other view asks, once, and names their document.
 #[gpui::test]
 fn quitting_asks_about_pages_still_being_extracted(cx: &mut gpui::TestAppContext) {
@@ -9340,7 +9614,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     for _ in 0..10 {
         cx.run_until_parked();
@@ -9428,7 +9702,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     for _ in 0..10 {
         cx.run_until_parked();
@@ -9507,7 +9781,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     let ready_a = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_a.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle_a.window(), "down enter");
@@ -9544,7 +9818,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     let ready_b = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_b.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle_a.window(), "down enter");
@@ -9591,7 +9865,7 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
     let ready_fail = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_fail.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down enter");
@@ -9654,7 +9928,7 @@ fn w45_update_restart_holds_on_reopen_timeout(cx: &mut gpui::TestAppContext) {
     let ready_timeout = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_timeout.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down enter");
@@ -9699,7 +9973,7 @@ fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -10067,7 +10341,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let ready_clean = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_clean.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(ready_clean.get(), Some(true));
@@ -10085,7 +10359,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let ready_dirty = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_dirty.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     assert_eq!(ready_dirty.get(), Some(false));
@@ -11809,25 +12083,30 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
     view.run_until_parked();
     assert!(view.update(|window, _| window.is_fullscreen()));
 
-    view.update(|_, cx| {
-        viewer_a.update(cx, |v, cx| v.scroll_for_test(6000.0, cx));
-    });
-    view.run_until_parked();
-
-    let page_a_fs = view.read(|cx| viewer_a.read(cx).page_for_test());
-    let followed_a_fs = view.read(|cx| viewer_a.read(cx).rail_followed_for_test());
-    let rail_scroll_a_fs = view.read(|cx| viewer_a.read(cx).rail_scroll_for_test());
+    // Page 5 can fit in the first three rows. Check the card itself, then move beyond
+    // the first screen so following the current page also requires scrolling the panel.
+    for (delta, minimum_page) in [(6000., 5), (12_000., 10)] {
+        view.update(|_, cx| {
+            viewer_a.update(cx, |v, cx| v.scroll_for_test(delta, cx));
+        });
+        view.run_until_parked();
+        view.read(|cx| {
+            let viewer = viewer_a.read(cx);
+            let page = viewer.page_for_test();
+            assert!(
+                page >= minimum_page,
+                "fullscreen scroll reached page {page}"
+            );
+            assert_eq!(viewer.rail_followed_for_test(), page);
+            assert!(
+                viewer.current_card_visible_for_test(),
+                "fullscreen must show the whole card for page {page}"
+            );
+        });
+    }
     assert!(
-        page_a_fs >= 5,
-        "fullscreen scroll must advance well past page 1, got page {page_a_fs}"
-    );
-    assert_eq!(
-        followed_a_fs, page_a_fs,
-        "fullscreen pages sidebar must auto-follow to page {page_a_fs} (followed={followed_a_fs}, rail_scroll={rail_scroll_a_fs})"
-    );
-    assert!(
-        rail_scroll_a_fs > 0.0,
-        "fullscreen pages sidebar must scroll to reveal page {page_a_fs}"
+        view.read(|cx| viewer_a.read(cx).rail_scroll_for_test()) > 0.0,
+        "fullscreen pages sidebar must scroll beyond the first screen"
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -13810,7 +14089,7 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::application::{
-        OpenTarget, queued_requests_for_test, submit, submit_in_new_tab, submit_in_pane,
+        OpenTarget, queued_requests_for_test, submit, submit_in_pane, submit_recent,
     };
 
     let (root, handle, mut view) = window_of("two-pane-open-queue", &[], cx);
@@ -13844,7 +14123,7 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
     };
 
     // 1. While probes are held, requesting the same file into both panes keeps both destinations,
-    //    whereas repeated identical pane or untargeted requests deduplicate, and submit_in_new_tab
+    //    whereas repeated identical pane or untargeted requests deduplicate, and submit_recent
     //    keeps its own request without mutating an earlier untargeted request.
     view.update(|_, cx| {
         submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
@@ -13852,8 +14131,8 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
         submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
         submit(vec![pdf.clone()], cx);
         submit(vec![pdf.clone()], cx);
-        submit_in_new_tab(pdf.clone(), cx);
-        submit_in_new_tab(pdf.clone(), cx);
+        submit_recent(pdf.clone(), true, cx);
+        submit_recent(pdf.clone(), true, cx);
     });
     let queued = view.update(|_, cx| queued_requests_for_test(cx));
     assert_eq!(
@@ -15314,7 +15593,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
         "undone document edit must be redoable"
     );
 
-    // Case 2: Unsaved draft moved with no prior document edits: Undo is still never dead.
+    // A sticky note owns its typing history. Only the page can undo a committed note.
     win1.update(cx, |w, window, cx| {
         window.activate_window();
         assert!(w.activate_tab(&tab_b, window, cx));
@@ -15336,10 +15615,35 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     cx.simulate_keystrokes(win1.window(), undo_key);
     cx.run_until_parked();
     assert_eq!(
-        cx.read(|cx| viewer_b.read(cx).note_draft(cx)),
-        None,
-        "Undo on an unsaved draft with empty field history must commit and undo it"
+        cx.read(|cx| viewer_b.read(cx).note_draft(cx).unwrap().text),
+        "Unsaved moved draft"
     );
+    assert!(!cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
+    cx.simulate_keystrokes(
+        win1.window(),
+        if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        },
+    );
+    cx.run_until_parked();
+    assert!(cx.read(|cx| viewer_b.read(cx).note_draft(cx).is_none()));
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .fields["contents"]
+            .clone()),
+        serde_json::json!("Unsaved moved draft")
+    );
+    cx.simulate_keystrokes(win1.window(), undo_key);
+    cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| shared_sticky
             .read(cx)
@@ -16536,6 +16840,8 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
+    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 2 }));
+    assert!(cx.read(can_restart));
     handle
         .update(cx, |w, _, cx| {
             let viewer = w.active_viewer().unwrap().clone();
@@ -16545,6 +16851,11 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
         })
         .unwrap();
     move_shown_tab(handle, cx);
+    assert!(
+        !cx.read(can_restart),
+        "the idle list in another window would be lost"
+    );
+    assert_eq!(cx.read(restart_hold_key), "updates.combinePending");
     cx.read(|cx| {
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 2);
@@ -17207,7 +17518,7 @@ fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::
     });
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
     cx.run_until_parked();
     assert_eq!(ready.get(), Some(true));
     cx.update(clear_update_restart);
@@ -17246,7 +17557,7 @@ const ALLOWED: &str =
 fn restart_goes_on(cx: &mut gpui::TestAppContext) -> bool {
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     let answer = ready.clone();
-    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx));
     cx.run_until_parked();
     cx.update(clear_update_restart);
     ready.get().expect("the restart gets an answer")
@@ -19048,4 +19359,451 @@ fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppConte
         "External MCP must never take focus from an inactive window"
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn viewed_picture_fifty_clean_closes_and_a_crash_leave_no_recovery_or_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let pdf = root.path().join("converted.pdf");
+    for i in 0..=50 {
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let picture = root.path().join(format!("{i}.png"));
+        std::fs::write(&picture, b"picture").unwrap();
+        let edits = PilotEdit::viewed_picture(&store, &picture, &pdf).unwrap();
+        let dir = edits.working().unwrap().path.parent().unwrap().to_owned();
+        assert!(dir.exists());
+        assert!(crate::store::signed::read(store.root(), &edits.directory_id().unwrap()).is_none());
+        if i < 50 {
+            assert!(edits.retire(false).unwrap().is_empty());
+        } else {
+            drop(edits);
+            let restored = claim(&checkpoints).unwrap();
+            assert!(restored.recovered.is_empty());
+            assert!(restored.kept_originals.is_empty());
+            assert_eq!(restored.claim.documents(), 0);
+        }
+        assert!(!dir.exists(), "picture {i}");
+        assert_eq!(std::fs::read(picture).unwrap(), b"picture");
+    }
+}
+
+#[gpui::test]
+fn viewed_picture_dropped_restore_leaves_the_bounded_queue(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.tiff");
+    let mut lanes = files::testing::Guard::new(2, Duration::from_secs(60));
+    let pending = cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(dir.path()).unwrap());
+        lanes.hold(path.clone());
+        convert_image(
+            path,
+            None,
+            false,
+            Some(Box::new(|made, _| {
+                assert!(matches!(made, Err(None)));
+            })),
+            cx,
+        )
+    });
+    let first = Rc::new(PictureGroup::default());
+    assert!(first.work.borrow().set(pending).is_ok());
+    let second = first.clone();
+    assert_eq!(lanes.waiting_count(), 1);
+    drop(first);
+    assert_eq!(lanes.waiting_count(), 1, "the linked view still waits");
+    drop(second);
+    assert_eq!(lanes.waiting_count(), 0);
+    lanes.release();
+}
+
+#[gpui::test]
+fn finished_result_discard_removes_only_the_selected_scan(cx: &mut gpui::TestAppContext) {
+    use crate::jobs::checkpoint::waiting::WAITING;
+    use std::fs;
+    let (root, handle, _visual) = window_of("finished-scan-actions", &["source.pdf"], cx);
+    let slots = root.join("finished-v1").join("engine-checkpoints");
+    let slot = |key: &str| slots.join(key.repeat(64));
+    for key in ["a", "b"] {
+        let dir = slot(key);
+        fs::create_dir_all(dir.join("job")).unwrap();
+        fs::write(dir.join("job/output"), b"pdf").unwrap();
+        fs::write(dir.join(WAITING),json!({"id":format!("finished-{key}"),"name":format!("{key}.pdf"),"kind":"scan-convert"}).to_string()).unwrap();
+    }
+    cx.update(|cx| {
+        use_profile(Some(root.clone()), cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        finished::refresh(cx);
+    });
+    cx.run_until_parked();
+    let toast = |key: &str| format!("scan-{}", slot(key).display());
+    let discard = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        let item = host.read(cx).item_for_test(&toast("a")).unwrap();
+        assert_eq!(item.description.as_deref(), Some("a.pdf"));
+        assert_eq!(item.actions.len(), 2);
+        item.actions
+            .iter()
+            .find(|a| a.id.as_ref() == "externalDocuments.discardResult")
+            .unwrap()
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| discard(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!slot("a").exists());
+    assert!(slot("b").join("job/output").is_file());
+    cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        assert!(!host.read(cx).contains(&toast("a")));
+        assert!(host.read(cx).contains(&toast("b")));
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn committed_scans_have_one_owner_before_save_or_discard(cx: &mut gpui::TestAppContext) {
+    use crate::jobs::{Output, checkpoint::waiting::WAITING};
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = Store::open(&root.join("store")).unwrap();
+    let bytes = crate::whiteboard::build_blank_pdf(1);
+    for key in ["a", "b"] {
+        let dir = root
+            .join("finished-v1")
+            .join("engine-checkpoints")
+            .join(key.repeat(64));
+        fs::create_dir_all(dir.join("job")).unwrap();
+        let file = dir.join("job/output");
+        fs::write(&file, &bytes).unwrap();
+        let id = format!("finished-{key}");
+        fs::write(
+            dir.join(WAITING),
+            json!({"id":id,"kind":"scan-convert","name":format!("{key}.pdf")}).to_string(),
+        )
+        .unwrap();
+        // Leave exactly the two durable halves of a crash after the store commit.
+        drop(
+            PilotEdit::generated_as(&store, root.join(format!("{key}.pdf")), &file, Some(id))
+                .unwrap(),
+        );
+    }
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        install(
+            Some(root.to_owned()),
+            Some(store.clone()),
+            Recent::load(None, false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let docs = cx.read(|cx| {
+        documents(cx)
+            .filter(|doc| {
+                doc.read(cx)
+                    .directory()
+                    .is_some_and(|id| id.starts_with("finished-"))
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(docs.len(), 2);
+    let saved = root.join("saved.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    for (i, doc) in docs.into_iter().enumerate() {
+        doc.update(cx, |doc, cx| {
+            let edits = doc.edits.as_mut().unwrap();
+            if i == 0 {
+                edits.save(Some(&saved), "", &[page]).unwrap();
+            }
+            doc.detach(i == 1, cx);
+        });
+    }
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    let restarted = Store::open(&root.join("store")).unwrap();
+    assert!(
+        Output::recover(root, &restarted).is_empty(),
+        "closed scans came back"
+    );
+    assert!(restarted.document_ids().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{jobs::checkpoint::waiting::WAITING, scan::review::RunEnd, store::drill::testing};
+    use std::fs;
+    let (root, handle, _visual) = window_of("retry-scan-receipt", &["source.pdf"], cx);
+    let store = Store::open(&root.join("store")).unwrap();
+    let dir = root
+        .join("finished-v1")
+        .join("engine-checkpoints")
+        .join("c".repeat(64));
+    let file = dir.join("job/output");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    fs::write(dir.join(WAITING), b"{").unwrap();
+    testing::on("generated-parent", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    let result = PilotEdit::generated_as(
+        &store,
+        root.join("ready.pdf"),
+        &file,
+        Some("finished-retry".into()),
+    );
+    testing::clear();
+    assert!(result.is_err());
+    cx.update(|cx| {
+        use_profile(Some(root.clone()), cx);
+        cx.global_mut::<Session>().store = Some(store);
+        let source = handle
+            .read(cx)
+            .unwrap()
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .owner()
+            .unwrap()
+            .clone();
+        source.update(cx, |doc, cx| {
+            let serial = doc.scan.begin_run(vec![1], doc.scan.options.clone()).serial;
+            doc.end_scan_run(
+                serial,
+                doc.generation,
+                Err(RunEnd::Stopped),
+                false,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let toast = format!("scan-{}", dir.display());
+    let retry = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        let item = host.read(cx).item_for_test(&toast).unwrap();
+        assert!(item.dismissible);
+        assert!(
+            item.details
+                .as_deref()
+                .unwrap()
+                .contains(dir.to_str().unwrap())
+        );
+        assert_eq!(item.actions.len(), 1);
+        assert_eq!(item.actions[0].id.as_ref(), "retry");
+        item.actions[0].on_click.clone()
+    });
+    assert!(file.exists());
+    fs::write(
+        dir.join(WAITING),
+        br#"{"id":"finished-retry","kind":"scan-convert","name":"ready.pdf"}"#,
+    )
+    .unwrap();
+    handle
+        .window()
+        .update(cx, |_, window, cx| retry(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let open = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        host.read(cx).item_for_test(&toast).unwrap().actions[0]
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| open(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        assert!(!workspace.toasts().read(cx).contains(&toast));
+        assert_eq!(
+            workspace
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .owner()
+                .unwrap()
+                .read(cx)
+                .directory()
+                .as_deref(),
+            Some("finished-retry")
+        );
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn finished_scan_reserves_the_adoption_while_the_payload_is_offline(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("offline-scan", false, cx);
+}
+
+#[gpui::test]
+fn finished_scan_discard_reopens_the_edited_adoption(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("edited-scan", true, cx);
+}
+
+#[gpui::test]
+fn finished_scan_recovers_edits_without_the_waiting_pdf(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("missing-scan", false, cx);
+}
+
+#[gpui::test]
+fn finished_scan_recovers_edits_and_keeps_an_unreadable_waiting_pdf(cx: &mut gpui::TestAppContext) {
+    recover_waiting_scan("unreadable-scan", false, cx);
+}
+
+#[test]
+fn consumed_scan_without_a_payload_is_not_offered() {
+    use crate::jobs::{Output, checkpoint::waiting::WAITING};
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let dir = root
+        .path()
+        .join("finished-v1")
+        .join("engine-checkpoints")
+        .join("d".repeat(64));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(WAITING), br#"{"id":"finished-done"}"#).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
+    fs::write(store.root().join(".finished-done"), b"consumed").unwrap();
+    assert!(Output::recover(root.path(), &store).is_empty());
+    assert!(!dir.join(WAITING).exists());
+}
+
+fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppContext) {
+    use crate::{
+        jobs::{Output, checkpoint::waiting::WAITING},
+        store::directory::{Change, Mutation},
+    };
+    use std::fs;
+    let (root, handle, _visual) = window_of(scratch, &["source.pdf"], cx);
+    let store = Store::open(&root.join("store")).unwrap();
+    let dir = root
+        .join("finished-v1")
+        .join("engine-checkpoints")
+        .join("a".repeat(64));
+    let file = dir.join("job/output");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut bytes = crate::whiteboard::build_blank_pdf(1);
+    fs::write(&file, &bytes).unwrap();
+    let original = bytes.clone();
+    let id = "finished-made";
+    let unreadable = scratch == "unreadable-scan";
+    let hash = crate::store::witness::content_of_path(&file, bytes.len() as u64).unwrap();
+    fs::write(
+        dir.join(WAITING),
+        json!({"id":id,"content":hash,"kind":"scan-convert","name":"made.pdf"}).to_string(),
+    )
+    .unwrap();
+    let mut doc = DocumentDirectory::generated(&store, "made.pdf", Some(id.into()), &file).unwrap();
+    if scratch != "offline-scan" {
+        let edit = b"\n% second revision\n%%EOF\n";
+        doc.mutate(Some(1), Mutation::new(Change::Append(edit)))
+            .unwrap();
+        assert_eq!(doc.state().current.unwrap().id, 2);
+        bytes.extend_from_slice(edit);
+    }
+    drop(doc);
+    if !discard {
+        if unreadable {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            // Privileged test runners and Windows may still read the file.
+            if fs::File::open(&file).is_ok() {
+                fs::rename(&file, root.join("kept")).unwrap();
+                fs::create_dir(&file).unwrap();
+                fs::rename(root.join("kept"), file.join("bytes")).unwrap();
+            }
+        } else {
+            fs::rename(dir.join("job"), root.join("offline")).unwrap();
+        }
+        let mut waiting = Waiting::default();
+        assert_eq!(finished::reserve(&root, &store, &mut waiting).len(), 1);
+        let restore = claim_with(&Checkpoints::new(store.clone()), &waiting).unwrap();
+        assert!(restore.recovered.is_empty());
+        if scratch == "offline-scan" {
+            fs::rename(root.join("offline"), dir.join("job")).unwrap();
+        }
+    }
+    cx.update(|cx| {
+        use_profile(Some(root.clone()), cx);
+        cx.global_mut::<Session>().store = Some(store.clone());
+        finished::refresh(cx);
+    });
+    cx.run_until_parked();
+    let toast = format!("scan-{}", dir.display());
+    let choose = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        let item = host.read(cx).item_for_test(&toast).unwrap();
+        let action = if discard {
+            "externalDocuments.discardResult"
+        } else {
+            "scanCleanup.activity.step.open"
+        };
+        item.actions
+            .iter()
+            .find(|a| a.id.as_ref() == action)
+            .unwrap()
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| choose(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let mut found = documents(cx).filter(|d| d.read(cx).directory().as_deref() == Some(id));
+        assert_eq!(
+            fs::read(found.next().unwrap().read(cx).view_path()).unwrap(),
+            bytes
+        );
+        assert!(found.next().is_none());
+        let host = handle.read(cx).unwrap().toasts();
+        if unreadable {
+            let item = host.read(cx).item_for_test(&toast).unwrap();
+            assert!(item.details.as_deref().unwrap().contains("kept"));
+            let kept = if file.is_dir() {
+                file.join("bytes")
+            } else {
+                file.clone()
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            assert_eq!(fs::read(kept).unwrap(), original);
+        } else {
+            assert!(!host.read(cx).contains(&toast));
+        }
+    });
+    assert_eq!(
+        Output::recover(&root, &store).len(),
+        usize::from(unreadable)
+    );
+    delete_profile(&root, cx);
 }

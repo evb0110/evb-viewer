@@ -19,6 +19,7 @@ use crate::{
     },
     shell::{
         settings::Settings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{self, Popover, PopoverAlign, PopoverSide, TooltipExt as _, popover, tokens},
@@ -255,6 +256,21 @@ pub(super) fn model_jump_index(keystroke: &Keystroke) -> Option<usize> {
     }
 }
 
+fn effort_name(level: &models::Effort, cx: &App) -> String {
+    let key = match level.id.as_str() {
+        "none" => "assistant.effortNone",
+        "off" => "assistant.effortOff",
+        "minimal" => "assistant.effortMinimal",
+        "low" => "assistant.effortLow",
+        "medium" => "assistant.effortMedium",
+        "high" => "assistant.effortHigh",
+        "xhigh" => "assistant.effortExtraHigh",
+        "max" => "assistant.effortMax",
+        _ => return level.label.clone(),
+    };
+    text(cx, key)
+}
+
 pub(super) fn model_supports_fast(model: &Model) -> bool {
     model
         .tiers
@@ -438,7 +454,10 @@ pub(super) fn open_picker(owner: &DocumentTab, window: &mut Window, cx: &mut App
     else {
         return;
     };
-    search_field.update(cx, |field, cx| field.clear_text(cx));
+    search_field.update(cx, |field, cx| {
+        field.set_accessible_label(text(cx, "assistant.searchModels"));
+        field.clear_text(cx);
+    });
     popover_entity.update(cx, |pop, cx| pop.open(window, cx));
     let search_focus = search_field.read(cx).focus_handle(cx);
     // Focus the search field on the next frame after Popover paints its content subtree
@@ -576,11 +595,12 @@ fn focus_active_effort(owner: &DocumentTab, window: &mut Window, cx: &mut App) {
 fn focus_active_rail(owner: &DocumentTab, window: &mut Window, cx: &mut App) {
     let snapshot = build_snapshot(owner, cx);
     let handle = cx.global::<Assistant>().panels.get(owner).and_then(|p| {
-        p.picker_state
-            .rail_focus
-            .get(&snapshot.tab)
-            .or_else(|| p.picker_state.rail_focus.get(FAVORITES_TAB))
-            .cloned()
+        let tab = snapshot
+            .instances
+            .iter()
+            .find(|i| i.id == snapshot.tab)
+            .map_or(FAVORITES_TAB, |i| i.id.as_str());
+        p.picker_state.rail_focus.get(tab).cloned()
     });
     if let Some(handle) = handle {
         window.focus(&handle, cx);
@@ -709,7 +729,7 @@ pub(super) fn render_picker_control(
         .as_ref()
         .and_then(|m| m.efforts.as_ref())
         .and_then(|efforts| efforts.iter().find(|e| e.id == snapshot.selected_effort))
-        .map(|e| e.label.clone())
+        .map(|e| effort_name(e, cx))
         .unwrap_or_default();
 
     let saved_model = snapshot
@@ -1138,6 +1158,13 @@ fn render_picker_content(
     // ── Center List Column (Search + Model Rows) ─────────────────────────
     let search_focus_click = search_field.read(cx).focus_handle(cx);
     let search_key_owner = owner.clone();
+    let up_owner = owner.clone();
+    let down_owner = owner.clone();
+    let enter_owner = owner.clone();
+    let prev_owner = owner.clone();
+    let up_field = search_field.clone();
+    let down_field = search_field.clone();
+    let enter_field = search_field.clone();
     let search_row = div()
         .id("assistant-picker-search")
         .flex_none()
@@ -1156,61 +1183,68 @@ fn render_picker_content(
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             crate::ui::focus_on_press(&search_focus_click, window, cx);
         })
+        .capture_action(move |_: &super::PanelPrevious, window, cx| {
+            if show_rail {
+                focus_active_rail(&prev_owner, window, cx);
+            } else {
+                close_picker(&prev_owner, true, window, cx);
+            }
+            cx.stop_propagation();
+        })
+        .capture_action(move |_: &crate::field::Down, _, cx| {
+            if !down_field.read(cx).is_composing() {
+                move_highlight(&down_owner, 1, cx);
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &crate::field::Up, _, cx| {
+            if !up_field.read(cx).is_composing() {
+                move_highlight(&up_owner, -1, cx);
+                cx.stop_propagation();
+            }
+        })
+        .on_action(move |_: &crate::field::CommitSearch, window, cx| {
+            if enter_field.read(cx).is_composing() {
+                return;
+            }
+            let snap = build_snapshot(&enter_owner, cx);
+            if let Some(row) = snap
+                .highlighted
+                .as_deref()
+                .and_then(|k| snap.rows.iter().find(|r| r.key() == k))
+            {
+                match row {
+                    PickerRow::Model(item) => {
+                        pick_model(
+                            &enter_owner,
+                            &item.instance.id,
+                            &item.model.id,
+                            true,
+                            window,
+                            cx,
+                        );
+                    }
+                    PickerRow::More { instance_id, .. } => {
+                        toggle_legacy(&enter_owner, instance_id, cx);
+                    }
+                }
+            }
+            cx.stop_propagation();
+        })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let mods = &event.keystroke.modifiers;
             let plain = !mods.alt && !mods.control && !mods.platform;
             match event.keystroke.key.as_str() {
-                "down" if plain => {
-                    move_highlight(&search_key_owner, 1, cx);
-                    cx.stop_propagation();
-                }
-                "up" if plain => {
-                    move_highlight(&search_key_owner, -1, cx);
-                    cx.stop_propagation();
-                }
-                "enter" if plain => {
-                    let snap = build_snapshot(&search_key_owner, cx);
-                    if let Some(row) = snap
-                        .highlighted
-                        .as_deref()
-                        .and_then(|k| snap.rows.iter().find(|r| r.key() == k))
-                    {
-                        match row {
-                            PickerRow::Model(item) => {
-                                pick_model(
-                                    &search_key_owner,
-                                    &item.instance.id,
-                                    &item.model.id,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            }
-                            PickerRow::More { instance_id, .. } => {
-                                toggle_legacy(&search_key_owner, instance_id, cx);
-                            }
-                        }
-                    }
-                    cx.stop_propagation();
-                }
-                "escape" => {
-                    close_picker(&search_key_owner, true, window, cx);
-                    cx.stop_propagation();
-                }
                 "left" if plain && !mods.shift => {
                     let empty = cx
                         .global::<Assistant>()
                         .panels
                         .get(&search_key_owner)
                         .is_some_and(|p| p.picker_search.read(cx).text().is_empty());
-                    if empty {
+                    if show_rail && empty {
                         focus_active_rail(&search_key_owner, window, cx);
                         cx.stop_propagation();
                     }
-                }
-                "tab" if plain && mods.shift => {
-                    focus_active_rail(&search_key_owner, window, cx);
-                    cx.stop_propagation();
                 }
                 "right" if plain && !mods.shift => {
                     let snap = build_snapshot(&search_key_owner, cx);
@@ -1285,6 +1319,7 @@ fn render_picker_content(
         .overflow_y_scroll()
         .track_scroll(&panel.picker_state.list_scroll);
 
+    let mut announcement = None;
     let hide_star_until_hover = snapshot.tab == FAVORITES_TAB && !snapshot.is_searching;
     for (index, row) in snapshot.rows.iter().enumerate() {
         let is_highlighted = snapshot.highlighted.as_deref() == Some(row.key());
@@ -1324,14 +1359,15 @@ fn render_picker_content(
                     &cx.global::<Assistant>().statuses,
                     false,
                 );
+                let label = format!("{}, {}", item.model.label, inst_name);
+                if search_focused && is_highlighted {
+                    announcement = Some(label.clone());
+                }
                 list_box = list_box.child(
                     div()
                         .id(("assistant-picker-row", index))
                         .role(A11y::ListBoxOption)
-                        .aria_label(SharedString::from(format!(
-                            "{}, {}",
-                            item.model.label, inst_name
-                        )))
+                        .aria_label(SharedString::from(label))
                         .aria_selected(is_active)
                         .flex_none()
                         .min_h(px(tokens::ASSISTANT_PICKER_ROW_HEIGHT))
@@ -1390,12 +1426,16 @@ fn render_picker_content(
                                 .child(
                                     div()
                                         .id(("assistant-picker-star", index))
+                                        .debug_selector(move || {
+                                            format!("assistant-picker-star-{index}")
+                                        })
                                         .role(A11y::Button)
                                         .aria_label(SharedString::from(fav_label.clone()))
                                         .keyboard_control(theme)
                                         .p(px(tokens::SPACE_3XS))
                                         .rounded(px(tokens::RADIUS_XS))
                                         .when(!show_star, |el| el.opacity(0.0))
+                                        .focus_visible(move |s| s.opacity(1.0).bg(theme.row.on))
                                         .hover(move |s| s.opacity(1.0).bg(theme.row.hover))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
@@ -1444,6 +1484,9 @@ fn render_picker_content(
                         "assistant.showMore"
                     },
                 );
+                if search_focused && is_highlighted {
+                    announcement = Some(label.clone());
+                }
                 let toggle_owner = owner.clone();
                 let toggle_inst = instance_id.clone();
                 let hover_owner = owner.clone();
@@ -1636,7 +1679,16 @@ fn render_picker_content(
         .flex_col()
         .bg(bg_column)
         .when(show_rail, |el| el.border_l_1().border_color(theme.border))
-        .child(search_row)
+        // Options are siblings of the focused input, outside GPUI's active-descendant scope.
+        .child(search_row.when_some(announcement, |row, label| {
+            row.child(
+                div()
+                    .id("assistant-picker-highlight")
+                    .absolute()
+                    .inset_0()
+                    .message(Voice::Status, label),
+            )
+        }))
         .child(list_box);
 
     let list_and_rail = div()
@@ -1728,12 +1780,13 @@ fn render_picker_content(
             let key_level_id = level.id.clone();
             let fh = panel.picker_state.effort_focus.get(idx).cloned();
             let default_text = text(cx, "assistant.effortDefault");
+            let name = effort_name(level, cx);
 
             rows_div = rows_div.child(
                 div()
                     .id(("assistant-picker-effort", idx))
                     .role(A11y::RadioButton)
-                    .aria_label(SharedString::from(level.label.clone()))
+                    .aria_label(SharedString::from(name.clone()))
                     .aria_toggled(if is_selected {
                         Toggled::True
                     } else {
@@ -1764,13 +1817,7 @@ fn render_picker_content(
                             cx.stop_propagation();
                         }
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(level.label.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .when(is_selected, |el| {
                         el.child(
                             svg()

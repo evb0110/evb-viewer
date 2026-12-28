@@ -131,12 +131,18 @@ impl Saving {
     }
 }
 
+type CopyAnswer = Box<dyn FnOnce(&mut Viewer, bool, &mut Window, &mut Context<Viewer>)>;
+
+enum PendingWrite {
+    Save(Saving, Option<super::super::editor::SaveReceipt>),
+    Copy(gpui::EntityId, CopyAnswer),
+}
+
 pub(in crate::viewport) struct UnprotectedDialog {
-    saving: Saving,
+    pending: PendingWrite,
     /// The save writes another file, so there is no original to spare.
     copy: bool,
     dont_show: bool,
-    receipt: Option<super::super::editor::SaveReceipt>,
 }
 
 /// What the reader can choose in the unprotected-save question.
@@ -747,12 +753,40 @@ impl Viewer {
         if !asks {
             return self.run_save(saving, receipt, cx);
         }
+        self.question_before_write(PendingWrite::Save(saving, receipt), copy, window, cx);
+    }
+
+    pub(super) fn confirm_pdf_copy(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        resume: impl FnOnce(&mut Viewer, bool, &mut Window, &mut Context<Viewer>) + 'static,
+    ) {
+        let Some(doc) = self.shared() else { return };
+        if doc.read(cx).asks_before_save(true, cx) {
+            self.question_before_write(
+                PendingWrite::Copy(doc.entity_id(), Box::new(resume)),
+                true,
+                window,
+                cx,
+            );
+        } else {
+            resume(self, true, window, cx);
+        }
+    }
+
+    fn question_before_write(
+        &mut self,
+        pending: PendingWrite,
+        copy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.record(json!({"event": "unprotected-notice"}));
         let dialog = UnprotectedDialog {
-            saving,
+            pending,
             copy,
             dont_show: false,
-            receipt,
         };
         let close = dialog.index(Answer::Close);
         self.show_panel(Panel::Unprotected(dialog), window, cx);
@@ -857,20 +891,29 @@ impl Viewer {
             Some(answer @ (Answer::SaveCopy | Answer::Continue)) => {
                 let save_copy = *answer == Answer::SaveCopy;
                 let copy = save_copy || dialog.copy;
-                let mut saving = dialog.saving.clone();
-                let dont_show = dialog.dont_show;
-                let receipt = dialog.receipt.take();
-                if let Some(dialog) = self.controls.dialog.take() {
-                    window.focus(&dialog.previous, cx);
+                let Some(Dialog {
+                    panel: Panel::Unprotected(notice),
+                    previous,
+                    ..
+                }) = self.controls.dialog.take()
+                else {
+                    unreachable!()
+                };
+                if self.pane_visible {
+                    window.focus(&previous, cx);
                 }
-                if !saving.current(self, cx) {
+                let current = match &notice.pending {
+                    PendingWrite::Save(saving, _) => saving.current(self, cx),
+                    PendingWrite::Copy(id, _) => {
+                        self.shared().is_some_and(|doc| doc.entity_id() == *id)
+                    }
+                };
+                if !current {
                     self.settle_close(false, cx);
                     cx.notify();
                     return;
                 }
-                if save_copy && !matches!(saving, Saving::NewCopy(_)) {
-                    saving = Saving::SaveAs;
-                }
+                let dont_show = notice.dont_show;
                 // The acknowledgement belongs to this open of the document, not to its path.
                 if let Some(shared) = self.shared().cloned() {
                     shared.update(cx, |shared, _| {
@@ -888,14 +931,33 @@ impl Viewer {
                     json!({"event": "unprotected-accepted", "dontShow": dont_show, "copy": copy}),
                 );
                 // OCR can have begun in another pane while this question was open.
-                self.save_guarded_with_receipt(saving, receipt, window, cx);
+                match notice.pending {
+                    PendingWrite::Save(mut saving, receipt) => {
+                        if save_copy && !matches!(saving, Saving::NewCopy(_)) {
+                            saving = Saving::SaveAs;
+                        }
+                        self.save_guarded_with_receipt(saving, receipt, window, cx);
+                    }
+                    PendingWrite::Copy(_, resume) => resume(self, true, window, cx),
+                }
             }
             _ => self.dismiss(window, cx),
         }
         cx.notify();
     }
 
-    pub(super) fn unprotected_cancelled(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn unprotected_cancelled(
+        &mut self,
+        notice: UnprotectedDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let PendingWrite::Copy(id, resume) = notice.pending {
+            if self.shared().is_some_and(|doc| doc.entity_id() == id) {
+                resume(self, false, window, cx);
+            }
+            return;
+        }
         self.record(json!({"event": "save-cancelled"}));
         self.settle_close(false, cx);
     }
@@ -1678,10 +1740,9 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     view.update_in(cx, |viewer, window, cx| {
         viewer.show_panel(
             Panel::Unprotected(UnprotectedDialog {
-                saving: Saving::Save,
+                pending: PendingWrite::Save(Saving::Save, None),
                 copy: false,
                 dont_show: false,
-                receipt: None,
             }),
             window,
             cx,
@@ -1731,10 +1792,9 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     view.update_in(cx, |viewer, window, cx| {
         viewer.show_panel(
             Panel::Unprotected(UnprotectedDialog {
-                saving: Saving::Save,
+                pending: PendingWrite::Save(Saving::Save, None),
                 copy: false,
                 dont_show: false,
-                receipt: None,
             }),
             window,
             cx,

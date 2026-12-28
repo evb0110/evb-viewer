@@ -155,20 +155,73 @@ impl Drop for OwnedScratch {
     }
 }
 
+/// A regular file reached without links, including exact spelling on
+/// case-insensitive filesystems. Shared by recovery and sibling pruning.
+pub(super) fn result_path(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut path = root.to_owned();
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else {
+            return None;
+        };
+        let mut entries = fs::read_dir(&path).ok()?.flatten();
+        if !entries.any(|entry| entry.file_name() == name) {
+            return None;
+        }
+        path.push(name);
+        if path.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    path.is_file().then_some(path)
+}
+
+pub(super) fn keep_result(root: &Path, output: &Path) {
+    let Ok(relative) = output.strip_prefix(root) else {
+        return;
+    };
+    if result_path(root, relative).is_none() {
+        return;
+    }
+    for child in output.ancestors().take_while(|p| *p != root) {
+        let Some(parent) = child.parent() else { break };
+        let Ok(entries) = fs::read_dir(parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path() != child
+                && entry.file_name() != super::checkpoint::waiting::WAITING
+                && entry.file_name() != super::checkpoint::RETIRED
+            {
+                #[cfg(all(test, unix))]
+                let stop = entry.file_name() == "leaf-1-0.pdf"
+                    && std::env::var_os("EVB_TEST_EXIT_ON_LEAF").is_some();
+                let _ = remove_entry(entry);
+                #[cfg(all(test, unix))]
+                if stop {
+                    std::process::exit(73);
+                }
+            }
+        }
+    }
+}
+
 /// Removes everything in `dir` except its owner file.
 pub fn clear(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name() == OWNER_FILE {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
-        }
+        remove_entry(entry?)?;
     }
     Ok(())
+}
+
+fn remove_entry(entry: fs::DirEntry) -> io::Result<()> {
+    if entry.file_name() == OWNER_FILE {
+        return Ok(());
+    }
+    if entry.file_type()?.is_dir() {
+        fs::remove_dir_all(entry.path())
+    } else {
+        fs::remove_file(entry.path())
+    }
 }
 
 /// Removes scratch its caller owns. The owner file goes last: while another

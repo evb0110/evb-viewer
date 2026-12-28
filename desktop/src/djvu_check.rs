@@ -22,8 +22,6 @@ const TILE: u32 = 512;
 /// The view width a page is fitted to.
 const VIEW_WIDTH: u32 = 900;
 const THUMBNAIL_WIDTH: u32 = 120;
-/// The engine's retention budget for converted pages.
-const RETAIN_BUDGET: u64 = 128 << 20;
 
 fn milliseconds(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 1e5).round() / 100.0
@@ -366,7 +364,7 @@ fn p05(fixtures: &Path, log: &mut Log) -> Result<(), Error> {
         last = composed.counters;
     }
     log.expect(
-        peak <= RETAIN_BUDGET,
+        peak <= djvu::RETAIN_BUDGET,
         format!("P05 thumbnails retained {peak} bytes"),
     );
     log.record(json!({

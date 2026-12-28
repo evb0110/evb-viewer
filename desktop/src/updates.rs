@@ -1,7 +1,7 @@
 //! Process-wide update admission (D12, D18, sections 3.6, 10.3 and 13).
 //! Run jobs away from the UI. Serialize their completions, quit decisions
 //! and mutation admission through the same owner. A worker can prepare a
-//! cancellable handoff. Only the owner can charge it and release it.
+//! cancellable handoff. Only the owner can authorize the worker to commit it.
 
 use std::fs::{File, TryLockError};
 use std::ops::ControlFlow;
@@ -176,7 +176,7 @@ pub enum State {
     Preserving(ReleaseTag),
     Held {
         tag: ReleaseTag,
-        reason: String,
+        reason: &'static str,
     },
     Rechecking(ReleaseTag),
     Exiting(ReleaseTag),
@@ -238,7 +238,7 @@ impl Settled {
 
 /// One attempt to install, as its worker sees it. Cancel and the first step that
 /// cannot be taken back exclude each other: whichever comes first wins. Most
-/// installers have no such step before [`Release`], which the owner calls.
+/// installers have no such step before [`Release`], which the worker calls after approval.
 #[derive(Clone)]
 struct Attempt {
     live: Weak<()>,
@@ -288,7 +288,6 @@ impl Attempt {
 
     /// Asked before a step that cannot be taken back. After `true` there is no
     /// Cancel, after `false` the step must not happen.
-    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     fn proceed(&self) -> bool {
         if self.live.strong_count() == 0 {
             return false;
@@ -401,7 +400,7 @@ trait Installer: Send + Sync {
         None
     }
     /// Starts such an app and waits until it really runs.
-    fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
+    fn start(&self, _: &Path, _: &ReleaseTag, _: &Attempt) -> Result<Release, Blocked> {
         Err("this app only starts itself".into())
     }
     /// Whether another app has to quit first.
@@ -416,6 +415,7 @@ struct Engine {
     installer: Arc<dyn Installer>,
     running: ReleaseTag,
     channel: Channel,
+    native_nightly: Option<bool>,
     cohort: Option<String>,
     /// Where the silence of this app's own feed is noted. Another app's has none.
     silence: Option<Arc<HealthStore>>,
@@ -428,6 +428,7 @@ impl Engine {
         CheckRequest {
             running: &self.running,
             channel: self.channel,
+            native_nightly: self.native_nightly,
             cohort: self.cohort.as_deref(),
         }
     }
@@ -481,6 +482,10 @@ impl Engine {
         Done::Checked(Box::new(selection), obstacle, way)
     }
 
+    fn offer_again(&self) -> Done {
+        self.ask().map_or_else(Done::Kept, |s| self.checked(s))
+    }
+
     fn administrator(&self) -> Option<Administrator> {
         if self.installer.with_administrator().is_some() {
             return Some(Administrator::Guided {
@@ -514,10 +519,11 @@ pub enum Way {
     /// An administrator installs the disk image that this app opens.
     Administrator,
     /// The own copy is the newer version, so it only has to be opened.
-    NewerCopy,
+    /// The flag preserves a ForMe installer across the new offer.
+    NewerCopy(bool),
     /// The same, but the last start of the copy in this folder was not confirmed.
     /// The user can open it again or install a version by hand.
-    CopyDidNotStart { folder: PathBuf },
+    CopyDidNotStart { folder: PathBuf, for_me: bool },
 }
 
 /// What an administrator can do for the app for everyone.
@@ -557,10 +563,6 @@ fn move_from(newest: &Selection, passed_over: &[String]) -> Option<Option<String
     }
 }
 
-/// How often one download may move on to a newer release. After that the
-/// newest one is offered again, so a feed that keeps moving cannot loop.
-const MAX_SWITCHES: usize = 3;
-
 /// Each new attempt invalidates all prior tickets and completions, even
 /// when retrying the very same release.
 #[derive(Clone)]
@@ -578,12 +580,28 @@ pub enum InstallStep {
     Recheck(Job),
 }
 
+/// The worker retains the helper and stage. Dropping this request declines it.
+pub struct Decision {
+    attempt: Attempt,
+    commit: std::sync::mpsc::Sender<()>,
+}
+
+impl Decision {
+    fn approve(self) {
+        if self.attempt.proceed() {
+            let _ = self.commit.send(());
+        }
+    }
+}
+
+type Ask = Box<dyn FnOnce(Decision) + Send>;
+
 pub struct Job {
     attempt: Weak<()>,
     /// Alive until this job has given up everything it holds in staging.
     staging: Option<Arc<()>>,
     gate: Option<Arc<Gate>>,
-    work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send>,
+    work: Box<dyn FnOnce(Ask) -> Result<Done, Refusal> + Send>,
 }
 
 pub struct Completion {
@@ -593,7 +611,6 @@ pub struct Completion {
 
 pub struct Progress {
     attempt: Weak<()>,
-    tag: ReleaseTag,
     percent: u8,
 }
 
@@ -610,13 +627,14 @@ enum Done {
     Staged(Box<Candidate>),
     /// The recheck could not finish. The downloaded update is still good.
     Kept(Refusal),
-    Prepared(Result<Release, Blocked>),
+    Blocked(Blocked),
+    Settled(Event),
     Occupied,
     Cancelled,
 }
 
 impl Job {
-    /// Calls `changed` on the worker each time [`Updates::can_cancel`] may
+    /// Calls `changed` each time [`Updates::can_cancel`] may
     /// answer otherwise than before.
     pub fn when_cancel_changes(&self, changed: impl Fn() + Send + Sync + 'static) {
         if let Some(gate) = &self.gate {
@@ -624,15 +642,14 @@ impl Job {
         }
     }
 
-    pub fn run(self) -> Completion {
+    pub fn run_with(self, ask: impl FnOnce(Decision) + Send + 'static) -> Completion {
         let live = || self.attempt.strong_count() != 0;
         let mut result = if live() {
-            (self.work)()
+            (self.work)(Box::new(ask))
         } else {
             Ok(Done::Cancelled)
         };
         if !live() {
-            // Drops a prepared handoff here, not when the owner gets to it.
             result = Ok(Done::Cancelled);
         }
         drop(self.staging);
@@ -649,7 +666,24 @@ struct Health {
     report: StartupReport,
 }
 
+/// Resolves on the foreground owner's settlement, never just the worker's return.
+pub struct Settlement(pub futures::channel::oneshot::Receiver<bool>);
+
+impl Settlement {
+    /// Only confirmed acceptance changes the restart answers. A lost owner or
+    /// a deadline leaves evidence for next-start recovery.
+    pub async fn wait(self, deadline: impl Future<Output = ()> + Unpin) -> Option<bool> {
+        use futures::future::{Either, select};
+        match select(self.0, deadline).await {
+            Either::Left((answer, _)) => answer.ok(),
+            Either::Right(_) => None,
+        }
+    }
+}
+
 pub struct Updates {
+    leaving: bool,
+    settlement: Option<futures::channel::oneshot::Sender<bool>>,
     health: Option<Health>,
     engine: Option<Engine>,
     /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
@@ -735,6 +769,7 @@ impl Updates {
                     installer,
                     running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
+                    native_nightly: None,
                     cohort: None,
                     silence: None,
                     way: Way::Itself,
@@ -755,24 +790,32 @@ impl Updates {
                 .filter(|other| tag.channel() == other.channel)?
         };
         Some(match self.way {
-            Way::ForMe => Engine {
-                way: Way::ForMe,
-                installer: engine.installer.for_this_user()?,
-                ..engine
-            },
+            Way::ForMe | Way::NewerCopy(true) | Way::CopyDidNotStart { for_me: true, .. } => {
+                Engine {
+                    way: Way::ForMe,
+                    installer: engine.installer.for_this_user()?,
+                    ..engine
+                }
+            }
             Way::Administrator => Engine {
                 way: Way::Administrator,
                 installer: engine.installer.with_administrator()?,
                 updater: Arc::new(engine.updater.for_disk_image()),
                 ..engine
             },
-            Way::Itself | Way::Offered { .. } | Way::NewerCopy | Way::CopyDidNotStart { .. } => {
+            Way::Itself | Way::Offered { .. } | Way::NewerCopy(_) | Way::CopyDidNotStart { .. } => {
                 engine
             }
         })
     }
 
     /// Call before [`Self::check`].
+    pub fn set_native_nightly(&mut self, choice: Option<bool>) {
+        if let Some(engine) = &mut self.engine {
+            engine.native_nightly = choice;
+        }
+    }
+
     pub fn set_skipped(&mut self, version: Option<String>) {
         self.skipped = version;
     }
@@ -816,6 +859,8 @@ impl Updates {
                 attempt: Arc::new(()),
                 staging: Weak::new(),
                 gate: Arc::default(),
+                leaving: false,
+                settlement: None,
             }))
         };
         let running = match admission {
@@ -908,6 +953,7 @@ impl Updates {
                     installer,
                     running,
                     channel: settings.channel,
+                    native_nightly: None,
                     cohort: settings.cohort,
                     silence: Some(store.clone()),
                     way: Way::Itself,
@@ -937,6 +983,8 @@ impl Updates {
             attempt: Arc::new(()),
             staging: Weak::new(),
             gate: Arc::default(),
+            leaving: false,
+            settlement: None,
         }))
     }
 
@@ -1046,7 +1094,7 @@ impl Updates {
             attempt: attempt.clone(),
             staging: None,
             gate: None,
-            work: Box::new(move || {
+            work: Box::new(move |_| {
                 // A power cut can have ended the move halfway. Until the EVB
                 // Viewer it left is settled there is nothing to offer.
                 let unsettled = successor.as_ref().and_then(|successor| {
@@ -1084,19 +1132,27 @@ impl Updates {
                 let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
                 let stopped =
                     (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
-                if let Some((tag, _)) = &copy
-                    && !stopped
-                    && !passed_over.iter().any(|version| version == tag.version())
-                {
-                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy));
-                }
-                // Only a newer release goes before a copy that did not start.
-                let stopped = copy.filter(|_| stopped).and_then(|(tag, app)| {
-                    let folder = app.parent()?.to_owned();
-                    Some((tag, Way::CopyDidNotStart { folder }))
+                let local = copy.and_then(|(tag, app)| {
+                    let way = if stopped {
+                        Way::CopyDidNotStart {
+                            folder: app.parent()?.to_owned(),
+                            for_me: false,
+                        }
+                    } else if !passed_over.iter().any(|v| v == tag.version()) {
+                        Way::NewerCopy(false)
+                    } else {
+                        return None;
+                    };
+                    Some((tag, way))
                 });
+                // A Nightly subscriber may already have a newer release on either feed.
+                if let Some((tag, Way::NewerCopy(_))) = &local
+                    && engine.native_nightly != Some(true)
+                {
+                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy(false)));
+                }
                 let instead = |selection: Result<&Selection, &Refusal>| {
-                    let (tag, way) = stopped.as_ref()?;
+                    let (tag, way) = local.as_ref()?;
                     match selection {
                         Ok(Selection::Available(newest)) if newest.tag > *tag => None,
                         Err(refusal) if Problem::from(refusal) != Problem::Network => None,
@@ -1196,11 +1252,6 @@ impl Updates {
             return None;
         };
         let mut candidate = candidate.clone();
-        let suppressed = self
-            .health
-            .as_ref()?
-            .store
-            .suppressed_version(self.engine.as_ref()?.running.version());
         let attempt = self.new_attempt();
         let engine = self.engine_for(&candidate.tag)?;
         let way = self.way.clone();
@@ -1213,7 +1264,7 @@ impl Updates {
             attempt: attempt.clone(),
             staging,
             gate: None,
-            work: Box::new(move || {
+            work: Box::new(move |_| {
                 // An earlier update of the own copy can have been interrupted,
                 // and the running app has not looked there.
                 if way == Way::ForMe {
@@ -1223,15 +1274,13 @@ impl Updates {
                         return Ok(Done::CopyKept(copy));
                     }
                 }
-                if engine.ready_made(&candidate.tag).is_some() {
-                    return Ok(Done::Staged(candidate));
-                }
-                if engine.installer.setup_runs() {
+                let native = engine.ready_made(&candidate.tag);
+                if native.is_none() && engine.installer.setup_runs() {
                     return Err(Refusal::Busy);
                 }
-                // The offer names the update file, and this way takes another
-                // file of the same release.
-                if way == Way::Administrator {
+                // An installed copy and the administrator's image must still
+                // belong to the offered release, just like a staged installer.
+                if native.is_some() || way == Way::Administrator {
                     match engine.ask() {
                         Ok(Selection::Available(image)) if image.tag == candidate.tag => {
                             *candidate = image;
@@ -1243,79 +1292,93 @@ impl Updates {
                         Err(error) => return Err(error),
                     }
                 }
-                let mut switches = 0;
-                loop {
-                    let staged = engine.updater.stage(
-                        &engine.request(),
-                        &candidate,
-                        engine.installer.dir(),
-                        engine.installer.verifier(),
-                        |percent| {
+                if let Some(native) = native {
+                    if let Some(newer) = native.version.filter(|v| v != &candidate.tag) {
+                        return Ok(Done::NewerCopy(newer, Way::NewerCopy(way == Way::ForMe)));
+                    }
+                    return Ok(Done::Staged(candidate));
+                }
+                let staged = engine.updater.stage(
+                    &engine.request(),
+                    &candidate,
+                    engine.installer.dir(),
+                    engine.installer.verifier(),
+                    |percent| {
+                        if attempt.strong_count() == 0 {
+                            return ControlFlow::Break(());
+                        }
+                        if let Some(percent) = percent {
+                            report(Progress {
+                                attempt: attempt.clone(),
+                                percent,
+                            });
                             if attempt.strong_count() == 0 {
                                 return ControlFlow::Break(());
                             }
-                            if let Some(percent) = percent {
-                                report(Progress {
-                                    attempt: attempt.clone(),
-                                    tag: candidate.tag.clone(),
-                                    percent,
-                                });
-                                if attempt.strong_count() == 0 {
-                                    return ControlFlow::Break(());
-                                }
-                            }
-                            ControlFlow::Continue(())
-                        },
-                    );
-                    // The user asked for the update, not for one build of it.
-                    // Follow a newer release with the same request.
-                    let result = match staged.map(drop) {
-                        Err(refusal) if refusal.replaced() => engine.ask(),
-                        Ok(()) => return Ok(Done::Staged(candidate)),
-                        Err(error) => Err(error),
-                    };
-                    match result {
-                        _ if attempt.strong_count() == 0 => return Ok(Done::Cancelled),
-                        Ok(Selection::Available(next))
-                            if switches < MAX_SWITCHES
-                                && matches!(&suppressed, Ok(version)
-                                    if version.as_deref() != Some(next.tag.version())) =>
-                        {
-                            switches += 1;
-                            *candidate = next;
-                            report(Progress {
-                                attempt: attempt.clone(),
-                                tag: candidate.tag.clone(),
-                                percent: 0,
-                            });
                         }
-                        Ok(selection) => return Ok(engine.checked(selection)),
-                        Err(error) if error.disposition() == Disposition::Retry => {
-                            return Ok(Done::Retry(candidate, error));
-                        }
-                        Err(error) => return Err(error),
+                        ControlFlow::Continue(())
+                    },
+                );
+                let result = match staged.map(drop) {
+                    Err(refusal) if refusal.replaced() => engine.ask(),
+                    Ok(()) => return Ok(Done::Staged(candidate)),
+                    Err(error) => Err(error),
+                };
+                match result {
+                    _ if attempt.strong_count() == 0 => Ok(Done::Cancelled),
+                    Ok(selection) => Ok(engine.checked(selection)),
+                    Err(error) if error.disposition() == Disposition::Retry => {
+                        Ok(Done::Retry(candidate, error))
                     }
+                    Err(error) => Err(error),
                 }
             }),
         })
     }
 
     pub fn advance(&mut self, progress: Progress) -> bool {
-        if let State::Downloading { tag, percent } = &mut self.state
+        if let State::Downloading { percent, .. } = &mut self.state
             && progress.attempt.ptr_eq(&Arc::downgrade(&self.attempt))
         {
-            *tag = progress.tag;
             *percent = progress.percent;
             return true;
         }
         false
     }
 
+    /// Called once when exit can no longer be refused. Cancel while that is
+    /// still possible, otherwise let the existing owner settle the handoff.
+    pub fn begin_shutdown(&mut self) -> Option<Settlement> {
+        if std::mem::replace(&mut self.leaving, true)
+            || self.cancel_install()
+            || !matches!(self.state, State::Rechecking(_))
+        {
+            return None;
+        }
+        let (done, wait) = futures::channel::oneshot::channel();
+        self.settlement = Some(done);
+        Some(Settlement(wait))
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+
+    pub fn authorize(&self, decision: Decision) {
+        if !self.leaving
+            && matches!(self.state, State::Rechecking(_))
+            && decision.attempt.live.ptr_eq(&Arc::downgrade(&self.attempt))
+            && Arc::ptr_eq(&decision.attempt.gate, &self.gate)
+        {
+            decision.approve();
+        }
+    }
+
     pub fn finish(&mut self, completion: Completion) -> Event {
         if !completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt)) {
             Event::Stale
         } else {
-            match self.apply(completion.result) {
+            let event = match self.apply(completion.result) {
                 Ok(event) => event,
                 Err(refusal) => {
                     self.state = if refusal.disposition() == Disposition::Unsupported {
@@ -1326,7 +1389,11 @@ impl Updates {
                     };
                     Event::Refused(refusal)
                 }
+            };
+            if let Some(done) = self.settlement.take() {
+                let _ = done.send(event == Event::Exit);
             }
+            event
         }
     }
 
@@ -1400,51 +1467,36 @@ impl Updates {
                 self.state = State::Ready(tag.clone());
                 Ok(Event::Occupied)
             }
-            Done::Prepared(prepared) => {
+            Done::Blocked(blocked) => {
                 let State::Rechecking(tag) = &self.state else {
                     return Ok(Event::Stale);
                 };
-                let tag = tag.clone();
-                self.state = State::Idle;
-                let release = match prepared {
-                    Ok(release) => release,
-                    Err(blocked) => {
-                        if blocked.problem.keeps_download() {
-                            self.state = State::Ready(tag);
-                        }
-                        return Ok(not_installed(blocked));
-                    }
+                self.state = if blocked.problem.keeps_download() {
+                    State::Ready(tag.clone())
+                } else {
+                    State::Idle
                 };
-                // The health record is about versions of this app. Its successor
-                // has a profile and a record of its own, and nothing says
-                // whether a person really installs what is opened for them.
-                if !engine.request().accepts(&tag) || self.way == Way::Administrator {
-                    if let Err(blocked) = release() {
-                        return Ok(not_installed(blocked));
-                    }
-                    self.state = State::Exiting(tag);
-                    return Ok(Event::Exit);
-                }
-                let commit = match health.store.commit_install(tag.version()) {
-                    Ok(commit) => commit,
-                    Err(error) => return Ok(Event::InstallFailed(error.to_string())),
+                Ok(not_installed(blocked))
+            }
+            Done::Settled(event) => {
+                let State::Rechecking(tag) = &self.state else {
+                    return Ok(Event::Stale);
                 };
-                if let Err(mut blocked) = release() {
-                    if let Err(error) = health.store.retract_install(commit) {
-                        blocked
-                            .detail
-                            .push_str(&format!(", retraction failed: {error}"));
-                    }
-                    return Ok(not_installed(blocked));
-                }
-                self.state = State::Exiting(tag);
-                Ok(Event::Exit)
+                self.state = if event == Event::Exit {
+                    State::Exiting(tag.clone())
+                } else {
+                    State::Idle
+                };
+                Ok(event)
             }
         }
     }
 
     /// Stop new mutations and provider effects before taking any snapshots.
     pub fn begin_install(&mut self) -> Option<PreservationTicket> {
+        if self.leaving {
+            return None;
+        }
         let State::Ready(tag) = &self.state else {
             return None;
         };
@@ -1491,7 +1543,7 @@ impl Updates {
     pub fn preservation_finished(
         &mut self,
         ticket: PreservationTicket,
-        result: Result<(), String>,
+        result: Result<(), &'static str>,
     ) -> InstallStep {
         let State::Preserving(tag) = &self.state else {
             return InstallStep::Stale;
@@ -1506,7 +1558,14 @@ impl Updates {
         let own = self.engine.clone();
         let own = own.filter(|own| !own.request().accepts(&tag));
         let passed_over = self.passed_over();
-        let silent = (self.health.as_ref()).is_some_and(|health| health.store.feed_is_silent());
+        let Some(health) = self.health.as_ref() else {
+            return InstallStep::Stale;
+        };
+        let silent = health.store.feed_is_silent();
+        let local_offer = matches!(self.way, Way::NewerCopy(_) | Way::CopyDidNotStart { .. });
+        // A successor owns its own profile. A manual image may never be installed.
+        let marker =
+            (own.is_none() && self.way != Way::Administrator).then(|| health.store.clone());
         if let Err(reason) = result {
             self.state = State::Held { tag, reason };
             return InstallStep::Held;
@@ -1523,11 +1582,30 @@ impl Updates {
             attempt: attempt.live.clone(),
             staging,
             gate: Some(gate),
-            work: Box::new(move || {
+            work: Box::new(move |ask| {
+                let settle = |release: Release| {
+                    if attempt.cancelled() {
+                        return Done::Cancelled;
+                    }
+                    let (commit, answer) = std::sync::mpsc::channel();
+                    ask(Decision {
+                        attempt: attempt.clone(),
+                        commit,
+                    });
+                    if answer.recv().is_err() {
+                        // A successor can already have opened and claimed its profile.
+                        return Done::Settled(if attempt.gate.state() == Passage::Passed {
+                            Event::Exit
+                        } else {
+                            Event::InstallFailed("the installer handoff was not approved".into())
+                        });
+                    }
+                    Done::Settled(release_install(release, marker, &tag))
+                };
                 match engine.installer.occupied() {
                     Ok(false) => {}
                     Ok(true) => return Ok(Done::Occupied),
-                    Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
+                    Err(reason) => return Ok(Done::Blocked(reason.into())),
                 }
                 // A newer Next can have come out since the offer, and it may
                 // be there to repair this very move.
@@ -1543,29 +1621,55 @@ impl Updates {
                 }
                 let request = engine.request();
                 if let Some(native) = engine.ready_made(&tag) {
-                    let blocked = match engine.installer.start(&native.app, &attempt) {
-                        Ok(release) => return Ok(Done::Prepared(Ok(release))),
+                    let for_me = engine.way == Way::ForMe;
+                    if !local_offer {
+                        match engine.ask() {
+                            Ok(selection) if !selection.selects(&tag) => {
+                                return Ok(engine.checked(selection));
+                            }
+                            Err(error) => return Ok(Done::Kept(error)),
+                            _ => {}
+                        }
+                    }
+                    if let Some(newer) = native.version.as_ref().filter(|v| *v != &tag) {
+                        return Ok(Done::NewerCopy(newer.clone(), Way::NewerCopy(for_me)));
+                    }
+                    let blocked = match engine.installer.start(&native.app, &tag, &attempt) {
+                        Ok(release) => return Ok(settle(release)),
                         Err(blocked) => blocked,
                     };
                     if attempt.cancelled() {
                         return Ok(Done::Cancelled);
                     }
                     attempt.reopen();
-                    // It is there and does not run. Install it again, but never an older one
-                    // over it: its profile may be newer than that one can read.
-                    if native.version != Some(tag.clone()) {
-                        return Ok(Done::Prepared(Err(blocked)));
+                    if blocked.problem != Problem::DidNotStart {
+                        return Ok(Done::Blocked(blocked));
                     }
-                    log::warn!("the installed EVB Viewer is replaced: {blocked}");
+                    log::warn!("the installed EVB Viewer did not start: {blocked}");
                     match engine.installer.occupied() {
                         Ok(false) => {}
                         Ok(true) => return Ok(Done::Occupied),
-                        Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
+                        Err(reason) => return Ok(Done::Blocked(reason.into())),
                     }
                     let candidate = match engine.ask() {
                         Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
-                        Ok(selection) => return Ok(engine.checked(selection)),
-                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                        Ok(Selection::Available(newer)) if newer.tag > tag => {
+                            return Ok(engine.checked(Selection::Available(newer)));
+                        }
+                        Err(error) if Problem::from(&error) != Problem::Network => {
+                            return Ok(Done::Kept(error));
+                        }
+                        _ => {
+                            // An older offer would keep sending the reader back to this broken copy.
+                            let Some(folder) = native.app.parent() else {
+                                return Ok(Done::Blocked(blocked));
+                            };
+                            let way = Way::CopyDidNotStart {
+                                folder: folder.to_owned(),
+                                for_me,
+                            };
+                            return Ok(Done::NewerCopy(tag, way));
+                        }
                     };
                     if engine.installer.setup_runs() {
                         return Ok(Done::Kept(Refusal::Busy));
@@ -1584,12 +1688,16 @@ impl Updates {
                         },
                     );
                     if let Err(refusal) = staged.map(drop) {
-                        return Ok(Done::Kept(refusal));
+                        return Ok(if refusal.replaced() {
+                            engine.offer_again()
+                        } else {
+                            Done::Kept(refusal)
+                        });
                     }
                 }
                 // The rights can have changed since the offer.
                 if let Some(blocked) = engine.installer.obstacle(&tag) {
-                    return Ok(Done::Prepared(Err(blocked)));
+                    return Ok(Done::Blocked(blocked));
                 }
                 let stage = match engine.updater.recheck(
                     &request,
@@ -1599,9 +1707,12 @@ impl Updates {
                     Ok(stage) => stage,
                     // Never install a replaced release: a withdrawn one looks
                     // the same from here. Offer the current one instead.
-                    Err(refusal) if refusal.replaced() => {
-                        let selection = engine.ask()?;
-                        return Ok(engine.checked(selection));
+                    Err(refusal)
+                        if refusal.replaced()
+                            || matches!(refusal, Refusal::Storage(_))
+                                && Updater::no_stage(engine.installer.dir()) =>
+                    {
+                        return Ok(engine.offer_again());
                     }
                     Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
                         return Ok(Done::Kept(refusal));
@@ -1609,9 +1720,8 @@ impl Updates {
                     Err(refusal) => return Err(refusal),
                 };
                 if stage.tag() != &tag {
-                    return Err(Refusal::Storage(
-                        "the staged release changed during preservation".into(),
-                    ));
+                    drop(stage);
+                    return Ok(engine.offer_again());
                 }
                 if attempt.cancelled() {
                     return Ok(Done::Cancelled);
@@ -1636,7 +1746,7 @@ impl Updates {
                 {
                     return Ok(engine.checked(selection));
                 }
-                Ok(Done::Prepared(prepared))
+                Ok(prepared.map_or_else(Done::Blocked, settle))
             }),
         })
     }
@@ -1724,6 +1834,26 @@ impl Updates {
             .as_ref()
             .map(|h| h.store.record_clean_shutdown(&h.ticket))
     }
+}
+
+/// The worker owns the marker until the installer confirms or refuses.
+fn release_install(release: Release, marker: Option<Arc<HealthStore>>, tag: &ReleaseTag) -> Event {
+    let Some(store) = marker else {
+        return release().map_or_else(not_installed, |()| Event::Exit);
+    };
+    let commit = match store.commit_install(tag.version()) {
+        Ok(commit) => commit,
+        Err(error) => return Event::InstallFailed(error.to_string()),
+    };
+    if let Err(mut blocked) = release() {
+        if let Err(error) = store.retract_install(commit) {
+            blocked
+                .detail
+                .push_str(&format!(", retraction failed: {error}"));
+        }
+        return not_installed(blocked);
+    }
+    Event::Exit
 }
 
 fn not_installed(Blocked { problem, detail }: Blocked) -> Event {

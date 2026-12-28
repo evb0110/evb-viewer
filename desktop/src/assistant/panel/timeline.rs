@@ -12,6 +12,7 @@ use crate::{
     shell::{
         catalog::Strings,
         settings::Settings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{IconButton, tokens},
@@ -185,6 +186,8 @@ struct CachedPageBlock {
 #[derive(Default)]
 struct TimelineState {
     open_work_groups: HashSet<u64>,
+    last_answer: Option<usize>,
+    announcement: Option<(usize, SharedString)>,
     scroll_follow: ScrollFollowState,
     page_link_cache: HashMap<(usize, usize), CachedPageBlock>,
     busy: bool,
@@ -643,6 +646,24 @@ pub(super) fn render_timeline(
             conversation,
             page_links.as_ref().map(|links| &links.target),
         );
+        let answer = conversation.and_then(|c| c.completed_answer);
+        if state.scroll_follow.last_session_key != session_key || !window.is_a11y_active() {
+            state.announcement = None;
+        } else if answer != state.last_answer {
+            state.announcement = answer.and_then(|index| {
+                let message = conversation?.messages.get(index)?;
+                Some((
+                    index,
+                    format!(
+                        "{}: {}",
+                        strings.text("assistant.roleAssistant"),
+                        message.text
+                    )
+                    .into(),
+                ))
+            });
+        }
+        state.last_answer = answer;
         state.scroll_follow.sync_content(
             session_key.as_deref(),
             user_count,
@@ -790,6 +811,7 @@ fn render_timeline_contents(
             })
             .flatten();
 
+        let settlements = work::write_settlements(&conversation.work_items);
         for (row_index, row) in rows.iter().enumerate() {
             if conversation.busy() && active_turn_first_row == Some(row_index) {
                 content = content.child(render_working_status(
@@ -802,7 +824,7 @@ fn render_timeline_contents(
                 ));
             }
             match row {
-                TimelineRow::Work { id, items, .. } => {
+                TimelineRow::Work { id, turn, items } => {
                     let group_id = *id;
                     let is_open = open_work_groups.contains(&group_id);
                     let toggle_state = timeline_state.clone();
@@ -810,6 +832,8 @@ fn render_timeline_contents(
                         owner,
                         group_id,
                         items,
+                        conversation.turn_outcomes.get(turn).copied(),
+                        &settlements,
                         is_open,
                         move |next, _, cx| {
                             toggle_state.update(cx, |state, cx| {
@@ -1285,6 +1309,23 @@ fn render_timeline_contents(
             .flex()
             .flex_col()
             .child(viewport)
+            .children(
+                timeline_state
+                    .read(cx)
+                    .announcement
+                    .clone()
+                    .map(|(index, text)| {
+                        div()
+                            .id(("assistant-reply-status", index))
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size(px(1.))
+                            .overflow_hidden()
+                            .opacity(0.)
+                            .message(Voice::Status, text)
+                    }),
+            )
             .children(scroll_to_end_pill),
         scroll,
     )
@@ -1448,6 +1489,9 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_workspace_snapshot".into()),
+                action: None,
+                target: None,
+                dry_run: false,
                 detail: None,
                 text: String::new(),
             },
@@ -1459,6 +1503,9 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_search_document".into()),
+                action: None,
+                target: None,
+                dry_run: false,
                 detail: None,
                 text: String::new(),
             },
@@ -1470,6 +1517,9 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_go_to_page".into()),
+                action: None,
+                target: None,
+                dry_run: false,
                 detail: None,
                 text: String::new(),
             },
@@ -1814,6 +1864,9 @@ mod tests {
                     status: WorkItemStatus::Completed,
                     call: None,
                     tool_name: Some("evb_read_document_pages".into()),
+                    action: None,
+                    target: None,
+                    dry_run: false,
                     detail: Some("pages 1-2".into()),
                     text: String::new(),
                 }],
@@ -2291,5 +2344,233 @@ mod tests {
             assert!(!viewer.update(cx, |v, cx| v.follow_page_reference(doc_key, 99, cx)));
             assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(6));
         });
+    }
+    #[gpui::test]
+    fn screen_reader_announces_only_completed_answers(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-spoken-answers".into(),
+            document: Some(11),
+        };
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(
+                &owner,
+                vec![
+                    test_message(Role::User, "Earlier question", None),
+                    test_message(Role::Assistant, "Earlier finalized history.", None),
+                ],
+                Vec::new(),
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let key_ref = key.clone();
+        let handle = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
+            owner: harness_owner,
+            key: key_ref,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        let draw_nodes = |visual: &mut VisualTestContext| {
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+            })
+        };
+
+        use crate::assistant::{chat::Tagged, providers::Event};
+        let spoken = |visual: &mut VisualTestContext| {
+            draw_nodes(visual)
+                .values()
+                .filter(|n| n["aria"]["role"] == "Status")
+                .filter_map(|n| n["aria"]["value"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let send = |visual: &mut VisualTestContext, event| {
+            visual.update(|_, cx| {
+                assert!(
+                    cx.global_mut::<Assistant>()
+                        .chats
+                        .as_mut()
+                        .unwrap()
+                        .apply(Tagged {
+                            key: key.clone(),
+                            generation: 0,
+                            event: Ok(event)
+                        })
+                );
+            });
+        };
+        assert!(!spoken(&mut visual).contains("Earlier finalized history."));
+        send(
+            &mut visual,
+            Event::Delta {
+                item_id: None,
+                text: "Partial answer".into(),
+            },
+        );
+        assert!(!spoken(&mut visual).contains("Partial answer"));
+        send(&mut visual, Event::Interrupted);
+        assert!(!spoken(&mut visual).contains("Partial answer"));
+        send(
+            &mut visual,
+            Event::Message {
+                item_id: Some("last".into()),
+                text: "Completed answer".into(),
+            },
+        );
+        assert!(!spoken(&mut visual).contains("Completed answer"));
+        send(&mut visual, Event::Done);
+        assert!(spoken(&mut visual).contains("Completed answer"));
+    }
+
+    #[test]
+    fn retry_after_commentary_splits_groups_but_settles_earlier_group_heading() {
+        use crate::assistant::chat::{WorkItem, WorkItemKind, WorkItemStatus};
+        use crate::assistant::providers::action_target;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let env = Arc::new(Environment {
+            secrets: secrets::Store::open(dir.path(), Box::new(secrets::double::Memory::new())),
+            profile: Some(dir.path().to_path_buf()),
+            cwd: dir.path().to_path_buf(),
+            shell: Arc::new(ShellEnvironment::new(Vec::new())),
+            server_url: Box::new(|| Err("unused".into())),
+        });
+        let (send, _recv) = mpsc::unbounded();
+        let mut chats = Chats::new(Scopes::default(), env, send);
+        let key = Key {
+            instance: "codex".into(),
+            owner: DocumentTab {
+                tab: "retry-split".into(),
+                document: Some(1),
+            },
+        };
+        let save_target = action_target("file.save", &json!({"id": "file.save", "tabId": "t1"}));
+        let del_target = action_target(
+            "page_ops.delete_selected",
+            &json!({"id": "page_ops.delete_selected", "tabId": "t1"}),
+        );
+
+        let conversation = chats.open_for_test(&key, Driver::Codex);
+        conversation.messages = vec![
+            test_message(Role::User, "Save it", None),
+            test_message(Role::Assistant, "I'll try again.", None),
+            test_message(Role::Assistant, "Saved.", None),
+            test_message(Role::User, "Delete selected page", None),
+            test_message(Role::Assistant, "Trying again on page 2.", None),
+            test_message(Role::Assistant, "Done.", None),
+        ];
+        conversation.work_items = vec![
+            WorkItem {
+                id: 1,
+                turn: 1,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Failed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("file.save".into()),
+                target: save_target.clone(),
+                dry_run: false,
+                call: Some("s1".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 2,
+                turn: 1,
+                before_message: 2,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("file.save".into()),
+                target: save_target,
+                dry_run: false,
+                call: Some("s2".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 3,
+                turn: 2,
+                before_message: 4,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Failed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("page_ops.delete_selected".into()),
+                target: del_target.clone(),
+                dry_run: false,
+                call: Some("d0".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 4,
+                turn: 2,
+                before_message: 5,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_run_action".into()),
+                action: Some("page_ops.delete_selected".into()),
+                target: del_target,
+                dry_run: false,
+                call: Some("d1".into()),
+                detail: None,
+                text: String::new(),
+            },
+        ];
+        conversation
+            .turn_outcomes
+            .insert(1, WorkItemStatus::Completed);
+        conversation
+            .turn_outcomes
+            .insert(2, WorkItemStatus::Completed);
+
+        let rows = build_timeline_rows(conversation);
+        let work_groups: Vec<(u64, &[&WorkItem])> = rows
+            .iter()
+            .filter_map(|row| match row {
+                TimelineRow::Work { turn, items, .. } => Some((*turn, items.as_slice())),
+                TimelineRow::Message { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            work_groups.len(),
+            4,
+            "commentary splits each turn into two groups"
+        );
+        let settlements = work::write_settlements(&conversation.work_items);
+
+        // Turn 1 group 1: Save retried in group 2 -> heading is neutral, inner row stays Failed.
+        let save_g1 = work::summarize_work(
+            work_groups[0].1,
+            conversation.turn_outcomes.get(&1).copied(),
+            &settlements,
+        );
+        assert_eq!(save_g1.state, work::WorkState::Completed);
+        assert_eq!(save_g1.status_key, None);
+        assert_eq!(
+            work::describe_work_item(work_groups[0].1[0]).state,
+            work::WorkState::Failed
+        );
+
+        // Turn 2 group 1: Delete Selected failed on page 1, succeeded on page 2 -> heading stays Failed!
+        let del_g1 = work::summarize_work(
+            work_groups[2].1,
+            conversation.turn_outcomes.get(&2).copied(),
+            &settlements,
+        );
+        assert_eq!(del_g1.state, work::WorkState::Failed);
+        assert_eq!(del_g1.label_key, "assistant.work.actionDone");
+        assert_eq!(del_g1.status_key, Some("assistant.toolPhaseFailed"));
     }
 }

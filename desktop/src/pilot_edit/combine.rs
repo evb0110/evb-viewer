@@ -279,7 +279,7 @@ pub enum Lost {
 
 /// Shared by Combine and the final Insert step, whose input numbers refer
 /// to the current document and the PDF being inserted.
-pub(super) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (usize, Lost)> + '_ {
+pub(crate) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (usize, Lost)> + '_ {
     let index = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
     let actions = report["disabledActions"]
         .as_array()
@@ -348,7 +348,7 @@ fn losses(
         .collect()
 }
 
-pub(super) fn file_name(path: &Path) -> Option<String> {
+pub(crate) fn file_name(path: &Path) -> Option<String> {
     Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
@@ -387,7 +387,7 @@ pub fn combine(
                 owner,
                 job,
                 inputs: files,
-                resumable: false,
+                storage: crate::jobs::Storage::Scratch,
             };
             let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
@@ -403,7 +403,7 @@ pub fn combine(
         owner,
         job,
         inputs: effective,
-        resumable: false,
+        storage: crate::jobs::Storage::Scratch,
     };
     let mut done = 0;
     let mut place = Counter::new(inputs.len());
@@ -495,12 +495,89 @@ pub fn one_pdf_reporting(
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
     pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+        Self::generated_as(store, name, bytes, None)
+    }
+
+    pub fn generated_as(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+    ) -> Result<PilotEdit, Error> {
+        Self::from_conversion(store, name, bytes, id, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn viewed_picture(store: &Store, image: &Path, bytes: &Path) -> Result<Self, Error> {
+        Self::from_conversion(
+            store,
+            combined_name(&[image.to_owned()]),
+            bytes,
+            None,
+            Some(&crate::workspace::document::Original {
+                protected_pdf: false,
+                path: image.to_owned(),
+                version: crate::store::witness::path_fact(image)?,
+            }),
+        )
+    }
+
+    /// Only the disposable output belongs to the store. The source stays with its owner.
+    pub(crate) fn convert_picture(
+        store: &Store,
+        image: &Path,
+        stop: &Stop,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(Self, PathBuf), Option<Error>> {
+        let grant = crate::application::grant::Grant::acquire(image.to_owned()).map_err(Some)?;
+        let original = crate::workspace::document::Original {
+            protected_pdf: false,
+            path: image.to_owned(),
+            version: Some(grant.fact()),
+        };
+        let input = Scratch::create().map_err(|error| Some(super::scratch_error(error)))?;
+        let snapshot = input
+            .path()
+            .join(image.file_name().ok_or_else(|| Some(no_pdf()))?);
+        grant.copy_picture(&snapshot, stop).map_err(Some)?;
+        let (scratch, pdf, _) = one_pdf_reporting(&[snapshot], stop, progress)?;
+        let _scratch = scratch.ok_or_else(|| Some(no_pdf()))?;
+        grant.check_picture().map_err(Some)?;
+        let name = combined_name(&[image.to_owned()]);
+        let edits = Self::from_conversion(store, name.clone(), &pdf, None, Some(&original))
+            .map_err(Some)?;
+        Ok((edits, name))
+    }
+
+    fn from_conversion(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+        image: Option<&crate::workspace::document::Original>,
+    ) -> Result<Self, Error> {
+        use crate::store::directory::{Init, Name, Source};
         let file = name
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
-        let directory =
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
+        let directory = if let Some(image) = image {
+            // The untouched conversion is the undo baseline, never a publication destination.
+            DocumentDirectory::create(
+                store,
+                Name::Picture(&file, image),
+                None,
+                Init::Source {
+                    source: Source::Move(bytes),
+                    imported: true,
+                    open_only: false,
+                    destination: None,
+                },
+            )
+            .map_err(store_error)?
+        } else {
+            DocumentDirectory::generated(store, &file, id, bytes).map_err(store_error)?
+        };
         let mut edits = PilotEdit::on(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.hold() = Some(directory);

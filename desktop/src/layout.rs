@@ -424,6 +424,7 @@ struct GeometryKey {
     scale_factor_bits: u32,
     nav_top_inset_bits: u64,
     trailing_height_bits: u64,
+    right_to_left: bool,
 }
 
 /// Constant-time (O(1) on cache hit) layout and fit-scale cache for large documents
@@ -628,6 +629,7 @@ impl LayoutCache {
         rotation: u16,
         equalize_widths: bool,
         view_mode: ViewMode,
+        right_to_left: bool,
         continuous: bool,
         page: usize,
         scale: f64,
@@ -672,6 +674,7 @@ impl LayoutCache {
             scale_factor_bits: scale_factor.to_bits(),
             nav_top_inset_bits: navigation_top_inset.to_bits(),
             trailing_height_bits: trailing_height.to_bits(),
+            right_to_left,
         };
         if self.geometry_key == Some(key)
             && let Some(cached) = &self.geometry
@@ -706,6 +709,7 @@ impl LayoutCache {
             padding_inline: GUTTER,
             navigation_top_inset,
             view_mode: effective_mode,
+            right_to_left,
         });
         if trailing_height > 0. {
             built.physical_scroll_height += trailing_height;
@@ -728,6 +732,7 @@ impl LayoutCache {
         rotation: u16,
         equalize_widths: bool,
         view_mode: ViewMode,
+        right_to_left: bool,
         page: usize,
         scale: f64,
         viewport: (f64, f64),
@@ -766,6 +771,7 @@ impl LayoutCache {
             padding_inline: GUTTER,
             navigation_top_inset: 0.0,
             view_mode: effective_mode,
+            right_to_left,
         })
     }
 }
@@ -1055,6 +1061,8 @@ pub struct LayoutInput {
     pub padding_inline: f64,
     pub navigation_top_inset: f64,
     pub view_mode: ViewMode,
+    /// The lower page of a pair stands on the right. A page alone in its row stays in the middle.
+    pub right_to_left: bool,
 }
 
 /// Page and row boxes in scroll coordinates for one layout.
@@ -1234,6 +1242,10 @@ impl Geometry {
             }
             let first = page_rects[range.0 - 1];
             let last = page_rects[range.1 - 1];
+            if input.right_to_left && range.0 < range.1 {
+                page_rects[range.0 - 1].left = last.left + last.width - first.width;
+                page_rects[range.1 - 1].left = first.left;
+            }
             let row_height = snap(row_heights[row_index] * row_scale(row_index), step);
             rows.push(Row {
                 start_page: range.0,
@@ -1566,25 +1578,21 @@ impl Geometry {
         }
     }
 
-    /// The page the indicator shows: the previous page while it is wholly
-    /// visible, else the most visible qualifying page (R1).
+    /// Free scrolling uses the larger of page and viewport coverage. Equal scores
+    /// keep reading order. The viewport owns explicit jump destinations.
     pub fn page_indicator(&self, scroll: Scroll, previous: usize) -> usize {
         let left = scroll.left;
         let top = scroll.top + self.physical_scroll_origin;
         let right = left + self.viewport_width;
         let bottom = top + self.viewport_height;
-        if let Some(rect) = previous
-            .checked_sub(1)
-            .and_then(|index| self.page_rects.get(index))
-            && rect.width > 0.0
-            && rect.height > 0.0
-            && rect.left >= left
-            && rect.left + rect.width <= right
-            && rect.top >= top
-            && rect.top + rect.height <= bottom
+        if top > 0.0
+            && self.content_height > self.viewport_height
+            && bottom >= self.content_height - 0.5
+            && !self.page_rects.is_empty()
         {
-            return previous;
+            return self.page_rects.len();
         }
+        let viewport_area = self.viewport_width * self.viewport_height;
         let mut page = previous;
         let mut fraction = -1.0;
         for row in &self.rows[self.first_row_reaching(top)..] {
@@ -1595,13 +1603,11 @@ impl Geometry {
                 let rect = self.page_rects[candidate - 1];
                 let width = (right.min(rect.left + rect.width) - left.max(rect.left)).max(0.0);
                 let height = (bottom.min(rect.top + rect.height) - top.max(rect.top)).max(0.0);
-                if width <= 0.0
-                    || rect.height <= 0.0
-                    || height < rect.height.min(self.viewport_height) / 4.0
-                {
+                if width <= 0.0 || height <= 0.0 {
                     continue;
                 }
-                let visible = (width * height) / (rect.width * rect.height);
+                let area = (rect.width * rect.height).min(viewport_area);
+                let visible = (width * height / area * 1_000_000.).round();
                 if visible > fraction {
                     page = candidate;
                     fraction = visible;
@@ -2020,6 +2026,7 @@ mod tests {
             padding_inline: GUTTER,
             navigation_top_inset: 0.0,
             view_mode: ViewMode::Single,
+            right_to_left: false,
         })
     }
 
@@ -2081,6 +2088,7 @@ mod tests {
             padding_inline: GUTTER,
             navigation_top_inset: 0.0,
             view_mode,
+            right_to_left: false,
         })
     }
 
@@ -2264,6 +2272,68 @@ mod tests {
         assert!(checked > 4_000, "only {checked} recorded answers checked");
     }
 
+    /// One, an even and an odd number of pages, with and without a page alone at the start.
+    #[test]
+    fn right_to_left_mirrors_the_pair_and_nothing_else() {
+        use ViewMode::{Facing, FacingFirstSingle, Single};
+        let pairs_of = |mode, count| match (mode, count) {
+            (Facing, 4) => vec![(1, 2), (3, 4)],
+            (Facing, 5) => vec![(1, 2), (3, 4)],
+            (FacingFirstSingle, 4) => vec![(2, 3)],
+            (FacingFirstSingle, 5) => vec![(2, 3), (4, 5)],
+            _ => Vec::new(),
+        };
+        for mode in [Single, Facing, FacingFirstSingle] {
+            for count in [1, 4, 5] {
+                let layout = |right_to_left| {
+                    Geometry::layout(&LayoutInput {
+                        // The pages of a pair differ in size.
+                        pages: (1..=count).map(|n| (400.0 + n as f64, 600.0)).collect(),
+                        scale: 1.5,
+                        target_row_height: None,
+                        gap: GUTTER,
+                        scale_row_gap: true,
+                        padding: GUTTER,
+                        round_step: Some(0.5),
+                        viewport_width: 900.0,
+                        viewport_height: 700.0,
+                        padding_inline: GUTTER,
+                        navigation_top_inset: 0.0,
+                        view_mode: mode,
+                        right_to_left,
+                    })
+                };
+                let (ltr, rtl) = (layout(false), layout(true));
+                let what = format!("{mode:?}, {count} pages");
+                assert_eq!(rtl.rows, ltr.rows, "{what}");
+                assert_eq!(rtl.content_width, ltr.content_width, "{what}");
+                let mut expected = ltr.page_rects.clone();
+                for (low, high) in pairs_of(mode, count) {
+                    let (first, second) = (ltr.page_rects[low - 1], ltr.page_rects[high - 1]);
+                    expected[high - 1].left = first.left;
+                    expected[low - 1].left = first.left + second.width + GUTTER;
+                    let row = rtl.row_for_page(low).unwrap().rect;
+                    let y = row.top + 10.0 - 350.0;
+                    let at = |x: f64| {
+                        let scroll = Scroll {
+                            left: x - 450.0,
+                            top: y,
+                            ..Scroll::default()
+                        };
+                        rtl.anchor_from_scroll(scroll, (0.5, 0.5)).page
+                    };
+                    assert_eq!(at(row.left + 5.0), high, "{what}: the left page");
+                    assert_eq!(
+                        at(row.left + row.width - 5.0),
+                        low,
+                        "{what}: the right page"
+                    );
+                }
+                assert_eq!(rtl.page_rects, expected, "{what}");
+            }
+        }
+    }
+
     #[test]
     fn page_turns_target_the_first_page_of_the_neighboring_row() {
         use ViewMode::{Facing, FacingFirstSingle, Single};
@@ -2341,6 +2411,7 @@ mod tests {
                 padding_inline: number(&viewport["paddingInline"]),
                 navigation_top_inset: number(&viewport["navigationTopInset"]),
                 view_mode: serde_json::from_value(input["viewMode"].clone()).unwrap_or_default(),
+                right_to_left: false,
             };
             let geometry = Geometry::layout(&layout);
             let expected: Geometry = serde_json::from_value(case["geometry"].clone()).unwrap();
@@ -2409,6 +2480,39 @@ mod tests {
         checked
     }
 
+    #[test]
+    fn page_indicator_at_the_document_edges() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/page-indicator-edges.json"))
+                .unwrap();
+        for case in cases {
+            let geometry = Geometry::layout(&LayoutInput {
+                pages: vec![(180., 100.); 10],
+                scale: 1.,
+                target_row_height: None,
+                gap: 0.,
+                scale_row_gap: false,
+                padding: 0.,
+                round_step: None,
+                viewport_width: 180.,
+                viewport_height: number(&case["height"]),
+                padding_inline: 0.,
+                navigation_top_inset: 0.,
+                view_mode: ViewMode::Single,
+                right_to_left: false,
+            });
+            let at = Scroll {
+                top: number(&case["top"]),
+                ..Default::default()
+            };
+            assert_eq!(
+                geometry.page_indicator(at, 9) as u64,
+                case["page"],
+                "{case}"
+            );
+        }
+    }
+
     /// R01 of section 5.1: two 100×100 pages at x=0 and 120 in a 500 wide
     /// viewport, current page 2.
     #[test]
@@ -2448,8 +2552,8 @@ mod tests {
         assert_eq!(rows(50.0, 70.0).0, 1, "a partial tie picks page 1");
         assert_eq!(
             rows(0.0, 100.0).0,
-            2,
-            "a wholly visible current page is retained"
+            1,
+            "a whole spread follows reading order after scrolling"
         );
         assert_eq!(rows(150.0, 160.0).1.range, None, "no visible page");
     }
@@ -2614,6 +2718,7 @@ mod tests {
                                 0,
                                 false,
                                 view_mode,
+                                false,
                                 continuous,
                                 page,
                                 scale,
@@ -2677,6 +2782,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             1,
             cached_fw,
@@ -2692,6 +2798,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             500,
             cached_fw,
@@ -2714,6 +2821,7 @@ mod tests {
             0,
             true,
             ViewMode::Single,
+            false,
             true,
             1,
             eq_fw,
@@ -2770,6 +2878,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             1,
             1.0,
@@ -2785,6 +2894,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             3,
             0.1,
@@ -2969,6 +3079,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             1,
             s_p1,
@@ -3064,6 +3175,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             1,
             1.5,
@@ -3102,6 +3214,7 @@ mod tests {
             false,
             ViewMode::Single,
             false,
+            false,
             4,
             1.5,
             None,
@@ -3121,6 +3234,7 @@ mod tests {
             0,
             false,
             ViewMode::Single,
+            false,
             true,
             4,
             1.0,
@@ -3196,6 +3310,7 @@ mod tests {
             padding_inline: GUTTER,
             navigation_top_inset: 0.0,
             view_mode: ViewMode::Single,
+            right_to_left: false,
         });
         assert!(g.content_height > 50_000_000.0);
         let anchor = Anchor {

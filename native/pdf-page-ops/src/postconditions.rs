@@ -627,7 +627,11 @@ fn validate_text_note_document_postconditions_with_index(
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let expected_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
-        let note_name = replayable_free_text_note_name(note);
+        let note_name = note
+            .written_name
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| replayable_free_text_note_name(note));
         let matching_refs =
             page_annots.matching_text_note_refs(document, page_id, &note_name, note.created_at)?;
 
@@ -917,20 +921,10 @@ pub(crate) fn validate_annotation_text_fields(
         return Err(format!("{label} Contents did not match requested text").into());
     }
 
-    let modified = dict
-        .get(b"M")
-        .ok()
-        .and_then(pdf_string_to_text)
-        .ok_or_else(|| format!("{label} is missing modification timestamp"))?;
-    if modified != modified_at {
-        return Err(
-            format!("{label} modification timestamp did not match requested timestamp").into(),
-        );
-    }
-    Ok(())
+    validate_annotation_modified_at(dict, modified_at, label)
 }
 
-fn validate_annotation_modified_at(
+pub(crate) fn validate_annotation_modified_at(
     dict: &Dictionary,
     modified_at: &str,
     label: &str,
@@ -1744,7 +1738,11 @@ fn validate_new_markup_target(
         .checked_add(1)
         .ok_or("Invalid text-markup hint page index")?;
     let page_id = page_resolver.page_id(document, page_number)?;
-    let expected_name = markup_annotation_name(hint)
+    let expected_name = hint
+        .written_name
+        .borrow()
+        .clone()
+        .or_else(|| markup_annotation_name(hint))
         .ok_or("New text-markup annotation is missing a stable identity")?;
     let matching_refs =
         page_annots.matching_markup_refs(document, page_id, &hint.subtype, &expected_name)?;

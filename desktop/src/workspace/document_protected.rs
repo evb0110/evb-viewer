@@ -85,7 +85,59 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
         || witness::same_length(Some(own), Some(fact))
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Original {
+    #[serde(skip)]
+    pub protected_pdf: bool,
+    #[serde(rename = "rawPath")]
+    pub path: PathBuf,
+    #[serde(rename = "versionFact")]
+    pub version: Option<String>,
+}
+
+impl Original {
+    pub fn matches(&self, path: &Path, fact: Option<&str>) -> bool {
+        self.check(path, fact).unwrap_or(true)
+    }
+
+    pub fn check(&self, path: &Path, fact: Option<&str>) -> Option<bool> {
+        let Some(fact) = fact else { return Some(false) };
+        let version = self.version.as_deref();
+        let possible = may_be_one_file(version, fact);
+        let id = version.and_then(witness::file_id);
+        let same_id = id.is_some() && id == witness::file_id(fact);
+        if same_id || version.is_none() || (self.protected_pdf && possible) {
+            return Some(true);
+        }
+        let (path, own) = (path.to_owned(), self.clone());
+        let length = witness::size_and_mtime(fact);
+        reach::within(&self.path, reach::BRIEF, move || {
+            if signed::is_same(&path, &signed::capture(&own.path)) {
+                return Some(true);
+            }
+            if possible {
+                let now = witness::path_fact(&own.path).ok()?;
+                witness::same(now.as_deref(), own.version.as_deref()).then_some(())?;
+                return witness::same_bytes(&own.path, &path, length?.0).ok();
+            }
+            Some(false)
+        })?
+    }
+}
+
 impl SharedDocument {
+    pub fn originals(&self) -> Vec<Original> {
+        let mut originals: Vec<_> = self.picture.clone().into_iter().collect();
+        if self.protected {
+            originals.push(Original {
+                protected_pdf: true,
+                path: self.destination(),
+                version: self.version.clone(),
+            });
+        }
+        originals
+    }
+
     /// Whether the file of `grant` is this document's and still the version it was opened from or
     /// saved as: another program can have replaced it. Only exactly the same version is shared: at worst
     /// a file its volume renumbered gets a second document, but a new file never shows the old one.
@@ -111,18 +163,7 @@ impl SharedDocument {
     /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
     /// Only asked of a protected PDF. When its drive does not answer, the file may be its own.
     pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
-        // Without a fact nothing is there to lose.
-        self.protected
-            && fact.is_some_and(|fact| {
-                may_be_one_file(self.version.as_deref(), fact)
-                    || self.published_path().is_some_and(|own| {
-                        let (path, own) = (path.to_owned(), own.to_owned());
-                        reach::within(&own.clone(), reach::BRIEF, move || {
-                            signed::is_same(&path, &signed::capture(&own))
-                        })
-                        .unwrap_or(true)
-                    })
-            })
+        self.originals().iter().any(|own| own.matches(path, fact))
     }
 
     /// The name Save As proposes: the document's own, except where that would invite writing over a file
@@ -132,7 +173,7 @@ impl SharedDocument {
         let name = pdf_name(&self.destination())?;
         let other = if self.pages_missing {
             name_with_suffix(&name, "-repaired").ok()
-        } else if self.protected {
+        } else if self.protected || self.requires_save_as {
             self.published_path().and_then(|path| {
                 let own = path.to_owned();
                 reach::within(path, reach::BRIEF, move || copy_name(&own))
@@ -195,6 +236,13 @@ mod tests {
                 document.pages_missing = pages_missing;
                 assert_eq!(document.save_as_name().as_deref(), Some(name));
             }
+            document.protected = false;
+            document.pages_missing = false;
+            document.requires_save_as = true;
+            assert_eq!(
+                document.save_as_name().as_deref(),
+                Some("Report (copy).pdf")
+            );
         });
     }
 
