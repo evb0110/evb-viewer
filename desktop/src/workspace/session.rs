@@ -3382,11 +3382,17 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
-    if let (Some(checkpoints), Some(profile)) = (checkpoints, profile_dir.clone()) {
+    if let Some(checkpoints) = checkpoints {
+        let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            let Brought { kept, mut waiting } =
-                crate::scan::completed::bring_in(&profile, &checkpoints);
-            let pending = finished::reserve(&profile, &checkpoints.store, &mut waiting);
+            let (kept, waiting, pending) = profile
+                .map(|profile| {
+                    let Brought { kept, mut waiting } =
+                        crate::scan::completed::bring_in(&profile, &checkpoints);
+                    let pending = finished::reserve(&profile, &checkpoints.store, &mut waiting);
+                    (kept, waiting, pending)
+                })
+                .unwrap_or_default();
             let claim = claim_with(&checkpoints, &waiting);
             (kept, claim, checkpoints, pending)
         });

@@ -19514,6 +19514,7 @@ fn consumed_scan_without_a_payload_is_not_offered() {
         .join("d".repeat(64));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(WAITING), br#"{"id":"finished-done"}"#).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
     fs::write(store.root().join(".finished-done"), b"consumed").unwrap();
     assert!(Output::recover(root.path(), &store).is_empty());
     assert!(!dir.join(WAITING).exists());
