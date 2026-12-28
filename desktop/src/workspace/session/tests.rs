@@ -19844,10 +19844,11 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 .find(|(id, _, _, _)| id.as_str() == tabs[1])
                 .map(|(_, _, _, v)| v.clone())
                 .expect("tab[1] viewer");
+            let path = viewer.read(cx).agent_tab(cx).path.expect("tab[1] path");
             let shared = viewer.read(cx).shared().cloned().expect("shared document");
             shared.update(cx, |doc, _| {
                 if doc.edits.is_none() {
-                    doc.edits = Some(PilotEdit::new(doc.path.clone(), None));
+                    doc.edits = Some(PilotEdit::new(path, None));
                 }
             });
             let state = viewer.read(cx).agent_tab(cx);
@@ -19896,7 +19897,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     cx.update(|cx| {
         shared1.update(cx, |doc, _| {
             doc.edits.as_mut().unwrap().apply_pages_for_test(
-                crate::history::PageMap::reorder(&[1, 0]).unwrap(),
+                crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
                 Vec::new(),
             );
         });
@@ -19976,7 +19977,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     cx.update(|cx| {
         shared1.update(cx, |doc, _| {
             doc.edits.as_mut().unwrap().apply_pages_for_test(
-                crate::history::PageMap::reorder(&[1, 0]).unwrap(),
+                crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
                 Vec::new(),
             );
         });
