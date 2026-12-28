@@ -353,8 +353,16 @@ impl Manifest {
     /// Recovery may have consumed the drafts into working bytes before
     /// publication. Those bytes still need Save even with an empty history.
     pub fn needs_publication(&self) -> bool {
-        // A finished Save whose rest is still beside the PDF has saved it all the same.
-        let is_open = |record: &PendingPublish| !record.is_installed();
+        // After Save As, the old drive can still owe us a settlement. Its record
+        // keeps the directory alive, but cannot make the new, acknowledged copy dirty.
+        let is_open = |record: &PendingPublish| {
+            let proof = record.witness.as_deref().and_then(witness::content_fact);
+            let here = self
+                .destination
+                .as_ref()
+                .is_none_or(|p| p == &record.destination);
+            !record.is_installed() && (proof.is_none() || self.current.is_none() || here)
+        };
         self.pending_publish.is_some()
             || (self.unsettled.iter().flatten()).any(is_open)
             || self.current.as_ref().is_some_and(|current| {

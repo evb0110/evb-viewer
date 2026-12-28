@@ -25,6 +25,13 @@ const MAX_NAME_ATTEMPTS: usize = 100;
 /// Builds a valid PDF 1.7 document of `page_count` blank A4 portrait pages
 /// with exact byte-accurate cross-reference offsets (`buildBlankPdf`).
 pub fn build_blank_pdf(page_count: usize) -> Vec<u8> {
+    blank_sheets(
+        page_count,
+        (f64::from(A4_PORTRAIT_WIDTH), f64::from(A4_PORTRAIT_HEIGHT)),
+    )
+}
+
+pub fn blank_sheets(page_count: usize, (width, height): (f64, f64)) -> Vec<u8> {
     assert!(page_count >= 1, "A blank PDF needs at least one page");
     let page_ids: Vec<usize> = (0..page_count).map(|i| i + 3).collect();
     let kids = page_ids
@@ -39,7 +46,7 @@ pub fn build_blank_pdf(page_count: usize) -> Vec<u8> {
     ));
     for _ in 0..page_count {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {A4_PORTRAIT_WIDTH} {A4_PORTRAIT_HEIGHT}] /Resources << >> >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << >> >>"
         ));
     }
     let mut out: Vec<u8> = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
@@ -265,6 +272,17 @@ pub fn is_managed(path: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_page_keeps_the_turned_sheet_size_in_points() {
+        let sheet = crate::layout::PageBox {
+            view_box: [10., 20., 160.25, 245.75],
+            user_unit: 2.,
+            rotation: 90,
+        };
+        let bytes = blank_sheets(1, sheet.turned_size(0));
+        assert!(String::from_utf8_lossy(&bytes).contains("/MediaBox [0 0 451.5 300.5]"));
+    }
 
     #[test]
     fn blank_pdf_has_valid_header_a4_mediabox_and_exact_xref_offsets() {

@@ -188,6 +188,10 @@ impl Pair {
 
     /// Everything of a `filled` pair arrived, once, and Next's profile is complete beside it.
     fn assert_moved(&self, before: &BTreeMap<PathBuf, Vec<u8>>) {
+        self.assert_moved_with_left(before, &[]);
+    }
+
+    fn assert_moved_with_left(&self, before: &BTreeMap<PathBuf, Vec<u8>>, left: &[&str]) {
         assert!(!self.next.exists());
         let asides = self.asides();
         assert_eq!(asides.len(), 1, "{asides:?}");
@@ -234,7 +238,7 @@ impl Pair {
         let records = self.records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["placed"], true);
-        assert_eq!(records[0]["left"], json!([]));
+        assert_eq!(records[0]["left"], json!(left));
         assert!(!self.root.with_file_name("next-import").exists());
         // Nothing more happens on the starts after it.
         assert!(!self.run().unwrap());
@@ -1321,9 +1325,45 @@ fn a_cut_export_of_an_older_next_is_settled_too() {
             let store = pair.next.join(place);
             let cut = Cut::new(pair.base.join("out"), &store, at);
             cut.forget_contents(&store);
-            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            let plan = Cut::record(&store).unwrap();
+            let journal = plan.parent().unwrap().strip_prefix(&pair.next).unwrap();
+            let mut exports = Recovered::default();
+            let notice = pair.run_exports(plenty, &mut exports).unwrap();
+            let aside = pair.asides()[0].clone();
+            assert!(exports.problems.is_empty(), "{at} in {place:?}");
             assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
-            pair.assert_moved(&before);
+            let mut left = Vec::new();
+            if at == "s4-displaced" {
+                assert!(exports.kept.is_empty());
+                assert_eq!(notice, Some(Notice::Moved(vec![])));
+            } else {
+                // Until the window shows the new name, only the receipt and its owner
+                // accompany the original profile. The import records that location.
+                assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
+                left.push(if place.is_empty() {
+                    "export-recovery"
+                } else {
+                    "document-store/export-recovery"
+                });
+                let mut pending = files(&aside);
+                assert_eq!(
+                    pending.remove(&journal.join(crate::jobs::scratch::OWNER_FILE)),
+                    Some(vec![])
+                );
+                assert!(pending.remove(&kept_notices::path(journal)).is_some());
+                assert_eq!(pending, before);
+                assert_eq!(exports.kept.len(), 1);
+                let kept = kept_notices::find(&aside.join(journal), &exports.kept[0].target);
+                assert_eq!(kept.len(), 1);
+                assert_eq!(kept[0].kept, exports.kept[0].copy);
+                assert_eq!(fs::read(&kept[0].kept).unwrap(), b"old");
+                let strings = crate::shell::catalog::Strings::default();
+                assert!(exports.notices(&strings)[0].contains("old (original).tif"));
+            }
+            acknowledge(&pair.profile, &pair.asides());
+            exports.told();
+            pair.assert_moved_with_left(&before, &left);
+            assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
         }
     }
 }
@@ -1416,7 +1456,7 @@ fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {
     assert_eq!(cut.files(), cut.settled());
 }
 
-/// The record of a kept original is gone with the settling, so it is told although nothing moved.
+/// A failed import still presents and acknowledges its kept-original notice.
 #[test]
 fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
     let pair = Pair::filled();
@@ -1432,6 +1472,7 @@ fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
     assert_eq!(exports.kept.len(), 1);
     assert_eq!(fs::read(&exports.kept[0].copy).unwrap(), b"old");
     assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
+    exports.told();
     let mut exports = Recovered::default();
     pair.run_exports(plenty, &mut exports).unwrap();
     assert!(exports.kept.is_empty() && exports.problems.is_empty());

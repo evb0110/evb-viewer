@@ -432,6 +432,8 @@ pub struct Conversation {
     session_key: String,
     generation: u64,
     turn: Option<u64>,
+    /// Last answer confirmed by Done. Tool calls and interruptions also seal messages.
+    pub(super) completed_answer: Option<usize>,
     next_work_id: u64,
     process: Shared,
     /// Ends `process`, also while a worker waits for it.
@@ -596,6 +598,7 @@ impl Chats {
                 ),
                 generation: 0,
                 turn: None,
+                completed_answer: None,
                 next_work_id: 1,
                 process: Arc::default(),
                 children: Children::default(),
@@ -1169,6 +1172,11 @@ impl Chats {
             }
             Ok(Event::Retrying(retry)) => conversation.retry = retry,
             Ok(Event::Done) => {
+                conversation.completed_answer = conversation.messages.iter().rposition(|message| {
+                    message.turn == conversation.turn
+                        && message.role == Role::Assistant
+                        && !message.text.trim().is_empty()
+                });
                 end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;
             }

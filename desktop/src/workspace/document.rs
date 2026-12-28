@@ -203,7 +203,6 @@ pub struct SharedDocument {
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     pub(super) paging_work: Option<files::Cancel>,
-    keep_copy: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
@@ -254,6 +253,8 @@ struct Drafts {
     failure: Option<Error>,
     /// Tries a failed write again, so that protection comes back without another edit.
     retry: Option<gpui::Task<()>>,
+    /// One copy per draft generation. Reset drops its timer or queued file job.
+    copy: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
     /// The latest state on its way to the disk while a Save runs.
@@ -395,7 +396,6 @@ impl SharedDocument {
             scan_progress: Default::default(),
             paging: false,
             paging_work: None,
-            keep_copy: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -920,9 +920,7 @@ impl SharedDocument {
             self.cancel_correction(cx);
             self.cancel_paging(cx);
             self.stop_scan_run(cx);
-            if self.keep_copy.as_ref().is_some_and(files::Cancel::cancel) {
-                self.keep_copy = None;
-            }
+            self.drafts.copy = None;
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
@@ -1607,21 +1605,26 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if self.keep_copy.is_none()
-                    && let Some(edits) = self.edits.clone()
-                {
-                    let (cancel, task) =
-                        files::run(self.destination(), cx.background_executor(), move || {
-                            edits.keep_copy()
-                        })
-                        .cancellable();
-                    self.keep_copy = Some(cancel);
-                    cx.spawn(async move |this, cx| {
-                        if task.await.is_some() {
-                            let _ = this.update(cx, |document, _| document.keep_copy = None);
+                if self.directory.is_some() && self.drafts.copy.is_none() {
+                    self.drafts.copy = Some(cx.spawn(async move |this, cx| {
+                        let lifetime = std::sync::Arc::new(());
+                        let mut progress = crate::pilot_edit::CopyProgress::default();
+                        progress.permits = Some([permit, std::sync::Arc::downgrade(&lifetime)]);
+                        while let Ok(Some((path, edits))) = this.read_with(cx, |doc, _| {
+                            doc.edits.clone().map(|edits| (doc.destination(), edits))
+                        }) {
+                            let (retry, next) =
+                                files::run(path, cx.background_executor(), move || {
+                                    (edits.keep_copy(&mut progress), progress)
+                                })
+                                .await;
+                            if !retry {
+                                break;
+                            }
+                            progress = next;
+                            cx.background_executor().timer(DRAFTS_RETRY).await;
                         }
-                    })
-                    .detach();
+                    }));
                 }
             }
             Err(error) => self.draft_refused(error, cx),

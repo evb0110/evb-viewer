@@ -493,7 +493,13 @@ fn known(kind: Kind, key: &str) -> bool {
             ),
             Kind::TextMarkup => matches!(
                 key,
-                "subtype" | "contents" | "quadPoints" | "color" | "opacity" | "selectedText"
+                "subtype"
+                    | "contents"
+                    | "quadPoints"
+                    | "color"
+                    | "opacity"
+                    | "selectedText"
+                    | "recoveryData"
             ),
             Kind::PlacedImage => matches!(key, "rect" | "rotation" | "image"),
             Kind::Shape => matches!(

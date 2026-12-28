@@ -191,7 +191,7 @@ impl Export {
             return Ok((Pdf::Generated(output), notices));
         }
         let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
-            Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?)
+            Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?.0)
         } else {
             Pdf::Original(snapshot)
         };

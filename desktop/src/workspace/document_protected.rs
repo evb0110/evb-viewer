@@ -173,7 +173,7 @@ impl SharedDocument {
         let name = pdf_name(&self.destination())?;
         let other = if self.pages_missing {
             name_with_suffix(&name, "-repaired").ok()
-        } else if self.protected {
+        } else if self.protected || self.requires_save_as {
             self.published_path().and_then(|path| {
                 let own = path.to_owned();
                 reach::within(path, reach::BRIEF, move || copy_name(&own))
@@ -236,6 +236,13 @@ mod tests {
                 document.pages_missing = pages_missing;
                 assert_eq!(document.save_as_name().as_deref(), Some(name));
             }
+            document.protected = false;
+            document.pages_missing = false;
+            document.requires_save_as = true;
+            assert_eq!(
+                document.save_as_name().as_deref(),
+                Some("Report (copy).pdf")
+            );
         });
     }
 

@@ -623,6 +623,30 @@ fn exit_reason() -> Reason {
         .map_or(Reason::Fatal, |owner| owner.shared.reason())
 }
 
+/// Start writing immediately. Reserve half the remaining time for a fresh
+/// checkpoint if the installer accepts and the owner applies restart answers.
+fn preserve_on_exit(
+    finish_quit: Option<bool>,
+    settlement: Option<evb_desktop::updates::Settlement>,
+    left: Duration,
+    preserve: impl Fn(&mut App) -> gpui::Task<bool> + 'static,
+    cx: &mut App,
+) -> gpui::Task<bool> {
+    let wait = settlement.map(|s| s.wait(cx.background_executor().timer(left / 2)));
+    let first = finish_quit.map_or_else(|| preserve(cx), gpui::Task::ready);
+    let Some(wait) = wait else {
+        return first;
+    };
+    cx.spawn(async move |cx| {
+        let (written, accepted) = futures::join!(first, wait);
+        if accepted == Some(true) {
+            cx.update(preserve).await
+        } else {
+            written
+        }
+    })
+}
+
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too, before the traces of the end.
 /// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
@@ -641,10 +665,13 @@ pub(crate) fn leave(
     write_traces: impl FnOnce() + Send + 'static,
     cx: &mut App,
 ) {
-    let preserved = match finish_quit {
-        Some(clean) => gpui::Task::ready(clean),
-        None => session::preserve(cx),
-    };
+    let preserved = preserve_on_exit(
+        finish_quit,
+        super::update::begin_shutdown(cx),
+        until.saturating_duration_since(Instant::now()),
+        session::preserve,
+        cx,
+    );
     cx.spawn(async move |cx| {
         let written = preserved.await;
         cx.update(|cx| {
@@ -1019,6 +1046,55 @@ fn process_exit_waits_exactly_until_the_supplied_instant() {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[gpui::test]
+    fn shutdown_preserves_before_confirmation_and_repeats_only_on_acceptance(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures::FutureExt;
+        use std::rc::Rc;
+
+        for (answer, first, lost) in [
+            (None, true, false),
+            (None, false, false),
+            (None, true, true),
+            (Some(false), true, false),
+            (Some(true), false, false),
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let writes = calls.clone();
+            let (send, receive) = futures::channel::oneshot::channel();
+            let mut task = cx.update(|cx| {
+                preserve_on_exit(
+                    None,
+                    Some(evb_desktop::updates::Settlement(receive)),
+                    Duration::from_secs(10),
+                    move |_| {
+                        writes.set(writes.get() + 1);
+                        gpui::Task::ready(first || writes.get() == 2)
+                    },
+                    cx,
+                )
+            });
+            assert_eq!(calls.get(), 1, "the installer cannot delay the first write");
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(4900));
+            cx.run_until_parked();
+            assert!((&mut task).now_or_never().is_none());
+            if let Some(accepted) = answer {
+                send.send(accepted).unwrap();
+            } else if lost {
+                drop(send);
+            } else {
+                // Keep the sender alive beyond the cutoff.
+                cx.executor().advance_clock(Duration::from_millis(101));
+            }
+            cx.run_until_parked();
+            let repeat = answer == Some(true);
+            assert_eq!(calls.get(), if repeat { 2 } else { 1 });
+            assert_eq!(task.now_or_never(), Some(first || repeat));
+        }
+    }
 
     const SCALED: Clocks = Clocks {
         step: Duration::from_millis(80),

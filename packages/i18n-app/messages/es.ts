@@ -1599,6 +1599,7 @@ export default {
         pdfPage: 'Página {page} del PDF',
         pageRenderFailed: 'No se pudo mostrar esta página',
         pageImageIncomplete: 'Una imagen de esta página está dañada. Solo se muestra una parte.',
+        selectionUnavailable: 'No se pudo seleccionar ese texto.',
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
     print: {
@@ -2448,6 +2449,7 @@ export default {
         rotateCcw: 'Girar en sentido antihorario',
         insertBefore: 'Insertar páginas antes',
         insertAfter: 'Insertar páginas después',
+        insertBlankPage: 'Insertar página en blanco',
         setOpeningPage: 'Establecer como página inicial',
         resetOpeningPage: 'Restablecer página inicial',
         selectAll: 'Seleccionar todo',
@@ -2474,6 +2476,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'No se pudieron comprobar los adjuntos ni los metadatos. Elige qué omitir.',
         extractPageItems: 'Los elementos propios de cada página se conservan.',
+        omittedAnswers: 'No se pueden eliminar ni extraer estas páginas. El PDF podría conservar respuestas de las páginas excluidas.',
         extractShared: 'Una página u otro elemento aún usa los datos que se iban a omitir. No se creó el PDF.',
         extractIncludesBoth:
             'Los archivos adjuntos de todo el documento y los metadatos del documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
@@ -2483,6 +2486,18 @@ export default {
         extractOmitAttachments: 'Omitir los archivos adjuntos de todo el documento',
         extractOmitMetadata: 'Omitir los metadatos del documento',
         extractAction: 'Extraer…',
+        deletedDone: plural({
+            one: '{count} página eliminada',
+            other: '{count} páginas eliminadas',
+        }),
+        movedDone: plural({
+            one: '{count} página movida',
+            other: '{count} páginas movidas',
+        }),
+        rotatedDone: plural({
+            one: '{count} página girada',
+            other: '{count} páginas giradas',
+        }),
     },
     activity: {
         regionLabel: 'Tareas en curso',
@@ -3325,6 +3340,9 @@ export default {
         scopeSelectedPage: 'Página seleccionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Quitar recorte',
+        mirrorMargins: 'Reflejar los márgenes izquierdo y derecho en páginas pares e impares',
+        previewEven: 'Pares',
+        previewOdd: 'Impares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar el tamaño de las páginas',

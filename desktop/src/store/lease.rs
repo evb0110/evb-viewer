@@ -106,6 +106,7 @@ pub(super) fn beat() {
         return;
     }
     LAST.set(Some(Instant::now()));
+    reach::advanced();
     let this = thread::current().id();
     let mut names = Vec::new();
     for held in held().iter_mut().filter(|held| held.thread == this) {
@@ -160,6 +161,7 @@ fn lock(files: &[&Path], here: Duration, elsewhere: Duration) -> io::Result<Dest
     let mut slots = place::slots(files);
     loop {
         // Dropped before the next round: nothing gets from some names to all of them.
+        reach::still_wanted()?;
         let mut lock = hold(files, slots.clone(), here)?;
         if let Some(names) = name_locks::take(slots.as_ref(), elsewhere)? {
             lock.names = Arc::new(names);

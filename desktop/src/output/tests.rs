@@ -599,12 +599,15 @@ fn cancelling_the_signature_probe_stops_the_engine_before_its_answer() {
 
 #[test]
 fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
+    use crate::store::kept_notices::{KeptCause, KeptOriginal};
+
     let strings = Strings::default();
-    let kept = publication::Kept {
-        target: "out.pdf".into(),
-        copy: "retained.pdf".into(),
-        exported: true,
-    };
+    let notice = KeptOriginal::new(
+        Path::new("out.pdf"),
+        "retained.pdf".into(),
+        KeptCause::OtherProgram,
+    );
+    let kept = publication::Kept::from_notice(notice, None, true);
     let stop = Stop::default();
     stop.stop();
     let result = ConversionReport {
