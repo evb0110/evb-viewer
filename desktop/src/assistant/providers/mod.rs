@@ -714,6 +714,7 @@ pub enum Event {
     Tool {
         call: Option<String>,
         name: String,
+        action: Option<String>,
     },
     /// A tool call returned: the turn goes on without it.
     ToolDone {
@@ -793,6 +794,19 @@ pub fn role_prompt() -> &'static str {
 /// `cmd.exe` drops the rest of the command after a line break.
 fn role_argument() -> String {
     role_prompt().replace('\n', " ")
+}
+
+pub(crate) fn tool_event(call: Option<&str>, raw: &str, args: &serde_json::Value) -> Event {
+    let name = raw.rsplit("__").next().unwrap_or(raw).to_owned();
+    let action = matches!(name.as_str(), "evb_run_action" | "evb_read_action")
+        .then(|| args["id"].as_str().and_then(super::mcp::capability_info))
+        .flatten()
+        .map(|(id, _)| id.to_owned());
+    Event::Tool {
+        call: call.map(str::to_owned),
+        name,
+        action,
+    }
 }
 
 #[cfg(all(test, unix))]

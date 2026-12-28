@@ -130,6 +130,7 @@ pub struct WorkItem {
     pub kind: WorkItemKind,
     pub status: WorkItemStatus,
     pub tool_name: Option<String>,
+    pub action: Option<String>,
     pub call: Option<String>,
     pub detail: Option<String>,
     pub text: String,
@@ -420,6 +421,7 @@ pub struct Conversation {
     pub tool_history: Vec<String>,
     /// Structured tool and reasoning steps for collapsible work groups.
     pub work_items: Vec<WorkItem>,
+    pub turn_outcomes: HashMap<u64, WorkItemStatus>,
     /// When the active turn started, for the live `Working for {seconds}s` timer.
     pub turn_started_at: Option<std::time::Instant>,
     /// The repeated request the provider waits for, until it reports anything else.
@@ -585,6 +587,7 @@ impl Chats {
                 tool: None,
                 tool_history: Vec::new(),
                 work_items: Vec::new(),
+                turn_outcomes: HashMap::new(),
                 turn_started_at: None,
                 retry: None,
                 resumable: None,
@@ -1024,6 +1027,7 @@ impl Chats {
         let end_turn = |c: &mut Conversation, scopes: &Scopes, work_status: WorkItemStatus| {
             if let Some(turn) = c.turn.take() {
                 scopes.unbind(&c.session_key, turn);
+                c.turn_outcomes.insert(turn, work_status);
             }
             c.turn_started_at = None;
             c.tool = None;
@@ -1117,7 +1121,14 @@ impl Chats {
                     ));
                 }
             }
-            Ok(Event::Tool { call, name }) => {
+            Ok(Event::Tool { call, name, action }) => {
+                let turn = conversation.turn.unwrap_or(0);
+                for item in conversation.work_items.iter_mut().rev() {
+                    if item.turn == turn && call.is_some() && item.call == call {
+                        item.action = action.or(item.action.take());
+                        return true;
+                    }
+                }
                 if let Some(last) = conversation.messages.last_mut()
                     && last.role == Role::Assistant
                 {
@@ -1127,11 +1138,12 @@ impl Chats {
                 conversation.next_work_id += 1;
                 conversation.work_items.push(WorkItem {
                     id,
-                    turn: conversation.turn.unwrap_or(0),
+                    turn,
                     before_message: conversation.messages.len(),
                     kind: WorkItemKind::Tool,
                     status: WorkItemStatus::Streaming,
                     tool_name: Some(name.clone()),
+                    action,
                     call,
                     detail: None,
                     text: String::new(),

@@ -290,10 +290,11 @@ fn pump(
                     _ => continue,
                 }
             }
-            "tool_execution_start" => Event::Tool {
-                call: message["toolCallId"].as_str().map(str::to_owned),
-                name: message["toolName"].as_str().unwrap_or("tool").to_owned(),
-            },
+            "tool_execution_start" => super::tool_event(
+                message["toolCallId"].as_str(),
+                message["toolName"].as_str().unwrap_or("tool"),
+                &message["args"],
+            ),
             "tool_execution_end" => Event::ToolDone {
                 call: message["toolCallId"].as_str().map(str::to_owned),
                 failed: message["isError"]
@@ -608,11 +609,13 @@ mod tests {
             vec![
                 Event::Tool {
                     call: Some("a".into()),
-                    name: "read".into()
+                    name: "read".into(),
+                    action: None,
                 },
                 Event::Tool {
                     call: Some("b".into()),
-                    name: "read".into()
+                    name: "read".into(),
+                    action: None,
                 },
                 Event::ToolDone {
                     call: Some("b".into()),
@@ -648,5 +651,40 @@ mod tests {
         // A later successful call clears it.
         let recovered = events(&[error, end(json!({"stopReason": "stop"})), settled()]);
         assert_eq!(recovered, vec![Event::Done]);
+    }
+
+    #[test]
+    fn action_tools_verify_semantic_capability_and_resolve_aliases() {
+        let out = events(&[
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"s","args":{"id":"file.save"}}),
+            json!({"type":"tool_execution_start","toolName":"mcp__evb__evb_run_action","toolCallId":"b","args":{"id":"toc.apply_plan"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"x","args":{"id":"shell.exec"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_read_document_pages","toolCallId":"r","args":{"id":"file.save"}}),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Event::Tool {
+                    call: Some("s".into()),
+                    name: "evb_run_action".into(),
+                    action: Some("file.save".into()),
+                },
+                Event::Tool {
+                    call: Some("b".into()),
+                    name: "evb_run_action".into(),
+                    action: Some("bookmarks.apply_plan".into()),
+                },
+                Event::Tool {
+                    call: Some("x".into()),
+                    name: "evb_run_action".into(),
+                    action: None,
+                },
+                Event::Tool {
+                    call: Some("r".into()),
+                    name: "evb_read_document_pages".into(),
+                    action: None,
+                },
+            ]
+        );
     }
 }

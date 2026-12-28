@@ -35,7 +35,8 @@ pub(super) enum WorkState {
 impl WorkState {
     pub(super) const fn status_key(self) -> Option<&'static str> {
         match self {
-            Self::Running | Self::Completed | Self::Unconfirmed => None,
+            Self::Running | Self::Completed => None,
+            Self::Unconfirmed => Some("assistant.toolPhaseUnconfirmed"),
             Self::Failed => Some("assistant.toolPhaseFailed"),
             Self::Interrupted => Some("assistant.interrupted"),
         }
@@ -167,73 +168,71 @@ fn work_kind(item: &WorkItem) -> WorkKind {
         .unwrap_or(WorkKind::Tool)
 }
 
-fn present(kind: WorkKind, state: WorkState) -> WorkPresentation {
+fn write_label_key(item: &WorkItem) -> Option<&'static str> {
+    let Some(id) = item.action.as_deref() else {
+        return (work_kind(item) == WorkKind::Action).then_some("assistant.work.actionDone");
+    };
+    let risk = crate::assistant::mcp::capability_info(id)?.1;
+    matches!(risk, "write" | "destructive" | "longRunning").then_some(match id {
+        "file.save" => "toolbar.save",
+        "file.save_as" => "toolbar.saveAs",
+        "file.repair_save" => "menu.repairAndSave",
+        "history.undo" => "toolbar.undo",
+        "history.redo" => "toolbar.redo",
+        _ if id.starts_with("bookmarks.") => "sidebar.bookmarks",
+        _ if id.starts_with("annotation.") => "toolbar.annotations",
+        _ if id.starts_with("page_labels.") => "pageNumbering.numberPages",
+        _ => "assistant.work.actionDone",
+    })
+}
+
+fn present(kind: WorkKind, state: WorkState, label: Option<&'static str>) -> WorkPresentation {
     let (active, done) = kind.label_keys();
+    let label_key = label.unwrap_or(match state {
+        WorkState::Running => active,
+        WorkState::Unconfirmed => "assistant.work.toolDone",
+        _ => done,
+    });
     WorkPresentation {
         state,
-        label_key: if state == WorkState::Unconfirmed {
-            "assistant.work.toolDone"
-        } else if state == WorkState::Running {
-            active
-        } else {
-            done
-        },
+        label_key,
         status_key: state.status_key(),
     }
 }
 
 pub(super) fn describe_work_item(item: &WorkItem) -> WorkPresentation {
-    present(work_kind(item), work_state(item.status))
+    let label = write_label_key(item).filter(|&k| k != "assistant.work.actionDone");
+    present(work_kind(item), work_state(item.status), label)
 }
 
-/// A retry can recover a failed step. Only another action can recover a failed
-/// action: a read after a failed write may just be checking what happened.
-pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(items: &[T]) -> WorkPresentation {
-    if let Some(running) = items
-        .iter()
-        .map(std::borrow::Borrow::borrow)
-        .rfind(|item| item.status == WorkItemStatus::Streaming)
-    {
-        return present(work_kind(running), WorkState::Running);
+pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
+    items: &[T],
+    turn_outcome: Option<WorkItemStatus>,
+) -> WorkPresentation {
+    use WorkItemStatus::{Failed, Interrupted, Streaming, Unconfirmed};
+    let all = || items.iter().map(std::borrow::Borrow::borrow);
+    if let Some(running) = all().rfind(|i| i.status == Streaming) {
+        return describe_work_item(running);
     }
-    let mut succeeded = false;
-    for item in items.iter().rev().map(std::borrow::Borrow::borrow) {
-        let kind = work_kind(item);
-        match item.status {
-            WorkItemStatus::Completed if kind == WorkKind::Action => break,
-            WorkItemStatus::Completed => succeeded = true,
-            WorkItemStatus::Failed if !succeeded || kind == WorkKind::Action => {
-                return present(kind, WorkState::Failed);
-            }
-            _ => {}
-        }
+    if let Some(w) =
+        all().rfind(|i| write_label_key(i).is_some() && matches!(i.status, Failed | Unconfirmed))
+    {
+        return describe_work_item(w);
     }
-    let kind = SUMMARY_PRIORITY
-        .iter()
-        .copied()
-        .find(|candidate| {
-            items
-                .iter()
-                .map(std::borrow::Borrow::borrow)
-                .any(|item| item.status != WorkItemStatus::Failed && work_kind(item) == *candidate)
-        })
-        .unwrap_or(WorkKind::Tool);
-    let state = if items
-        .iter()
-        .map(std::borrow::Borrow::borrow)
-        .any(|item| item.status == WorkItemStatus::Interrupted)
-    {
-        WorkState::Interrupted
-    } else if items
-        .iter()
-        .map(std::borrow::Borrow::borrow)
-        .any(|item| item.status == WorkItemStatus::Unconfirmed)
-    {
-        WorkState::Unconfirmed
-    } else {
-        WorkState::Completed
+    let pick = |ok: bool| {
+        SUMMARY_PRIORITY
+            .iter()
+            .copied()
+            .find(|c| all().any(|i| (!ok || i.status != Failed) && work_kind(i) == *c))
     };
-    present(kind, state)
+    let kind = pick(true).or_else(|| pick(false)).unwrap_or(WorkKind::Tool);
+    let state = match turn_outcome {
+        Some(outcome) => work_state(outcome),
+        None if all().any(|i| i.status == Interrupted) => WorkState::Interrupted,
+        None if all().any(|i| i.status == Unconfirmed) => WorkState::Unconfirmed,
+        None => WorkState::Completed,
+    };
+    present(kind, state, None)
 }
 
 type WorkToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -353,6 +352,7 @@ pub(super) fn render_work_group(
     owner: &DocumentTab,
     group_id: u64,
     items: &[&WorkItem],
+    turn_outcome: Option<WorkItemStatus>,
     open: bool,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     panel_copied: Option<CopiedTarget>,
@@ -360,7 +360,7 @@ pub(super) fn render_work_group(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let summary = summarize_work(items);
+    let summary = summarize_work(items, turn_outcome);
     let summary_label = strings.text(summary.label_key).to_owned();
     let summary_status = summary
         .status_key
@@ -443,7 +443,8 @@ pub(super) fn render_work_group(
                     )));
                 }
             } else {
-                if let Some(tool_name) = item.tool_name.as_deref().filter(|t| !t.is_empty()) {
+                let tool_label = item.action.as_deref().or(item.tool_name.as_deref());
+                if let Some(tool_name) = tool_label.filter(|t| !t.is_empty()) {
                     entry = entry.child(
                         div()
                             .debug_selector(move || {
@@ -562,9 +563,16 @@ mod tests {
             status,
             call: None,
             tool_name: Some(tool.to_owned()),
+            action: None,
             detail: None,
             text: String::new(),
         }
+    }
+
+    fn action_item(id: u64, action: &str, status: WorkItemStatus) -> WorkItem {
+        let mut item = tool_item(id, "evb_run_action", status);
+        item.action = Some(action.to_owned());
+        item
     }
 
     fn reasoning_item(id: u64, status: WorkItemStatus, text: &str) -> WorkItem {
@@ -576,6 +584,7 @@ mod tests {
             status,
             call: None,
             tool_name: None,
+            action: None,
             detail: None,
             text: text.to_owned(),
         }
@@ -633,28 +642,71 @@ mod tests {
     }
 
     #[test]
-    fn recovered_steps_keep_their_own_failure_without_marking_the_group() {
-        let mut steps = [
+    fn recovered_read_uses_neutral_heading_while_unresolved_save_stays_named() {
+        // Failed read, then successful retry in a completed turn -> neutral heading;
+        // failed step stays visible in its own row.
+        let read_retry = [
             tool_item(1, "evb_read_action", WorkItemStatus::Failed),
             tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
         ];
-        let summary = summarize_work(&steps);
+        let summary = summarize_work(&read_retry, Some(WorkItemStatus::Completed));
         assert_eq!(summary.state, WorkState::Completed);
         assert_eq!(summary.label_key, "assistant.work.readDone");
-        assert_eq!(describe_work_item(&steps[0]).state, WorkState::Failed);
-        steps[0] = tool_item(1, "mcp__evb__evb_run_action", WorkItemStatus::Failed);
-        assert_eq!(summarize_work(&steps).state, WorkState::Failed);
-        steps[1] = tool_item(2, "evb_run_action", WorkItemStatus::Completed);
-        assert_eq!(summarize_work(&steps).state, WorkState::Completed);
+        assert_eq!(summary.status_key, None);
+        assert_eq!(describe_work_item(&read_retry[0]).state, WorkState::Failed);
+
+        // Even a failed read at the end of a group stays neutral when the turn ended Done.
+        let trailing_failed_read = [
+            action_item(1, "bookmarks.apply_plan", WorkItemStatus::Completed),
+            tool_item(2, "evb_inspect_document_text", WorkItemStatus::Failed),
+        ];
+        let done_summary = summarize_work(&trailing_failed_read, Some(WorkItemStatus::Completed));
+        assert_eq!(done_summary.state, WorkState::Completed);
+        assert_eq!(done_summary.label_key, "assistant.work.actionDone");
+        assert_eq!(
+            describe_work_item(&trailing_failed_read[1]).state,
+            WorkState::Failed
+        );
+
+        // Failed or unconfirmed Save, then a successful bookmark change -> Save is still named.
+        for (save_status, expected_state, expected_status_key) in [
+            (
+                WorkItemStatus::Failed,
+                WorkState::Failed,
+                Some("assistant.toolPhaseFailed"),
+            ),
+            (
+                WorkItemStatus::Unconfirmed,
+                WorkState::Unconfirmed,
+                Some("assistant.toolPhaseUnconfirmed"),
+            ),
+        ] {
+            let steps = [
+                action_item(1, "file.save", save_status),
+                action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
+            ];
+            let summary = summarize_work(&steps, Some(WorkItemStatus::Completed));
+            assert_eq!(
+                summary,
+                WorkPresentation {
+                    state: expected_state,
+                    label_key: "toolbar.save",
+                    status_key: expected_status_key,
+                }
+            );
+        }
     }
 
     #[test]
-    fn summarize_work_prefers_running_then_failed_then_priority_order() {
+    fn summarize_work_prefers_running_then_terminal_outcome_and_priority_order() {
         // Running overrides completed high-priority action and failed items.
-        let running = summarize_work(&[
-            tool_item(1, "evb_run_action", WorkItemStatus::Failed),
-            tool_item(2, "evb_read_document_pages", WorkItemStatus::Streaming),
-        ]);
+        let running = summarize_work(
+            &[
+                tool_item(1, "evb_run_action", WorkItemStatus::Failed),
+                tool_item(2, "evb_read_document_pages", WorkItemStatus::Streaming),
+            ],
+            None,
+        );
         assert_eq!(
             running,
             WorkPresentation {
@@ -664,27 +716,33 @@ mod tests {
             }
         );
 
-        // Failed overrides higher-priority completed action.
-        let failed = summarize_work(&[
-            tool_item(1, "evb_run_action", WorkItemStatus::Completed),
-            tool_item(2, "evb_inspect_document_text", WorkItemStatus::Failed),
-        ]);
+        // Terminal Failed event marks the heading Failed.
+        let failed = summarize_work(
+            &[
+                tool_item(1, "evb_read_document_pages", WorkItemStatus::Completed),
+                tool_item(2, "evb_inspect_document_text", WorkItemStatus::Failed),
+            ],
+            Some(WorkItemStatus::Failed),
+        );
         assert_eq!(
             failed,
             WorkPresentation {
                 state: WorkState::Failed,
-                label_key: "assistant.work.inspectDone",
+                label_key: "assistant.work.readDone",
                 status_key: Some("assistant.toolPhaseFailed"),
             }
         );
 
         // Finished group uses SUMMARY_PRIORITY: action > search > read > reasoning.
-        let priority = summarize_work(&[
-            reasoning_item(1, WorkItemStatus::Completed, "Plan"),
-            tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
-            tool_item(3, "evb_search_document", WorkItemStatus::Completed),
-            tool_item(4, "evb_run_action", WorkItemStatus::Completed),
-        ]);
+        let priority = summarize_work(
+            &[
+                reasoning_item(1, WorkItemStatus::Completed, "Plan"),
+                tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
+                tool_item(3, "evb_search_document", WorkItemStatus::Completed),
+                tool_item(4, "evb_run_action", WorkItemStatus::Completed),
+            ],
+            Some(WorkItemStatus::Completed),
+        );
         assert_eq!(
             priority,
             WorkPresentation {
@@ -695,10 +753,13 @@ mod tests {
         );
 
         // Interrupted propagates on finished groups while preserving priority verb.
-        let interrupted = summarize_work(&[
-            tool_item(1, "evb_workspace_snapshot", WorkItemStatus::Completed),
-            tool_item(2, "evb_go_to_page", WorkItemStatus::Interrupted),
-        ]);
+        let interrupted = summarize_work(
+            &[
+                tool_item(1, "evb_workspace_snapshot", WorkItemStatus::Completed),
+                tool_item(2, "evb_go_to_page", WorkItemStatus::Interrupted),
+            ],
+            Some(WorkItemStatus::Interrupted),
+        );
         assert_eq!(
             interrupted,
             WorkPresentation {
@@ -719,7 +780,12 @@ mod tests {
                 assert_ne!(strings.text(active), active, "{code} missing {active}");
                 assert_ne!(strings.text(done), done, "{code} missing {done}");
             }
-            for status_key in ["assistant.toolPhaseFailed", "assistant.interrupted"] {
+            for status_key in [
+                "assistant.toolPhaseFailed",
+                "assistant.toolPhaseUnconfirmed",
+                "assistant.interrupted",
+                "toolbar.save",
+            ] {
                 assert_ne!(
                     strings.text(status_key),
                     status_key,
@@ -756,6 +822,7 @@ mod tests {
                 &owner,
                 1,
                 &refs,
+                None,
                 self.open,
                 move |next, _, cx| {
                     view.update(cx, |this, cx| {

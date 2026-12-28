@@ -242,6 +242,10 @@ fn pump(
     };
     let mut checked = false;
     let mut current_message_id: Option<String> = None;
+    let tool = |b: &Value| {
+        let name = b["name"].as_str().unwrap_or("tool");
+        super::tool_event(b["id"].as_str(), name, &b["input"])
+    };
     let mut retrying = false;
     let reason = loop {
         let line = match received.recv() {
@@ -337,14 +341,7 @@ fn pump(
                 } else if event["type"] == "content_block_start"
                     && event["content_block"]["type"] == "tool_use"
                 {
-                    let name = event["content_block"]["name"].as_str().unwrap_or("tool");
-                    Event::Tool {
-                        call: event["content_block"]["id"].as_str().map(str::to_owned),
-                        name: name
-                            .strip_prefix(&format!("mcp__{SERVER}__"))
-                            .unwrap_or(name)
-                            .to_owned(),
-                    }
+                    tool(&event["content_block"])
                 } else {
                     continue;
                 }
@@ -368,6 +365,13 @@ fn pump(
                 continue;
             }
             "assistant" => {
+                if let Some(arr) = message["message"]["content"].as_array() {
+                    for b in arr {
+                        if b["type"] == "tool_use" && events.send(tool(b)).is_err() {
+                            return;
+                        }
+                    }
+                }
                 let text = text_blocks(&message["message"]);
                 if text.is_empty() {
                     continue;

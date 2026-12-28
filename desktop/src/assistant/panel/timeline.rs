@@ -823,7 +823,7 @@ fn render_timeline_contents(
                 ));
             }
             match row {
-                TimelineRow::Work { id, items, .. } => {
+                TimelineRow::Work { id, turn, items } => {
                     let group_id = *id;
                     let is_open = open_work_groups.contains(&group_id);
                     let toggle_state = timeline_state.clone();
@@ -831,6 +831,7 @@ fn render_timeline_contents(
                         owner,
                         group_id,
                         items,
+                        conversation.turn_outcomes.get(turn).copied(),
                         is_open,
                         move |next, _, cx| {
                             toggle_state.update(cx, |state, cx| {
@@ -1486,6 +1487,7 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_workspace_snapshot".into()),
+                action: None,
                 detail: None,
                 text: String::new(),
             },
@@ -1497,6 +1499,7 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_search_document".into()),
+                action: None,
                 detail: None,
                 text: String::new(),
             },
@@ -1508,6 +1511,7 @@ mod tests {
                 status: WorkItemStatus::Completed,
                 call: None,
                 tool_name: Some("evb_go_to_page".into()),
+                action: None,
                 detail: None,
                 text: String::new(),
             },
@@ -1852,6 +1856,7 @@ mod tests {
                     status: WorkItemStatus::Completed,
                     call: None,
                     tool_name: Some("evb_read_document_pages".into()),
+                    action: None,
                     detail: Some("pages 1-2".into()),
                     text: String::new(),
                 }],

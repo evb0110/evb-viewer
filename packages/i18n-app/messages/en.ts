@@ -280,6 +280,7 @@ export default {
         copyMessageCopied: 'Copied',
         working: 'Working',
         toolPhaseFailed: 'Failed',
+        toolPhaseUnconfirmed: 'Unconfirmed',
         turnRetry: 'Retry',
         changeModel: 'Change model',
         work: {

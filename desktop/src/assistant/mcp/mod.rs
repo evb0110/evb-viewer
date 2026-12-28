@@ -277,6 +277,11 @@ pub fn contract() -> &'static Contract {
     })
 }
 
+pub(crate) fn capability_info(id: &str) -> Option<(&'static str, &'static str)> {
+    let t = template(alias(id))?;
+    t["id"].as_str().zip(t["risk"].as_str())
+}
+
 fn alias(id: &str) -> &str {
     match id {
         "document.screenshot_page" => "document.capture_page_image",

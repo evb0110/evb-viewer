@@ -920,6 +920,7 @@ export default {
         copyMessageCopied: 'Copiado',
         working: 'Trabalhando',
         toolPhaseFailed: 'Falhou',
+        toolPhaseUnconfirmed: 'Não confirmado',
         turnRetry: 'Tentar novamente',
         changeModel: 'Trocar modelo',
         work: {
