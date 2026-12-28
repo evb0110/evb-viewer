@@ -851,7 +851,7 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
 /// Where no change time is told, the reader's choice is known by its bytes.
 #[test]
 fn save_as_keeps_a_change_where_no_change_time_is_told() {
-    for foreign in [true, false] {
+    for (foreign, moves) in [(true, false), (false, false), (true, true)] {
         let fixture = Fixture::new("untold-approval");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let target = fixture.file("Copy.pdf", EXTERNAL);
@@ -861,6 +861,14 @@ fn save_as_keeps_a_change_where_no_change_time_is_told() {
         let unknown = witness::approval(&target).unwrap();
         assert!(!witness::is_approved(&target, unknown.as_deref()).unwrap());
         let chosen = witness::choice(&target).unwrap().unwrap();
+        if moves {
+            // A sync client keeps touching the file after the reader confirmed its bytes.
+            let path = target.clone();
+            hooks::on("change-time", move || {
+                let file = fs::OpenOptions::new().write(true).open(&path)?;
+                file.set_modified(file.metadata()?.modified()?)
+            });
+        }
         if foreign {
             change_in_place(&target).unwrap();
         }

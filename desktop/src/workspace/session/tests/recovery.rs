@@ -975,7 +975,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let viewer = handle.read(cx).unwrap().agent_tabs().1[0].3.clone();
             viewer.update(cx, |viewer, cx| {
-                viewer.type_note_for_test(written("During the Save"), cx)
+                viewer.type_note_for_test("During the Save", cx)
             });
         });
         // From then on the tab names the way out.
@@ -1034,13 +1034,19 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppContext) {
     use crate::{application::shutdown::QuitPreserve, workspace::document::FailedSave};
-    for (case, is_kept) in [("written", true), ("hangs", true), ("fails", false)] {
+    for (case, is_kept) in [
+        ("written", true),
+        ("hangs", true),
+        ("fails", false),
+        ("siblings", false),
+    ] {
         let root = crate::store::testing::scratch(&format!("last-words-{case}"));
         let disk = Disk::open(&root, cx);
         let file = root.join("Book.pdf");
         std::fs::write(&file, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let before = written("Before the Save");
         let shared = cx.update(|cx| {
-            let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
+            let seed = disk.seed("Book.pdf", Some(before.clone()), cx);
             let shared = seed.tab.shared.clone().unwrap();
             register(&shared, cx);
             window::open(disk.options.clone(), vec![seed], None, cx);
@@ -1074,7 +1080,11 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
         let type_on = |text: &str, cx: &mut App| {
             viewer.update(cx, |viewer, cx| {
-                viewer.type_note_for_test(written(text), cx)
+                if case == "siblings" {
+                    viewer.restore_note_for_test(written(text), cx);
+                } else {
+                    viewer.type_note_for_test(text, cx);
+                }
             });
         };
         cx.update(|cx| {
@@ -1118,8 +1128,29 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         drop(answer);
         save.join().unwrap();
         disk.restore(cx);
-        let expected = ("Book.pdf".to_owned(), Some("The last words".to_owned()));
-        assert_eq!(disk.shown(cx), [[expected]], "{case}");
+        if case != "siblings" {
+            let expected = ("Book.pdf".to_owned(), Some("The last words".to_owned()));
+            assert_eq!(disk.shown(cx), [[expected]], "{case}");
+        }
+        cx.read(|cx| {
+            let windows = workspaces(cx);
+            assert_eq!(windows.len(), 1, "{case}");
+            let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 1, "{case}");
+            let restored = tabs[0].3.read(cx);
+            let mut texts = restored.open_note_texts(cx);
+            if case == "siblings" {
+                // Presenting the refusal can refocus the original field. All three must survive.
+                texts.sort();
+                assert_eq!(
+                    texts,
+                    ["Before the Save", "During the Save", "The last words"]
+                );
+            } else {
+                assert_eq!(texts, ["The last words"], "{case}");
+                assert_eq!(restored.note_draft(cx).unwrap().id(), before.id(), "{case}");
+            }
+        });
         end(cx);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1165,7 +1196,7 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
             })
             .unwrap();
         viewer.update(cx, |viewer, cx| {
-            viewer.type_note_for_test(written("Unsaved note"), cx);
+            viewer.type_note_for_test("Unsaved note", cx);
         });
         ticket
     });
@@ -1288,7 +1319,7 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     drill::on("meanwhile", || Err(io::Error::other("full")));
     cx.update(|cx| {
         viewer.update(cx, |viewer, cx| {
-            viewer.type_note_for_test(written("After disk full"), cx);
+            viewer.type_note_for_test("After disk full", cx);
         });
     });
     cx.run_until_parked();

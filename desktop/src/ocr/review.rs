@@ -1045,10 +1045,14 @@ impl Drafts {
         let mut next = Draft::new(&updated);
         // Re-reading can reverse a table after a single letter changes.
         // Apply preserves stored word ordinals, not traversal positions.
-        let before = page.word_map.as_ref().ok_or_else(mismatch)?;
-        let after = updated.word_map.as_ref().ok_or_else(mismatch)?;
+        // A layer without layout has no ordinals, and its paragraphs keep their places.
+        let place = |page: &Page, id: usize| match &page.word_map {
+            Some(map) => map.get(id).cloned().map(Ok),
+            None => Some(Err(id)),
+        };
         let mut positions = BTreeMap::new();
-        for (words, paragraph) in after.iter().zip(&next.paragraphs) {
+        for paragraph in &next.paragraphs {
+            let words = place(&updated, paragraph.id).ok_or_else(mismatch)?;
             positions
                 .entry((words, paragraph.source.as_str()))
                 .and_modify(|slot| *slot = None)
@@ -1060,7 +1064,7 @@ impl Drafts {
             .iter()
             .filter(|p| p.direction != Choice::Auto)
         {
-            let words = before.get(edited.id).ok_or_else(mismatch)?;
+            let words = place(page, edited.id).ok_or_else(mismatch)?;
             let id = positions
                 .remove(&(words, edited.text.as_str()))
                 .flatten()
