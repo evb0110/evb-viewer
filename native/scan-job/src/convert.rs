@@ -1319,6 +1319,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 host,
                 window,
                 canvas,
+                false,
                 |p, _| {
                     raster(
                         &mut conversion.source,

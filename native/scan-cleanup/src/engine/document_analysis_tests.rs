@@ -78,6 +78,7 @@ fn document(pages: Vec<AnalysisPage<'_>>) -> AnalysisDocument<'_> {
         pages,
         document_canvas: None,
         preview: true,
+        allow_failed_pages: false,
     }
 }
 
@@ -108,7 +109,7 @@ fn jobs(step: AnalysisStep) -> Vec<AnalysisJob> {
 
 fn finished(step: AnalysisStep) -> Vec<PageResultMetadata> {
     match step {
-        AnalysisStep::Finished(pages) => pages,
+        AnalysisStep::Finished(pages) => pages.into_iter().map(Option::unwrap).collect(),
         AnalysisStep::Analyze(jobs) => panic!("the plan still asks for {jobs:?}"),
     }
 }

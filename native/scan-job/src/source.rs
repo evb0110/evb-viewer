@@ -1644,12 +1644,23 @@ fn named_page_error(number: u32, error: Box<dyn std::error::Error>) -> NativeErr
     if evb_native_support::job::is_io_failure(error.as_ref()) {
         return NativeError::new(evb_native_support::NativeErrorCode::Io, error.to_string());
     }
-    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    let NativeErrorEnvelope { mut code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    // An I/O envelope from a page decoder (not a tagged host read) is page data.
+    if code == evb_native_support::NativeErrorCode::Io {
+        code = evb_native_support::NativeErrorCode::DamagedImage;
+    }
     let prefix = format!("Page {number}: ");
     if message.starts_with(&prefix) {
         NativeError::new(code, message)
     } else {
         NativeError::new(code, format!("{prefix}{message}"))
+    }
+}
+fn page_raster_error(number: u32, error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if evb_native_support::job::is_io_failure(error.as_ref()) {
+        error
+    } else {
+        Box::new(named_page_error(number, error))
     }
 }
 impl PageRaster {
@@ -1671,14 +1682,14 @@ impl PageRaster {
                 native,
             } => {
                 if !region.complete {
-                    return Err(named_page_error(page_number, partial_slice_error()).into());
+                    return Err(page_raster_error(page_number, partial_slice_error()));
                 }
                 if let Some(native) = native {
                     if let Some(bytes) = ScanSource::open(&region.slice)
                         .and_then(|mut src| {
                             src.raster(1, native.dpi, native.media, native.max_pixels)
                         })
-                        .map_err(|error| named_page_error(page_number, error))?
+                        .map_err(|error| page_raster_error(page_number, error))?
                     {
                         return Ok(bytes);
                     }
@@ -1688,7 +1699,7 @@ impl PageRaster {
                 }
                 region
                     .draw()
-                    .map_err(|error| Box::new(named_page_error(page_number, error)) as _)
+                    .map_err(|error| page_raster_error(page_number, error))
             }
         }
     }
@@ -1757,7 +1768,7 @@ pub fn raster_pair(
             return Err("Scan raster exceeds admission limits".into());
         }
     }
-    let named = |error: Box<dyn std::error::Error>| named_page_error(number, error);
+    let named = |error: Box<dyn std::error::Error>| page_raster_error(number, error);
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
@@ -1800,6 +1811,8 @@ pub fn raster_pair(
             };
             Ok((primary, secondary_raster))
         }
+        // Do not recover from a host failure by reading a different raster.
+        Err(error) if evb_native_support::job::is_io_failure(error.as_ref()) => Err(error),
         // A page too large to cut out may still have samples to read in place.
         Err(error) if primary_native => {
             let Some(primary_bytes) = source

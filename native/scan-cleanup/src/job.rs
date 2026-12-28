@@ -71,6 +71,7 @@ pub fn analyze<R: Send>(
     host: &impl Host,
     pages: &[Page],
     canvas: Option<DocumentCanvas>,
+    isolate_pages: bool,
     mut raster: impl FnMut(&Page, bool) -> ResultJob<R>,
     pixels: impl Fn(R) -> ResultJob<Vec<u8>> + Sync + Send,
     mut progress: impl FnMut(usize) -> ResultJob<()>,
@@ -99,7 +100,9 @@ pub fn analyze<R: Send>(
             .collect(),
         document_canvas: canvas,
         preview: false,
+        allow_failed_pages: isolate_pages,
     };
+    let mut failed = std::collections::BTreeMap::new();
     let mut analyses = Vec::new();
     let mut completed = original.len() - pages.len();
     let cancel = host.cancel_flag();
@@ -115,9 +118,11 @@ pub fn analyze<R: Send>(
                         if p.options.excluded {
                             Ok(serde_json::json!({"excluded":true,"outputs":[]}))
                         } else {
-                            Ok(serde_json::to_value(
-                                results.next().expect("one result per included sheet"),
-                            )?)
+                            let result = results.next().expect("one result per included sheet");
+                            match result {
+                                Some(m) => Ok(serde_json::to_value(m)?),
+                                None => Ok(serde_json::json!({"inspectionError":failed[&p.index]})),
+                            }
                         }
                     })
                     .collect();
@@ -133,11 +138,13 @@ pub fn analyze<R: Send>(
                 struct ReadyItem {
                     job: AnalysisJob,
                     metadata: Option<Box<PageResultMetadata>>,
+                    failure: Option<String>,
                 }
                 struct WorkedItem {
                     job: AnalysisJob,
                     checkpoint_key: Option<String>,
                     metadata: Option<Box<PageResultMetadata>>,
+                    failure: Option<String>,
                 }
                 run_ordered_stream(
                     jobs,
@@ -168,13 +175,14 @@ pub fn analyze<R: Send>(
                             alternate,
                             job.rerun
                         );
-                        if let Some(bytes) = host.scratch(&key)? {
+                        if let Some(bytes) = host.scratch(&key).map_err(evb_native_support::job::storage_error)? {
                             let (mut m, candidate): (PageResultMetadata, ReconciliationCandidate) =
                                 serde_json::from_slice(&bytes)?;
                             candidate.restore(&mut m)?;
                             Ok(BatchStep::Ready(ReadyItem {
                                 job,
                                 metadata: Some(Box::new(m)),
+                                failure: None,
                             }))
                         } else {
                             match raster(page, alternate) {
@@ -202,10 +210,11 @@ pub fn analyze<R: Send>(
                                         weight,
                                     })
                                 }
-                                Err(error) if is_io_failure(error.as_ref()) => Err(error),
-                                Err(_) if alternate => Ok(BatchStep::Ready(ReadyItem {
+                                Err(error) if is_io_failure(error.as_ref()) || cancel_ref.load(std::sync::atomic::Ordering::Relaxed) => Err(error),
+                                Err(error) if alternate || isolate_pages => Ok(BatchStep::Ready(ReadyItem {
                                     job,
                                     metadata: None,
+                                    failure: (!alternate).then(|| page_error(page.index + 1, error).to_string()),
                                 })),
                                 Err(error) => Err(page_error(page.index + 1, error).into()),
                             }
@@ -224,11 +233,13 @@ pub fn analyze<R: Send>(
                                     error.to_string(),
                                 ));
                             }
-                            Err(_) if work.alternate => {
+                            Err(_) if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) => return Err(crate::engine::cancellation_error()),
+                            Err(error) if work.alternate || isolate_pages => {
                                 return Ok(WorkedItem {
                                     job: work.job,
                                     checkpoint_key: None,
                                     metadata: None,
+                                    failure: (!work.alternate).then(|| page_error(page.index + 1, error).to_string()),
                                 });
                             }
                             Err(error) => return Err(page_error(page.index + 1, error)),
@@ -250,7 +261,7 @@ pub fn analyze<R: Send>(
                             mask: None,
                             background: None,
                         };
-                        let (m, _) = classify_page(
+                        let classified = classify_page(
                             &rasters.source(page.index),
                             options,
                             page.index,
@@ -259,22 +270,35 @@ pub fn analyze<R: Send>(
                             true,
                             true,
                             cancel_ref,
-                        )
-                        .map_err(|error| page_error(page.index + 1, error))?;
-                        Ok(WorkedItem {
-                            job: work.job,
-                            checkpoint_key: Some(work.key),
-                            metadata: Some(Box::new(m)),
-                        })
+                        );
+                        match classified {
+                            Ok((m, _)) => Ok(WorkedItem {
+                                job: work.job,
+                                checkpoint_key: Some(work.key),
+                                metadata: Some(Box::new(m)),
+                                failure: None,
+                            }),
+                            Err(_) if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) => Err(crate::engine::cancellation_error()),
+                            Err(error) if isolate_pages => Ok(WorkedItem {
+                                job: work.job,
+                                checkpoint_key: None,
+                                metadata: None,
+                                failure: (!work.alternate).then(|| page_error(page.index + 1, error).to_string()),
+                            }),
+                            Err(error) => Err(page_error(page.index + 1, error)),
+                        }
                     },
                     |_| 64 * 1024,
                     |outcome| -> ResultJob<()> {
-                        let (job, checkpoint_key, metadata) = match outcome {
-                            BatchOutput::Ready(item) => (item.job, None, item.metadata),
+                        let (job, checkpoint_key, metadata, failure) = match outcome {
+                            BatchOutput::Ready(item) => (item.job, None, item.metadata, item.failure),
                             BatchOutput::Worked(item) => {
-                                (item.job, item.checkpoint_key, item.metadata)
+                                (item.job, item.checkpoint_key, item.metadata, item.failure)
                             }
                         };
+                        if let Some(failure) = failure {
+                            failed.insert(pages[job.index].index, failure);
+                        }
                         if let (Some(key), Some(m)) = (checkpoint_key, metadata.as_deref()) {
                             host.checkpoint(
                                 &key,
@@ -772,6 +796,7 @@ pub fn analyze_pages(
             .collect(),
         document_canvas,
         preview,
+        allow_failed_pages: false,
     };
     let mut analyses = Vec::new();
     loop {
@@ -779,7 +804,7 @@ pub fn analyze_pages(
             AnalysisStep::Finished(results) => {
                 return results
                     .iter()
-                    .map(|m| Ok(serde_json::to_value(m)?))
+                    .map(|m| Ok(serde_json::to_value(m.as_ref().expect("strict analysis has all pages"))?))
                     .collect();
             }
             AnalysisStep::Analyze(jobs) => {
