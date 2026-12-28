@@ -29,9 +29,9 @@ pub type SideWrite = (u64, Result<(), Error>);
 struct Latest {
     edits: PilotEdit,
     notes: NoteDrafts,
-    /// Counts the states; `written` is the one the disk has.
+    /// Each write answers only for the state it took.
     state: u64,
-    written: u64,
+    outcome: Option<(u64, bool)>,
     /// A `write` is on its way that will take the latest state.
     writer_waits: bool,
     place: Option<Place>,
@@ -63,7 +63,7 @@ impl DuringSave {
                 edits,
                 notes: NoteDrafts::new(),
                 state: 1,
-                written: 0,
+                outcome: None,
                 writer_waits: false,
                 place: None,
                 settling: None,
@@ -102,31 +102,37 @@ impl DuringSave {
 
     /// Whether the disk has exactly the present state.
     pub fn is_written(&self) -> bool {
+        self.write_result() == Some(true)
+    }
+
+    /// No answer until the current snapshot has a place and a write has finished.
+    pub fn write_result(&self) -> Option<bool> {
         let latest = self.0.latest.lock().unwrap();
-        latest.written == latest.state
+        latest
+            .outcome
+            .filter(|(state, _)| *state == latest.state)
+            .map(|(_, ok)| ok)
     }
 
     /// The drafts on the disk hold the present state already.
     pub fn mark_stored(&self) {
         let mut latest = self.0.latest.lock().unwrap();
-        latest.written = latest.state;
+        latest.outcome = Some((latest.state, true));
     }
 
     /// Writes the latest state, if the disk does not have it. Before the worker has the directory there is
     /// no place for it, and the worker writes it then. Encodes and syncs files: only for a worker.
-    /// Tells whether the disk has it now.
-    pub fn write(&self) -> bool {
+    /// None before assignment, Some(false) on refusal, Some(true) on disk.
+    pub fn write(&self) -> Option<bool> {
         let _writer = self.0.writing.lock().unwrap();
         self.0.latest.lock().unwrap().writer_waits = false;
         loop {
             let (edits, notes, state, place, settling) = {
                 let latest = self.0.latest.lock().unwrap();
-                if latest.written == latest.state {
-                    return true;
+                if latest.outcome == Some((latest.state, true)) {
+                    return Some(true);
                 }
-                let Some(place) = latest.place.clone() else {
-                    return false;
-                };
+                let place = latest.place.clone()?;
                 (
                     latest.edits.clone(),
                     latest.notes.clone(),
@@ -158,12 +164,12 @@ impl DuringSave {
                 let written = place.files.write(&states);
                 written.map_err(|error| store_error(StoreError::Io(error)))
             });
+            self.0.latest.lock().unwrap().outcome = Some((state, written.is_ok()));
             if let Err(error) = written {
                 log::warn!("Cannot write what was edited during a Save: {error}");
                 self.report(state, Err(error));
-                return false;
+                return Some(false);
             }
-            self.0.latest.lock().unwrap().written = state;
             self.report(state, Ok(()));
         }
     }
@@ -184,7 +190,7 @@ impl DuringSave {
     /// Writes the present state even if the drafts hold it.
     pub(super) fn write_anew(&self) -> bool {
         self.0.latest.lock().unwrap().state += 1;
-        self.write()
+        self.write() == Some(true)
     }
 
     /// The Save is about to commit `revision`: the drafts for that commit, with the latest open notes, and the
@@ -261,7 +267,7 @@ mod tests {
         let disk = during.0.writing.lock().unwrap();
         assert_eq!((0..10).filter(|_| type_on().1).count(), 1);
         drop(disk);
-        during.write();
+        let _ = during.write();
         assert!(type_on().1, "a writer that has begun may have missed it");
     }
 }

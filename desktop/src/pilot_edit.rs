@@ -3760,7 +3760,7 @@ impl SaveTicket {
                         Some(earlier) if during.write_anew() => earlier.remove(),
                         Some(_) => Ok(()),
                         None => {
-                            during.write();
+                            let _ = during.write();
                             Ok(())
                         }
                     };

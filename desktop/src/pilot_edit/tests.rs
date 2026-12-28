@@ -2818,7 +2818,7 @@ pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageB
     note.text = "Drawn during the Save".into();
     drawn.accept_sticky(note).unwrap();
     assert!(during.update(drawn, Default::default()).1);
-    assert!(during.write());
+    assert_eq!(during.write(), Some(true));
 }
 
 /// Reading the pages can fail after the directory has opened. A later start needs both drafts intact.

@@ -2440,7 +2440,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         shared.update(cx, |document, cx| {
             document.set_note(&tab, write("Typed on"), cx);
-            assert!(!during.write());
+            assert_eq!(during.write(), Some(false));
             testing::clear();
             document.set_note(&tab, write("And on"), cx);
         })

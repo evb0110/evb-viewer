@@ -1660,7 +1660,7 @@ mod draft_receipts {
         cx.run_until_parked();
         assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("newest"));
         let _ = old.run();
-        assert!(!during.write());
+        assert_eq!(during.write(), None);
         assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("newest"));
     }
 
@@ -1856,7 +1856,7 @@ mod draft_receipts {
                 assert_eq!(doc.edits.as_ref().unwrap().live().count(), 0);
             })
         });
-        assert!(during.write());
+        assert_eq!(during.write(), Some(true));
         resume.send(()).unwrap();
         task.join().unwrap();
         // No UI receipt, final flush, or destructors.
