@@ -2664,10 +2664,11 @@ fn overflowing_lone_folio_header_rule_and_corner_stamp_stay_in_export_without_sh
 }
 
 #[test]
-fn analysis_grid_rounding_is_limited_to_one_sample_per_edge() {
+fn analysis_grid_rounding_preserves_fitted_scans_and_rejects_wrong_grids() {
     assert!(analysis_aspect_matches(1536, 2500, 12, 19));
     assert!(analysis_aspect_matches(2500, 3314, 27, 35));
     assert!(!analysis_aspect_matches(1536, 2500, 19, 12));
     assert!(!analysis_aspect_matches(1536, 2500, 13, 19));
-    assert!(!analysis_aspect_matches(2000, 1000, 1000, 508));
+    assert!(analysis_aspect_matches(2000, 1000, 1000, 508));
+    assert!(!analysis_aspect_matches(2000, 1000, 1000, 540));
 }
