@@ -693,7 +693,7 @@ impl Viewer {
             Some(list) => {
                 list.focuses
                     .borrow_mut()
-                    .retain(|id, _| edits.get(id).is_some() || drafts.iter().any(|d| d.id() == id));
+                    .retain(|id, _| edits.get(id).is_some() || drafts.contains_key(id));
                 list.focuses.clone()
             }
             None => Rc::new(RefCell::new(HashMap::new())),
