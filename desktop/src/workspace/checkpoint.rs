@@ -259,11 +259,17 @@ pub(crate) enum Record {
 
 impl Record {
     fn visible(self) -> Option<Stored> {
-        let Self::Window(stored) = self else { return None };
+        let Self::Window(stored) = self else {
+            return None;
+        };
         (stored.partial
             || !stored.workspace.tabs.is_empty()
             || !stored.directories.is_empty()
-            || stored.workspace.not_reopened.as_ref().is_some_and(|lost| !lost.is_empty()))
+            || stored
+                .workspace
+                .not_reopened
+                .as_ref()
+                .is_some_and(|lost| !lost.is_empty()))
         .then_some(stored)
     }
 
