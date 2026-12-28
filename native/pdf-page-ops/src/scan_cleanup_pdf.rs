@@ -5320,7 +5320,8 @@ mod tests {
                 })])),
                 true,
             ),
-            (None, true),
+            // A reference to an object that does not exist is null in PDF.
+            (None, false),
             (Some(Object::Integer(7)), true),
         ] {
             let mut document = create_test_document_with_pages(1);
