@@ -838,6 +838,9 @@ impl Viewer {
             .map_or(0, |records| Arc::as_ptr(records) as usize);
         if shown.key.page != self.scan.page
             || shown.key.generation != current_generation
+            || self
+                .shared()
+                .is_none_or(|d| shown.key.edits != d.read(cx).scan_edit_generation())
             || shown.key.records != current_records_ptr
             || shown.key.settings != current_settings.as_ref()
         {
@@ -1157,7 +1160,10 @@ impl Viewer {
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
         let doc = self.shared()?.read(cx);
         let shown = self.scan.shown_rendered()?.as_ref();
-        if shown.key.page != self.scan.page || shown.key.generation != doc.generation {
+        if shown.key.page != self.scan.page
+            || shown.key.generation != doc.generation
+            || shown.key.edits != doc.scan_edit_generation()
+        {
             return None;
         }
         if let Some(source) = &shown.source {
@@ -1192,7 +1198,11 @@ impl Viewer {
             } else if scan.current(generation).is_some() {
                 // The records are here and the preview made from them is on its way.
                 self.scan
-                    .shown_error(shown.key.page, Some(generation))
+                    .shown_error(
+                        shown.key.page,
+                        Some(generation),
+                        document.scan_edit_generation(),
+                    )
                     .is_none()
             } else {
                 scan.ended(generation).is_none()
@@ -1536,6 +1546,7 @@ impl Viewer {
         }
         let (records, settings, _) = self.scan_preview_plan(cx);
         let generation = shared.read(cx).generation;
+        let edits = shared.read(cx).scan_edit_generation();
         let records_ptr = records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize);
         if self.scan_dragging()
             && self.scan.shown_rendered().is_some()
@@ -1553,11 +1564,12 @@ impl Viewer {
             .retain(|(k, _)| k.basis.generation == generation);
         self.scan
             .preview_cache
-            .retain(|k| k.generation == generation);
+            .retain(|k| k.generation == generation && k.edits == edits);
 
         if self.scan.preview.shown_entry().is_some_and(|((k, _), s)| {
             k.page == self.scan.page
                 && k.generation == generation
+                && k.edits == edits
                 && k.records == records_ptr
                 && k.settings == settings.as_ref()
                 && s.error.is_none()
@@ -1567,6 +1579,7 @@ impl Viewer {
             return;
         }
         let key = Key {
+            edits,
             page: self.scan.page,
             settings: settings.to_string(),
             records: records_ptr,
@@ -1602,16 +1615,19 @@ impl Viewer {
             cx,
             |viewer| Some(&mut viewer.scan.preview),
             move |viewer, (key, _), cx| {
-                let Some((basis, lease)) = shared_prepare.update(cx, |document, _| {
-                    (document.generation == key.generation)
-                        .then(|| document.scan_basis())
-                        .flatten()
-                }) else {
+                let Some((basis, lease, snapshot)) = shared_prepare
+                    .read(cx)
+                    .scan_preview_input(key.edits)
+                    .filter(|(basis, _, _)| basis.generation == key.generation)
+                else {
                     viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
                         "code": "missing-source"}));
                     return crate::ui::kept::Stage::Ready(ScanPreview {
                         rendered: viewer.scan.shown_rendered().cloned(),
-                        error: Some("missing-source".to_owned()),
+                        error: Some((
+                            "missing-source".to_owned(),
+                            "scanCleanup.preview.unavailable",
+                        )),
                     });
                 };
                 let page = key.page;
@@ -1621,7 +1637,7 @@ impl Viewer {
                 let (cached_raw, cached_turned) = viewer.scan.raw_candidates(&raw_key);
                 crate::ui::kept::Stage::Read((
                     basis,
-                    lease,
+                    (lease, snapshot),
                     raw_key,
                     cached_raw,
                     cached_turned,
@@ -1629,7 +1645,15 @@ impl Viewer {
                     finished,
                 ))
             },
-            move |(basis, lease, raw_key, cached_raw, mut cached_turned, page, finished)| {
+            move |(
+                basis,
+                (lease, snapshot),
+                raw_key,
+                cached_raw,
+                mut cached_turned,
+                page,
+                finished,
+            )| {
                 let mut reused_raw = cached_raw.is_some() || !cached_turned.is_empty();
                 let res = (|| {
                     let base = lease
@@ -1664,7 +1688,17 @@ impl Viewer {
                             turn: early_turn,
                         });
                     }
-                    let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
+                    let edited = snapshot
+                        .scan_copy(&base, &run)
+                        .map_err(|error| (!run.stopped()).then_some(error))?;
+                    let cleaned = job::preview_cleaned_edited(
+                        &supervisor,
+                        owner,
+                        &request,
+                        &edited.path,
+                        &snapshot.edited_pages(),
+                        &run,
+                    )?;
                     let rotation = cleaned.page_metadata["rotationDegrees"]
                         .as_u64()
                         .unwrap_or(0) as u16
@@ -1686,6 +1720,11 @@ impl Viewer {
                 (raw_key, reused_raw, res, finished)
             },
             move |viewer, (key, _), (raw_key, reused_raw, rendered, _finished), cx| {
+                if shared_map.read(cx).generation != key.generation
+                    || shared_map.read(cx).scan_edit_generation() != key.edits
+                {
+                    return None;
+                }
                 let page = key.page;
                 match rendered {
                     Ok((raw, turned, rotation, cleaned)) => {
@@ -1744,7 +1783,13 @@ impl Viewer {
                             "code": error.code}));
                         Some(ScanPreview {
                             rendered: viewer.scan.shown_rendered().cloned(),
-                            error: Some(error.code),
+                            error: Some((
+                                error.message.clone(),
+                                crate::workspace::document::scan_failure(
+                                    &error,
+                                    &shared_map.read(cx).scan.options,
+                                ),
+                            )),
                         })
                     }
                 }
@@ -1869,15 +1914,14 @@ impl Viewer {
             cx,
             |viewer| Some(&mut viewer.scan.detail),
             move |_, key, cx| {
-                let Some((basis, lease)) = shared.update(cx, |document, _| {
-                    (document.generation == key.base.generation).then(|| document.scan_basis()).flatten()
-                })
+                let Some((basis, lease, snapshot)) = shared.read(cx).scan_preview_input(key.base.edits)
+                    .filter(|(basis, _, _)| basis.generation == key.base.generation)
                 else {
                     return crate::ui::kept::Stage::Ready(None);
                 };
-                crate::ui::kept::Stage::Read((basis, lease))
+                crate::ui::kept::Stage::Read((basis, lease, snapshot))
             },
-            move |(basis, lease)| {
+            move |(basis, lease, snapshot)| {
                 let base = lease.pin(|| !run.stopped()).map_err(|error| {
                     (!run.stopped()).then_some(error)
                 })?;
@@ -1892,7 +1936,8 @@ impl Viewer {
                     page,
                     detail: Some(&detail_req),
                 };
-                let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run);
+                let edited = snapshot.scan_copy(&base, &run).map_err(|error| (!run.stopped()).then_some(error))?;
+                let cleaned = job::preview_cleaned_edited(&supervisor, owner, &request, &edited.path, &snapshot.edited_pages(), &run);
                 drop(lease);
                 cleaned
             },
@@ -2580,14 +2625,13 @@ impl Viewer {
         // The view stays the reader's while the tools on the picture wait.
         let held = running || wait.is_some();
         let waiting_shown = self.scan.preview.waiting_shown();
-        let current_error = self.scan.shown_error(page, generation);
-        let failure_key = match current_error.as_deref() {
-            Some("file-changed" | "revision") => "scanCleanup.documentChangedBeforeRun",
-            Some("temporary-disk-full") => "errors.disk.temporaryFull",
-            Some("app-disk-full") => "errors.disk.appFull",
-            Some("disk-full") => "errors.disk.full",
-            _ => "scanCleanup.preview.unavailable",
-        };
+        let edit_generation = self
+            .shared()
+            .map_or(0, |shared| shared.read(cx).scan_edit_generation());
+        let current_error = self.scan.shown_error(page, generation, edit_generation);
+        let failure_key = current_error
+            .as_ref()
+            .map_or("scanCleanup.preview.unavailable", |(_, label)| *label);
         let showing_original = self.scan_showing_original(&options);
         let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
@@ -3289,7 +3333,7 @@ impl Viewer {
                     )
             });
 
-            let refresh_error_bar = current_error.map(|err| {
+            let refresh_error_bar = current_error.map(|(err, _)| {
                 let details_open = self.scan.preview_ui.error_details_open;
                 div()
                     .id("scan-preview-refresh-error")
@@ -3423,7 +3467,7 @@ impl Viewer {
                 })
                 .children(refresh_error_bar)
                 .into_any_element()
-        } else if let Some(err) = current_error {
+        } else if let Some((err, _)) = current_error {
             let details_open = self.scan.preview_ui.error_details_open;
             let caret = if details_open {
                 "ph:caret-down"
@@ -3987,6 +4031,7 @@ mod loading_original_tests {
                 viewer.document.as_mut().unwrap().pages = vec![sheet; 300];
                 viewer.toggle_scan(window, cx);
                 let key = Key {
+                    edits: 0,
                     page: 1,
                     generation: viewer.shared().unwrap().read(cx).generation,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -4109,6 +4154,7 @@ mod loading_original_tests {
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
                     key: Key {
+                        edits: 0,
                         page: 1,
                         settings,
                         records: 0,
@@ -4404,6 +4450,7 @@ mod loading_original_tests {
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 let (records, settings, _) = viewer.scan_preview_plan(cx);
                 let key = Key {
+                    edits: 0,
                     page: 1,
                     generation,
                     settings: settings.to_string(),

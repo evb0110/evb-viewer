@@ -871,6 +871,7 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
                     records: records_ptr,
@@ -1265,6 +1266,7 @@ fn opening_shows_original_and_auto_switches_once_when_settled(cx: &mut TestAppCo
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
                     records: records_ptr,
@@ -1903,6 +1905,7 @@ fn scan_one_row_screenshots() {
         Arc::new(Rendered {
             source: None,
             key: Key {
+                edits: 0,
                 page: 1,
                 settings: options.engine_settings().to_string(),
                 records: records_ptr,
@@ -3096,6 +3099,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
                     records: 0,
@@ -3165,6 +3169,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 source: None,
                 key: Key {
+                    edits: 0,
                     page: 1,
                     settings: old_settings.clone(),
                     records: records_ptr,

@@ -4110,6 +4110,87 @@ fn automatic_crop_keeps_margin_annotations() -> Checked<()> {
 }
 
 #[test]
+fn edited_mark_protection_matches_cleaned_preview_and_run() -> Checked<()> {
+    use serde_json::json;
+    let root = std::env::temp_dir().join(format!(
+        "scan-edited-mark-protection-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root)?;
+    let settings = json!({
+        "layoutMode":"force-single", "outputMode":"grayscale", "crop":true,
+        "matchPageSize":false, "marginsMm":{"leftMm":0,"rightMm":0,"topMm":0,"bottomMm":0}
+    });
+    let measure = |before: &str, after: &str, label: &str| -> Checked<(f64, f64)> {
+        let original = root.join(format!("{label}-original.pdf"));
+        let edited = root.join(format!("{label}-edited.pdf"));
+        fs::write(&original, annotated_scan_pdf(&[before]))?;
+        fs::write(&edited, annotated_scan_pdf(&[after]))?;
+        let detection_dir = root.join(format!("{label}-detection"));
+        fs::create_dir_all(&detection_dir)?;
+        let detection = Files {
+            dir: detection_dir,
+            src: original,
+        };
+        detect(
+            &detection,
+            &DetectOptions {
+                settings: settings.clone(),
+            },
+        )?;
+        let records = detection.scratch("output")?.unwrap();
+        let mut widths = Vec::new();
+        for preview in [Some(1), None] {
+            let dir = root.join(format!("{label}-{preview:?}"));
+            fs::create_dir_all(&dir)?;
+            let host = Files {
+                dir,
+                src: edited.clone(),
+            };
+            fs::write(host.dir.join("records"), &records)?;
+            let report = convert(
+                &host,
+                &ConvertOptions {
+                    settings: settings.clone(),
+                    detection: Some(true),
+                    preview,
+                    preview_stage: preview.map(|_| PreviewStage::Cleaned),
+                    preview_dpi: preview.map(|_| 72),
+                    review: Some(json!({"layoutDetectionComplete":true,"editedPages":{"1":true}})),
+                    ..Default::default()
+                },
+            )?;
+            if preview.is_some() {
+                widths.push(
+                    report.preview.unwrap()["outputs"][0]["metadata"]["canvasWidthPx"]
+                        .as_f64()
+                        .unwrap(),
+                );
+            } else {
+                assert!(report.summary.unwrap().annotations_outside_crop.is_none());
+                let bytes = host.scratch("output")?.unwrap();
+                widths.push(
+                    evb_pdf_page_ops::ScanSource::open(&bytes)?.outline()?[0]["widthPoints"]
+                        .as_f64()
+                        .unwrap(),
+                );
+            }
+        }
+        Ok((widths[0], widths[1]))
+    };
+    let new = measure("", MARGIN_NOTE, "added")?;
+    let deleted = measure(MARGIN_NOTE, "", "deleted")?;
+    assert!((new.0 - new.1).abs() < 8., "{new:?}");
+    assert!((deleted.0 - deleted.1).abs() < 8., "{deleted:?}");
+    assert!(
+        new.0 > deleted.0 + 120. && new.1 > deleted.1 + 120.,
+        "{new:?} {deleted:?}"
+    );
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn a_manual_crop_stays_and_the_summary_names_the_annotations_it_cuts() -> Checked<()> {
     let settings = serde_json::json!({"pageOverrides": {"2": {"manualContentBoxes": {"full": {
         "xNormalized": 0.25, "yNormalized": 0.25, "widthNormalized": 0.5, "heightNormalized": 0.5,

@@ -1569,6 +1569,12 @@ impl Review {
         }
     }
 
+    /// Notes can change the matched canvas without replacing its detection bytes.
+    pub(crate) fn retire_edit_sizes(&mut self) {
+        self.matched_size_reviews.clear();
+        self.rebuild_size_warnings();
+    }
+
     /// No measurement or pending detection belongs to the replacement base.
     pub(crate) fn retire_base(&mut self) {
         self.stop();

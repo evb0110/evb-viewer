@@ -449,6 +449,8 @@ impl PilotEdit {
 /// PDF and never advances the save frontier or adopts a working revision.
 #[cfg_attr(test, derive(Clone))]
 pub struct OutputEdits {
+    generation: u64,
+    scan: Option<super::ocr::ScanEdit>,
     document: Arc<Slot>,
     history: Arc<super::DocumentHistory>,
     deletes: Vec<Removal>,
@@ -466,6 +468,8 @@ impl PilotEdit {
             .into_iter()
             .partition(|entity| entity.deleted);
         OutputEdits {
+            generation: self.generation(),
+            scan: None,
             document: self.document.clone(),
             history: self.history.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
@@ -480,6 +484,34 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
+    pub fn for_scan(mut self, read: &super::ScanRead) -> Self {
+        self.scan = Some(read.edit(self.generation));
+        self
+    }
+
+    pub fn scan_copy(
+        &self,
+        base: &super::ocr::ScanBase,
+        stop: &Stop,
+    ) -> Result<Arc<super::ocr::ScanEdited>, Error> {
+        self.scan
+            .as_ref()
+            .expect("admitted scan edits")
+            .pin(base, self, stop)
+    }
+
+    pub fn edited_pages(&self) -> Value {
+        let mut pages = json!({});
+        for index in self
+            .written
+            .iter()
+            .map(|e| e.page_index)
+            .chain(self.deletes.iter().map(|d| d.identity.page_index))
+        {
+            pages[(index + 1).to_string()] = true.into();
+        }
+        pages
+    }
     pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             (&self.document, &self.history),

@@ -1174,6 +1174,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let index = n as usize - 1;
         let s = &mut sheets[index];
         let mut record = load_record(host, options, review, count, n)?;
+        if !s.inspected && review["editedPages"].get(n.to_string()).is_some() {
+            s.inspect(&mut source, n)?;
+        }
         if s.inspection_error.is_some() || !record["inspectionError"].is_null() {
             if !keep {
                 continue;
@@ -1188,6 +1191,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     .to_owned()
                     .into());
             }
+        }
+        if review["editedPages"].get(n.to_string()).is_some() {
+            s.protect(&mut record)?;
         }
         if keep {
             if let Some(summary) = &anchor_summary {
