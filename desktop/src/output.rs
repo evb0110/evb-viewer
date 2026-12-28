@@ -136,6 +136,7 @@ mod snapshot;
 use crate::{
     engine::{self, Error},
     jobs::{self, Output, Spec, Stop},
+    ocr::session::fill,
     shell::catalog::Strings,
 };
 use serde_json::{Value, json};
@@ -226,8 +227,56 @@ pub enum Chosen {
 
 #[derive(Default)]
 struct ConversionReport {
+    signature_warning: bool,
     text_lost: Vec<u32>,
     dpi_clamped: Option<(u32, u32, u32)>,
+}
+
+/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+pub(crate) fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    const NAMED: usize = 20;
+    let mut listed = pages
+        .iter()
+        .take(NAMED)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() > NAMED {
+        listed = fill(
+            strings.text("scanCleanup.sourceTextOmittedMorePages"),
+            &[
+                ("pages", listed),
+                ("remaining", (pages.len() - NAMED).to_string()),
+            ],
+        );
+    }
+    fill(
+        &strings.count("djvu.textLostPages", pages.len()),
+        &[("pages", listed)],
+    )
+}
+
+pub(crate) fn append_conversion_notes(
+    summary: &mut String,
+    text_lost: &[u32],
+    dpi_clamped: Option<(u32, u32, u32)>,
+    strings: &Strings,
+) {
+    if !text_lost.is_empty() {
+        summary.push_str(" · ");
+        summary.push_str(&text_lost_message(text_lost, strings));
+    }
+    if let Some((requested, used, page_count)) = dpi_clamped {
+        summary.push_str(" · ");
+        summary.push_str(&fill(
+            strings.text("export.loweredDpi"),
+            &[
+                ("count", page_count.to_string()),
+                ("requested", requested.to_string()),
+                ("used", used.to_string()),
+            ],
+        ));
+    }
 }
 
 impl ConversionReport {
@@ -239,11 +288,22 @@ impl ConversionReport {
     ) -> Outcome {
         match result {
             Ok(paths) => Outcome::Saved {
+                signature_warning: self.signature_warning,
                 paths,
                 text_lost: self.text_lost,
                 dpi_clamped: self.dpi_clamped,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
+            Err(failure @ publication::Failure::Kept(..)) => {
+                let mut notice = failure.report(strings);
+                append_conversion_notes(
+                    &mut notice.line,
+                    &self.text_lost,
+                    self.dpi_clamped,
+                    strings,
+                );
+                Outcome::Warning(notice)
+            }
             Err(failure) => Outcome::Warning(failure.report(strings)),
         }
     }
@@ -251,6 +311,7 @@ impl ConversionReport {
 
 pub enum Outcome {
     Saved {
+        signature_warning: bool,
         paths: Vec<PathBuf>,
         /// The pages of a converted DjVu whose text the PDF does not hold in full.
         text_lost: Vec<u32>,
@@ -481,7 +542,8 @@ impl Export {
                     ),
             )
         })?;
-        Destination::select(path, &source.protected(), source.store.root())
+        source
+            .approve(path)
             .map(|destination| Chosen::File(destination, format))
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }

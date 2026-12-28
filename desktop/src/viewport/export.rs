@@ -11,6 +11,7 @@ use crate::{
     output::{
         self,
         docx::{Outcome, Request},
+        text_lost_message,
     },
     pilot_edit::combine::{FileLoss, Lost},
     shell::{
@@ -712,30 +713,6 @@ impl Viewer {
     }
 }
 
-/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
-fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
-    const NAMED: usize = 20;
-    let mut listed = pages
-        .iter()
-        .take(NAMED)
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    if pages.len() > NAMED {
-        listed = fill(
-            strings.text("scanCleanup.sourceTextOmittedMorePages"),
-            &[
-                ("pages", listed),
-                ("remaining", (pages.len() - NAMED).to_string()),
-            ],
-        );
-    }
-    fill(
-        &strings.count("djvu.textLostPages", pages.len()),
-        &[("pages", listed)],
-    )
-}
-
 /// The same for documents made of several files: one line for each file that lost something.
 pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     let message = |loss: &FileLoss| match &loss.lost {
@@ -1105,7 +1082,6 @@ impl Viewer {
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
     fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
-        let view = self.document.as_ref()?;
         let shared = self.shared()?.read(cx);
         if shared.saving
             || shared.paging
@@ -1116,20 +1092,30 @@ impl Viewer {
         {
             return None;
         }
-        let (grant, lease) = view.revision_authority();
+        let source = self.copy_source(cx)?;
         if shared
             .lease()
             .as_ref()
             .map(|working| working.path.as_path())
-            != lease.as_ref().map(|held| held.path.as_path())
+            != source.lease.as_ref().map(|held| held.path.as_path())
         {
             return None;
         }
+        Some(source)
+    }
+
+    /// A finished Optimize candidate needs the protected names and identities even while
+    /// the view is catching up. Only a fresh snapshot requires the displayed revision.
+    pub(super) fn copy_source(&self, cx: &gpui::App) -> Option<output::Source> {
+        let view = self.document.as_ref()?;
+        let shared = self.shared()?.read(cx);
+        let (grant, lease) = view.revision_authority();
         let components = match &view.source {
             super::Source::Pdf(_) => None,
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
+            originals: shared.originals(),
             grant,
             destination: shared.destination(),
             lease,
@@ -1292,7 +1278,6 @@ impl Viewer {
         let attempt = matches!(&chosen, Ok(output::Chosen::Layout(..)))
             .then(|| self.suspend_pdf(window, cx))
             .flatten();
-        let rewrite = matches!(&chosen,Ok(output::Chosen::Layout(_,l)) if source.components.is_none() && (l.rewrites(request.pages.len(),source.total) || self.shared().is_some_and(|d|d.read(cx).dirty() || d.read(cx).protected)));
         let pages = request.pages.clone();
         let format = request.format;
         let readers = cx
@@ -1317,7 +1302,6 @@ impl Viewer {
                 source.destination.clone(),
                 cx.background_executor(),
                 move || {
-                    let signature_warning = rewrite && source.signature_warning();
                     let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
@@ -1339,11 +1323,11 @@ impl Viewer {
                         }
                         _ => None,
                     };
-                    (result, opened, signature_warning)
+                    (result, opened)
                 },
             );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
-            let ((result, opened, signature_warning), ()) = futures::join!(work, progress);
+            let ((result, opened), ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
                 viewer.finish_pdf(
@@ -1371,6 +1355,7 @@ impl Viewer {
                 let mut detail = None;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
+                        signature_warning,
                         paths,
                         text_lost,
                         dpi_clamped,
@@ -1392,21 +1377,12 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("pageOps.rewrittenSignatures"));
                         }
-                        if !text_lost.is_empty() {
-                            summary.push_str(" · ");
-                            summary.push_str(&text_lost_message(&text_lost, strings));
-                        }
-                        if let Some((requested, used, page_count)) = dpi_clamped {
-                            summary.push_str(" · ");
-                            summary.push_str(&fill(
-                                strings.text("export.loweredDpi"),
-                                &[
-                                    ("count", page_count.to_string()),
-                                    ("requested", requested.to_string()),
-                                    ("used", used.to_string()),
-                                ],
-                            ));
-                        }
+                        output::append_conversion_notes(
+                            &mut summary,
+                            &text_lost,
+                            dpi_clamped,
+                            strings,
+                        );
                         let split = format == output::Format::MultipageTiff && paths.len() > 1;
                         if split {
                             summary.push_str(" · ");

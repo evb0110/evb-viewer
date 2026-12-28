@@ -83,13 +83,13 @@ impl Drop for Secret {
 }
 
 /// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
-pub(crate) fn signed_or_inconclusive(path: &Path) -> bool {
+pub(crate) fn signed_or_inconclusive(path: &Path, stopped: &dyn Fn() -> bool) -> bool {
     let Ok(scratch) = Scratch::create() else {
         return true;
     };
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
-    engine::run(&[path], &scratch, job)
+    engine::run_cancellable(&[path], &scratch, job, stopped, |_, _| {})
         .ok()
         .and_then(|result| result.report["data"]["isSigned"].as_bool())
         .unwrap_or(true)
@@ -204,7 +204,7 @@ impl PilotEdit {
                 // may lack, needs Save As.
                 let protected = if matches!(kind, PreparedOpen::Incomplete) {
                     directory.protect_incomplete_original(source)
-                } else if signed_or_inconclusive(prepared) {
+                } else if signed_or_inconclusive(prepared, &|| false) {
                     directory.protect_signed_original(source)
                 } else {
                     Ok(())

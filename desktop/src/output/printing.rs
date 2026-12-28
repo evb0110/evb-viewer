@@ -171,7 +171,13 @@ impl Print {
             conversion: Conversion::Original,
             bookmarks: false,
         };
-        let (pdf, _) = export.selected_pdf(source, Default::default(), stop, progress)?;
+        let (pdf, _) = export.selected_pdf(
+            source,
+            source.snapshot(stop)?,
+            Default::default(),
+            stop,
+            progress,
+        )?;
         pdf.compose(source, &export.pages, self.payload().into(), stop, progress)
             .map(|(prepared, _)| prepared)
     }
@@ -182,6 +188,7 @@ impl Export {
     fn selected_pdf(
         &self,
         source: &Source,
+        snapshot: snapshot::Snapshot,
         extras: super::ExtractOptions,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
@@ -190,16 +197,15 @@ impl Export {
             return Err(Error::new("pages", "Invalid print selection"));
         }
         if source.components.is_some() {
-            let snapshot = source.snapshot(stop)?;
             let job = self.job(Format::Pdf, true, &snapshot.components);
             let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
             let notices = self.conversion_report(&report)?;
             return Ok((Pdf::Generated(output), notices));
         }
         let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
-            Pdf::Generated(source.selected(&self.pages, extras, stop)?)
+            Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?)
         } else {
-            Pdf::Original(source.snapshot(stop)?)
+            Pdf::Original(snapshot)
         };
         Ok((pdf, Default::default()))
     }
@@ -298,7 +304,13 @@ impl Export {
         selected.sort_unstable();
         let slots = indices.map(|slot| slot.map(|i| usize::from(self.pages[i] != selected[0])));
         self.pages = selected;
-        let (pdf, _) = self.selected_pdf(source, layout.extras, stop, &mut |_, _| {})?;
+        let (pdf, _) = self.selected_pdf(
+            source,
+            source.snapshot(stop)?,
+            layout.extras,
+            stop,
+            &mut |_, _| {},
+        )?;
         if !layout.imposed() && !layout.marks {
             let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
             let page = sizes.pages.first().ok_or_else(invalid)?;
@@ -340,18 +352,24 @@ impl Export {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<Prepared, Error> {
-        self.prepare_with_report(layout, source, stop, progress)
-            .map(|(pdf, _)| pdf)
+        let (pdf, _) = self.selected_pdf(
+            source,
+            source.snapshot(stop)?,
+            layout.extras,
+            stop,
+            progress,
+        )?;
+        self.compose_layout(pdf, layout, source, stop, progress)
     }
 
-    fn prepare_with_report(
+    fn compose_layout(
         &self,
+        pdf: Pdf,
         layout: PdfLayout,
         source: &Source,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<(Prepared, super::ConversionReport), Error> {
-        let (pdf, report) = self.selected_pdf(source, layout.extras, stop, progress)?;
+    ) -> Result<Prepared, Error> {
         let payload = if layout.imposed() || layout.marks {
             layout.payload()
         } else {
@@ -368,7 +386,7 @@ impl Export {
                 prepared.warnings.first().map_or(0, |w| w.page),
             ));
         }
-        Ok((prepared, report))
+        Ok(prepared)
     }
 
     pub(super) fn save_layout(
@@ -381,12 +399,22 @@ impl Export {
         progress: &mut dyn FnMut(u32, u32),
     ) -> super::Outcome {
         let result = (|| {
+            let snapshot = source.snapshot(stop)?;
+            let warn = source.components.is_none()
+                && (layout.rewrites(self.pages.len(), source.total)
+                    || snapshot.edited.is_some()
+                    || !source.originals.is_empty())
+                && snapshot.signature_warning(stop)?;
+            let (file, mut report) =
+                self.selected_pdf(source, snapshot, layout.extras, stop, progress)?;
+            report.signature_warning = warn;
             if layout.imposed() || layout.marks {
-                let (prepared, report) =
-                    self.prepare_with_report(layout, source, stop, progress)?;
-                Ok((prepared.pdf, report))
+                Ok((
+                    self.compose_layout(file, layout, source, stop, progress)?
+                        .pdf,
+                    report,
+                ))
             } else {
-                let (file, report) = self.selected_pdf(source, layout.extras, stop, progress)?;
                 let count = engine::read_page_sizes_cancellable(file.path(), &|| stop.stopped())?
                     .page_count;
                 if count as usize != self.pages.len() || layout.expected.is_some_and(|n| n != count)

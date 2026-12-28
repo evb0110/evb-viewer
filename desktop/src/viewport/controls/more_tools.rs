@@ -797,7 +797,7 @@ impl Viewer {
         ));
         submenus.extend(submenu(
             "toolbar.scanAndOcr",
-            "ph:scan",
+            crate::shell::icons::SCAN_TEXT,
             menu_entries_from_sets(vec![keep(catalog.scan)]),
         ));
         submenus.extend(submenu(

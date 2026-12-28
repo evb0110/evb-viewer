@@ -41,11 +41,6 @@ fn failed(error: Error) -> Error {
 }
 
 impl Source {
-    /// Probe the granted working revision on the worker, before any edits or extraction.
-    pub(crate) fn signature_warning(&self) -> bool {
-        self.grant.recheck().is_err() || crate::pilot_edit::signed_or_inconclusive(&self.grant.path)
-    }
-
     /// Approves `path` with the file that is there now, but none that came after the chooser `closed`.
     pub fn choose_copy(
         &self,
@@ -53,8 +48,7 @@ impl Source {
         path: PathBuf,
         strings: &Strings,
     ) -> Result<PdfCopy, Error> {
-        let store = self.store.root();
-        PdfCopy::select_since(closed, path, &self.protected(), store, strings).map_err(failed)
+        PdfCopy::select_since(closed, path, self, strings).map_err(failed)
     }
 
     /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.
@@ -78,14 +72,20 @@ impl Source {
         for page in &mut pages {
             *page += 1;
         }
-        let signature_warning = self.signature_warning();
-        let output = self.selected(&pages, options, stop).map_err(|error| {
-            if stop.stopped() {
-                Error::new("cancelled", "Job stopped")
-            } else {
-                error
-            }
-        })?;
+        let (output, signature_warning) = self
+            .snapshot(stop)
+            .and_then(|snapshot| {
+                let warning = snapshot.signature_warning(stop)?;
+                self.selected(&snapshot, &pages, options, stop)
+                    .map(|output| (output, warning))
+            })
+            .map_err(|error| {
+                if stop.stopped() {
+                    Error::new("cancelled", "Job stopped")
+                } else {
+                    error
+                }
+            })?;
         // From here on the answer counts despite a stop: it may say where a replaced file was kept.
         copy.write_unless(stop, &output.path, strings)
             .map(|written| Written {
@@ -104,12 +104,12 @@ impl Source {
     /// A PDF of one-based `pages`, in order and without repeats, in the engine's scratch folder.
     pub(super) fn selected(
         &self,
+        snapshot: &super::snapshot::Snapshot,
         pages: &[u32],
         options: ExtractOptions,
         stop: &Stop,
     ) -> Result<Output, Error> {
         let stopped = || stop.stopped();
-        let snapshot = self.snapshot(stop)?;
         let input = &snapshot.inputs[0];
         if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
             return Err(Error::new(
