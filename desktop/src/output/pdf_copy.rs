@@ -182,6 +182,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancelled_pdf_staging_does_not_copy_and_verify_a_whole_book() {
+        let _clear = ClearHooks;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("copy.pdf");
+        let candidate = dir.path().join("book.pdf");
+        fs::write(&target, b"original").unwrap();
+        let book = vec![7; 2 * 1024 * 1024];
+        fs::write(&candidate, &book).unwrap();
+        let strings = Strings::default();
+        let copy =
+            PdfCopy::select(target.clone(), &[], &dir.path().join("store"), &strings).unwrap();
+        let stop = Stop::default();
+        let stopping = stop.clone();
+        // Stop as the first journal record becomes durable, after reservation.
+        testing::on("atomic-directory-sync", move || {
+            stopping.stop();
+            Ok(())
+        });
+        testing::take_read();
+        assert!(copy.write_unless(&stop, &candidate, &strings).is_err());
+        assert!(stop.stopped());
+        assert!(
+            testing::take_read() < book.len() as u64,
+            "read the whole staged PDF after Cancel"
+        );
+        assert_eq!(fs::read(target).unwrap(), b"original");
+        assert_no_stage_files(dir.path());
+    }
+
     /// A stopped extraction leaves the destination whole: the old file, or none.
     #[test]
     fn a_stop_before_the_promotion_leaves_the_destination_as_it_was() {
