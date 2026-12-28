@@ -5619,7 +5619,9 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
         .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
         .unwrap();
     view.update(|_, cx| {
-        viewer.update(cx, |v, _| v.set_view_for_test(1, crate::viewport::Zoom::Manual(1.5)));
+        viewer.update(cx, |v, _| {
+            v.set_view_for_test(1, crate::viewport::Zoom::Manual(1.5))
+        });
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.update(|window, cx| {

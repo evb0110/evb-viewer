@@ -1952,12 +1952,12 @@ fn present_checked(
         }
     }
     // Classify all linked views before updating their shared grant.
-    if let Some((content, _)) = digests {
+    if let Some((content, _)) = &digests {
         for (_, _, view, ..) in &equal {
             view.update(cx, |v, cx| {
                 v.shared()
                     .unwrap()
-                    .update(cx, |doc, _| doc.touched(opened.grant(), &content));
+                    .update(cx, |doc, _| doc.touched(opened.grant(), content));
                 v.refresh_reader(&opened, cx);
             });
         }
