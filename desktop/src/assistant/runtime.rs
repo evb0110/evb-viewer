@@ -521,18 +521,21 @@ fn install_inner(
                         live_target(&key.owner, Some((queued.window, queued.guard.clone())), cx);
                     let strings = cx.global::<Settings>().active.strings.clone();
                     let a = cx.global_mut::<Assistant>();
-                    if let (Some((window, guard)), Some(chats)) = (live, a.chats.as_mut()) {
-                        chats.dispatch_queued(&key, window, guard, queued);
-                    } else if live.is_none() {
-                        let notice = chat::Notice::new("dialogs.agentAssistant.noDocumentTab", &[]);
-                        if let Some(p) = a.panels.get_mut(&key.owner) {
-                            p.error = Some(notice.render(&strings));
+                    match (live, a.chats.as_mut()) {
+                        (Some((window, guard)), Some(chats)) => {
+                            chats.dispatch_queued(&key, window, guard, queued);
                         }
-                        if let Some(c) =
-                            a.chats.as_mut().and_then(|c| c.conversations.get_mut(&key))
-                        {
-                            c.messages.push(chat::Message::notice(notice));
+                        (None, chats) => {
+                            let notice =
+                                chat::Notice::new("dialogs.agentAssistant.noDocumentTab", &[]);
+                            if let Some(p) = a.panels.get_mut(&key.owner) {
+                                p.error = Some(notice.render(&strings));
+                            }
+                            if let Some(c) = chats.and_then(|c| c.conversations.get_mut(&key)) {
+                                c.messages.push(chat::Message::notice(notice));
+                            }
                         }
+                        _ => {}
                     }
                 }
                 trace(cx);
