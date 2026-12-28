@@ -1846,20 +1846,24 @@ pub(super) fn ends_in_order(cx: &App) -> bool {
     cx.global::<Session>().orderly_end
 }
 
-pub(crate) fn present_in(
-    opened: Opened,
-    new_tab: bool,
-    target: Option<crate::application::OpenTarget>,
-    cx: &mut App,
-) {
-    let grant = opened.grant();
-    if documents(cx).any(|owner| {
+pub(crate) fn needs_comparison(grant: &Grant, cx: &App) -> bool {
+    documents(cx).any(|owner| {
         let doc = owner.read(cx);
         doc.shows(grant) && doc.changed_on_disk(grant) && doc.reopen_content(grant).is_some()
-    }) {
-        let readers = cx.global::<Session>().readers.clone();
-        let path = grant.path.clone();
-        let check = files::run(path.clone(), cx.background_executor(), move || {
+    })
+}
+
+pub(crate) type Digests = (String, String);
+
+pub(crate) fn compare_opening(
+    opened: Opened,
+    cx: &App,
+) -> files::Answer<Option<(Opened, Digests)>> {
+    let readers = cx.global::<Session>().readers.clone();
+    files::run(
+        opened.grant().path.clone(),
+        cx.background_executor(),
+        move || {
             use crate::store::witness;
             let g = opened.grant();
             let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
@@ -1877,7 +1881,20 @@ pub(crate) fn present_in(
             }
             fresh.grant().accept_reader().ok()?;
             Some((fresh, content))
-        });
+        },
+    )
+}
+
+pub(crate) fn present_in(
+    opened: Opened,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let grant = opened.grant();
+    if needs_comparison(grant, cx) {
+        let path = grant.path.clone();
+        let check = compare_opening(opened, cx);
         cx.spawn(async move |cx| {
             let result = check.await;
             cx.update(|cx| {
@@ -1925,10 +1942,7 @@ fn present_checked(
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
                     let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
                     let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
-                    if let Some((opened_digest, saved_digest)) = &digests
-                        && let Some(known) = doc.reopen_content(opened.grant())
-                        && (&known == opened_digest || &known == saved_digest)
-                    {
+                    if doc.matches_content(opened.grant(), digests.as_ref()) {
                         equal.push(entry);
                     } else {
                         changed.push(entry);

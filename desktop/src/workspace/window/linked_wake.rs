@@ -284,6 +284,9 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             owner.update(cx, |doc, cx| {
                 doc.cancel_import(cx);
                 let edits = doc.edits.as_mut().unwrap();
+                if case == Case::Weak {
+                    edits.remember_content(1024);
+                }
                 edits.import(vec![], "read").unwrap();
                 let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = "Keep this".into();

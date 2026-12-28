@@ -824,6 +824,25 @@ impl SharedDocument {
             .map_or(!grant.is_djvu(), |old| !old.may_reuse(grant))
     }
 
+    pub(crate) fn matches_opening(
+        &self,
+        grant: &Grant,
+        digests: Option<&session::Digests>,
+    ) -> bool {
+        self.shows(grant) && (!self.changed_on_disk(grant) || self.matches_content(grant, digests))
+    }
+
+    pub(crate) fn matches_content(
+        &self,
+        grant: &Grant,
+        digests: Option<&session::Digests>,
+    ) -> bool {
+        digests.is_some_and(|(opened, saved)| {
+            self.reopen_content(grant)
+                .is_some_and(|known| &known == opened || &known == saved)
+        })
+    }
+
     pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
         use crate::{pilot_edit::OpenedContent, store::witness};
         let version = self
@@ -2122,11 +2141,18 @@ impl SharedDocument {
 /// A disk view skips recovered edits but can still join another clean view
 /// of the same file, even when the edited copy registered first.
 pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
+    find_checked(grant, from_disk, None, cx)
+}
+
+pub(crate) fn find_checked(
+    grant: &Grant,
+    from_disk: bool,
+    digests: Option<&session::Digests>,
+    cx: &App,
+) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
-        (!from_disk || !document.dirty())
-            && document.shows(grant)
-            && !document.changed_on_disk(grant)
+        (!from_disk || !document.dirty()) && document.matches_opening(grant, digests)
     })
 }
 

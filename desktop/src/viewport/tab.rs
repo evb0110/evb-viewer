@@ -1200,6 +1200,7 @@ impl Viewer {
     pub(super) fn accept_drive_retry(
         &mut self,
         result: &Result<Opened, Error>,
+        digests: Option<&session::Digests>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(mut silent) = self.tab.silent else {
@@ -1216,7 +1217,7 @@ impl Viewer {
                         .lease
                         .as_ref()
                         .is_some_and(|held| std::sync::Arc::ptr_eq(held, &lease)),
-                    None => doc.shows(opened.grant()) && !doc.changed_on_disk(opened.grant()),
+                    None => doc.matches_opening(opened.grant(), digests),
                 }
         });
         if valid {
@@ -1817,18 +1818,27 @@ impl Viewer {
         crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
+    pub(super) fn implicit_open(&self) -> bool {
+        self.tab.silent.is_some() || self.tab.slept_at.is_some() || self.owner().is_none()
+    }
+
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
     /// restored session or a moved tab), else the recent position, else the defaults.
-    pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn attach(&mut self, digests: Option<&session::Digests>, cx: &mut Context<Self>) {
         let slept_at = self.tab.slept_at.take();
         let Some(document) = &self.document else {
             return;
         };
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
-        let changed = |s: &Entity<SharedDocument>| s.read(cx).changed_on_disk(&document.grant);
-        let replaced = slept_at
-            .is_some_and(|rev| rev != document.revision || self.shared().is_some_and(changed));
+        let replaced = slept_at.is_some_and(|rev| {
+            let Some(owner) = self.shared() else {
+                return rev != document.revision;
+            };
+            let doc = owner.read(cx);
+            (rev != document.revision || doc.changed_on_disk(&document.grant))
+                && !(doc.shows(&document.grant) && doc.matches_content(&document.grant, digests))
+        });
         let mut replaced_all_key = None;
         if replaced {
             let old_key = self.doc_key(cx);
@@ -1867,10 +1877,15 @@ impl Viewer {
                 .clone()
                 .or_else(|| {
                     let owner = group.as_ref()?.owner.borrow().as_ref()?.upgrade()?;
-                    let doc = owner.read(cx);
-                    (doc.shows(&grant) && !doc.changed_on_disk(&grant)).then_some(owner)
+                    owner
+                        .read(cx)
+                        .matches_opening(&grant, digests)
+                        .then_some(owner)
                 })
-                .or_else(|| document::find(&grant, from_disk, cx))
+                .or_else(|| match digests {
+                    Some(_) => document::find_checked(&grant, from_disk, digests, cx),
+                    None => document::find(&grant, from_disk, cx),
+                })
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
