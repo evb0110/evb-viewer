@@ -8,7 +8,7 @@ use std::{
     cmp::Reverse,
     collections::HashMap,
     env,
-    fs::File,
+    fs::{File, Metadata},
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
     sync::{mpsc, Arc, Mutex, Weak},
@@ -308,7 +308,7 @@ const FAMILIES: &[Family] = &[
 type Form = (char, Option<char>, bool);
 type Style = (String, Option<CjkCollection>, Script, bool, bool, u8);
 type Paths = HashMap<String, Vec<PathBuf>>;
-type Candidate = (Face, PathBuf, bool);
+type Candidate = (Face, PathBuf, bool, usize);
 type Matches = (Arc<Vec<Candidate>>, HashMap<Form, Option<SystemGlyph>>);
 const LIMIT: usize = 32 << 20;
 const LIVE_LIMIT: usize = 3 * LIMIT;
@@ -320,7 +320,29 @@ fn signal(read: &AtomicU8, bit: u8, notify: &Notify) {
     }
 }
 
-type Read = (mpsc::Receiver<Option<Vec<u8>>>, Arc<AtomicU8>);
+enum Load {
+    Open(Option<(File, Metadata)>),
+    Done(Option<Vec<u8>>),
+}
+
+type Read = (mpsc::Receiver<Load>, Arc<AtomicU8>, usize, usize);
+
+fn reading(
+    root: usize,
+    bytes: usize,
+    notify: &Notify,
+    work: impl FnOnce() -> Load + Send + 'static,
+) -> Read {
+    let (tx, rx) = mpsc::channel();
+    let state = Arc::new(AtomicU8::new(0));
+    let complete = state.clone();
+    let notify = notify.clone();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _ = tx.send(work());
+        signal(&complete, 2, &notify);
+    });
+    (rx, state, root, bytes)
+}
 
 #[derive(Default)]
 struct Resolver {
@@ -399,17 +421,40 @@ fn style_key(query: &SystemFontQuery) -> Style {
 impl Resolver {
     fn used(&mut self) -> usize {
         self.live.retain(|_, (data, _)| data.strong_count() != 0);
-        self.live.values().map(|(_, bytes)| bytes).sum::<usize>() + self.reads.len() * LIMIT
+        self.live.values().map(|(_, bytes)| bytes).sum::<usize>()
+            + self.reads.values().map(|read| read.3).sum::<usize>()
     }
 
-    fn loaded(&mut self, path: PathBuf, data: Option<Vec<u8>>) {
-        self.reads.remove(&path);
-        let data = data.map(Arc::new);
+    fn loaded(&mut self, path: PathBuf, result: Load, notify: &Notify) -> bool {
+        let (_, state, root, _) = self.reads.remove(&path).expect("active read");
+        let data = match result {
+            Load::Open(Some((file, meta))) => {
+                let bytes = meta.len() as usize;
+                if self.used() + bytes > LIVE_LIMIT {
+                    self.files.clear();
+                    self.faces.clear();
+                    self.orders.clear();
+                }
+                if self.used() + bytes > LIVE_LIMIT {
+                    return false;
+                }
+                let read = reading(root, bytes, notify, move || Load::Done(read_font(file, meta)));
+                if state.load(Ordering::Acquire) & 1 != 0 {
+                    signal(&read.1, 1, notify);
+                }
+                self.reads.insert(path, read);
+                return true;
+            }
+            Load::Open(None) => None,
+            Load::Done(data) => data,
+        }
+        .map(Arc::new);
         if let Some(data) = &data {
             self.live
                 .insert(path.clone(), (Arc::downgrade(data), data.len()));
         }
         self.files.insert(path, data);
+        true
     }
 
     fn lookup(
@@ -421,14 +466,17 @@ impl Resolver {
         let completed: Vec<_> = self
             .reads
             .iter()
-            .filter_map(|(path, (read, _))| match read.try_recv() {
+            .filter_map(|(path, (read, ..))| match read.try_recv() {
                 Ok(data) => Some((path.clone(), data)),
-                Err(mpsc::TryRecvError::Disconnected) => Some((path.clone(), None)),
+                Err(mpsc::TryRecvError::Disconnected) => Some((path.clone(), Load::Done(None))),
                 Err(_) => None,
             })
             .collect();
+        let mut declined = Vec::new();
         for (path, data) in completed {
-            self.loaded(path, data);
+            if !self.loaded(path.clone(), data, notify) {
+                declined.push(path);
+            }
         }
         let key = style_key(query);
         let query = &SystemFontQuery {
@@ -445,9 +493,9 @@ impl Resolver {
                 let uncertain = query.collection.is_some() && family.script != key.2;
                 for wanted in styles[usize::from(key.5)] {
                     for &face in family.faces.iter().filter(|f| f.2 == wanted) {
-                        for root in &self.roots {
+                        for (index, root) in self.roots.iter().enumerate() {
                             for path in root.get(face.0).into_iter().flatten() {
-                                candidates.push((face, path.clone(), uncertain));
+                                candidates.push((face, path.clone(), uncertain, index));
                             }
                         }
                     }
@@ -472,7 +520,7 @@ impl Resolver {
         let mut deferred = false;
         let mut cacheable = true;
         let mut found = None;
-        for &(face, ref path, uncertain) in candidates.clone().iter() {
+        for &(face, ref path, uncertain, root) in candidates.clone().iter() {
             if !self.files.contains_key(path) {
                 if let Some(data) = self.live.get(path).and_then(|(data, _)| data.upgrade()) {
                     self.files.insert(path.clone(), Some(data));
@@ -486,43 +534,51 @@ impl Resolver {
                         deferred = true;
                         continue;
                     }
-                    if self.used() + LIMIT > LIVE_LIMIT {
-                        self.files.clear();
-                        self.faces.clear();
-                        self.orders.clear();
-                    }
-                    if self.used() + LIMIT > LIVE_LIMIT {
+                    if declined.contains(path) {
                         cacheable = false;
-                        pending |= !self.reads.is_empty();
                         continue;
                     }
-                    let (tx, rx) = mpsc::channel();
-                    let state = Arc::new(AtomicU8::new(0));
-                    let complete = state.clone();
-                    let file = path.clone();
-                    let notify = notify.clone();
-                    let _ = std::thread::Builder::new().spawn(move || {
-                        let _ = tx.send(read_font(file, LIMIT));
-                        signal(&complete, 2, &notify);
-                    });
-                    self.reads.insert(path.clone(), (rx, state));
-                }
-                let (read, state) = &self.reads[path];
-                let wait = if new {
-                    deadline.saturating_duration_since(Instant::now())
-                } else {
-                    Duration::ZERO
-                };
-                let data = match read.recv_timeout(wait) {
-                    Ok(data) => data,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        signal(state, 1, notify);
+                    // One blocked folder must not occupy another root's open slots.
+                    if self.reads.iter().any(|(p, _)| p.parent() == path.parent())
+                        || self.reads.values().filter(|r| r.2 == root).count() >= 2
+                    {
+                        for (_, state, ..) in self.reads.values() {
+                            signal(state, 1, notify);
+                        }
                         pending = true;
                         continue;
                     }
-                };
-                self.loaded(path.clone(), data);
+                    let file = path.clone();
+                    self.reads.insert(
+                        path.clone(),
+                        reading(root, 0, notify, move || Load::Open(open_font(file, LIMIT))),
+                    );
+                }
+                while let Some((read, state, ..)) = self.reads.get(path) {
+                    let wait = if new {
+                        deadline.saturating_duration_since(Instant::now())
+                    } else {
+                        Duration::ZERO
+                    };
+                    let data = match read.recv_timeout(wait) {
+                        Ok(data) => data,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Load::Done(None),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            signal(state, 1, notify);
+                            pending = true;
+                            break;
+                        }
+                    };
+                    if !self.loaded(path.clone(), data, notify) {
+                        declined.push(path.clone());
+                        cacheable = false;
+                        pending |= self.reads.values().any(|read| read.3 != 0);
+                        break;
+                    }
+                }
+                if !self.files.contains_key(path) {
+                    continue;
+                }
             }
             let id = (path.clone(), face.1, query.bold);
             let weight = if query.bold { 700. } else { 400. };
@@ -553,12 +609,16 @@ impl Resolver {
     }
 }
 
-fn read_font(path: PathBuf, remaining: usize) -> Option<Vec<u8>> {
+fn open_font(path: PathBuf, remaining: usize) -> Option<(File, Metadata)> {
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || !(1..=remaining.min(32 << 20) as u64).contains(&meta.len()) {
         return None;
     }
+    Some((file, meta))
+}
+
+fn read_font(file: File, meta: Metadata) -> Option<Vec<u8>> {
     let mut bytes = vec![0; meta.len() as usize];
     std::io::Read::read_exact(&mut &file, &mut bytes).ok()?;
     let after = file.metadata().ok()?;
@@ -709,11 +769,12 @@ mod tests {
     fn snapshots_survive_truncation_and_respect_the_remaining_budget() {
         let path = env::temp_dir().join(format!("font-data-{}", std::process::id()));
         std::fs::write(&path, b"test").unwrap();
-        assert!(read_font(path.clone(), 3).is_none());
-        let bytes = read_font(path.clone(), 4).unwrap();
+        assert!(open_font(path.clone(), 3).is_none());
+        let (file, meta) = open_font(path.clone(), 4).unwrap();
+        let bytes = read_font(file, meta).unwrap();
         std::fs::write(&path, []).unwrap();
         assert_eq!(&*bytes, b"test");
-        assert!(read_font(path.clone(), 4).is_none());
+        assert!(open_font(path.clone(), 4).is_none());
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1017,33 +1078,67 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn three_stalled_font_roots_leave_room_for_a_local_font() {
-        let folder = env::temp_dir().join(format!("stalled-font-roots-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let pipes: Vec<_> = ["arial.ttf", "verdana.ttf", "calibri.ttf"]
-            .iter()
-            .map(|name| {
-                let path = folder.join(name);
-                assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
-                path
-            })
-            .collect();
-        let roots: Vec<_> = pipes.iter()
-            .map(|path| Paths::from([(path.file_name().unwrap().to_str().unwrap().to_owned(), vec![path.clone()])]))
-            .chain([Paths::from([("georgia.ttf".into(), vec![fixture()])])])
-            .collect();
-        let mut resolver = Resolver { roots, ..Resolver::default() };
-        for name in ["Arial", "Verdana", "Calibri"] {
-            let _ = resolver.lookup(&query(name.as_bytes(), 'Б', None), Instant::now() + WAIT, &silent());
+    fn three_stalled_font_paths_leave_room_for_a_local_font() {
+        for grouped in [true, false] {
+            let folder = env::temp_dir()
+                .join(format!("stalled-font-roots-{}-{grouped}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let pipes: Vec<_> = ["arial.ttf", "verdana.ttf", "calibri.ttf"]
+                .iter()
+                .map(|name| {
+                    let parent = if grouped {
+                        folder.clone()
+                    } else {
+                        folder.join(name)
+                    };
+                    std::fs::create_dir_all(&parent).unwrap();
+                    let path = parent.join(name);
+                    assert!(
+                        std::process::Command::new("mkfifo")
+                            .arg(&path)
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                    path
+                })
+                .collect();
+            let roots = if grouped {
+                vec![Paths::from([("arial.ttf".into(), pipes.clone())])]
+            } else {
+                pipes
+                    .iter()
+                    .map(|path| Paths::from([("arial.ttf".into(), vec![path.clone()])]))
+                    .collect()
+            };
+            let mut resolver = Resolver {
+                roots,
+                ..Resolver::default()
+            };
+            for _ in 0..3 {
+                let _ = resolver.lookup(
+                    &query(b"Arial", 'Б', None),
+                    Instant::now() + Duration::from_millis(300),
+                    &silent(),
+                );
+            }
+            let opens = resolver.reads.len();
+            let before = resolver.used();
+            resolver.roots.push(Paths::from([("arial.ttf".into(), vec![fixture()])]));
+            resolver.orders.clear();
+            let result = resolver.lookup(
+                &query(b"Arial", 'Б', None),
+                Instant::now() + Duration::from_secs(3),
+                &silent(),
+            );
+            let _release: Vec<_> = pipes.iter()
+                .map(|p| File::options().read(true).write(true).open(p).unwrap())
+                .collect();
+            std::fs::remove_dir_all(folder).unwrap();
+            assert_eq!(opens, if grouped { 1 } else { 3 });
+            assert_eq!(before, 0, "stalled opens must not charge the backing budget");
+            assert!(matches!(result.0, Poll::Ready(Some(_))));
         }
-        let before = resolver.used();
-        let result = resolver.lookup(&query(b"Georgia", 'Б', None), Instant::now() + Duration::from_secs(3), &silent());
-        let _release: Vec<_> = pipes.iter()
-            .map(|p| File::options().read(true).write(true).open(p).unwrap())
-            .collect();
-        std::fs::remove_dir_all(folder).unwrap();
-        assert_eq!(before, 0, "stalled opens must not charge the backing budget");
-        assert!(matches!(result.0, Poll::Ready(Some(_))));
     }
 
     #[test]
