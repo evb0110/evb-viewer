@@ -1028,7 +1028,12 @@ impl OptionalDecodeReadFault {
     fn new(dir: PathBuf, arm_on_analysis: bool) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         let content = "q 120 0 0 120 0 0 cm /Used Do Q";
-        let mut encoded = content.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().concat();
+        let mut encoded = content
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .concat();
         encoded.push('>');
         let image = |width: usize, height: usize, samples: &[u8]| {
             let mut bytes = format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Length {} >>\nstream\n", samples.len()).into_bytes();
@@ -1050,7 +1055,10 @@ impl OptionalDecodeReadFault {
             (7, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << /XObject << /Used 4 0 R >> >> /Contents 8 0 R >>".to_vec()),
             (8, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()),
         ], 1);
-        let offset = pdf.windows(encoded.len()).position(|bytes| bytes == encoded.as_bytes()).unwrap();
+        let offset = pdf
+            .windows(encoded.len())
+            .position(|bytes| bytes == encoded.as_bytes())
+            .unwrap();
         let src = dir.join("source.pdf");
         fs::write(&src, pdf)?;
         Ok(Self {
@@ -1084,7 +1092,10 @@ impl Host for OptionalDecodeReadFault {
         self.files.create(name)
     }
     fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
-        if self.arm_on_analysis && name == "analysis-false-0-false-false" && self.failures.get() == 0 {
+        if self.arm_on_analysis
+            && name == "analysis-false-0-false-false"
+            && self.failures.get() == 0
+        {
             self.armed.set(true);
         }
         self.files.scratch(name)
@@ -1104,14 +1115,23 @@ impl Host for OptionalDecodeReadFault {
 }
 
 #[test]
-fn host_read_failure_swallowed_by_scan_slice_fallback_stops_detection() -> Result<(), Box<dyn std::error::Error>> {
+fn host_read_failure_swallowed_by_scan_slice_fallback_stops_detection(
+) -> Result<(), Box<dyn std::error::Error>> {
     use evb_native_support::job::is_io_failure;
     let dir = std::env::temp_dir().join(format!("scan-fallback-reader-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let host = OptionalDecodeReadFault::new(dir.clone(), true)?;
-    let options = DetectOptions { settings: serde_json::json!({"layoutMode":"force-single","outputMode":"auto","crop":true,"matchPageSize":false,"pageOverrides":{}}) };
-    let error = detect(&host, &options).err().expect("a swallowed host read must abort detection");
-    assert_eq!(host.failures.get(), 1, "the actual source fault was injected");
+    let options = DetectOptions {
+        settings: serde_json::json!({"layoutMode":"force-single","outputMode":"auto","crop":true,"matchPageSize":false,"pageOverrides":{}}),
+    };
+    let error = detect(&host, &options)
+        .err()
+        .expect("a swallowed host read must abort detection");
+    assert_eq!(
+        host.failures.get(),
+        1,
+        "the actual source fault was injected"
+    );
     assert!(host.retries.get() > 0, "the fallback read the stream again");
     assert!(is_io_failure(error.as_ref()), "{error}");
     assert!(!dir.join("output").exists());
@@ -1122,17 +1142,25 @@ fn host_read_failure_swallowed_by_scan_slice_fallback_stops_detection() -> Resul
 }
 
 #[test]
-fn swallowed_read_fault_is_consumed_before_the_next_page_of_the_same_source() -> Result<(), Box<dyn std::error::Error>> {
+fn swallowed_read_fault_is_consumed_before_the_next_page_of_the_same_source(
+) -> Result<(), Box<dyn std::error::Error>> {
     use evb_native_support::job::{is_io_failure, StorageFault};
     use evb_pdf_page_ops::ScanSource;
     let dir = std::env::temp_dir().join(format!("scan-fallback-next-page-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let host = OptionalDecodeReadFault::new(dir.clone(), false)?;
-    let has_unused = |bytes: &[u8]| bytes.windows(UNUSED_IMAGE_SAMPLES.len()).any(|part| part == UNUSED_IMAGE_SAMPLES);
+    let has_unused = |bytes: &[u8]| {
+        bytes
+            .windows(UNUSED_IMAGE_SAMPLES.len())
+            .any(|part| part == UNUSED_IMAGE_SAMPLES)
+    };
     {
         let mut clean = ScanSource::snapshot(&host)?;
         let slice = clean.slice(1, 1 << 20)?;
-        assert!(slice.complete && !has_unused(&slice.bytes), "the ordinary resource proof prunes the unused image");
+        assert!(
+            slice.complete && !has_unused(&slice.bytes),
+            "the ordinary resource proof prunes the unused image"
+        );
     }
     let fault = StorageFault::default();
     {
@@ -1140,8 +1168,13 @@ fn swallowed_read_fault_is_consumed_before_the_next_page_of_the_same_source() ->
         fault.finish(source.inspect(1, 2))?;
         host.armed.set(true);
         let raw = source.slice(1, 1 << 20);
-        let fallback = raw.as_ref().expect("the reader declined its proof and successfully fell back");
-        assert!(fallback.complete && has_unused(&fallback.bytes), "the full resource graph survived fallback");
+        let fallback = raw
+            .as_ref()
+            .expect("the reader declined its proof and successfully fell back");
+        assert!(
+            fallback.complete && has_unused(&fallback.bytes),
+            "the full resource graph survived fallback"
+        );
         assert_eq!(host.failures.get(), 1);
         let error = fault.finish(raw).unwrap_err();
         assert!(is_io_failure(error.as_ref()), "{error}");
@@ -1149,7 +1182,8 @@ fn swallowed_read_fault_is_consumed_before_the_next_page_of_the_same_source() ->
         // Do not recreate the host, source, reader session or latch.
         let next = fault.finish(source.slice(2, 1 << 20))?;
         assert!(next.complete);
-        let pixels = fault.finish(source.raster(2, 72., false, 100_000))?
+        let pixels = fault
+            .finish(source.raster(2, 72., false, 100_000))?
             .expect("the healthy next page is rendered");
         assert!(pixels.starts_with(b"P6\n120 120\n255\n"));
         assert_eq!(host.failures.get(), 1);
