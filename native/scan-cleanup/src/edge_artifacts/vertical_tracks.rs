@@ -15,7 +15,7 @@ use crate::domain::source_geometry::{
     ribbon_columns_at, Knot, OwnershipRibbon, MAX_OWNERSHIP_RIBBONS, MAX_RIBBON_KNOTS,
 };
 use scan_primitives::{
-    morphology::{close, reconstruct_binary},
+    morphology::{close, dilate, open, reconstruct_binary},
     BinaryImage, ComponentMap, GrayImage, RgbImage,
 };
 
@@ -702,6 +702,12 @@ impl Track {
             .sum()
     }
 
+    fn long_binding(&self, search: &TrackSearch<'_>) -> bool {
+        search.seam_supported
+            && self.kind == TrackKind::Binding
+            && self.combined_span() as f64 >= SEAM_SPAN_FRACTION * search.raw.height() as f64
+    }
+
     fn hit_share(&self) -> f64 {
         self.runs.len() as f64 / self.combined_span().max(1) as f64
     }
@@ -735,9 +741,28 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
         return Default::default();
     }
     let components = ComponentMap::from_binary(&search.ink.ink);
+    // Don't let short flecks deflect a broken spine or bridge its gaps
+    // sideways. Only track fitting uses this plane. All print and contact
+    // checks still see the original components.
+    let binding = (search.seam_supported && corridors.iter().any(|c| c.2 == TrackKind::Binding))
+        .then(|| {
+            let radius = (scale.mm(BUNDLE_GAP_MM) / 2.).round().max(1.) as usize;
+            let core = open(&search.ink.ink, 0, radius);
+            // Far from a longer stroke, even short dashes may form a rail.
+            let adjacent = dilate(
+                &core,
+                scale.px(CLEARANCE_MM + LINK_RESIDUAL_MM),
+                scale.px(MAX_GAP_MM),
+            );
+            close(&core.or(&search.ink.ink.subtract(&adjacent)), radius, 0)
+        });
+    let plane = |kind| match (&binding, kind) {
+        (Some(ink), TrackKind::Binding) => ink,
+        _ => &search.ink.bundled,
+    };
     let mut tracks = Vec::new();
     for &(start, end, kind) in &corridors {
-        tracks.extend(link_tracks(search, &scale, start, end, kind));
+        tracks.extend(link_tracks(search, &scale, start, end, kind, plane(kind)));
     }
     let x_height = search
         .x_height_px
@@ -746,7 +771,16 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
     let tracks = chain_collinear(tracks, &scale, height, x_height);
     let mut accepted: Vec<OwnedTrack> = tracks
         .into_iter()
-        .filter_map(|track| qualify(search, &scale, &components, track, x_height))
+        .filter_map(|track| {
+            qualify(
+                search,
+                &scale,
+                &components,
+                plane(track.kind),
+                track,
+                x_height,
+            )
+        })
         .collect();
     accepted.sort_by(|a, b| b.priority.total_cmp(&a.priority));
     deduplicate(&mut accepted, &scale);
@@ -1355,8 +1389,8 @@ fn link_tracks(
     start: usize,
     end: usize,
     kind: TrackKind,
+    ink: &BinaryImage,
 ) -> Vec<Track> {
-    let ink = &search.ink.bundled;
     let max_run = scale.px(if kind == TrackKind::Binding && search.seam_supported {
         MAX_BINDING_RUN_MM
     } else {
@@ -1598,11 +1632,11 @@ fn qualify(
     search: &TrackSearch<'_>,
     scale: &Scale,
     components: &ComponentMap,
+    ink: &BinaryImage,
     track: Track,
     x_height: f64,
 ) -> Option<OwnedTrack> {
     let (width, height) = (search.raw.width(), search.raw.height());
-    let ink = &search.ink.bundled;
     let span = track.combined_span() as f64;
     let minimum_span = match track.kind {
         TrackKind::Binding => scale
@@ -1671,7 +1705,8 @@ fn qualify(
     }
     // Glyph-scale strokes standing on textual rows are a text column, however
     // well its strokes align.
-    if textual_share(components, &track, scale, x_height) >= 0.5 {
+    let spine = track.long_binding(search);
+    if textual_share(components, &track, scale, x_height, spine) >= 0.5 {
         return None;
     }
     // Adjacent tone on either side marks a picture or frame boundary.
@@ -1742,7 +1777,13 @@ fn qualify(
 /// The share of a track's rows carried by glyph-scale components that sit on
 /// a textual row: another glyph-scale component overlapping their rows a few
 /// x-heights to either side.
-fn textual_share(components: &ComponentMap, track: &Track, scale: &Scale, x_height: f64) -> f64 {
+fn textual_share(
+    components: &ComponentMap,
+    track: &Track,
+    scale: &Scale,
+    x_height: f64,
+    spine: bool,
+) -> f64 {
     let dash = scale.mm(MIN_DASH_MM).max(DASH_X_HEIGHTS * x_height);
     let reach = (3.0 * x_height).ceil() as usize;
     let glyph_scale = |component: &scan_primitives::Component| {
@@ -1766,6 +1807,8 @@ fn textual_share(components: &ComponentMap, track: &Track, scale: &Scale, x_heig
                 other.label != component.label
                     && labels.binary_search(&other.label).is_err()
                     && glyph_scale(other)
+                    // A pinprick alongside a dashed spine is not another letter.
+                    && (!spine || crate::content::is_glyph_sized(other, x_height))
                     && other.bottom >= component.top
                     && other.top <= component.bottom
                     && other.right + reach >= component.left
@@ -3098,13 +3141,26 @@ fn protect_rows(
         .filter(|run| !joined[run.y])
         .map(|run| (run.y, run.left, run.right + 1))
         .collect();
+    // Include only isolated flecks adjoining a confirmed long binding.
+    // Near print, punctuation and accents are already marked authored.
+    let binding = owned.track.long_binding(search);
     let rows = runs
         .into_iter()
         .map(|run| {
             if protected[run.y] {
                 (run.y, None)
             } else {
-                (run.y, Some(shoulder(run)))
+                let (a, b) = shoulder(run);
+                let mut span = (a, b);
+                if binding {
+                    for x in a.saturating_sub(halo)..(b + halo).min(raw.width()) {
+                        let id = components.label_at(x, run.y) as usize;
+                        if id != 0 && !authored[id] && !is_track_label[id] {
+                            span = (span.0.min(x), span.1.max(x + 1));
+                        }
+                    }
+                }
+                (run.y, Some(span))
             }
         })
         .collect();
