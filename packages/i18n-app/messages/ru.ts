@@ -286,6 +286,7 @@ export default {
         copyMessageCopied: 'Скопировано',
         working: 'Работает',
         toolPhaseFailed: 'Ошибка',
+        toolPhaseUnconfirmed: 'Не подтверждено',
         turnRetry: 'Повторить',
         changeModel: 'Сменить модель',
         work: {

@@ -923,6 +923,7 @@ export default {
         copyMessageCopied: 'Copiato',
         working: 'In corso',
         toolPhaseFailed: 'Non riuscito',
+        toolPhaseUnconfirmed: 'Non confermato',
         turnRetry: 'Riprova',
         changeModel: 'Cambia modello',
         work: {

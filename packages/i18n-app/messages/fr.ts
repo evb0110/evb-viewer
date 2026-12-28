@@ -925,6 +925,7 @@ export default {
         copyMessageCopied: 'Copié',
         working: 'En cours',
         toolPhaseFailed: 'Échec',
+        toolPhaseUnconfirmed: 'Non confirmé',
         turnRetry: 'Réessayer',
         changeModel: 'Changer de modèle',
         work: {
