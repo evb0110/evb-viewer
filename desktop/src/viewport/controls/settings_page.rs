@@ -2918,6 +2918,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn late_keyboard_author_in_two_settings_windows(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::window::{self, Seed};
+        cx.update(|cx| {
+            let options = session::tests::test_session(cx);
+            for _ in 0..2 {
+                window::open(options.clone(), vec![Seed::blank()], None, cx);
+            }
+        });
+        cx.run_until_parked();
+        let windows = cx.read(session::workspaces);
+        let authors = windows
+            .iter()
+            .map(|handle| {
+                handle
+                    .update(cx, |w, window, cx| {
+                        w.active_viewer().unwrap().update(cx, |viewer, cx| {
+                            viewer.open_settings_page(window, cx);
+                            viewer
+                                .controls
+                                .settings_page
+                                .as_ref()
+                                .unwrap()
+                                .author
+                                .clone()
+                        })
+                    })
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        windows[1]
+            .update(cx, |_, window, cx| {
+                authors[1].update(cx, |field, cx| field.set_text("Ada", window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(authors[0].read(cx).text(), "Ada"));
+    }
+
+    #[gpui::test]
+    fn late_keyboard_author_keeps_typing_until_blur(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("author-focus", cx);
+        open_on_empty_tab(&view, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let (author, search) = cx.update(|window, cx| {
+            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let pair = (page.author.clone(), page.search.clone());
+            window.focus(&pair.0.focus_handle(cx), cx);
+            pair
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| author.update(cx, |field, cx| field.set_text("Ada", window, cx)));
+        cx.update(|_, cx| Settings::set_preference(PreferenceEdit::AuthorName("Grace".into()), cx));
+        cx.update(|window, cx| {
+            assert_eq!(author.read(cx).text(), "Ada");
+            author.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            });
+        });
+        cx.update(|_, cx| Settings::set_preference(PreferenceEdit::AuthorName("Lin".into()), cx));
+        cx.update(|window, cx| {
+            assert!(author.read(cx).is_composing());
+            author.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "", window, cx)
+            });
+            window.focus(&search.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(author.read(cx).text(), "Lin"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn an_ime_preedit_is_not_saved_as_the_author_name(cx: &mut gpui::TestAppContext) {
         use gpui::EntityInputHandler as _;
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("author-ime", cx);
