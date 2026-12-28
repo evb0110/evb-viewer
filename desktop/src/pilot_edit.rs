@@ -3622,7 +3622,7 @@ pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
 /// the actual type size. Its one-page PDF also serves as a display edit slice.
 fn shape_label(
     slot: &Slot,
-    history: Option<&DocumentHistory>,
+    history: &DocumentHistory,
     note: &Entity,
     page: PageBox,
 ) -> Result<(Vec<u8>, Value), Error> {
@@ -3668,14 +3668,8 @@ fn preview(
     page: PageBox,
     fit_text: bool,
 ) -> Result<PreparedNote, Error> {
-    let shape = |note: &Entity| shape_label(document, None, note, page);
-    let rounding = Some(crate::history::semantic::PageRounding::for_page(page));
-    let (mut bytes, metrics) = match shape(&note) {
-        Err(_) if history.annotations().holds_label_paint(&note, rounding) => {
-            shape_label(document, Some(history), &note, page)?
-        }
-        result => result?,
-    };
+    let shape = |note: &Entity| shape_label(document, history, note, page);
+    let (mut bytes, metrics) = shape(&note)?;
     let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
     // shrank changed text, measure at its chosen width with the full page
@@ -4603,7 +4597,7 @@ fn write_batch(
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
     ) {
         (Some((slot, history)), Some(boxes)) => slot.restore_labels(
-            Some(history),
+            history,
             boxes
                 .iter_mut()
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
