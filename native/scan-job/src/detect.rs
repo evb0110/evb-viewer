@@ -95,12 +95,18 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
                 && t * h < y + num(&region["heightPx"])
                 && b * h > y
         });
-        let verdict = if annotated || s.has_associated_files {
-            "kept"
-        } else if !boxes {
+        let printed = if !boxes {
             "unknown"
         } else {
             out["blankVerdict"].as_str().unwrap_or("unknown")
+        };
+        let verdict = if annotated || s.has_associated_files {
+            if printed != "kept" {
+                plan["outputs"][half]["printedBlankVerdict"] = json!(printed);
+            }
+            "kept"
+        } else {
+            printed
         };
         plan["outputs"][half]["blankVerdict"] = json!(verdict);
         for key in [
@@ -467,5 +473,54 @@ mod tests {
         let plan = &record["pagePlanEvidence"]["outputs"];
         assert_eq!(plan["left"]["blankVerdict"], "blank");
         assert_eq!(plan["right"]["blankVerdict"], "kept");
+    }
+
+    #[test]
+    fn removing_the_last_note_removes_the_blank_sheets_size_vote() {
+        let mut sheet = Sheet {
+            view: json!({"widthPoints":600,"heightPoints":800}),
+            media: None,
+            inspected: true,
+            inspection_error: None,
+            annotated: true,
+            has_associated_files: false,
+            hidden_answers: Vec::new(),
+            annotations: vec![[400., 300., 430., 320.]],
+            complete: true,
+            turn_pixels: Some(0),
+            binary: false,
+            facing: false,
+            background: None,
+            detected: true,
+            dpi: 150.,
+        };
+        let metadata = json!({"rotationDegrees":0,"layoutClassification":"single-uncut-page",
+            "outputs":[{"half":"full","inputWidthPx":600,"inputHeightPx":800,
+            "sourceRegion":{"xPx":0,"yPx":0,"widthPx":600,"heightPx":800},"blankVerdict":"blank"}]});
+        let record = project(&metadata, &sheet, 1, true);
+        let settings = json!({"layoutMode":"force-single","skipBlankPages":true,"matchPageSize":true,"crop":false});
+        let canvas = |sheet: &Sheet, record: &V| {
+            let mut acc = CanvasAccumulator::new(false);
+            let page = sheet.page(0, &settings, record, false).unwrap();
+            acc.add(&page, record, &settings);
+            acc.finish_with_review(true).0
+        };
+        // The original protection is still present, including on an edited note.
+        let mut edited = record.clone();
+        sheet.protect(&mut edited).unwrap();
+        assert!(canvas(&sheet, &edited).is_some());
+        sheet.annotated = false;
+        sheet.annotations.clear();
+        sheet.protect(&mut edited).unwrap();
+        assert!(canvas(&sheet, &edited).is_none());
+
+        // Old detection records cannot prove that the formerly kept page was blank.
+        let mut legacy = record.clone();
+        legacy["pagePlanEvidence"]["outputs"]["full"]
+            .as_object_mut()
+            .unwrap()
+            .remove("printedBlankVerdict");
+        sheet.protect(&mut legacy).unwrap();
+        assert!(canvas(&sheet, &legacy).is_some());
     }
 }

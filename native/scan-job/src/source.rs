@@ -506,6 +506,9 @@ impl Sheet {
             if self.annotated && out["paperTurn"].as_f64().is_some_and(|a| a != 0.) {
                 out["paperTurn"] = json!("held");
             }
+            if let Some(printed) = out.get("printedBlankVerdict").cloned() {
+                out["blankVerdict"] = printed;
+            }
             if self.has_associated_files {
                 out["blankVerdict"] = json!("kept");
             }
