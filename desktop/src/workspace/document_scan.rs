@@ -1797,6 +1797,7 @@ impl SharedDocument {
             }
         });
         if edited {
+            self.scan.reuse_folds(self.generation);
             crate::app_log::job(cx.entity_id(), "scan-settings", "edited");
             self.open_scan(pages, cx);
             self.save_scan(cx);
@@ -1815,6 +1816,7 @@ impl SharedDocument {
             self.scan.undo()
         };
         if stepped {
+            self.scan.reuse_folds(self.generation);
             crate::app_log::job(
                 cx.entity_id(),
                 "scan-settings",

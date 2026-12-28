@@ -444,6 +444,32 @@ impl PageOverride {
         }
     }
 
+    /// A reset can leave a turned crop waiting for the automatic fold on the new side.
+    pub(super) fn measured_fold(&mut self, seam: f64) {
+        if self.manual_split.is_some() {
+            return;
+        }
+        let boxes = &mut self.manual_content_boxes;
+        if boxes.left.is_none()
+            && boxes.right.is_none()
+            && let Some(turns) = &mut self.turns
+        {
+            let index = usize::from(self.rotation_degrees / 90) ^ 2;
+            let source = &turns.spreads[index];
+            if source.split.is_none()
+                && source.seam.is_none()
+                && source.boxes.iter().any(Option::is_some)
+            {
+                let source = &mut Arc::make_mut(turns).spreads[index];
+                source.seam = Some(1.0 - seam);
+                [boxes.left, boxes.right] = source.flipped(self.rotation_degrees).boxes;
+            }
+        }
+        if boxes.left.is_some() || boxes.right.is_some() {
+            self.box_seam = Some(seam);
+        }
+    }
+
     pub fn rotate_to(&mut self, degrees: u16) {
         let degrees = degrees % 360;
         let old = self.rotation_degrees;
@@ -654,7 +680,14 @@ impl Options {
 
     pub fn edit_page(&mut self, page: u32, edit: impl FnOnce(&mut PageOverride)) {
         let mut value = self.page(page);
+        let old = self.page_ref(page);
         edit(&mut value);
+        if old.manual_split.is_some()
+            && value.manual_split.is_none()
+            && old.rotation_degrees == value.rotation_degrees
+        {
+            value.box_seam = None;
+        }
         self.set_page(page, value);
     }
 

@@ -1282,6 +1282,15 @@ impl Review {
                 if let Some((signature, review)) = records.matched_size() {
                     self.insert_matched_size_review(records.basis.generation, signature, review);
                 }
+                if records.basis.same_bytes(&detecting.basis) {
+                    Self::measure_folds(&mut self.options, &records);
+                    self.checkpoint.take();
+                    if let Some(queued) = &mut self.queued_run
+                        && queued.basis.same_bytes(&records.basis)
+                    {
+                        Self::measure_folds(&mut queued.options, &records);
+                    }
+                }
                 self.records = Some(Arc::new(records));
                 self.revision = self.revision.wrapping_add(1);
                 self.rebuild_size_warnings();
@@ -1292,6 +1301,29 @@ impl Review {
             }
         }
         true
+    }
+
+    /// Reset or Undo can make an earlier detection current again without starting another job.
+    pub fn reuse_folds(&mut self, generation: u64) {
+        if let Some(records) = &self.records
+            && records.basis.generation == generation
+        {
+            Self::measure_folds(&mut self.options, records);
+        }
+    }
+
+    fn measure_folds(options: &mut Options, records: &Records) {
+        if records.detection != options.detection_signature() {
+            return;
+        }
+        for (&number, page) in &mut options.page_overrides {
+            if let Some(record) = records.page(number)
+                && record.rotation == page.rotation_degrees
+                && let Some(cut) = record.cut.filter(|x| *x > 0.0 && *x < 1.0)
+            {
+                page.measured_fold(cut);
+            }
+        }
     }
 
     fn insert_matched_size_review(
@@ -1686,7 +1718,8 @@ mod tests {
             job::{Layout, PageRecord},
             settings::Split,
         };
-        for late in [false, true] {
+        // The stale 0.40 fold used to move the physical crop to 0.55–0.75.
+        for (late, cached) in [(false, false), (true, false), (false, true)] {
             let mut review = Review::default();
             let dir = tempfile::tempdir().unwrap();
             let detect = |review: &mut Review, rotation, cut| {
@@ -1724,7 +1757,9 @@ mod tests {
                     });
                 })
             });
-            detect(&mut review, 0, 0.4);
+            if !cached {
+                detect(&mut review, 0, 0.4);
+            }
             review.edit(|o| {
                 o.edit_page(1, |p| {
                     p.box_seam = Some(0.4);
@@ -1738,7 +1773,9 @@ mod tests {
                 })
             });
             review.edit(|o| o.edit_page(1, |p| p.manual_split = None));
-            if !late {
+            if cached {
+                review.reuse_folds(1);
+            } else if !late {
                 detect(&mut review, 0, 0.6);
             }
             review.edit(|o| o.edit_page(1, |p| p.rotate_to(180)));
@@ -1758,6 +1795,7 @@ mod tests {
         review.edit(|o| o.edit_page(2, |p| p.excluded = true));
         let mut value: serde_json::Value =
             serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        // One bad optional axis used to discard the whole checkpoint.
         for damaged in [
             serde_json::json!("broken"),
             serde_json::json!({"xNormalized":2.0,"rotationDegrees":180}),

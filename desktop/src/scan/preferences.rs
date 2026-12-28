@@ -564,9 +564,12 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 fn stored_page(value: &Value) -> Option<PageOverride> {
     let mut page: PageOverride = serde_json::from_value(value.clone()).ok()?;
     page.box_seam = value["boxSeam"].as_f64().filter(|x| within(*x, 0.0, 1.0));
-    if let Some(parked) = value.get("parkedSpreads") {
-        let spreads: [Spread; 4] = serde_json::from_value(parked.clone()).ok()?;
-        for (index, spread) in spreads.iter().enumerate() {
+    if let Some(parked) = value["parkedSpreads"].as_array() {
+        let mut turns = Turns::default();
+        for (index, (slot, raw)) in turns.spreads.iter_mut().zip(parked).enumerate() {
+            let Ok(spread) = serde_json::from_value::<Spread>(raw.clone()) else {
+                continue;
+            };
             let turn = [0, 90, 180, 270][index];
             if !matches!(
                 spread.kept,
@@ -582,12 +585,13 @@ fn stored_page(value: &Value) -> Option<PageOverride> {
                     .flatten()
                     .any(|r| r.rotation_degrees != turn || !rect_is_valid(r))
             {
-                return None;
+                continue;
             }
+            *slot = spread;
         }
-        let mut turns = Turns::default();
-        turns.spreads = spreads;
-        page.turns = Some(turns.into());
+        if turns != Turns::default() {
+            page.turns = Some(turns.into());
+        }
     }
     for half in Half::ALL {
         if let Some(mut rect) = page.manual_content_boxes.get(half).copied() {
