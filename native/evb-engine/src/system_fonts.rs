@@ -537,7 +537,8 @@ impl Resolver {
                 break;
             }
         }
-        if cacheable && !pending && let Some((_, forms)) = self.orders.get_mut(&key) {
+        let kept = self.orders.get_mut(&key).filter(|_| cacheable && !pending);
+        if let Some((_, forms)) = kept {
             if forms.len() >= 512 {
                 forms.clear();
             }
@@ -1072,9 +1073,10 @@ mod tests {
             Instant::now() + Duration::from_secs(3),
             &silent(),
         );
-        assert!(
-            resolver.files.get(&root.join("georgia.ttf")).is_some_and(Option::is_some)
-        );
+        assert!(resolver
+            .files
+            .get(&root.join("georgia.ttf"))
+            .is_some_and(Option::is_some));
         std::fs::remove_dir_all(root).unwrap();
     }
 
