@@ -341,8 +341,23 @@ pub(super) fn outer_zone(
             end = Some(band_end);
         }
     }
-    // The zone takes the band gap past its last band, as the band would.
-    let end = (end? + gap).min(span - 1);
+    // A solid rail has its own measured edge. A short branch and the
+    // clustering gap are not part of it. Broken leaf fans still need
+    // the gap between their individual streaks.
+    let end = end?;
+    let solid = (0..=end).any(|depth| {
+        sampled.iter().all(|&along| {
+            let (x, y) = frame.point(depth, along);
+            search.raw.get(x, y) <= super::HARD_INK_SEED
+        })
+    });
+    let end = if solid {
+        coverage[..=end]
+            .iter()
+            .rposition(|&share| share >= BAND_MIN_COVERAGE)?
+    } else {
+        (end + gap).min(span - 1)
+    };
     let strip = (end + 1)..=(end + corridor).min(across - 1);
     let strip_width = strip.clone().count();
     let inside = labels_through(0..=end, &everywhere);

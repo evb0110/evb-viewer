@@ -1231,3 +1231,147 @@ fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
         "adjacent glyphs on the textual row must stay unowned"
     );
 }
+
+#[test]
+fn binding_bundle_preserves_touching_and_separate_letters() {
+    use crate::engine::render::PageHalf;
+    for scale in [1, 2, 4] {
+        let (w, h) = (800 * scale, 660 * scale);
+        let mut image = GrayImage::new(w, h, 255);
+        let mut print = BinaryImage::new(w, h);
+        let (l, r) = (392 * scale, 407 * scale);
+        for y in 0..h {
+            image.row_mut(y)[l..r].fill(0);
+        }
+        for (i, gap) in [0, 1, 4, 8, 12].into_iter().enumerate() {
+            for side in [PageHalf::Left, PageHalf::Right] {
+                let left = side == PageHalf::Left;
+                let top = (110 + 110 * i + usize::from(!left) * 46) * scale;
+                let start = if left {
+                    l - (gap + 11) * scale
+                } else {
+                    r + gap * scale
+                };
+                for dy in 0..12 * scale {
+                    for dx in 0..11 * scale {
+                        // Only the two horizontal strokes approach the binding.
+                        if dy < 2 * scale
+                            || dy >= 10 * scale
+                            || if left {
+                                dx < 2 * scale
+                            } else {
+                                dx >= 9 * scale
+                            }
+                        {
+                            image.set(start + dx, top + dy, 0);
+                            print.set(start + dx, top + dy, true);
+                        }
+                    }
+                }
+            }
+        }
+        let dpi = 150. * scale as f64;
+        let ink = local_ink(&image, dpi);
+        let owner = detect_vertical_tracks(&TrackSearch {
+            raw: &image,
+            ink: &ink,
+            dpi,
+            binding_hints: &[400. * scale as f64],
+            seam_supported: true,
+            outer_sides: [true, true],
+            manual_protected: None,
+            color: None,
+            x_height_px: Some(12. * scale as f64),
+        });
+        let mask = owner.mask(w, h);
+        assert!(mask.get(400 * scale, 60 * scale));
+        let support = owner.cutter_support_mask(w, h);
+        for i in 0..5 {
+            for offset in [0, 46] {
+                let y = (110 + 110 * i + offset) * scale;
+                // The certified centre stays available on a closed row,
+                // even where touching print prevents erasure.
+                assert!(support.get(400 * scale, y), "cut {dpi} {i} {offset}");
+                if i >= 2 {
+                    assert!(mask.get(400 * scale, y), "bar {dpi} {i} {offset}");
+                }
+            }
+        }
+        let foreground = scan_primitives::threshold::threshold_global(&image, 128);
+        let (removed, _) =
+            crate::edge_artifacts::remove_acquisition_edge_bars(&foreground, &mask, None, dpi, dpi);
+        assert_eq!(removed.and(&print).count_black(), 0, "{dpi} dpi");
+        assert_eq!(support.and(&print).count_black(), 0, "cut at {dpi} dpi");
+    }
+}
+
+#[test]
+fn outer_rail_does_not_own_a_bridged_zero() {
+    for s in [1, 2, 4] {
+        let w = 480 * s;
+        let dpi = 150. * s as f64;
+        for mirror in [false, true] {
+            let mut image = GrayImage::new(w, w, 255);
+            let x = |d| if mirror { w - 1 - d } else { d };
+            for y in 0..w {
+                for d in 0..12 * s {
+                    let (u, v) = (d / s, y / s);
+                    if u < 2
+                        || (u < 4 && v == 240)
+                        || (u >= 4
+                            && (240..252).contains(&v)
+                            && (!(6..10).contains(&u) || !(242..250).contains(&v)))
+                    {
+                        image.set(x(d), y, 0);
+                    }
+                }
+            }
+            let ink = local_ink(&image, dpi);
+            let mask = detect_vertical_tracks(&TrackSearch {
+                raw: &image,
+                ink: &ink,
+                dpi,
+                binding_hints: &[],
+                seam_supported: false,
+                outer_sides: [true, true],
+                manual_protected: None,
+                color: None,
+                x_height_px: None,
+            })
+            .mask(w, w);
+            assert!(mask.get(x(0), 60 * s));
+            for y in 0..w {
+                assert!(
+                    (2 * s..w).all(|d| !mask.get(x(d), y)),
+                    "{dpi} {mirror} y={y} {:?}",
+                    mask.black_bounds()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_closed_gap_between_line_ends_cannot_certify_a_cut() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(593, 0, 15, HEIGHT, 0);
+    sheet.fill(593, 394, 15, 12, 255);
+    // Closing spans the single white column at the fitted axis. Neither
+    // letter belongs to the binding above and below the break.
+    for x in [593, 601] {
+        sheet.fill(x, 398, 7, 2, 0);
+        sheet.fill(x, 402, 7, 2, 0);
+    }
+    for x in [593, 606] {
+        sheet.fill(x, 398, 2, 6, 0);
+    }
+    let (owner, mask) = sheet.ownership(&[600.]);
+    let support = owner.cutter_support_mask(WIDTH, HEIGHT);
+    assert!(support.get(600, 200));
+    for y in [398, 399, 402, 403] {
+        for x in 593..608 {
+            assert!(!support.get(x, y), "uncertified cut at {x},{y}");
+            assert!(!mask.get(x, y), "removal at {x},{y}");
+        }
+    }
+}

@@ -24,3 +24,9 @@ mod cohort_sheets;
 
 #[path = "suite/phone_form_monochrome.rs"]
 mod phone_form_monochrome;
+
+#[path = "support/authored.rs"]
+mod authored;
+
+#[path = "suite/rail_ink.rs"]
+mod rail_ink;
