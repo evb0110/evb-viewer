@@ -73,7 +73,7 @@ pub(crate) fn fixture_source(root: &Path, name: &str) -> Source {
     local_source(root, destination)
 }
 
-pub(super) fn local_source(root: &Path, destination: PathBuf) -> Source {
+pub(crate) fn local_source(root: &Path, destination: PathBuf) -> Source {
     let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
     Source {
         preview: None,

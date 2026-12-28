@@ -1769,15 +1769,16 @@ mod tests {
                 // Compact mode keeps the full sheet because the toolbar hides everything.
                 "cmd:save",
                 "cmd:save-as",
+                "cmd:export-pdf",
                 "cmd:toggle-sidebar",
                 "annotate",
                 "cmd:scan-cleanup",
                 "cmd:ocr",
                 "cmd:toggle-text-review",
-                "section:11",
                 "section:12",
                 "section:13",
                 "section:14",
+                "section:15",
             ]
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -2377,9 +2378,9 @@ mod tests {
                 );
             });
         });
-        // Compact sheet: Save As (row 1), Pages & Bookmarks (row 3), Annotate (row 4),
-        // Clean up scan (row 7), OCR (row 8), Review text (row 9), File section (row 11).
-        cx.simulate_keystrokes("down down down down down down down");
+        // Save is disabled. From search, pass Save As, Export PDF, Pages & Bookmarks,
+        // Annotate, Clean up scan, OCR and Review text to reach File.
+        cx.simulate_keystrokes("down down down down down down down down");
         cx.run_until_parked();
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
