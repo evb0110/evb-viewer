@@ -1560,7 +1560,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
     // Recognized text, then another page order, then a note, each after one more touch.
     let basis = check.edits.ocr_basis().unwrap();
     let candidate = check.source.with_file_name("converted-candidate.pdf");
-    fs::copy(&basis.input, &candidate).unwrap();
+    fs::copy(basis.pin(|| true).unwrap(), &candidate).unwrap();
     touch(&check.source);
     let read = Default::default();
     check
