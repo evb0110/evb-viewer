@@ -5658,20 +5658,29 @@ fn properties_follow_focus_between_a_sticky_and_inline_box(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn finishing_a_background_label_keeps_the_sticky_as_the_inspector_target(
+fn refusing_a_background_label_keeps_the_keyboard_and_inspector_on_the_sticky(
     cx: &mut gpui::TestAppContext,
 ) {
     let (dir, view, cx) = focus_sticky_beside_label("background-label", cx);
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
-            v.finish_note(super::FinishNote::Share, window, cx);
+            assert!(v.editor.draft_focus(cx).unwrap().is_focused(window));
+            v.keep_note_open_then(window, cx, |_, _, _| panic!("a stale save continued"));
             assert!(v.editor.busy());
+            // Even with an engine beside this test, a newer edit refuses the command.
+            let (_, mut edits) = v.edit_snapshot().unwrap();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            assert!(v.commit_edits(edits, cx));
         });
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             assert!(!v.editor.busy());
+            assert!(v.editor.feedback_state().is_some());
+            assert!(v.editor.draft_focus(cx).unwrap().is_focused(window));
             assert_eq!(v.note_draft(cx).unwrap().text, "Yellow");
             assert!(v.pick_color("#ef4444", cx));
             assert_eq!(v.current_color(cx), Some("#ef4444"));

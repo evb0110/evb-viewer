@@ -287,7 +287,11 @@ impl Viewer {
         let view = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let palette = crate::ui::contrast::palette(settings.dark);
-        let border = gpui::rgba(palette.toolbar_focus_ring);
+        let border = gpui::rgba(if self.editor.refused_label == Some(draft.id()) {
+            palette.error
+        } else {
+            palette.toolbar_focus_ring
+        });
         let editor = div()
             .on_children_prepainted(move |bounds, _, cx| {
                 view.update(cx, |viewer, _| {

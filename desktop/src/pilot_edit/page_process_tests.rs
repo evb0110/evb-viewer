@@ -7205,6 +7205,78 @@ fn recovered_same_name_notes_keep_one_new_note_edited_during_save() {
     assert_eq!(saved[0].fields["contents"], "later");
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_recovered_label_saves_beside_the_replacement_with_the_same_pdf_name() {
+    for count in [1, 2] {
+        let write = |path: &Path, text: &str| {
+            let kids = if count == 1 { "3 0 R" } else { "3 0 R 4 0 R" };
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"),
+            ];
+            for i in 0..count {
+                objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{} 0 R] /Contents {} 0 R >>", 3 + count + 2*i, 4 + count + 2*i));
+            }
+            for i in 0..count {
+                let contents = if i == 0 { text } else { "Other page" };
+                objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (N) /Contents ({contents}) /Rect [20 100 180 140] /DA (/Helv 16 Tf 0 g) >>", 3 + i));
+                let paint = format!("0 0 0 rg {} 10 20 20 re f", 10 + 50 * i);
+                objects.push(format!(
+                    "<< /Length {} >>\nstream\n{paint}\nendstream",
+                    paint.len()
+                ));
+            }
+            write_pdf(path, objects);
+        };
+        let mut doc = check_pdf(&format!("replaced-label-{count}"), |path| {
+            write(path, "Alpha")
+        });
+        let pages = boxes(&doc);
+        let mut draft = super::NoteDraft::editing(doc.edits.get("N").unwrap()).unwrap();
+        draft.text = "Alpha!".into();
+        doc.edits
+            .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
+            .unwrap();
+        crate::store::fsio::NO_CLONE.set(true);
+        store_drafts(&doc);
+        doc.edits.keep_copy_with(
+            &mut Default::default(),
+            |_, _| false,
+            super::recovery::pages(&doc.source),
+        );
+        crate::store::fsio::NO_CLONE.set(false);
+        let replacement = doc.source.with_extension("replacement.pdf");
+        write(&replacement, "Beta");
+        fs::rename(replacement, &doc.source).unwrap();
+        reopen_note_drafts(&mut doc, &pages);
+        assert!(doc.edits.changed_since_crash());
+        reread(&mut doc);
+        if count == 2 {
+            let id = doc.edits.pending().next().unwrap().identity.id.clone();
+            assert!(doc.edits.recolor(&id, "#ef4444").unwrap());
+            assert!(doc.edits.undo() && doc.edits.redo());
+            store_drafts(&doc);
+            reopen_note_drafts(&mut doc, &pages);
+            reread(&mut doc);
+        }
+        let output = doc.source.with_extension("recovered.pdf");
+        let revision = engine::file_revision(&current(&doc)).unwrap();
+        doc.edits.save(Some(&output), &revision, &pages).unwrap();
+        let saved = PilotEdit::read_annotations(&output).unwrap();
+        let mut labels: Vec<_> = saved
+            .iter()
+            .map(|e| (e.page_index, e.fields["text"].as_str().unwrap()))
+            .collect();
+        labels.sort_unstable();
+        let mut expected = vec![(0, "Alpha!"), (0, "Beta")];
+        if count == 2 {
+            expected.push((1, "Other page"));
+        }
+        assert_eq!(labels, expected);
+    }
+}
+
 fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
     let name = if named { "/NM (A)" } else { "" };
     let a = format!(

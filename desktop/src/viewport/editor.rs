@@ -322,6 +322,7 @@ pub(super) struct Editor {
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
+    refused_label: Option<gpui::EntityId>,
     notice_warning: bool,
     /// The failed Save that `notice` tells of.
     failed: Option<SaveFailure>,
@@ -454,6 +455,7 @@ impl Editor {
     }
     pub(super) fn feedback_key(&mut self, key: &'static str) {
         self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
+        self.refused_label = None;
         self.detail = None;
         self.notice_warning = false;
         self.failed = None;
@@ -492,6 +494,7 @@ impl Editor {
         persistent_warning: bool,
     ) {
         self.notice = Some(notice);
+        self.refused_label = None;
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
         self.failed = None;
@@ -1877,10 +1880,8 @@ impl Viewer {
             match edits.accept_sticky_session(note, draft.session_undo_key) {
                 Ok(key) => keys.push(key),
                 Err(error) => {
-                    self.editor.notice = Some(NoticeText::from_error(
-                        &error,
-                        "errors.annotation.draftKept",
-                    ));
+                    self.editor
+                        .feedback_error("errors.annotation.draftKept", &error);
                     return false;
                 }
             }
@@ -2086,7 +2087,9 @@ impl Viewer {
                     viewer
                         .editor
                         .feedback_error("errors.annotation.draftKept", &error);
-                    if !sharing {
+                    if keep_open {
+                        viewer.editor.refused_label = Some(field_id);
+                    } else {
                         window.focus(&field.focus_handle(cx), cx);
                     }
                     let kept = field.read(cx).text().to_owned();

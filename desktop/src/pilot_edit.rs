@@ -2534,7 +2534,7 @@ impl PilotEdit {
                 return Err("the file cannot be compared now".into());
             }
             edits.baseline = Baseline::Recovering;
-            let recovered = recovery::decode(
+            let mut recovered = recovery::decode(
                 &drafts,
                 &directory.path(""),
                 directory.snapshot(),
@@ -2551,6 +2551,9 @@ impl PilotEdit {
                 )
             {
                 return Err(Unrecovered::OtherPages);
+            }
+            if edits.changed_since_crash() {
+                recovered.separate_labels();
             }
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
