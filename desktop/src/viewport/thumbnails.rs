@@ -1677,6 +1677,17 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn current_card_visible_for_test(&self) -> bool {
+        self.rail.shown.is_some_and(|panel| {
+            self.rail.items.iter().any(|item| {
+                item.page == self.page
+                    && panel.contains(&item.row_bounds.origin)
+                    && panel.contains(&item.row_bounds.bottom_right())
+            })
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn rail_scroll_for_test(&self) -> f32 {
         self.rail.scroll
     }
