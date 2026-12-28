@@ -1555,7 +1555,7 @@ impl Viewer {
                 }));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
-                doc.session.plan(&kept);
+                doc.session.plan(&kept, None);
                 self.planned = doc.tiles.viewport_plan().to_vec();
             } else {
                 retired.extend(doc.tiles.release_hidden(&mut self.ledger));
@@ -1563,7 +1563,7 @@ impl Viewer {
                 self.label_pictures.clear();
                 self.planned.clear();
                 self.rested = false;
-                doc.session.plan(&[]);
+                doc.session.plan(&[], None);
                 if !self.pane_visible {
                     self.ledger.set_hidden(true);
                 }
@@ -2998,7 +2998,7 @@ impl Viewer {
             .as_mut()
             .filter(|d| d.tiles.has_in_flight_outside(&keys))
         {
-            d.session.plan(&keys);
+            d.session.plan(&keys, None);
         }
     }
 
@@ -3067,7 +3067,7 @@ impl Viewer {
             .filter(|d| d.id == hold.frame.document_id)
         {
             let rail = self.rail.wanted().to_vec();
-            doc.session.plan(&keep);
+            doc.session.plan(&keep, None);
             doc.tiles
                 .plan_with_rail(keep, rail, vec![], vec![], &mut self.ledger);
             doc.tiles.clear_held(true, &mut self.ledger);
@@ -3187,7 +3187,7 @@ impl Viewer {
         let keep = document
             .tiles
             .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
-        document.session.plan(&keep);
+        document.session.plan(&keep, None);
     }
 
     // The minimum scale can leave even a fitted strip taller than the window.
@@ -4458,8 +4458,10 @@ impl Viewer {
             {
                 tiles::HeldCoexistence::FitsNow => {}
                 tiles::HeldCoexistence::WaitForRelease => {
-                    doc.session
-                        .plan(&self.page_turn_hold.as_ref().expect("held").frame.keys);
+                    doc.session.plan(
+                        &self.page_turn_hold.as_ref().expect("held").frame.keys,
+                        None,
+                    );
                     return true;
                 }
                 tiles::HeldCoexistence::CannotCoexist => {
@@ -4532,7 +4534,11 @@ impl Viewer {
                     wanted.clone()
                 };
                 keep.retain(|key| !document.tiles.refused(key));
-                document.session.plan(&keep);
+                let unmet = match document.source {
+                    Source::Djvu(_) => document.tiles.first_unmet(&viewport_wanted),
+                    Source::Pdf(_) => None,
+                };
+                document.session.plan(&keep, unmet);
                 document
                     .tiles
                     .set_paged_ahead((!self.continuous).then_some(primary_ahead));

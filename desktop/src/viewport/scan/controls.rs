@@ -590,6 +590,14 @@ enum Place {
     AdvancedImages,
 }
 
+fn order_label(order: ReadingOrder) -> &'static str {
+    match order {
+        ReadingOrder::Auto => "scanCleanup.settings.automatic",
+        ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
+        ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
+    }
+}
+
 /// Every document setting that differs from its default, as the reader sees it
 /// (`resolveScanCleanupNonDefaultSettings`), and its place.
 fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)> {
@@ -661,10 +669,7 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             options.reading_order != defaults.reading_order,
             item(
                 "scanCleanup.layout.readingOrder",
-                strings.text(match options.reading_order {
-                    ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
-                    ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
-                }),
+                strings.text(order_label(options.reading_order)),
             ),
         ),
         (
@@ -3050,6 +3055,14 @@ impl Viewer {
         let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
+        let direction = self
+            .scan_preview_records(cx)
+            .filter(|_| options.reading_order == ReadingOrder::Auto)
+            .map(|r| t(order_label(r.book_order.unwrap_or(ReadingOrder::Ltr))));
+        let orders = ReadingOrder::ALL
+            .iter()
+            .map(|&order| SegmentOption::new(order, t(order_label(order))))
+            .collect();
         let viewer_ro = cx.entity();
         let viewer_blank = cx.entity();
         let doc_rotation_options = [0u16, 90, 180, 270]
@@ -3134,25 +3147,24 @@ impl Viewer {
                             SegmentedControl::new(
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
-                                vec![
-                                    SegmentOption::new(
-                                        ReadingOrder::Ltr,
-                                        t("scanCleanup.layout.leftToRight"),
-                                    ),
-                                    SegmentOption::new(
-                                        ReadingOrder::Rtl,
-                                        t("scanCleanup.layout.rightToLeft"),
-                                    ),
-                                ],
+                                orders,
                                 options.reading_order,
                             )
-                            // Long names wrap to a row of their own in a narrow panel.
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
                                 });
                             }),
-                        )),
+                        ))
+                        .child(
+                            div()
+                                .id("scan-doc-auto-direction")
+                                .h(s(tokens::CONTROL_HEIGHT_SM))
+                                .flex_none()
+                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                .text_color(theme.muted)
+                                .children(direction),
+                        ),
                 )
             });
 
@@ -6465,7 +6477,7 @@ mod tests {
                     SettingsTab::Document
                 );
                 click(cx, "scan-settings-tabs-0");
-                click(cx, "scan-doc-reading-order-1");
+                click(cx, "scan-doc-reading-order-2");
                 assert_eq!(
                     cx.read(|cx| view.read(cx).scan_options(cx).reading_order),
                     ReadingOrder::Rtl
