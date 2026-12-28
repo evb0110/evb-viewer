@@ -62,6 +62,7 @@ pub use pages::{
     extract_name,
 };
 mod protected;
+pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
@@ -2716,6 +2717,24 @@ impl PilotEdit {
         }
     }
 
+    pub(crate) fn accept_agent_note(
+        &mut self,
+        note: PreparedNote,
+        original: &Entity,
+    ) -> Result<(), Error> {
+        // An Assistant update cannot recreate a deleted box as a recovered draft can.
+        if !Arc::ptr_eq(&self.document, &note.document)
+            || self.bytes != note.byte_revision
+            || self.get(&original.identity.id) != Some(original)
+        {
+            return Err(Error::new(
+                "changed",
+                "The text box changed. Read it again before editing.",
+            ));
+        }
+        self.accept_note(note)
+    }
+
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         self.accept_note_session(note, None).map(|_| ())
@@ -4034,7 +4053,7 @@ fn signature_for_save(
     if checked == history_revision(document) {
         return Some(false);
     }
-    let working = protected::signed(input, false);
+    let working = protected::form_signature(input);
     let original = save_as.unwrap_or(destination);
     let current = state.current.as_ref().and_then(|r| r.witness.as_deref());
     if working == Some(true)
@@ -4046,7 +4065,7 @@ fn signature_for_save(
     {
         return working;
     }
-    match protected::signed(original, false) {
+    match protected::form_signature(original) {
         Some(false) => working,
         other => other,
     }

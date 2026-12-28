@@ -69,7 +69,8 @@ impl Request {
                 strings.text("errors.ocr.exportDocx").to_owned(),
             ));
         }
-        Destination::select(path, &self.source.protected(), self.source.store.root())
+        self.source
+            .approve(path)
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 

@@ -620,3 +620,71 @@ fn permissions_on_prepared_and_ordinary_saves() {
         }
     }
 }
+
+fn signed_sample() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+         /ByteRange [0 10 20 30] /Contents <00112233> >>",
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(b"xref\n0 7\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    pdf
+}
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn extract_discloses_signatures_only_on_signed_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let strings = crate::shell::catalog::Strings::default();
+    for signed in [false, true] {
+        let path = root.join(format!("sample-{signed}.pdf"));
+        if signed {
+            fs::write(&path, signed_sample()).unwrap();
+        } else {
+            plain(&path, false);
+        }
+        let source = crate::output::Source {
+            originals: Vec::new(),
+            grant: crate::application::grant::Grant::acquire(path.clone()).unwrap(),
+            destination: path,
+            lease: None,
+            edits: None,
+            components: None,
+            total: if signed { 1 } else { 2 },
+            owner: 11,
+            store: crate::store::Store::open(&root.join("profile")).unwrap(),
+        };
+        let copy = source
+            .choose_copy(
+                std::time::SystemTime::now(),
+                root.join(format!("copy-{signed}.pdf")),
+                &strings,
+            )
+            .unwrap();
+        let written = source
+            .extract(
+                vec![0],
+                Default::default(),
+                copy,
+                &strings,
+                &crate::jobs::Stop::default(),
+            )
+            .unwrap();
+        assert_eq!(written.signature_warning, signed);
+    }
+}
