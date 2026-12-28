@@ -954,7 +954,6 @@ impl<I> Tiles<I> {
                 }
             }
             if !Self::base_fits(needed, ledger) {
-                self.blocked = Some(self.blocked.unwrap_or(u64::MAX).min(needed - visible_gpu));
                 continue;
             }
             let Some(lease) = ledger.reserve(key.bytes()) else {
@@ -1746,12 +1745,8 @@ impl<I> Tiles<I> {
 
     fn pending_gpu(&self, keys: &[TileKey]) -> u64 {
         keys.iter()
-            .filter_map(|key| {
-                self.entries
-                    .get(key)
-                    .filter(|entry| entry.lease.gpu() == 0)
-                    .map(|_| key.bytes())
-            })
+            .filter(|key| self.entries.get(*key).is_some_and(|e| e.lease.gpu() == 0))
+            .map(TileKey::bytes)
             .sum()
     }
 
@@ -1795,10 +1790,15 @@ impl<I> Tiles<I> {
     }
 
     pub fn can_retry_group(&self, ledger: &Ledger) -> bool {
-        let Some(need) = self.blocked else {
-            return false;
-        };
-        Self::base_fits(self.pending_gpu(self.viewport_plan()) + need, ledger)
+        let fits = |need| Self::base_fits(self.pending_gpu(self.viewport_plan()) + need, ledger);
+        // Paged admission can evict a previously admitted base to fit the coming spread.
+        self.blocked.is_some_and(fits)
+            || (!self.prediction()
+                && self.base_plan.iter().any(|k| {
+                    !self.entries.contains_key(k)
+                        && !self.base_failures.contains(k)
+                        && fits(2 * k.bytes())
+                }))
     }
 
     pub fn base_failed(&mut self, generation: u64, cancelled: bool, ledger: &mut Ledger) {
