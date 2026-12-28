@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import { createReleaseCatalogLoader, fetchReleaseDataWithRetry, getReleaseFetchStatusCode, parseReleaseTagList } from '@releaseSelection';
 import { selectPrerelease, type INextReleaseResponse, type TPrereleaseTarget } from '../../shared/nextRelease';
 
@@ -8,6 +9,10 @@ interface IPrereleaseCatalog {
 
 const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
+// The first EVB Viewer Nightly is from 26 December 2026. GitHub lists releases from
+// new to old, give or take some hours, so none follows one published before this day.
+const NIGHTLY_LINE_START = Date.parse('2026-12-20T00:00:00Z');
+const publishedRelease = v.object({ published_at: v.string() });
 // Each loader keeps one stale answer and one in-flight request. A Mac check
 // must never evict the cached Next or full desktop response.
 const loaders = {
@@ -15,6 +20,11 @@ const loaders = {
     mac: createReleaseCatalogLoader<IPrereleaseCatalog>(),
     all: createReleaseCatalogLoader<IPrereleaseCatalog>(),
 } as const satisfies Readonly<Record<TPrereleaseTarget, ReturnType<typeof createReleaseCatalogLoader<IPrereleaseCatalog>>>>;
+
+function precedesNightlies(release: unknown) {
+    const parsed = v.safeParse(publishedRelease, release);
+    return parsed.success && Date.parse(parsed.output.published_at) < NIGHTLY_LINE_START;
+}
 
 function parseHttpsUrl(value: string): string | null {
     try {
@@ -67,9 +77,11 @@ export async function readPrerelease(event: Parameters<typeof getQuery>[0], targ
             }
             return releases;
         };
+        const isLast = (releases: unknown[]) =>
+            releases.length < CATALOG_PAGE_SIZE || (target !== 'next' && releases.some(precedesNightlies));
         // A run of other products can fill the first page.
         const first = await page(1);
-        if (first.length < CATALOG_PAGE_SIZE) {
+        if (isLast(first)) {
             return { releases: first, exhausted: true };
         }
         if (selectPrerelease(first, withdrawnTags, target)) {
@@ -78,7 +90,7 @@ export async function readPrerelease(event: Parameters<typeof getQuery>[0], targ
         const second = await page(2);
         return {
             releases: [...first, ...second],
-            exhausted: second.length < CATALOG_PAGE_SIZE,
+            exhausted: isLast(second),
         };
     }
 
