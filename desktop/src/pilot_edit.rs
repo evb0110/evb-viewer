@@ -583,7 +583,12 @@ impl Slot {
                 break;
             }
             drop(slot);
-            let read = store::witness::first_look(Path::new(&path));
+            let path = Path::new(&path);
+            let read = store::witness::Seen::at_path(path)
+                .ok()
+                .flatten()
+                .and_then(store::witness::Seen::lasting)
+                .and_then(|_| store::witness::first_look(path));
             slot = self.hold();
             if let Some(now) = slot.as_ref().map(DocumentDirectory::state)
                 && (now.id, now.byte_revision, now.baseline)
@@ -3776,47 +3781,59 @@ impl SaveTicket {
         }
         let mut slot = document.hold();
         crate::store::drill::delay_at("save-run");
-        let ready = ensure_directory(&mut slot, &document, &source, &revision).map(|_| ());
-        let (mut slot, proof) = document.for_save(slot);
+        let ready = ensure_directory(&mut slot, &document, &source, &revision).map(|directory| {
+            let (files, earlier) = directory.begin_meanwhile();
+            let revision = history_revision(directory);
+            during.begin(files.clone(), directory.id(), revision);
+            let removed = match earlier {
+                // A full disk may leave the earlier file as the only copy of the latest words.
+                Some(earlier) if during.write_anew() => earlier.remove(),
+                Some(_) => Ok(()),
+                None => {
+                    during.write();
+                    Ok(())
+                }
+            };
+            if let Err(error) = removed {
+                log::warn!("Cannot remove what an earlier Save left: {error}");
+            }
+            let admission = admit_save(directory, save_as.as_deref(), &save_as_expected);
+            (directory.id().to_owned(), files, admission)
+        });
+        let (mut slot, proof) = match &ready {
+            Ok((_, _, Ok(()))) => document.for_save(slot),
+            _ => (slot, None),
+        };
         let mut kept_pictures = Vec::new();
-        let (outcome, result, kept_originals) =
-            match ready.and_then(|()| slot.as_mut().ok_or_else(changed)) {
-                Ok(directory) => {
-                    let (files, earlier) = directory.begin_meanwhile();
-                    let revision = history_revision(directory);
-                    during.begin(files.clone(), directory.id(), revision);
-                    let removed = match earlier {
-                        // A full disk may leave the earlier file as the only copy of the latest words.
-                        Some(earlier) if during.write_anew() => earlier.remove(),
-                        Some(_) => Ok(()),
-                        None => {
-                            during.write();
-                            Ok(())
-                        }
+        let (outcome, result, kept_originals) = match ready {
+            Ok((id, files, admission)) => {
+                if let Some(directory) = slot.as_mut().filter(|dir| dir.id() == id) {
+                    let done = match admission {
+                        Ok(()) => publish(
+                            directory,
+                            proof,
+                            &document,
+                            save_as.as_deref(),
+                            save_as_expected,
+                            &deletes,
+                            (&pictures, &mut kept_pictures),
+                            &written,
+                            &metadata,
+                            (&pending, &during),
+                            &pages,
+                            repair,
+                            optimize_lossless,
+                        ),
+                        Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
                     };
-                    if let Err(error) = removed {
-                        log::warn!("Cannot remove what an earlier Save left: {error}");
-                    }
-                    let done = publish(
-                        directory,
-                        proof,
-                        &document,
-                        save_as.as_deref(),
-                        save_as_expected,
-                        &deletes,
-                        (&pictures, &mut kept_pictures),
-                        &written,
-                        &metadata,
-                        (&pending, &during),
-                        &pages,
-                        repair,
-                        optimize_lossless,
-                    );
                     directory.leave_meanwhile(files);
                     done
+                } else {
+                    (Outcome::Unwritten, Err(changed()), Vec::new())
                 }
-                Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
-            };
+            }
+            Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
+        };
         // A leased working copy can disappear before either the writer or
         // the store reads it. Check the file only on the refusal path.
         let result = result.map_err(|error| {
@@ -4038,6 +4055,38 @@ fn keep_incomplete_original(
     Ok(())
 }
 
+fn admit_save(
+    document: &DocumentDirectory,
+    save_as: Option<&Path>,
+    save_as_expected: &Expected,
+) -> Result<(), Error> {
+    let target = save_as
+        .map(Path::to_owned)
+        .or_else(|| document.state().destination.map(PathBuf::from));
+    // The drive can answer by now. What the start left waiting there must have ended too: it could still
+    // rename or remove the file this Save writes. A name that is made up is nobody's.
+    if !matches!(save_as_expected, Expected::Fresh(_))
+        && let Some(target) = &target
+        && let Err(error) = lease::is_free(target)
+    {
+        return Err(write_error("", &error));
+    }
+    if let Some(target) = target
+        && reach::is_known_silent(&target)
+        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
+    {
+        let error = Error::new("drive-silent", "The drive of this file does not answer.");
+        return Err(error);
+    }
+    // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
+    if let (Some(target), Some(own)) = (save_as, document.state().destination)
+        && target != Path::new(&own)
+    {
+        reach::is_silent(Path::new(&own));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -4054,29 +4103,8 @@ fn publish(
     repair: bool,
     optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
-    let target = save_as
-        .map(Path::to_owned)
-        .or_else(|| document.state().destination.map(PathBuf::from));
-    // The drive can answer by now. What the start left waiting there must have ended too: it could still
-    // rename or remove the file this Save writes. A name that is made up is nobody's.
-    if !matches!(save_as_expected, Expected::Fresh(_))
-        && let Some(target) = &target
-        && let Err(error) = lease::is_free(target)
-    {
-        return (Outcome::Unwritten, Err(write_error("", &error)), Vec::new());
-    }
-    if let Some(target) = target
-        && reach::is_known_silent(&target)
-        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
-    {
-        let error = Error::new("drive-silent", "The drive of this file does not answer.");
+    if let Err(error) = admit_save(document, save_as, &save_as_expected) {
         return (Outcome::Unwritten, Err(error), Vec::new());
-    }
-    // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
-    if let (Some(target), Some(own)) = (save_as, document.state().destination)
-        && target != Path::new(&own)
-    {
-        reach::is_silent(Path::new(&own));
     }
     let base = match slot.base(document, proof) {
         Ok(base) => base,

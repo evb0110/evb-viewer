@@ -734,7 +734,9 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let (hangs, hung) = mpsc::channel();
         let (answer, answered) = mpsc::channel::<()>();
         let save = std::thread::spawn(move || {
-            drill::let_time_pass();
+            if case == "proof" {
+                drill::let_time_pass();
+            }
             drill::on(point, move || {
                 hangs.send(()).unwrap();
                 let _ = answered.recv();
