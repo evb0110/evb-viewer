@@ -141,7 +141,7 @@ pub(super) fn secret_row(
     fn report_secret_save(saved: runtime::Saved, owner: DocumentTab, cx: &mut App) {
         cx.spawn(async move |cx| {
             if let Ok(result) = saved.await {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let strings = cx.global::<Settings>().active.strings.clone();
                     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
                         panel.error = result.err().map(|refused| refused.render(&strings));

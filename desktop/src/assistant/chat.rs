@@ -1060,6 +1060,7 @@ impl Chats {
 
     /// Applies one event on the UI thread. Returns false for a late event.
     /// A steer waiting for this conversation goes once its turn settles.
+    #[cfg(test)]
     pub fn apply(&mut self, tagged: Tagged) -> bool {
         let key = tagged.key.clone();
         if !self.apply_event(tagged) {
