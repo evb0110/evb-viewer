@@ -904,7 +904,7 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     let mut app = probe.start(&server, "0.1.630");
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Ready);
-    assert_eq!(app.way(), &Way::NewerCopy);
+    assert_eq!(app.way(), &Way::NewerCopy(false));
     assert_eq!(app.state(), &State::Ready(release(VERSION)));
     assert!(server.requests().is_empty());
 
@@ -922,7 +922,10 @@ fn a_copy_that_did_not_start_opens_again_when_asked_and_only_a_newer_release_rep
     *probe.newer_copy.lock().unwrap() = Some(VERSION);
     probe.copy_did_not_start.store(true, Ordering::SeqCst);
     let folder = probe.root.path().to_owned();
-    let way = Way::CopyDidNotStart { folder };
+    let way = Way::CopyDidNotStart {
+        folder,
+        for_me: false,
+    };
     let mut app = probe.start(&server, "0.1.630");
     // The feed has that same version, or does not answer.
     for answers in [true, false] {
@@ -3295,7 +3298,7 @@ fn the_own_copy_of_a_user_never_waits_for_a_setup() {
         assert!(!previous.unfinished());
         let job = app.check().unwrap();
         assert_eq!(app.finish(job.run()), Event::Ready, "{previous:?}");
-        assert_eq!(app.way(), &Way::NewerCopy);
+        assert_eq!(app.way(), &Way::NewerCopy(false));
         let awaited = previous == PreviousHandoff::Finalizing;
         assert_eq!(app.confirm_start().is_some(), awaited);
     }

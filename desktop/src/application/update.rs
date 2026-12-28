@@ -1171,7 +1171,7 @@ struct Ready {
 
 fn ready_texts(way: &Way) -> Ready {
     match way {
-        Way::NewerCopy => Ready {
+        Way::NewerCopy(_) => Ready {
             title: "updates.newerCopyTitle",
             description: "updates.newerCopyDescription",
             action: "updates.openNewerCopyAction",
@@ -1202,7 +1202,7 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
     let way = owner.way();
     matches!(
         way,
-        Way::NewerCopy | Way::CopyDidNotStart { .. } | Way::Administrator
+        Way::NewerCopy(_) | Way::CopyDidNotStart { .. } | Way::Administrator
     )
     .then(|| (ready_texts(way), &**version))
 }
@@ -1211,7 +1211,7 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
 fn ready_text(way: &Way, version: &str, strings: &Strings) -> String {
     let text = offer_text(ready_texts(way).description, version, strings);
     match way {
-        Way::CopyDidNotStart { folder } => text.replace(
+        Way::CopyDidNotStart { folder, .. } => text.replace(
             "{folder}",
             &crate::app_log::redact_private_paths(&folder.to_string_lossy()),
         ),
@@ -3060,7 +3060,7 @@ fn run(job: Job, cx: &mut App) {
                 let step = match &event {
                     Event::Available if !(origin == Origin::Auto && skipped) => "offered",
                     Event::Ready
-                        if matches!(way(cx), Way::NewerCopy | Way::CopyDidNotStart { .. }) =>
+                        if matches!(way(cx), Way::NewerCopy(_) | Way::CopyDidNotStart { .. }) =>
                     {
                         "found in the user's own copy"
                     }
@@ -3639,7 +3639,7 @@ mod tests {
                 cx,
             );
             assert_eq!(ready_title(cx), "updates.readyTitle");
-            test_support::set_way(Way::NewerCopy, cx);
+            test_support::set_way(Way::NewerCopy(false), cx);
             let (title, open) = {
                 let strings = &cx.global::<Settings>().active.strings;
                 (
@@ -3673,7 +3673,13 @@ mod tests {
                 cx,
             );
             let folder = PathBuf::from("/Users/example/Applications");
-            test_support::set_way(Way::CopyDidNotStart { folder }, cx);
+            test_support::set_way(
+                Way::CopyDidNotStart {
+                    folder,
+                    for_me: false,
+                },
+                cx,
+            );
             assert_eq!(ready_title(cx), "updates.copyNotStartedTitle");
             let dialog = dialog_presentation(cx);
             assert!(!dialog.description.contains("/Users/example"));

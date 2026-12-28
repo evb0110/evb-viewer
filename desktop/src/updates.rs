@@ -517,10 +517,11 @@ pub enum Way {
     /// An administrator installs the disk image that this app opens.
     Administrator,
     /// The own copy is the newer version, so it only has to be opened.
-    NewerCopy,
+    /// The flag preserves a ForMe installer across the new offer.
+    NewerCopy(bool),
     /// The same, but the last start of the copy in this folder was not confirmed.
     /// The user can open it again or install a version by hand.
-    CopyDidNotStart { folder: PathBuf },
+    CopyDidNotStart { folder: PathBuf, for_me: bool },
 }
 
 /// What an administrator can do for the app for everyone.
@@ -786,18 +787,20 @@ impl Updates {
                 .filter(|other| tag.channel() == other.channel)?
         };
         Some(match self.way {
-            Way::ForMe => Engine {
-                way: Way::ForMe,
-                installer: engine.installer.for_this_user()?,
-                ..engine
-            },
+            Way::ForMe | Way::NewerCopy(true) | Way::CopyDidNotStart { for_me: true, .. } => {
+                Engine {
+                    way: Way::ForMe,
+                    installer: engine.installer.for_this_user()?,
+                    ..engine
+                }
+            }
             Way::Administrator => Engine {
                 way: Way::Administrator,
                 installer: engine.installer.with_administrator()?,
                 updater: Arc::new(engine.updater.for_disk_image()),
                 ..engine
             },
-            Way::Itself | Way::Offered { .. } | Way::NewerCopy | Way::CopyDidNotStart { .. } => {
+            Way::Itself | Way::Offered { .. } | Way::NewerCopy(_) | Way::CopyDidNotStart { .. } => {
                 engine
             }
         })
@@ -1123,12 +1126,18 @@ impl Updates {
                     && !stopped
                     && !passed_over.iter().any(|version| version == tag.version())
                 {
-                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy));
+                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy(false)));
                 }
                 // Only a newer release goes before a copy that did not start.
                 let stopped = copy.filter(|_| stopped).and_then(|(tag, app)| {
                     let folder = app.parent()?.to_owned();
-                    Some((tag, Way::CopyDidNotStart { folder }))
+                    Some((
+                        tag,
+                        Way::CopyDidNotStart {
+                            folder,
+                            for_me: false,
+                        },
+                    ))
                 });
                 let instead = |selection: Result<&Selection, &Refusal>| {
                     let (tag, way) = stopped.as_ref()?;
@@ -1273,7 +1282,7 @@ impl Updates {
                 }
                 if let Some(native) = native {
                     if let Some(newer) = native.version.filter(|v| v != &candidate.tag) {
-                        return Ok(Done::NewerCopy(newer, Way::NewerCopy));
+                        return Ok(Done::NewerCopy(newer, Way::NewerCopy(way == Way::ForMe)));
                     }
                     return Ok(Done::Staged(candidate));
                 }
@@ -1541,7 +1550,7 @@ impl Updates {
             return InstallStep::Stale;
         };
         let silent = health.store.feed_is_silent();
-        let local_offer = matches!(self.way, Way::NewerCopy | Way::CopyDidNotStart { .. });
+        let local_offer = matches!(self.way, Way::NewerCopy(_) | Way::CopyDidNotStart { .. });
         // A successor owns its own profile. A manual image may never be installed.
         let marker =
             (own.is_none() && self.way != Way::Administrator).then(|| health.store.clone());
@@ -1600,6 +1609,7 @@ impl Updates {
                 }
                 let request = engine.request();
                 if let Some(native) = engine.ready_made(&tag) {
+                    let for_me = engine.way == Way::ForMe;
                     if !local_offer {
                         match engine.ask() {
                             Ok(selection) if !selection.selects(&tag) => {
@@ -1610,7 +1620,7 @@ impl Updates {
                         }
                     }
                     if let Some(newer) = native.version.as_ref().filter(|v| *v != &tag) {
-                        return Ok(Done::NewerCopy(newer.clone(), Way::NewerCopy));
+                        return Ok(Done::NewerCopy(newer.clone(), Way::NewerCopy(for_me)));
                     }
                     let blocked = match engine.installer.start(&native.app, &tag, &attempt) {
                         Ok(release) => return Ok(settle(release)),
@@ -1620,7 +1630,10 @@ impl Updates {
                         return Ok(Done::Cancelled);
                     }
                     attempt.reopen();
-                    log::warn!("the installed EVB Viewer is replaced: {blocked}");
+                    if blocked.problem != Problem::DidNotStart {
+                        return Ok(Done::Blocked(blocked));
+                    }
+                    log::warn!("the installed EVB Viewer did not start: {blocked}");
                     match engine.installer.occupied() {
                         Ok(false) => {}
                         Ok(true) => return Ok(Done::Occupied),
@@ -1628,8 +1641,23 @@ impl Updates {
                     }
                     let candidate = match engine.ask() {
                         Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
-                        Ok(selection) => return Ok(engine.checked(selection)),
-                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                        Ok(Selection::Available(newer)) if newer.tag > tag => {
+                            return Ok(engine.checked(Selection::Available(newer)));
+                        }
+                        Err(error) if Problem::from(&error) != Problem::Network => {
+                            return Ok(Done::Kept(error));
+                        }
+                        _ => {
+                            // An older offer would keep sending the reader back to this broken copy.
+                            let Some(folder) = native.app.parent() else {
+                                return Ok(Done::Blocked(blocked));
+                            };
+                            let way = Way::CopyDidNotStart {
+                                folder: folder.to_owned(),
+                                for_me,
+                            };
+                            return Ok(Done::NewerCopy(tag, way));
+                        }
                     };
                     if engine.installer.setup_runs() {
                         return Ok(Done::Kept(Refusal::Busy));

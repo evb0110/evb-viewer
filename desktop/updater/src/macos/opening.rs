@@ -76,7 +76,7 @@ while kill -0 "$1" 2>/dev/null; do
   sleep 0.1
 done
 failed=$missing
-if [ -n "${11}" ] && [ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$3/Contents/Info.plist")" != "${11}" ]; then
+if [ -n "${11}" ] && [ "$(bounded "$patience" /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$3/Contents/Info.plist" 3</dev/null)" != "${11}" ]; then
   failed="the installed version changed"
 elif run_open "$3"; then
   deadline=$((SECONDS + patience))
@@ -542,6 +542,19 @@ main=$1/Contents/MacOS/viewer
                 mark: &self.mark,
             }
         }
+    }
+
+    #[test]
+    fn an_unreadable_version_reopens_only_the_requesting_app() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let mut item = copies.item();
+        if let Item::App { version, .. } = &mut item {
+            *version = "0.2.1";
+        }
+        let failure = told(&root, item, "exit 0", 2).unwrap();
+        assert!(failure.contains("version changed"));
+        assert_eq!(asked(&root), [copies.shared]);
     }
 
     #[test]
