@@ -1,6 +1,6 @@
 use crate::{policy::*, Result};
 use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
-use evb_pdf_page_ops::ScanSource;
+use evb_pdf_page_ops::{ScanPageContentError, ScanSource};
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
@@ -16,6 +16,7 @@ pub struct Sheet {
     /// Whether the page's content was read. The fields below, except `facing`,
     /// hold their defaults until it is.
     pub inspected: bool,
+    pub inspection_error: Option<NativeError>,
     pub annotated: bool,
     pub has_associated_files: bool,
     /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
@@ -235,8 +236,34 @@ fn images_carry_page(page: &V) -> bool {
 pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
     let count = source.page_count();
     let mut sheets = Vec::with_capacity(count as usize);
+    let mut outline = None;
     for first in (1..=count).step_by(128) {
-        sheets.extend(inspect_range(source, first, count.min(first + 127))?);
+        let last = count.min(first + 127);
+        match inspect_range(source, first, last) {
+            Ok(batch) => {
+                sheets.extend(batch);
+                continue;
+            }
+            Err(error) if error.is::<ScanPageContentError>() => {}
+            Err(error) => return Err(error),
+        }
+        // A batch error says nothing about which sheets failed. Isolate
+        // each failure using the same inspector and keep the source indices.
+        for n in first..=last {
+            match inspect_range(source, n, n) {
+                Ok(page) => sheets.extend(page),
+                Err(error) if !error.is::<ScanPageContentError>() => return Err(error),
+                Err(error) => {
+                    let boxes = match &outline {
+                        Some(boxes) => boxes,
+                        None => outline.insert(source.outline()?),
+                    };
+                    let mut page = Sheet::new(&boxes[n as usize - 1], true)?;
+                    page.inspection_error = Some(named_page_error(n, error));
+                    sheets.push(page);
+                }
+            }
+        }
     }
     mark_facing(&mut sheets);
     Ok(sheets)
@@ -250,7 +277,9 @@ pub fn inspect_one(source: &mut ScanSource<'_>, number: u32) -> Result<Vec<Sheet
         .map(|page| Sheet::new(page, false))
         .collect::<Result<Vec<_>>>()?;
     mark_facing(&mut sheets);
-    sheets[number as usize - 1].inspect(source, number)?;
+    sheets[number as usize - 1]
+        .inspect(source, number)
+        .map_err(|e| named_page_error(number, e))?;
     Ok(sheets)
 }
 fn inspect_range(source: &mut ScanSource<'_>, first: u32, last: u32) -> Result<Vec<Sheet>> {
@@ -264,7 +293,7 @@ fn inspect_range(source: &mut ScanSource<'_>, first: u32, last: u32) -> Result<V
 }
 fn mark_facing(sheets: &mut [Sheet]) {
     let mut sizes = std::collections::BTreeSet::new();
-    for sheet in &*sheets {
+    for sheet in sheets.iter().filter(|s| s.inspection_error.is_none()) {
         let (x, y) = physical(&sheet.view);
         if sizes.len() < 4096 && x > 0. && y > 0. {
             sizes.insert((x.round() as i64, y.round() as i64));
@@ -325,6 +354,7 @@ impl Sheet {
             view,
             media,
             inspected,
+            inspection_error: None,
             annotated: p["hasAnnotations"] == true,
             has_associated_files: p["hasAssociatedFiles"] == true,
             hidden_answers: serde_json::from_value::<Option<_>>(p["hiddenAnswers"].clone())?
@@ -518,7 +548,7 @@ impl Sheet {
             // manual crop or re-including an excluded page never replays manual
             // or excluded evidence; both overrides apply afterwards in
             // calibration, preview, and conversion.
-            p["excluded"] = json!(false);
+            p["excluded"] = json!(self.inspection_error.is_some());
             p["manualContentBoxes"] = json!({});
         }
         let evidence = &record["pagePlanEvidence"];
@@ -1674,12 +1704,26 @@ fn partial_slice_error() -> Box<dyn std::error::Error> {
     ))
 }
 fn named_page_error(number: u32, error: Box<dyn std::error::Error>) -> NativeError {
-    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    if evb_native_support::job::is_io_failure(error.as_ref()) {
+        return NativeError::new(evb_native_support::NativeErrorCode::Io, error.to_string());
+    }
+    let NativeErrorEnvelope { mut code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    // An I/O envelope from a page decoder (not a tagged host read) is page data.
+    if code == evb_native_support::NativeErrorCode::Io {
+        code = evb_native_support::NativeErrorCode::DamagedImage;
+    }
     let prefix = format!("Page {number}: ");
     if message.starts_with(&prefix) {
         NativeError::new(code, message)
     } else {
         NativeError::new(code, format!("{prefix}{message}"))
+    }
+}
+fn page_raster_error(number: u32, error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if evb_native_support::job::is_io_failure(error.as_ref()) {
+        error
+    } else {
+        Box::new(named_page_error(number, error))
     }
 }
 impl PageRaster {
@@ -1701,14 +1745,14 @@ impl PageRaster {
                 native,
             } => {
                 if !region.complete {
-                    return Err(named_page_error(page_number, partial_slice_error()).into());
+                    return Err(page_raster_error(page_number, partial_slice_error()));
                 }
                 if let Some(native) = native {
                     if let Some(bytes) = ScanSource::open(&region.slice)
                         .and_then(|mut src| {
                             src.raster(1, native.dpi, native.media, native.max_pixels)
                         })
-                        .map_err(|error| named_page_error(page_number, error))?
+                        .map_err(|error| page_raster_error(page_number, error))?
                     {
                         return Ok(bytes);
                     }
@@ -1718,7 +1762,7 @@ impl PageRaster {
                 }
                 region
                     .draw()
-                    .map_err(|error| Box::new(named_page_error(page_number, error)) as _)
+                    .map_err(|error| page_raster_error(page_number, error))
             }
         }
     }
@@ -1787,7 +1831,7 @@ pub fn raster_pair(
             return Err("Scan raster exceeds admission limits".into());
         }
     }
-    let named = |error: Box<dyn std::error::Error>| named_page_error(number, error);
+    let named = |error: Box<dyn std::error::Error>| page_raster_error(number, error);
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
@@ -1796,7 +1840,7 @@ pub fn raster_pair(
     match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
         Ok(sliced) => {
             if !sliced.complete {
-                return Err(named(partial_slice_error()).into());
+                return Err(named(partial_slice_error()));
             }
             let shared = std::sync::Arc::new(sliced.bytes);
             let primary_region =
@@ -1830,13 +1874,15 @@ pub fn raster_pair(
             };
             Ok((primary, secondary_raster))
         }
+        // Do not recover from a host failure by reading a different raster.
+        Err(error) if evb_native_support::job::is_io_failure(error.as_ref()) => Err(error),
         // A page too large to cut out may still have samples to read in place.
         Err(error) if primary_native => {
             let Some(primary_bytes) = source
                 .raster(number, dpi as f64, media, max_pixels)
                 .map_err(named)?
             else {
-                return Err(named(error).into());
+                return Err(named(error));
             };
             let primary = PageRaster::Pixels(primary_bytes);
             let secondary_raster = match secondary {
@@ -1848,17 +1894,17 @@ pub fn raster_pair(
                             .map_err(named)?
                         {
                             Some(bytes) => Some(PageRaster::Pixels(bytes)),
-                            None => return Err(named(error).into()),
+                            None => return Err(named(error)),
                         }
                     } else {
-                        return Err(named(error).into());
+                        return Err(named(error));
                     }
                 }
                 None => None,
             };
             Ok((primary, secondary_raster))
         }
-        Err(error) => Err(named(error).into()),
+        Err(error) => Err(named(error)),
     }
 }
 

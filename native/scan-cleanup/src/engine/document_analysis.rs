@@ -12,7 +12,7 @@
 //! The sequence: every page's primary view; document reconciliation and the
 //! reruns it asks for; then, for single pages whose primary view may hide a
 //! spread, an analysis of their wider alternate view (the PDF MediaBox),
-//! reconciled among themselves and accepted only on strong local evidence;
+//! reconciled among themselves and proposed only on strong local evidence;
 //! finally each page's PDF placement.
 
 use crate::engine::batch_reconciliation::{
@@ -38,7 +38,7 @@ const MATERIAL_AREA_RATIO: f64 = 0.8;
 /// Spread evidence that justifies analyzing an alternate view.
 const ALTERNATE_ASPECT_SPREAD_SCORE: f64 = 0.75;
 const ALTERNATE_SPREAD_CUES: usize = 3;
-/// What an alternate analysis must show before it replaces the primary one.
+/// What an alternate analysis must show before it can be proposed.
 const ALTERNATE_MIN_CONFIDENCE: f64 = 0.75;
 const ALTERNATE_CENTRAL_BAND: (f64, f64) = (0.15, 0.85);
 
@@ -93,7 +93,7 @@ impl AlternateView {
     }
 }
 
-/// An alternate analysis replaces the primary one only when it proves a
+/// An alternate analysis is proposed only when it proves a
 /// spread locally: every split gate passed, and a cutter and decision line
 /// well inside the analyzed plane. The cutter is in rotated-input pixels and
 /// the decision line is read as its ratio, because the split may have been
@@ -161,13 +161,14 @@ pub(crate) struct AnalysisDocument<'a> {
     pub(crate) pages: Vec<AnalysisPage<'a>>,
     pub(crate) document_canvas: Option<DocumentCanvas>,
     pub(crate) preview: bool,
+    pub(crate) allow_failed_pages: bool,
 }
 
 pub(crate) enum AnalysisStep {
     /// Run these jobs, in any order, and ask again.
     Analyze(Vec<AnalysisJob>),
     /// Every page's finished metadata, in document order.
-    Finished(Vec<PageResultMetadata>),
+    Finished(Vec<Option<PageResultMetadata>>),
 }
 
 fn invalid(message: impl Into<String>) -> NativeError {
@@ -223,9 +224,6 @@ fn run_pass(
         .enumerate()
         .filter_map(|(position, analysis)| Some((position, analysis.metadata.as_ref()?)))
         .collect::<Vec<_>>();
-    if view == AnalysisView::Primary && analyzed.len() != first.len() {
-        return Err(invalid("A primary page analysis has no metadata"));
-    }
     let candidates = analyzed
         .iter()
         .map(|(_, metadata)| ReconciliationCandidate::of(metadata))
@@ -304,18 +302,18 @@ pub(crate) fn next_analysis_step(
         .collect::<Vec<_>>();
     let mut finished = match run_pass(&recorded, &primary_pages, AnalysisView::Primary)? {
         Pass::Missing(jobs) => return Ok(AnalysisStep::Analyze(jobs)),
-        Pass::Done(pages) => pages
-            .into_iter()
-            .map(|metadata| metadata.expect("a primary pass analyzes every page"))
-            .collect::<Vec<_>>(),
+        Pass::Done(pages) => pages,
     };
+    if !document.allow_failed_pages && finished.iter().any(Option::is_none) {
+        return Err(invalid("A primary page analysis has no metadata"));
+    }
     let alternate_pages = finished
         .iter()
         .enumerate()
         .filter(|(index, metadata)| {
             document.pages[*index]
                 .alternate_view
-                .is_some_and(|view| view.worth_analyzing(metadata))
+                .is_some_and(|view| metadata.as_ref().is_some_and(|m| view.worth_analyzing(m)))
         })
         .map(|(index, _)| (index, None))
         .collect::<Vec<_>>();
@@ -329,14 +327,18 @@ pub(crate) fn next_analysis_step(
                 for (&(index, _), alternate) in alternate_pages.iter().zip(alternates) {
                     if let Some(mut alternate) = alternate.filter(proves_spread) {
                         alternate.alternate_view = true;
-                        finished[index] = alternate;
+                        // Only explicit review can replace the reader's CropBox.
+                        finished[index]
+                            .as_mut()
+                            .expect("primary exists for alternate")
+                            .alternate_view_proposal = Some(Box::new(alternate));
                     }
                 }
             }
         }
     }
     for (metadata, page) in finished.iter_mut().zip(&document.pages) {
-        if let Some((pdf_page, options)) = page.placement {
+        if let (Some(metadata), Some((pdf_page, options))) = (metadata, page.placement) {
             plan_lossless_page(
                 &mut metadata.outputs,
                 pdf_page,

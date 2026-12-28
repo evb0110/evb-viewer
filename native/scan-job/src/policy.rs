@@ -299,6 +299,7 @@ fn typescript_policy() {
                     view: args[4].clone(),
                     media: None,
                     inspected: true,
+                    inspection_error: None,
                     annotated: false,
                     has_associated_files: false,
                     hidden_answers: Vec::new(),
