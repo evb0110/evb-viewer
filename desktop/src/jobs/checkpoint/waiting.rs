@@ -9,6 +9,11 @@ const PREPARED: &str = ".evb-prepared";
 pub(crate) const WAITING: &str = ".evb-waiting.json";
 pub type Entry = (PathBuf, io::Result<Value>);
 
+pub enum Selected<'a> {
+    AlreadyAdopted(String),
+    Pdf(&'a Path),
+}
+
 const RESULTS: &str = "finished-v1";
 
 impl Workspace {
@@ -114,8 +119,15 @@ impl Output {
     }
 
     pub fn recover(profile: &Path, store: &Store) -> Vec<Entry> {
+        DirCheckpoints::new(&profile.join(RESULTS)).sweep(super::MAX_AGE);
+        Self::list(profile, store, &mut Default::default())
+    }
+    pub fn list(
+        profile: &Path,
+        store: &Store,
+        adoptions: &mut std::collections::BTreeSet<String>,
+    ) -> Vec<Entry> {
         let slots = DirCheckpoints::new(&profile.join(RESULTS));
-        slots.sweep(super::MAX_AGE);
         let entries = match fs::read_dir(&slots.root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return vec![],
@@ -144,10 +156,11 @@ impl Output {
                     return Ok(None);
                 }
                 let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
-                if store.leaves_alone(id) {
-                    return Err(fsio::invalid("adoption refused"));
-                }
                 if doc.try_exists()? {
+                    adoptions.insert(id.to_owned());
+                    if store.leaves_alone(id) {
+                        return Err(fsio::invalid("adoption refused"));
+                    }
                     crate::store::meanwhile::read_manifest(&doc)?;
                     r["verify"] = true.into();
                 }
@@ -202,7 +215,7 @@ pub fn act<T>(
     dir: &Path,
     mut r: Value,
     discard: bool,
-    adopt: impl FnOnce(&Path) -> io::Result<T>,
+    adopt: impl FnOnce(Selected) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
     let existing = r.as_object_mut().unwrap().remove("verify").is_some();
     let mut slot = claim(dir, &r)?;
@@ -224,7 +237,7 @@ pub fn act<T>(
         if r.get("content").is_some_and(|v| v != &hash) {
             return Err(changed());
         }
-        if existing {
+        let selected = if existing {
             let m = crate::store::meanwhile::read_manifest(&doc)?;
             let rev = m
                 .current
@@ -234,9 +247,11 @@ pub fn act<T>(
                 return Err(changed());
             }
             fsio::sync_dir(doc.parent().unwrap())?;
+            Selected::AlreadyAdopted(id.to_owned())
         } else {
-            made = Some(adopt(&file)?);
-        }
+            Selected::Pdf(&file)
+        };
+        made = Some(adopt(selected)?);
         consume(dir, store, id)?;
     }
     if !Slot::waiting(dir) {

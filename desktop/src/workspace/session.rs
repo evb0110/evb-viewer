@@ -3186,7 +3186,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
 }
 
 /// A document directory to reopen, and the tab that shows it.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Reopen {
     directory: String,
     tab: String,
@@ -3347,18 +3347,20 @@ pub async fn start(
             .as_ref()
             .map(|writer| writer.ledger.checkpoints.clone())
     });
+    let mut pending = vec![];
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
-    if let Some(checkpoints) = checkpoints {
-        let profile = profile_dir.clone();
+    if let (Some(checkpoints), Some(profile)) = (checkpoints, profile_dir.clone()) {
         let task = cx.background_executor().spawn(async move {
-            let Brought { kept, waiting } = profile
-                .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
-                .unwrap_or_default();
-            (kept, claim_with(&checkpoints, &waiting), checkpoints)
+            let Brought { kept, mut waiting } =
+                crate::scan::completed::bring_in(&profile, &checkpoints);
+            let pending = finished::reserve(&profile, &checkpoints.store, &mut waiting);
+            let claim = claim_with(&checkpoints, &waiting);
+            (kept, claim, checkpoints, pending)
         });
-        let (brought_kept, claimed, checkpoints) = task.await;
+        let (brought_kept, claimed, checkpoints, adoptions) = task.await;
+        pending = adoptions;
         match claimed {
             Ok(mut restore) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -3685,7 +3687,7 @@ pub async fn start(
     }
     finish_stable_import(cx);
     cx.update(finish_next_import);
-    cx.update(finished::refresh);
+    cx.update(|cx| finished::run(pending, cx));
     empty_start
 }
 

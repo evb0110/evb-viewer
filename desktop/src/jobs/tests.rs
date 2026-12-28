@@ -1547,9 +1547,12 @@ fn only_the_listed_result_can_be_opened_or_discarded() {
         .is_err()
     );
     assert_eq!(
-        act(&store, &dir, r.clone(), false, |p| fs::read(p))
-            .unwrap()
-            .unwrap(),
+        act(&store, &dir, r.clone(), false, |p| match p {
+            checkpoint::waiting::Selected::Pdf(path) => fs::read(path),
+            _ => panic!(),
+        })
+        .unwrap()
+        .unwrap(),
         b"pages 1"
     );
     assert!(Output::recover(&f.root, &store).is_empty());

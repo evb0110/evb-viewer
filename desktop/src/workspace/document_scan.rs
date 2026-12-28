@@ -472,7 +472,7 @@ impl SharedDocument {
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) {
-        if matches!(result, Err(RunEnd::Failed(..))) {
+        if result.is_err() {
             session::finished::refresh(cx);
         }
         let mut outcome = match &result {

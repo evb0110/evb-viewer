@@ -1580,7 +1580,10 @@ fn finished_scan_restarts_once() {
                 fs::read(root.join("expected")).unwrap()
             );
             let made =
-                jobs::checkpoint::waiting::act(&store, &dir, receipt.clone(), false, |path| {
+                jobs::checkpoint::waiting::act(&store, &dir, receipt.clone(), false, |selected| {
+                    let jobs::checkpoint::waiting::Selected::Pdf(path) = selected else {
+                        panic!()
+                    };
                     assert_eq!(crate::engine::read_page_sizes(path).unwrap().page_count, 1);
                     PilotEdit::generated_as(
                         &store,

@@ -19096,3 +19096,186 @@ fn finished_result_discard_removes_only_the_selected_scan(cx: &mut gpui::TestApp
     });
     fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn committed_scans_have_one_owner_before_save_or_discard(cx: &mut gpui::TestAppContext) {
+    use crate::jobs::{Output, checkpoint::waiting::WAITING};
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = Store::open(&root.join("store")).unwrap();
+    let bytes = crate::whiteboard::build_blank_pdf(1);
+    for key in ["a", "b"] {
+        let dir = root
+            .join("finished-v1/engine-checkpoints")
+            .join(key.repeat(64));
+        fs::create_dir_all(dir.join("job")).unwrap();
+        let file = dir.join("job/output");
+        fs::write(&file, &bytes).unwrap();
+        let id = format!("finished-{key}");
+        fs::write(
+            dir.join(WAITING),
+            json!({"id":id,"kind":"scan-convert","name":format!("{key}.pdf")}).to_string(),
+        )
+        .unwrap();
+        // Leave exactly the two durable halves of a crash after the store commit.
+        drop(
+            PilotEdit::generated_as(&store, root.join(format!("{key}.pdf")), &file, Some(id))
+                .unwrap(),
+        );
+    }
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        install(
+            Some(root.to_owned()),
+            Some(store.clone()),
+            Recent::load(None, false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let docs = cx.read(|cx| {
+        documents(cx)
+            .filter(|doc| {
+                doc.read(cx)
+                    .directory()
+                    .is_some_and(|id| id.starts_with("finished-"))
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(docs.len(), 2);
+    let saved = root.join("saved.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    for (i, doc) in docs.into_iter().enumerate() {
+        doc.update(cx, |doc, cx| {
+            let edits = doc.edits.as_mut().unwrap();
+            if i == 0 {
+                edits.save(Some(&saved), "", &[page]).unwrap();
+            }
+            doc.detach(i == 1, cx);
+        });
+    }
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    let restarted = Store::open(&root.join("store")).unwrap();
+    assert!(
+        Output::recover(root, &restarted).is_empty(),
+        "closed scans came back"
+    );
+    assert!(restarted.document_ids().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{jobs::checkpoint::waiting::WAITING, scan::review::RunEnd, store::drill::testing};
+    use std::fs;
+    let (root, handle, _visual) = window_of("retry-scan-receipt", &["source.pdf"], cx);
+    let store = Store::open(&root.join("store")).unwrap();
+    let dir = root
+        .join("finished-v1/engine-checkpoints")
+        .join("c".repeat(64));
+    let file = dir.join("job/output");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    fs::write(dir.join(WAITING), b"{").unwrap();
+    testing::on("generated-parent", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    let result = PilotEdit::generated_as(
+        &store,
+        root.join("ready.pdf"),
+        &file,
+        Some("finished-retry".into()),
+    );
+    testing::clear();
+    assert!(result.is_err());
+    cx.update(|cx| {
+        use_profile(Some(root.clone()), cx);
+        cx.global_mut::<Session>().store = Some(store);
+        let source = handle
+            .read(cx)
+            .unwrap()
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .owner()
+            .unwrap()
+            .clone();
+        source.update(cx, |doc, cx| {
+            let serial = doc.scan.begin_run(vec![1], doc.scan.options.clone()).serial;
+            doc.end_scan_run(
+                serial,
+                doc.generation,
+                Err(RunEnd::Stopped),
+                false,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let toast = format!("scan-{}", dir.display());
+    let retry = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        let item = host.read(cx).item_for_test(&toast).unwrap();
+        assert!(item.dismissible);
+        assert!(
+            item.details
+                .as_deref()
+                .unwrap()
+                .contains(dir.to_str().unwrap())
+        );
+        assert_eq!(item.actions.len(), 1);
+        assert_eq!(item.actions[0].id.as_ref(), "retry");
+        item.actions[0].on_click.clone()
+    });
+    assert!(file.exists());
+    fs::write(
+        dir.join(WAITING),
+        br#"{"id":"finished-retry","kind":"scan-convert","name":"ready.pdf"}"#,
+    )
+    .unwrap();
+    handle
+        .window()
+        .update(cx, |_, window, cx| retry(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let open = cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts();
+        host.read(cx).item_for_test(&toast).unwrap().actions[0]
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| open(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        assert!(!workspace.toasts().read(cx).contains(&toast));
+        assert_eq!(
+            workspace
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .owner()
+                .unwrap()
+                .read(cx)
+                .directory()
+                .as_deref(),
+            Some("finished-retry")
+        );
+    });
+    fs::remove_dir_all(root).unwrap();
+}
