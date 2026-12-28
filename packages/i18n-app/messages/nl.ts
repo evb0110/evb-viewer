@@ -2393,6 +2393,7 @@ export default {
             other: '{count} geselecteerde bladwijzers verwijderen',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Bladwijzers verplaatst',
         removed: 'Bladwijzer verwijderd',
         removedMany: plural({
             one: '{count} bladwijzer verwijderd',

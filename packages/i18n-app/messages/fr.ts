@@ -2400,6 +2400,7 @@ export default {
             other: 'Supprimer {count} signets sélectionnés',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Signets déplacés',
         removed: 'Signet supprimé',
         removedMany: plural({
             one: '{count} signet supprimé',

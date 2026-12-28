@@ -2392,6 +2392,7 @@ export default {
             other: 'Elimina {count} segnalibri selezionati',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Segnalibri spostati',
         removed: 'Segnalibro rimosso',
         removedMany: plural({
             one: '{count} segnalibro rimosso',

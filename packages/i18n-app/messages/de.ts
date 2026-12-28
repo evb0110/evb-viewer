@@ -2407,6 +2407,7 @@ export default {
             other: '{count} ausgewählte Lesezeichen löschen',
         }),
         defaultPageTitle: 'Seite {page}',
+        moved: 'Lesezeichen verschoben',
         removed: 'Lesezeichen entfernt',
         removedMany: plural({
             one: '{count} Lesezeichen entfernt',

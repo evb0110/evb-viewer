@@ -2361,6 +2361,7 @@ export default {
             other: 'Delete {count} selected bookmarks',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Bookmarks moved',
         removed: 'Bookmark removed',
         removedMany: plural({
             one: '{count} bookmark removed',
