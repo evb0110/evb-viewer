@@ -19812,6 +19812,7 @@ fn recover_waiting_scan(scratch: &str, discard: bool, cx: &mut gpui::TestAppCont
 fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     cx: &mut gpui::TestAppContext,
 ) {
+    cx.executor().allow_parking();
     use crate::assistant::{
         chat::{DocumentTab, Key, Outgoing},
         panel,
@@ -20059,5 +20060,6 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         );
     });
 
+    cx.update(runtime::shutdown);
     std::fs::remove_dir_all(root).unwrap();
 }
