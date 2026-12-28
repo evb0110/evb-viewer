@@ -387,11 +387,11 @@ fn cancelling_lets_go_of_an_installer_that_does_not_read() {
     let last_reads = AtomicUsize::new(usize::MAX);
     let stalled_once = AtomicBool::new(false);
     let more_than_fits = CountingReader {
-        inner: std::io::repeat(0).take(4 * 1024 * 1024),
+        inner: std::io::repeat(0),
         reads,
     };
     let sending = std::thread::spawn(move || {
-        send(pipe, more_than_fits, || {
+        send(pipe, more_than_fits.take(4 * 1024 * 1024), || {
             let current = seen_reads.load(Ordering::Acquire);
             if current > 0
                 && last_reads.swap(current, Ordering::AcqRel) == current
