@@ -5957,7 +5957,8 @@ fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::
     let first = readers.inert_pdf(path.clone(), page);
     // Both writes can fall into one tick of the file system's clock. Then nothing tells them apart.
     let before = crate::store::witness::path_stat(&path).unwrap().unwrap();
-    for _ in 0..200 {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < end {
         std::fs::write(&path, b"%PDF-1.5\n").unwrap();
         std::fs::File::options()
             .write(true)
@@ -5969,7 +5970,6 @@ fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::
         if cfg!(windows) || after.ctime_ns != before.ctime_ns {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let next = readers.inert_pdf_pages(path, vec![page; 2]);
     cx.update(|cx| window::open(options, vec![Seed::opened(Ok(first))], None, cx));
