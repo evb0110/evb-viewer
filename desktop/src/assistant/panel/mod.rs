@@ -542,8 +542,6 @@ fn mount_with_state(
     let has_messages = conversation.is_some_and(|c| {
         !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
     });
-    // A low window keeps its height for the messages and the input: the suggestions scroll there.
-    let presets_by_input = has_messages && window.viewport_size().height >= px(560.);
     let conversation_status = conversation.map(|c| c.status.clone());
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
@@ -573,7 +571,7 @@ fn mount_with_state(
 
     let presets_disabled =
         waiting_on_check || composer::provider_disabled_reason(&owner, has_document, cx).is_some();
-    let presets = (has_document && !presets_by_input)
+    let presets = (has_document && !has_messages)
         .then(|| composer::render_presets(target.clone(), presets_disabled, theme, cx));
 
     let messages = timeline::render_timeline(
@@ -621,7 +619,6 @@ fn mount_with_state(
         &owner,
         target,
         has_document,
-        presets_by_input,
         waiting_on_check,
         conversation_status.as_ref(),
         field,

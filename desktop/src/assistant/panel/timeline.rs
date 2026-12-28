@@ -15,12 +15,12 @@ use crate::{
         status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
-    ui::{IconButton, tokens},
+    ui::{IconButton, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton, Role as A11y,
-    ScrollEvent, ScrollHandle, SharedString, Task, Window, div, point, prelude::*, px, relative,
-    rgba, svg,
+    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    Role as A11y, ScrollEvent, ScrollHandle, SharedString, Task, Window, div, point, prelude::*,
+    px, relative, rgba, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -71,6 +71,65 @@ pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<E
         Some(ErrorAction::ChangeModel)
     } else {
         Some(ErrorAction::Retry)
+    }
+}
+
+pub(super) fn error_is_active(
+    conversation: &Conversation,
+    waiting_on_check: bool,
+    index: usize,
+) -> bool {
+    !conversation.busy()
+        && !waiting_on_check
+        && index + 1 == conversation.messages.len()
+        && !conversation
+            .work_items
+            .iter()
+            .any(|item| item.before_message > index)
+}
+
+#[derive(IntoElement)]
+struct MessageCopyButton {
+    owner: DocumentTab,
+    index: usize,
+    group_name: SharedString,
+    icon: &'static str,
+    label: String,
+    copied: bool,
+    theme: Theme,
+}
+
+impl RenderOnce for MessageCopyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let index = self.index;
+        let owner = self.owner;
+        let focus_handle: FocusHandle = window
+            .use_keyed_state(("assistant-copy-focus", index), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let visible = self.copied || focus_handle.is_focused(window);
+        div()
+            .debug_selector(move || format!("assistant-copy-message-{index}"))
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .when(!visible, |el| el.opacity(0.0))
+            .group_hover(self.group_name, |s| s.opacity(1.0))
+            .child(
+                IconButton::new(("assistant-copy-message", index), self.icon, self.label)
+                    .size(px(tokens::CONTROL_HEIGHT_XS))
+                    .icon_size(px(tokens::ICON_SIZE_XS))
+                    .radius(px(tokens::RADIUS_SM))
+                    .icon_color(self.theme.muted)
+                    .states(self.theme.raised)
+                    .hover_fg(self.theme.text)
+                    .focus_handle(focus_handle)
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        copy_message_at(&owner, index, cx);
+                    }),
+            )
     }
 }
 
@@ -719,7 +778,12 @@ fn render_timeline_contents(
         .is_some_and(|settings| settings.active.dark);
     let mono = crate::ui::mono_font(cx);
     let palette = crate::ui::contrast::palette(dark);
-    let user_bg: Hsla = rgba(palette.assistant_user_bg).into();
+    let user_bg: Hsla = rgba(palette.bg_muted).into();
+    let waiting_on_check = cx
+        .global::<Assistant>()
+        .panels
+        .get(owner)
+        .is_some_and(|p| p.pending_send.is_some());
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
 
@@ -794,9 +858,6 @@ fn render_timeline_contents(
                 .when_some(presets, |el, presets| el.child(presets)),
         );
     } else if let Some(conversation) = conversation {
-        if let Some(presets) = presets {
-            content = content.child(div().flex_none().pb(px(tokens::SPACE_9XL)).child(presets));
-        }
         let rows = build_timeline_rows(conversation);
         let active_turn_first_row = conversation
             .busy()
@@ -863,6 +924,23 @@ fn render_timeline_contents(
                             .as_ref()
                             .and_then(|notice| classify_error_notice(notice, &rendered))
                         {
+                            if !error_is_active(conversation, waiting_on_check, index) {
+                                content = content.child(
+                                    div()
+                                        .id(("assistant-notice", index))
+                                        .debug_selector(move || format!("assistant-notice-{index}"))
+                                        .role(A11y::Status)
+                                        .aria_label(SharedString::from(rendered.clone()))
+                                        .pb(px(tokens::SPACE_9XL))
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(theme.muted)
+                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                        .child(rendered.clone())
+                                        .app_tooltip(SharedString::from(rendered), ""),
+                                );
+                                continue;
+                            }
                             let (btn_label, btn_icon) = match action {
                                 ErrorAction::ChangeModel => (
                                     strings.text("assistant.changeModel").to_owned(),
@@ -877,7 +955,6 @@ fn render_timeline_contents(
                             let act_target = target.clone();
                             let key_owner = owner.clone();
                             let key_target = target.clone();
-                            let warning_size = px(12.0);
                             let show_action = action == ErrorAction::ChangeModel
                                 || (target.is_some()
                                     && retry_message(conversation, index).is_some());
@@ -888,124 +965,101 @@ fn render_timeline_contents(
                                     .role(A11y::Alert)
                                     .aria_label(SharedString::from(rendered.clone()))
                                     .mb(px(tokens::SPACE_12XL))
-                                    .px(px(tokens::SPACE_9XL))
-                                    .py(px(tokens::SPACE_3XL))
-                                    .rounded(px(tokens::RADIUS_2XL))
-                                    .border_1()
-                                    .border_color(theme.error.opacity(0.28))
-                                    .bg(theme.error.opacity(0.08))
+                                    .pl(px(tokens::SPACE_9XL))
+                                    .py(px(tokens::SPACE_XS))
+                                    .border_l_2()
+                                    .border_color(theme.error)
                                     .flex()
                                     .flex_col()
                                     .gap(px(tokens::SPACE_LG))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_start()
-                                            .gap(px(tokens::SPACE_3XL))
-                                            .child(
-                                                svg()
-                                                    .path("ph:warning-circle")
-                                                    .size(warning_size)
-                                                    .flex_none()
-                                                    .mt(px(tokens::SPACE_XS))
-                                                    .text_color(theme.error),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-                                                    .text_color(theme.text)
-                                                    .whitespace_normal()
-                                                    .child(rendered),
-                                            ),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                            .text_color(theme.text)
+                                            .whitespace_normal()
+                                            .child(rendered),
                                     )
                                     .when(show_action, |card| {
                                         card.child(
-                                            div()
-                                                .pl(warning_size + px(tokens::SPACE_3XL))
-                                                .flex()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .id(("assistant-error-action", index))
-                                                        .role(A11y::Button)
-                                                        .aria_label(SharedString::from(
-                                                            btn_label.clone(),
-                                                        ))
-                                                        .keyboard_control(theme)
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(tokens::SPACE_SM))
-                                                        .px(px(tokens::SPACE_3XL))
-                                                        .h(px(tokens::CONTROL_HEIGHT_XS))
-                                                        .rounded(px(tokens::RADIUS_SM))
-                                                        .bg(theme.elevated)
-                                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                                        .text_color(theme.text)
-                                                        .control_states(theme.raised, false)
-                                                        .on_click(
-                                                            move |_: &ClickEvent, window, cx| {
+                                            div().flex().items_center().child(
+                                                div()
+                                                    .id(("assistant-error-action", index))
+                                                    .role(A11y::Button)
+                                                    .aria_label(SharedString::from(
+                                                        btn_label.clone(),
+                                                    ))
+                                                    .keyboard_control(theme)
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(tokens::SPACE_SM))
+                                                    .px(px(tokens::SPACE_3XL))
+                                                    .h(px(tokens::CONTROL_HEIGHT_XS))
+                                                    .rounded(px(tokens::RADIUS_SM))
+                                                    .border_1()
+                                                    .border_color(theme.border)
+                                                    .bg(theme.overlay)
+                                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                    .text_color(theme.text)
+                                                    .control_states(theme.raised, false)
+                                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                                        match action {
+                                                            ErrorAction::ChangeModel => {
+                                                                picker::open_picker(
+                                                                    &act_owner, window, cx,
+                                                                );
+                                                            }
+                                                            ErrorAction::Retry => {
+                                                                if let Some(t) = act_target.as_ref()
+                                                                {
+                                                                    composer::retry_last(
+                                                                        t, index, window, cx,
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    })
+                                                    .on_key_down(
+                                                        move |event: &KeyDownEvent, window, cx| {
+                                                            if matches!(
+                                                                event.keystroke.key.as_str(),
+                                                                "enter" | "space"
+                                                            ) && !event
+                                                                .keystroke
+                                                                .modifiers
+                                                                .modified()
+                                                            {
                                                                 match action {
                                                                     ErrorAction::ChangeModel => {
                                                                         picker::open_picker(
-                                                                            &act_owner, window, cx,
+                                                                            &key_owner, window, cx,
                                                                         );
                                                                     }
                                                                     ErrorAction::Retry => {
                                                                         if let Some(t) =
-                                                                            act_target.as_ref()
+                                                                            key_target.as_ref()
                                                                         {
                                                                             composer::retry_last(
-                                                                                t, index, window, cx,
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                            },
-                                                        )
-                                                        .on_key_down(
-                                                            move |event: &KeyDownEvent,
-                                                                  window,
-                                                                  cx| {
-                                                                if matches!(
-                                                                    event.keystroke.key.as_str(),
-                                                                    "enter" | "space"
-                                                                ) && !event
-                                                                    .keystroke
-                                                                    .modifiers
-                                                                    .modified()
-                                                                {
-                                                                    match action {
-                                                                        ErrorAction::ChangeModel => {
-                                                                            picker::open_picker(
-                                                                                &key_owner, window,
+                                                                                t, index, window,
                                                                                 cx,
                                                                             );
                                                                         }
-                                                                        ErrorAction::Retry => {
-                                                                            if let Some(t) =
-                                                                                key_target.as_ref()
-                                                                            {
-                                                                                composer::retry_last(
-                                                                                    t, index, window, cx,
-                                                                                );
-                                                                            }
-                                                                        }
                                                                     }
-                                                                    cx.stop_propagation();
                                                                 }
-                                                            },
-                                                        )
-                                                        .child(
-                                                            svg()
-                                                                .path(btn_icon)
-                                                                .size(px(tokens::ICON_SIZE_XS))
-                                                                .flex_none()
-                                                                .text_color(theme.muted),
-                                                        )
-                                                        .child(btn_label),
-                                                ),
+                                                                cx.stop_propagation();
+                                                            }
+                                                        },
+                                                    )
+                                                    .child(
+                                                        svg()
+                                                            .path(btn_icon)
+                                                            .size(px(tokens::ICON_SIZE_XS))
+                                                            .flex_none()
+                                                            .text_color(theme.muted),
+                                                    )
+                                                    .child(btn_label),
+                                            ),
                                         )
                                     }),
                             );
@@ -1061,98 +1115,123 @@ fn render_timeline_contents(
                     };
                     let copy_owner = owner.clone();
 
+                    let msg_group = SharedString::from(format!("assistant-msg-{index}"));
                     let mut article = div()
                         .id(("assistant-message", index))
                         .debug_selector(move || format!("assistant-message-{index}"))
+                        .group(msg_group.clone())
+                        .relative()
                         .role(A11y::ListItem)
                         .aria_label(spoken)
                         .flex()
                         .flex_col()
+                        .w_full()
                         .min_w_0()
-                        .pb(px(tokens::SPACE_12XL))
-                        .when(is_user, |el| el.items_end());
-
-                    if !images.is_empty() {
-                        article = article.child(
-                            div()
-                                .max_w(relative(0.8))
-                                .mb(px(tokens::SPACE_SM))
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(images),
-                        );
-                    }
+                        .pb(px(tokens::CONTROL_HEIGHT_XS));
 
                     if is_user {
-                        if has_text {
-                            let shared: SharedString = match notice_body {
-                                Some(rendered) => SharedString::from(rendered),
-                                None => SharedString::from(message.shared_text()),
-                            };
-                            article = article.child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("assistant-user-bubble-{index}")
-                                    })
-                                    .max_w(relative(0.8))
-                                    .p(px(tokens::SPACE_9XL))
-                                    .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
-                                    .bg(user_bg)
-                                    .text_color(theme.text)
-                                    .text_size(px(tokens::TEXT_SIZE_BODY))
-                                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                                    .whitespace_normal()
-                                    .child(shared),
-                            );
+                        if has_text || !message.images.is_empty() {
+                            let mut bubble = div()
+                                .debug_selector(move || format!("assistant-user-bubble-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .px(px(tokens::SPACE_9XL))
+                                .py(px(tokens::SPACE_3XL))
+                                .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(user_bg)
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_SM));
+                            if !message.images.is_empty() {
+                                bubble = bubble.child(
+                                    div().flex().flex_wrap().gap(px(tokens::SPACE_LG)).children(
+                                        message.images.iter().map(|name| {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(tokens::SPACE_SM))
+                                                .max_w_full()
+                                                .px(px(tokens::SPACE_LG))
+                                                .py(px(2.0))
+                                                .rounded(px(tokens::RADIUS_SM))
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .bg(theme.overlay)
+                                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                .text_color(theme.muted)
+                                                .child(
+                                                    svg()
+                                                        .path("ph:image")
+                                                        .size(px(12.0))
+                                                        .flex_none()
+                                                        .text_color(theme.muted),
+                                                )
+                                                .child(
+                                                    div().min_w_0().truncate().child(name.clone()),
+                                                )
+                                        }),
+                                    ),
+                                );
+                            }
+                            if has_text {
+                                let shared: SharedString = match notice_body {
+                                    Some(rendered) => SharedString::from(rendered),
+                                    None => SharedString::from(message.shared_text()),
+                                };
+                                bubble = bubble.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_color(theme.text)
+                                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                        .whitespace_normal()
+                                        .child(shared),
+                                );
+                            }
+                            article = article.child(bubble);
                         }
                     } else {
-                        article = article.child(render_assistant_message(
-                            owner,
-                            index,
-                            message,
-                            panel_copied,
-                            timeline_state,
-                            page_links.clone(),
-                            cx,
-                        ));
+                        if !images.is_empty() {
+                            article = article.child(
+                                div()
+                                    .mb(px(tokens::SPACE_SM))
+                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_color(theme.muted)
+                                    .whitespace_normal()
+                                    .child(images),
+                            );
+                        }
+                        article = article.child(
+                            div()
+                                .debug_selector(move || format!("assistant-message-body-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .child(render_assistant_message(
+                                    owner,
+                                    index,
+                                    message,
+                                    panel_copied,
+                                    timeline_state,
+                                    page_links.clone(),
+                                    cx,
+                                )),
+                        );
                     }
 
-                    article =
-                        article.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_LG))
-                                .min_h(px(tokens::SPACE_16XL))
-                                .text_color(theme.muted)
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                .when(can_copy, |meta| {
-                                    meta.child(
-                                        div()
-                                            .flex_none()
-                                            .debug_selector(move || {
-                                                format!("assistant-copy-message-{index}")
-                                            })
-                                            .child(
-                                                IconButton::new(
-                                                    ("assistant-copy-message", index),
-                                                    copy_icon,
-                                                    copy_label,
-                                                )
-                                                .size(px(tokens::CONTROL_HEIGHT_XS))
-                                                .icon_size(px(tokens::ICON_SIZE_XS))
-                                                .radius(px(tokens::RADIUS_SM))
-                                                .icon_color(theme.muted)
-                                                .states(theme.raised)
-                                                .hover_fg(theme.text)
-                                                .on_click(move |_: &ClickEvent, _, cx| {
-                                                    copy_message_at(&copy_owner, index, cx);
-                                                }),
-                                            ),
-                                    )
-                                }),
-                        );
+                    if can_copy {
+                        article = article.child(MessageCopyButton {
+                            owner: copy_owner,
+                            index,
+                            group_name: msg_group,
+                            icon: copy_icon,
+                            label: copy_label,
+                            copied: is_copied,
+                            theme,
+                        });
+                    }
 
                     content = content.child(article);
                 }
@@ -1171,14 +1250,18 @@ fn render_timeline_contents(
                     .aria_label(SharedString::from(spoken))
                     .flex()
                     .flex_col()
-                    .items_end()
+                    .w_full()
                     .min_w_0()
                     .pb(px(tokens::SPACE_12XL))
                     .child(
                         div()
-                            .max_w(relative(0.8))
-                            .p(px(tokens::SPACE_9XL))
+                            .w_full()
+                            .min_w_0()
+                            .px(px(tokens::SPACE_9XL))
+                            .py(px(tokens::SPACE_3XL))
                             .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
+                            .border_1()
+                            .border_color(theme.border)
                             .bg(user_bg)
                             .text_color(theme.muted)
                             .text_size(px(tokens::TEXT_SIZE_BODY))
@@ -1190,7 +1273,7 @@ fn render_timeline_contents(
                         div()
                             .flex()
                             .items_center()
-                            .min_h(px(tokens::SPACE_16XL))
+                            .pt(px(tokens::SPACE_SM))
                             .text_size(px(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
                             .child(sending.to_owned()),
@@ -2572,5 +2655,139 @@ mod tests {
         assert_eq!(del_g1.state, work::WorkState::Failed);
         assert_eq!(del_g1.label_key, "assistant.work.actionDone");
         assert_eq!(del_g1.status_key, Some("assistant.toolPhaseFailed"));
+    }
+
+    #[gpui::test]
+    fn calm_single_column_copy_button_never_covers_text_and_stays_accessible_at_320(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = DocumentTab {
+            tab: "tab-calm-320".into(),
+            document: Some(1),
+        };
+        let key = Key::for_test(owner.clone(), "codex");
+        let mut user = Message::says(
+            Role::User,
+            "Check the table on page 14 and add bookmarks for each genus.",
+        );
+        user.images = vec!["p14-table-crop.png".into()];
+        let answer = Message::says(
+            Role::Assistant,
+            "Added six genus bookmarks from the identification key on page 14 through the appendix without gaps or overlap.",
+        );
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+            seed_conversation(&owner, &key, vec![user, answer], Vec::new(), cx);
+        });
+        let harness_owner = owner.clone();
+        let handle = cx.open_window(size(px(320.), px(440.)), |_, _| TimelineHarness {
+            owner: harness_owner,
+            key,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let user_box = cx.debug_bounds("assistant-user-bubble-0").unwrap();
+        let body_box = cx.debug_bounds("assistant-message-body-1").unwrap();
+        let copy_box = cx.debug_bounds("assistant-copy-message-1").unwrap();
+
+        assert!(
+            (f32::from(user_box.left()) - f32::from(body_box.left())).abs() <= 1.0
+                && (f32::from(user_box.size.width) - f32::from(body_box.size.width)).abs() <= 1.0,
+            "user bubble must share full single column with answer: user={user_box:?} body={body_box:?}"
+        );
+        assert!(
+            f32::from(copy_box.top()) >= f32::from(body_box.bottom()) - 0.5,
+            "copy button must never overlap answer text at 320px: copy={copy_box:?} body={body_box:?}"
+        );
+        cx.update(|window, cx| {
+            let copy_label = text(cx, "assistant.copyMessage");
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == copy_label),
+                "screen reader must always find the Copy button even when unhovered"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn error_collapses_to_muted_notice_when_retry_starts_or_later_message_follows(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = DocumentTab {
+            tab: "tab-error-retry".into(),
+            document: Some(1),
+        };
+        let key = Key::for_test(owner.clone(), "codex");
+        let err = Message::notice(Notice::localized(
+            "dialogs.agentAssistant.turnFailed",
+            &[("provider", "Codex"), ("detail", "timeout")],
+        ));
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+            seed_conversation(
+                &owner,
+                &key,
+                vec![Message::says(Role::User, "Compare page 18."), err],
+                Vec::new(),
+                cx,
+            );
+        });
+        let harness_owner = owner.clone();
+        let harness_key = key.clone();
+        let handle = cx.open_window(size(px(360.), px(440.)), |_, _| TimelineHarness {
+            owner: harness_owner,
+            key: harness_key,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("assistant-error-1").is_some());
+        assert!(cx.debug_bounds("assistant-notice-1").is_none());
+
+        // Starting a retry ("Working") collapses the old error into one muted notice line.
+        cx.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open(&key, crate::assistant::providers::Driver::Codex);
+            chat.status = Status::Running;
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("assistant-error-1").is_none());
+        assert!(cx.debug_bounds("assistant-notice-1").is_some());
+
+        // Once the retry settles and a later turn exists, the older error stays muted.
+        cx.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open(&key, crate::assistant::providers::Driver::Codex);
+            chat.status = Status::Idle;
+            chat.messages
+                .push(Message::says(Role::Assistant, "Retried answer."));
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("assistant-error-1").is_none());
+        assert!(cx.debug_bounds("assistant-notice-1").is_some());
     }
 }

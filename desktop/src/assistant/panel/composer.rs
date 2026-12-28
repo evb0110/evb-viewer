@@ -725,7 +725,6 @@ pub(super) fn render_composer(
     owner: &DocumentTab,
     target: Rc<Target>,
     has_document: bool,
-    show_presets: bool,
     waiting_on_check: bool,
     status: Option<&Status>,
     field: Entity<Field>,
@@ -999,14 +998,6 @@ pub(super) fn render_composer(
     let send_target = target.clone();
     let paste_owner = owner.clone();
     let explicit_paste_owner = owner.clone();
-    let presets_el = (has_document && show_presets).then(|| {
-        render_presets(
-            target,
-            waiting_on_check || provider_reason.is_some(),
-            theme,
-            cx,
-        )
-    });
 
     field.update(cx, |field, _| {
         field.set_accessible_label(placeholder.clone())
@@ -1111,32 +1102,21 @@ pub(super) fn render_composer(
                 ),
         );
 
-    if presets_el.is_some() || provider_notice.is_some() {
+    if let Some(notice) = provider_notice {
         div()
             .min_h_0()
             .flex_shrink(1.)
             .flex()
             .flex_col()
-            .when_some(presets_el, |el, presets| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .px(px(tokens::SPACE_9XL))
-                        .pt(px(tokens::SPACE_LG))
-                        .child(presets),
-                )
-            })
-            .when_some(provider_notice, |el, notice| {
-                el.child(
-                    div()
-                        .id("assistant-provider-notice-scroll")
-                        .min_h_0()
-                        .flex_shrink(1.)
-                        .max_h(px(f32::from(window.viewport_size().height) * 0.25))
-                        .overflow_y_scroll()
-                        .child(notice),
-                )
-            })
+            .child(
+                div()
+                    .id("assistant-provider-notice-scroll")
+                    .min_h_0()
+                    .flex_shrink(1.)
+                    .max_h(px(f32::from(window.viewport_size().height) * 0.25))
+                    .overflow_y_scroll()
+                    .child(notice),
+            )
             .child(composer_card)
             .into_any_element()
     } else {

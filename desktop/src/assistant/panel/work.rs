@@ -384,6 +384,22 @@ impl RenderOnce for WorkGroupTrigger {
     }
 }
 
+/// Colour for one inner step row's icon and status word. The step's name
+/// always stays in normal muted ink; red is reserved strictly for the final
+/// unrecovered error of a failed turn.
+fn work_entry_colors(
+    summary_state: WorkState,
+    entry_state: WorkState,
+    is_final_error: bool,
+    theme: Theme,
+) -> (gpui::Hsla, gpui::Hsla) {
+    if summary_state == WorkState::Failed && entry_state == WorkState::Failed && is_final_error {
+        (theme.error, theme.error)
+    } else {
+        (theme.muted, theme.dimmed)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_work_group(
     owner: &DocumentTab,
@@ -461,6 +477,15 @@ pub(super) fn render_work_group(
         #[cfg(test)]
         BUILT_WORK_ENTRIES.with(|n| n.set(n.get() + items.len()));
         let mono = mono_font(cx);
+        let final_error_id = (summary.state == WorkState::Failed)
+            .then(|| {
+                items
+                    .iter()
+                    .rev()
+                    .find(|i| i.status == WorkItemStatus::Failed)
+                    .map(|i| i.id)
+            })
+            .flatten();
         let entries: Vec<AnyElement> = items
             .iter()
             .enumerate()
@@ -473,16 +498,12 @@ pub(super) fn render_work_group(
                     .as_deref()
                     .filter(|detail| !detail.trim().is_empty())
                     .or_else(|| (!item.text.trim().is_empty()).then_some(item.text.as_str()));
-                let icon_color = if desc.state == WorkState::Failed {
-                    theme.error
-                } else {
-                    theme.muted
-                };
-                let status_color = if desc.state == WorkState::Failed {
-                    theme.error
-                } else {
-                    theme.dimmed
-                };
+                let (icon_color, status_color) = work_entry_colors(
+                    summary.state,
+                    desc.state,
+                    final_error_id == Some(item.id),
+                    theme,
+                );
 
                 let mut entry = div()
                     .id(("assistant-work-entry", item.id))
@@ -578,7 +599,10 @@ pub(super) fn render_work_group(
                 .flex_col()
                 .w_full()
                 .min_w_0()
-                .pl(px(tokens::ASSISTANT_WORK_INDENT))
+                .ml(px(tokens::SPACE_LG))
+                .pl(px(tokens::SPACE_9XL))
+                .border_l_1()
+                .border_color(theme.border)
                 .children(entries),
         );
     }
@@ -1311,5 +1335,30 @@ mod tests {
         eprintln!(
             "work_group_200_items: collapsed_built={collapsed_built} ({collapsed_us}us) vs open_built={open_built} ({open_us}us)"
         );
+    }
+
+    #[test]
+    fn failed_inner_step_uses_muted_color_in_finished_turn_and_red_only_for_final_error() {
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            // Finished (succeeded) turn: failed inner step keeps muted icon & dimmed "Failed" word.
+            assert_eq!(
+                work_entry_colors(WorkState::Completed, WorkState::Failed, false, theme),
+                (theme.muted, theme.dimmed)
+            );
+            assert_eq!(
+                work_entry_colors(WorkState::Completed, WorkState::Failed, true, theme),
+                (theme.muted, theme.dimmed)
+            );
+            // Failed turn: earlier inner failed step stays muted; only the final error is red.
+            assert_eq!(
+                work_entry_colors(WorkState::Failed, WorkState::Failed, false, theme),
+                (theme.muted, theme.dimmed)
+            );
+            assert_eq!(
+                work_entry_colors(WorkState::Failed, WorkState::Failed, true, theme),
+                (theme.error, theme.error)
+            );
+        }
     }
 }
