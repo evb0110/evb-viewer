@@ -1528,8 +1528,8 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
 
 pub(crate) enum CombineInput {
     Sent(Vec<PathBuf>),
-    /// One picker selection, in request order even when a drive answers late.
-    Picked(Rc<PictureSelection>, Vec<(u64, PathBuf)>),
+    /// One picker selection, in natural filename order even when a drive answers late.
+    Picked(Rc<PictureSelection>, Vec<PathBuf>),
 }
 
 pub(crate) fn combine_input(input: CombineInput, cx: &mut App) {

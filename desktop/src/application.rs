@@ -450,11 +450,11 @@ impl<T> Queue<Result<Grant, Error>, T> {
         })
     }
 
-    fn take_pictures(&mut self, group: &Rc<PictureSelection>) -> Vec<(u64, PathBuf)> {
+    fn take_pictures(&mut self, group: &Rc<PictureSelection>) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         self.items.retain(|item| {
             if item.pictures.as_ref() == Some(group) && item.grant.is_some() {
-                paths.push((item.id, item.path.clone()));
+                paths.push(item.path.clone());
                 return false;
             }
             true
@@ -1046,7 +1046,7 @@ fn pump(cx: &mut App) {
     while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
         let workspace = cx.global_mut::<Workspace>();
         let paths = workspace.queue.take_pictures(&group);
-        for (_, path) in &paths {
+        for path in &paths {
             workspace.ahead.settled(path);
         }
         session::combine_input(session::CombineInput::Picked(group, paths), cx);
@@ -1672,26 +1672,70 @@ mod tests {
                 assert_eq!(queue.start().len(), 2);
             } else {
                 let group = queue.ready_pictures().unwrap();
-                assert_eq!(
-                    queue.take_pictures(&group),
-                    [(1, files[0].clone()), (2, files[1].clone())]
-                );
+                assert_eq!(queue.take_pictures(&group), files);
                 assert!(queue.items.is_empty());
             }
         }
     }
 
     #[gpui::test]
-    fn stalled_picture_leaves_the_others_in_picker_order(cx: &mut gpui::TestAppContext) {
-        check_stalled_picture(cx, &["z.png", "slow.png", "a.png"], false);
+    fn pictures_chosen_together_go_in_natural_name_order(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::window::{self, Seed};
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = ["page 10.png", "page 2.png", "page 1.png"];
+        let files: Vec<_> = chosen.iter().map(|name| dir.path().join(name)).collect();
+        for path in &files {
+            std::fs::write(path, b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let options = cx.update(session::tests::test_session);
+        cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            submit(files.clone(), cx);
+            let workspace = cx.global_mut::<Workspace>();
+            workspace.presenting = false;
+            let queue = &mut workspace.queue;
+            queue.probing = 0;
+            for (id, path) in queue.start_probes() {
+                queue.identified(id, probe(path));
+            }
+            pump(cx);
+        });
+        cx.run_until_parked();
+        let names = cx.read(|cx| {
+            let window = session::workspaces(cx)[0].read(cx).unwrap();
+            window
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .combine_names_for_test()
+        });
+        assert_eq!(names, ["page 1.png", "page 2.png", "page 10.png"]);
+    }
+
+    #[gpui::test]
+    fn stalled_picture_and_late_reply_keep_natural_name_order(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(
+            cx,
+            &["page 10.png", "page 2.png", "page 1.png"],
+            &["page 1.png", "page 10.png"],
+            &["page 1.png", "page 2.png", "page 10.png"],
+            false,
+        );
     }
 
     #[gpui::test]
     fn stalled_picture_cancel_ignores_a_late_answer(cx: &mut gpui::TestAppContext) {
-        check_stalled_picture(cx, &["z.png", "slow.png"], true);
+        check_stalled_picture(cx, &["z.png", "slow.png"], &["z.png"], &["z.png"], true);
     }
 
-    fn check_stalled_picture(cx: &mut gpui::TestAppContext, chosen: &[&str], cancel_slow: bool) {
+    fn check_stalled_picture(
+        cx: &mut gpui::TestAppContext,
+        chosen: &[&str],
+        ready: &[&str],
+        final_names: &[&str],
+        cancel_slow: bool,
+    ) {
         use crate::workspace::window::{self, Seed};
         let dir = tempfile::tempdir().unwrap();
         let files: Vec<_> = chosen.iter().map(|name| dir.path().join(name)).collect();
@@ -1730,8 +1774,6 @@ mod tests {
         cx.run_until_parked();
         cx.executor().advance_clock(FIRST_BATCH_BUDGET);
         cx.run_until_parked();
-        let mut ready = chosen.to_vec();
-        ready.remove(1);
         assert_eq!(names(cx), ready);
         cx.read(|cx| assert_eq!(pending_file(cx), files[1].file_name()));
         cx.update(|cx| {
@@ -1744,11 +1786,7 @@ mod tests {
             pump(cx);
         });
         cx.run_until_parked();
-        if cancel_slow {
-            assert_eq!(names(cx), ready);
-        } else {
-            assert_eq!(names(cx), chosen);
-        }
+        assert_eq!(names(cx), final_names);
         cx.read(|cx| assert_eq!(pending(cx), 0));
     }
 
