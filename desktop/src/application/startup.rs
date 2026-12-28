@@ -580,6 +580,7 @@ pub(crate) fn tell(message: &str) {
 /// The receiver stays with the activation loop. No file moves until the workspace can open it.
 pub(crate) struct Checking {
     initial: bool,
+    profile: Option<std::path::PathBuf>,
     sender: mpsc::UnboundedSender<Activation>,
     pub(super) shell: Option<WindowHandle<CheckWindow>>,
     pub(super) quit: bool,
@@ -591,9 +592,14 @@ pub(crate) struct Checking {
 impl Global for Checking {}
 
 impl Checking {
-    pub(crate) fn new(initial: bool, sender: mpsc::UnboundedSender<Activation>) -> Self {
+    pub(crate) fn new(
+        initial: bool,
+        sender: mpsc::UnboundedSender<Activation>,
+        profile: Option<std::path::PathBuf>,
+    ) -> Self {
         Self {
             initial,
+            profile,
             sender,
             shell: None,
             quit: false,
@@ -648,12 +654,23 @@ pub(crate) fn hold_quit(cx: &mut App) -> bool {
     true
 }
 
-pub(super) fn display(language: Strings, cx: &mut App) {
-    // No path, writer, assistant, usage counter or live profile.
-    let mut display = Settings::load(None);
-    display.active.strings = language;
-    cx.set_global(display);
-    crate::ui::install(cx);
+pub(super) fn early_language(profile: Option<&Path>) -> Strings {
+    profile.map_or_else(Strings::default, language_of)
+}
+
+pub(super) fn strings(cx: &App) -> Strings {
+    cx.try_global::<Settings>().map_or_else(
+        || early_language(cx.global::<Checking>().profile.as_deref()),
+        |settings| settings.active.strings.clone(),
+    )
+}
+
+pub(super) fn install_settings(settings: Settings, cx: &mut App) {
+    let first = !cx.has_global::<Settings>();
+    cx.set_global(settings);
+    if first {
+        crate::ui::install(cx);
+    }
 }
 
 pub(super) async fn show_progress(cx: &mut gpui::AsyncApp) {
@@ -697,6 +714,12 @@ pub(crate) struct CheckWindow(gpui::FocusHandle);
 
 pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<CheckWindow>>> {
     use gpui::*;
+    if !cx.has_global::<Settings>() {
+        // Only the progress window needs temporary settings. No live profile or writer.
+        let mut display = Settings::load(None);
+        display.active.strings = strings(cx);
+        install_settings(display, cx);
+    }
     let bounds = Bounds::centered(None, size(px(520.), px(280.)), cx);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

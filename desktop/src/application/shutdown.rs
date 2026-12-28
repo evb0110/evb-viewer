@@ -798,10 +798,7 @@ fn listen(
                     let running = cx.has_global::<session::Session>();
                     let preparing = !running && ready.clone().now_or_never().is_none();
                     let reason = (preparing || (running && session::unsaved(cx))).then(|| {
-                        let strings = &cx
-                            .global::<crate::shell::settings::Settings>()
-                            .active
-                            .strings;
+                        let strings = super::startup::strings(cx);
                         strings
                             .text(if preparing { "errors.runtime.checkingSavedWork" } else { "activity.operationRecoverySnapshot" })
                             .to_owned()
@@ -1212,7 +1209,7 @@ mod tests {
             started.recv().unwrap();
             let (tx, rx) = mpsc::unbounded();
             let checked = app.update(|cx| {
-                cx.set_global(crate::shell::settings::Settings::load(None));
+                cx.set_global(startup::Checking::new(false, mpsc::unbounded().0, None));
                 listen(rx, h.owner.shared.clone(), cx)
             });
             let (reason, why) = std_mpsc::channel();
@@ -1221,6 +1218,7 @@ mod tests {
             tx.unbounded_send(Request::Preserve(query)).unwrap();
             app.run_until_parked();
             let reason = why.try_recv().unwrap();
+            assert!(!app.read(|cx| cx.has_global::<crate::shell::settings::Settings>()));
             let mut end = EndSession::default();
             assert!(!end.query(
                 false,

@@ -18,7 +18,7 @@ fn a_forwarded_file_stays_pending_through_quit_and_handover(cx: &mut gpui::TestA
         .unwrap();
     cx.update(session::tests::test_session);
     let task = cx.update(|cx| {
-        cx.set_global(Checking::new(false, tx.clone()));
+        cx.set_global(Checking::new(false, tx.clone(), None));
         open(cx)
     });
     cx.run_until_parked();
@@ -83,8 +83,7 @@ fn failed_start_has_no_live_writer_or_assistant(cx: &mut gpui::TestAppContext) {
     let (tx, _rx) = mpsc::unbounded();
     let task = cx.update(|cx| {
         crate::field::install(cx);
-        cx.set_global(Checking::new(true, tx));
-        display(language_of(dir.path()), cx);
+        cx.set_global(Checking::new(true, tx, Some(dir.path().to_owned())));
         open(cx)
     });
     cx.run_until_parked();
@@ -112,8 +111,7 @@ fn initial_files_get_a_choice_and_accepted_quit_refuses_further_deliveries(
     let (tx, _rx) = mpsc::unbounded();
     let task = cx.update(|cx| {
         crate::field::install(cx);
-        cx.set_global(Checking::new(true, tx.clone()));
-        display(Strings::default(), cx);
+        cx.set_global(Checking::new(true, tx.clone(), None));
         open(cx)
     });
     cx.run_until_parked();

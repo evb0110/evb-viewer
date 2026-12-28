@@ -1184,16 +1184,13 @@ pub fn run(
         stderr_line!("evb-viewer-next: unknown option {name}");
     }
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
-    let language = profile
-        .as_deref()
-        .map_or_else(Default::default, startup::language_of);
     let (done, result) = oneshot::channel();
     let source = profile.clone();
-    let words = language.clone();
     // The worker owns the instance until the verified store takes over. No Quit
     // signal can interrupt migration or escape into a later read of the copy list.
     let work = move || {
         let profile = source.as_deref();
+        let words = std::sync::LazyLock::new(|| startup::early_language(profile));
         let mut warnings = Vec::new();
         let (ready, exports) = startup::prepare(profile, |exports| {
             let installed = owner.as_ref().and_then(Instance::installed_profile);
@@ -1212,7 +1209,9 @@ pub fn run(
             }
             let startup = owner.as_ref().and_then(|owner| owner.startup(next.ready));
             let stable = profile.map(crate::stable_import::run_sync_default);
-            warnings = startup::migration(&words, next.notice.as_ref(), stable.as_ref());
+            if next.notice.is_some() || stable.as_ref().is_some_and(|s| !s.copied.is_empty()) {
+                warnings = startup::migration(&words, next.notice.as_ref(), stable.as_ref());
+            }
             let installed = installed.is_some();
             let store = crate::store::Store::for_session(owner, chosen)?;
             if let Some(store) = &store {
@@ -1250,15 +1249,18 @@ pub fn run(
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     #[cfg(windows)]
-    let driver_failed = graphics::prepare(profile.as_deref(), &language);
+    let driver_failed = graphics::prepare(
+        profile.as_deref(),
+        &startup::early_language(profile.as_deref()),
+    );
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let admission = tx.clone();
-    let refused = language.clone();
+    let refused = profile.clone();
     let reopen = tx.clone();
     app.on_open_urls(move |urls| {
         let paths = urls.iter().filter_map(|url| file_url(url)).collect();
         if tx.unbounded_send(Activation::Open(paths)).is_err() {
-            startup::tell(refused.text("errors.file.open"));
+            startup::tell(startup::early_language(refused.as_deref()).text("errors.file.open"));
         }
     });
     app.on_reopen(move |_| {
@@ -1276,8 +1278,11 @@ pub fn run(
             );
         }
         field::install(cx);
-        startup::display(language.clone(), cx);
-        cx.set_global(startup::Checking::new(!paths.is_empty(), admission));
+        cx.set_global(startup::Checking::new(
+            !paths.is_empty(),
+            admission,
+            profile.clone(),
+        ));
         let checked = shutdown::install(cx);
         cx.spawn(async move |cx| {
             let mut result = result.fuse();
@@ -1309,7 +1314,8 @@ pub fn run(
                     }
                 }
                 let files = missed.then_some(paths.as_slice());
-                let text = startup::exit_message(&language, &next_exports, error, files);
+                let text =
+                    startup::exit_message(&startup::strings(cx), &next_exports, error, files);
                 warnings.push(text);
                 #[cfg(windows)]
                 graphics::settled();
@@ -1337,7 +1343,7 @@ pub fn run(
                 Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
                 Some(_) => {
                     let message = cx.update(|cx| finish(None, cx));
-                    startup::installing_notice(store, &language, &message);
+                    startup::installing_notice(store, &settings.active.strings, &message);
                     cx.update(|cx| cx.quit());
                     return;
                 }
@@ -1347,7 +1353,7 @@ pub fn run(
                 return;
             }
             let (first, wait, initial, no_file_argument, to_combine) = cx.update(|cx| {
-                cx.set_global(settings);
+                startup::install_settings(settings, cx);
 
                 crate::ui::motion::follow_system(cx);
                 crate::ui::contrast::follow_system(cx);

@@ -825,7 +825,7 @@ fn quitting_during_start_keeps_unmarked_work_and_the_copy_list(cx: &mut gpui::Te
         let kept = left_out::keep_changes(&copy.root, "book", "drafts-1.json", &draft).unwrap();
         let app = cx.new_app();
         let (send, _receive) = futures::channel::mpsc::unbounded();
-        app.update(|cx| cx.set_global(Checking::new(false, send.clone())));
+        app.update(|cx| cx.set_global(Checking::new(false, send.clone(), None)));
         let ui = app.to_async();
         hooks::on(point, move || {
             ui.update(session::quit);
