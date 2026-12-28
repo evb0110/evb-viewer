@@ -190,13 +190,13 @@ describe('usePdfSinglePageNavigationController', () => {
         }
     });
 
-    it('uses page-local scroll coordinates in paged mode instead of the cumulative document track', async () => {
+    it.each([false, true])('keeps the requested last page until scrolling (continuous %s)', async (continuous) => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
             clientHeight: { value: 700 },
             clientWidth: { value: 900 },
-            scrollHeight: { value: 840 },
+            scrollHeight: { value: continuous ? 860 : 840 },
             scrollWidth: { value: 900 },
             scrollLeft: {
                 value: 0,
@@ -217,7 +217,7 @@ describe('usePdfSinglePageNavigationController', () => {
         const layout = buildPageLayoutMetrics({
             pageMetrics: Array.from({ length: 3 }, () => ({
                 width: 600,
-                height: 800,
+                height: continuous ? 260 : 800,
             })),
             totalPages: 3,
             viewMode: 'single',
@@ -240,7 +240,7 @@ describe('usePdfSinglePageNavigationController', () => {
                     currentPage: ref(1),
                     scaledMargin: ref(20),
                     viewMode: ref('single'),
-                    continuousScroll: ref(false),
+                    continuousScroll: ref(continuous),
                     isLoading: ref(false),
                     pdfDocument: shallowRef({ numPages: 3 } as IPdfDocument),
                     updateVisibleRange: vi.fn(),
@@ -266,6 +266,15 @@ describe('usePdfSinglePageNavigationController', () => {
             await vi.waitFor(() => {
                 expect(pageIndicator.value).toBe(3);
             });
+            if (continuous) {
+                expect(viewer.scrollTop).toBe(160);
+                controller.cancelProgrammaticNavigation('pointer-down');
+                expect(pageIndicator.value).toBe(3);
+                viewer.scrollTop -= 1;
+                controller.cancelProgrammaticNavigation('viewer-scroll-interaction');
+                expect(pageIndicator.value).toBe(2);
+                return;
+            }
             expect(getLayoutPageTop(layout, requirePageIndex(2))).toBeGreaterThan(viewer.scrollHeight);
             expect(viewportWrites.writes.at(-1)?.top).toBe(0);
             expect(viewer.scrollTop).toBe(0);

@@ -164,6 +164,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     let activeNavigationTicket: IDocumentNavigationTicket | null = null;
     let navigationRestartRequested = false;
     let pendingRelayout: IPdfPendingRelayout | null = null;
+    let jumpLanding: IPdfViewportPositionCommit | null = null;
     let heldRelayoutAnchor: {
         anchor: IPdfSemanticAnchor;
         left: number;
@@ -312,6 +313,16 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         getGeometryRevision: options.getGeometryRevision,
         resolveIndicatorPage: (anchor, previousPage) => {
             const container = options.viewerContainer.value;
+            // A tap can end a command without moving off its clamped destination.
+            if (
+                jumpLanding &&
+                jumpLanding.documentRevision === options.getDocumentRevision() &&
+                jumpLanding.left === container?.scrollLeft &&
+                jumpLanding.top === container.scrollTop
+            ) {
+                return jumpLanding.page;
+            }
+            jumpLanding = null;
             // Start anchors carry a known placement/segment transition while
             // geometry still describes the previous physical scroll origin.
             return container && geometry && options.continuousScroll.value && anchor.affinity === 'center'
@@ -440,6 +451,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             };
         },
         onPositionCommitted: (commit) => {
+            jumpLanding = commit.intentKind === 'relayout' || commit.intentKind === 'user-scroll' ? null : commit;
             options.onViewportPositionCommitted?.(commit);
         },
         // The point is placed again only when the released layout moved it
