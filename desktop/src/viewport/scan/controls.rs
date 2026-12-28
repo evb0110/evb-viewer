@@ -2764,6 +2764,7 @@ impl Viewer {
                         .then_some("scanCleanup.runDisabled.loadingChoices")
                 };
                 div()
+                    .id("scan-review-wait")
                     .text_color(theme.muted)
                     .when_some(reason, |el, key| {
                         let notice = strings.text(key).to_owned();
