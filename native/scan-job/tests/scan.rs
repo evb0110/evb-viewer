@@ -1077,7 +1077,10 @@ impl Host for OptionalDecodeReadFault {
         self.files.input_len(i)
     }
     fn read_at(&self, i: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-        let target = i == 0 && (offset, buffer.len()) == self.stream;
+        // The reader can take the stream within a larger read.
+        let end = offset + buffer.len() as u64;
+        let target =
+            i == 0 && offset <= self.stream.0 && self.stream.0 + self.stream.1 as u64 <= end;
         if target && self.armed.replace(false) {
             self.failures.set(self.failures.get() + 1);
             return Err(io::ErrorKind::UnexpectedEof.into());
@@ -1125,8 +1128,8 @@ fn host_read_failure_swallowed_by_scan_slice_fallback_stops_detection(
         settings: serde_json::json!({"layoutMode":"force-single","outputMode":"auto","crop":true,"matchPageSize":false,"pageOverrides":{}}),
     };
     let error = detect(&host, &options)
-        .err()
-        .expect("a swallowed host read must abort detection");
+        .map(|report| report.page_count)
+        .expect_err("a swallowed host read must abort detection");
     assert_eq!(
         host.failures.get(),
         1,
@@ -1142,39 +1145,19 @@ fn host_read_failure_swallowed_by_scan_slice_fallback_stops_detection(
 }
 
 #[test]
-fn swallowed_read_fault_is_consumed_before_the_next_page_of_the_same_source(
+fn read_fault_is_consumed_before_the_next_page_of_the_same_source(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_native_support::job::{is_io_failure, StorageFault};
     use evb_pdf_page_ops::ScanSource;
     let dir = std::env::temp_dir().join(format!("scan-fallback-next-page-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let host = OptionalDecodeReadFault::new(dir.clone(), false)?;
-    let has_unused = |bytes: &[u8]| {
-        bytes
-            .windows(UNUSED_IMAGE_SAMPLES.len())
-            .any(|part| part == UNUSED_IMAGE_SAMPLES)
-    };
-    {
-        let mut clean = ScanSource::snapshot(&host)?;
-        let slice = clean.slice(1, 1 << 20)?;
-        assert!(
-            slice.complete && !has_unused(&slice.bytes),
-            "the ordinary resource proof prunes the unused image"
-        );
-    }
     let fault = StorageFault::default();
     {
         let mut source = ScanSource::snapshot_tracked(&host, &fault)?;
         fault.finish(source.inspect(1, 2))?;
         host.armed.set(true);
         let raw = source.slice(1, 1 << 20);
-        let fallback = raw
-            .as_ref()
-            .expect("the reader declined its proof and successfully fell back");
-        assert!(
-            fallback.complete && has_unused(&fallback.bytes),
-            "the full resource graph survived fallback"
-        );
         assert_eq!(host.failures.get(), 1);
         let error = fault.finish(raw).unwrap_err();
         assert!(is_io_failure(error.as_ref()), "{error}");

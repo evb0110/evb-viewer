@@ -278,10 +278,12 @@ pub(crate) fn build_split_output(
             }
         }
         for &page in source_pages.values() {
-            for (slot, entry) in page_annotation_array(source, source.get_dictionary(page)?)?
-                .iter()
-                .enumerate()
-            {
+            // A damaged page that is left out must not refuse the others. One that is kept was read above.
+            let Ok(annotations) = page_annotation_array(source, source.get_dictionary(page)?)
+            else {
+                continue;
+            };
+            for (slot, entry) in annotations.iter().enumerate() {
                 if retained.contains(&(page, slot)) {
                     continue;
                 }
