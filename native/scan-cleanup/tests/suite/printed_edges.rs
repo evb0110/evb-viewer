@@ -38,7 +38,8 @@ fn printed_heads_and_feet_survive_automatic_crop() {
     let mut lost = 0;
     let mut strips = 0;
     for kind in [
-        "ramp", "near", "grey", "colour", "folio", "texture", "faint", "photo", "black", "strip", "noise", "dirty",
+        "ramp", "near", "grey", "colour", "folio", "texture", "faint", "photo", "black", "strip",
+        "noise", "dirty",
     ] {
         // Leave a single backing row between reversed type and the paper.
         let printed = |x, b: usize, foot: bool| {
@@ -167,8 +168,10 @@ fn printed_heads_and_feet_survive_automatic_crop() {
                     let extent = 100 * inside / (W * DEPTH);
                     let permille = 1000 * visible / (W * DEPTH);
                     let sign = if kind == "faint" { -1 } else { 1 };
-                    if matches!(kind, "near" | "grey" | "colour" | "texture" | "faint" | "folio")
-                        && (contrast * sign < 50 || extent < 90)
+                    if matches!(
+                        kind,
+                        "near" | "grey" | "colour" | "texture" | "faint" | "folio"
+                    ) && (contrast * sign < 50 || extent < 90)
                     {
                         lost += 1;
                     }
