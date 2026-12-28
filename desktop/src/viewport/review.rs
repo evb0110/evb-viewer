@@ -3690,7 +3690,13 @@ pub(super) mod tests {
                 open_seeded_review(viewer, new.clone(), cx);
                 assert!(paragraph_fields(viewer)[0].read(cx).is_read_only());
                 assert!(viewer.previous_correction(cx).is_some());
-                viewer.review_read(Ok(Read::Unavailable), cx);
+                let mut incomplete = new.clone();
+                incomplete.incomplete = true;
+                for read in [Read::Unavailable, Read::Empty, Read::Page(incomplete)] {
+                    viewer.review_read(Ok(read), cx);
+                    assert!(viewer.previous_correction(cx).is_some());
+                }
+                viewer.review_read(Ok(Read::Page(original.clone())), cx);
                 assert!(viewer.previous_correction(cx).is_none());
                 viewer.review_read(Ok(Read::Page(new.clone())), cx);
             });
