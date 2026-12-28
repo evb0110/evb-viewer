@@ -34,7 +34,7 @@ use crate::{
         Store,
         directory::DocumentDirectory,
         fsio,
-        installed::next,
+        installed::{left_out, next},
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         meanwhile, reach, signed,
@@ -171,9 +171,82 @@ pub struct Workspace {
     pub restoring: bool,
 }
 
+impl Workspace {
+    fn single_pane(mut tabs: Vec<TabState>) -> Self {
+        let pane = super::model::new_id("pane");
+        for tab in &mut tabs {
+            tab.pane_id = Some(pane.clone());
+        }
+        let active_tab_id = tabs.first().map(|tab| tab.tab_id.clone());
+        Self {
+            native_placement: None,
+            version: 1,
+            captured_at: 0,
+            active_pane_id: Some(pane.clone()),
+            active_tab_id: active_tab_id.clone(),
+            layout: Some(Node::leaf(&pane)),
+            panes: vec![PaneState {
+                pane_id: pane,
+                tab_ids: tabs.iter().map(|tab| tab.tab_id.clone()).collect(),
+                active_tab_id,
+            }],
+            tabs,
+            not_reopened: None,
+            restoring: false,
+        }
+    }
+
+    fn places(&self, ids: &BTreeSet<String>) -> bool {
+        let panes = match &self.layout {
+            Some(layout) if layout.valid() => layout.panes(),
+            None if self.panes.len() == 1 => vec![self.panes[0].pane_id.clone()],
+            _ => return false,
+        };
+        let mut placed = BTreeSet::new();
+        let mut listed = self.panes.iter().flat_map(|p| &p.tab_ids);
+        panes.len() == self.panes.len()
+            && panes.len() <= super::layout::MAX_PANES
+            && panes
+                .iter()
+                .all(|id| self.panes.iter().any(|p| &p.pane_id == id))
+            && listed.all(|id| ids.contains(id) && placed.insert(id))
+            && placed.len() == ids.len()
+    }
+}
+
+impl TabState {
+    fn recover(
+        mut value: Value,
+        directories: &BTreeMap<String, String>,
+        partial: &mut bool,
+    ) -> Option<Self> {
+        let tab = Self::deserialize(&value).ok().or_else(|| {
+            *partial = true;
+            // Only tabId is required. Let the tab schema judge each other field independently.
+            value.as_object_mut()?.retain(|key, field| {
+                key == "tabId" || Self::deserialize(json!({"tabId":"_", (key): &*field})).is_ok()
+            });
+            Self::deserialize(&value)
+                .ok()
+                .filter(|tab| directories.contains_key(&tab.tab_id) || tab.has_document())
+        })?;
+        *partial |= (!value["scanReview"].is_null() && tab.scan_review.is_none())
+            || (!value["anchor"].is_null() && tab.anchor.is_none());
+        (!tab.tab_id.trim().is_empty()
+            && tab.holders < u64::MAX
+            && tab
+                .source_ref
+                .as_ref()
+                .is_none_or(|path| !path.trim().is_empty()))
+        .then_some(tab)
+    }
+}
+
 /// One window's checkpoint as stored: its view graph and each tab's document directory.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stored {
+    /// Read-only evidence that a replacement cannot stand for the whole original.
+    pub partial: bool,
     pub directories: BTreeMap<String, String>,
     pub workspace: Workspace,
 }
@@ -203,31 +276,94 @@ impl Stored {
         .expect("a checkpoint serializes")
     }
 
-    /// `Err` when the file is not a checkpoint envelope at all (kept as evidence), `Ok(None)` when the
-    /// envelope is sound but its window graph is not (taken by a claim, as the old app does).
+    /// Only a genuinely empty window is absent. A lost tab must leave evidence.
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
-        let value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        Ok(Self::record(bytes)?.filter(|s| {
+            s.partial
+                || !s.workspace.tabs.is_empty()
+                || !s.directories.is_empty()
+                || s.workspace
+                    .not_reopened
+                    .as_ref()
+                    .is_some_and(|lost| !lost.is_empty())
+        }))
+    }
+
+    /// Store inspection must distinguish a valid empty record from a broken one.
+    pub(crate) fn record(bytes: &[u8]) -> Result<Option<Self>, String> {
+        let mut value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
         }
         let mut directories = BTreeMap::new();
+        let mut invalid = BTreeSet::new();
         for (tab, entry) in value["tabs"].as_object().unwrap() {
-            let Some(directory) = entry["directory"]
+            if let Some(id) = entry["directory"]
                 .as_str()
                 .filter(|d| manifest::is_store_id(d))
-            else {
-                return Err("a checkpoint tab names no document directory".into());
-            };
-            directories.insert(tab.clone(), directory.to_owned());
+            {
+                directories.insert(tab.clone(), id.to_owned());
+            } else {
+                invalid.insert(tab.clone());
+            }
         }
-        let workspace = serde_json::from_value::<Workspace>(value["layout"]["checkpoint"].clone())
-            .ok()
-            .filter(|workspace| {
-                workspace.version == 1
-                    && workspace.panes.len() <= super::layout::MAX_PANES
-                    && workspace.layout.as_ref().is_none_or(Node::valid)
+        if value.get("layout").is_some_and(Value::is_null) && value["tabs"] == json!({}) {
+            return Ok(None);
+        }
+        let graph = value
+            .get_mut("layout")
+            .and_then(|v| v.get_mut("checkpoint"))
+            .filter(|v| v["version"] == 1)
+            .ok_or("unreadable window")?;
+        let raw = graph
+            .get_mut("tabs")
+            .and_then(Value::as_array_mut)
+            .ok_or("missing tabs")?;
+        let count = raw.len();
+        let mut ids = BTreeSet::new();
+        let mut partial = !invalid.is_empty();
+        let tabs: Vec<_> = std::mem::take(raw)
+            .into_iter()
+            .filter_map(|v| TabState::recover(v, &directories, &mut partial))
+            .filter(|tab| !invalid.contains(&tab.tab_id) && ids.insert(tab.tab_id.clone()))
+            .collect();
+        partial |= tabs.len() != count || directories.keys().any(|id| !ids.contains(id));
+        if let Some(entries) = graph.get_mut("notReopened").and_then(Value::as_array_mut) {
+            entries.retain(|entry| {
+                let valid = NotReopened::deserialize(entry).is_ok();
+                partial |= !valid;
+                valid
             });
-        Ok(workspace.map(|workspace| Self {
+        }
+        let workspace = match Workspace::deserialize(&*graph) {
+            Ok(w)
+                if count == 0
+                    && invalid.is_empty()
+                    && w.panes.iter().all(|p| p.tab_ids.is_empty()) =>
+            {
+                w
+            }
+            _ if tabs.is_empty() => return Err("no readable tabs".into()),
+            Ok(mut w) if w.places(&ids) => {
+                w.tabs = tabs;
+                w
+            }
+            _ => {
+                partial = true;
+                Workspace {
+                    captured_at: graph["capturedAt"].as_i64().unwrap_or_default(),
+                    restoring: graph["restoring"].as_bool().unwrap_or_default(),
+                    not_reopened: Option::deserialize(&graph["notReopened"]).ok().flatten(),
+                    native_placement: crate::shell::placement::Placement::decode(
+                        &graph["nativePlacement"],
+                    ),
+                    ..Workspace::single_pane(tabs)
+                }
+            }
+        };
+        partial |= !graph["nativePlacement"].is_null() && workspace.native_placement.is_none();
+        Ok(Some(Self {
+            partial,
             directories,
             workspace,
         }))
@@ -239,6 +375,10 @@ pub type Found = (String, Result<Option<Stored>, String>);
 
 /// Every window's checkpoint in a store. A crashed write's temporary file is no checkpoint.
 pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
+    read_records(root, |_, _| {})
+}
+
+fn read_records(root: &Path, mut damaged: impl FnMut(&str, &[u8])) -> io::Result<Vec<Found>> {
     let dir = root.join(WORKSPACES_DIR);
     let mut found = Vec::new();
     for name in fsio::list(&dir)? {
@@ -250,7 +390,13 @@ pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
         };
         let read = fs::read(dir.join(&name))
             .map_err(|error| error.to_string())
-            .and_then(|bytes| Stored::decode(&bytes));
+            .and_then(|bytes| {
+                let stored = Stored::decode(&bytes)?;
+                if stored.as_ref().is_some_and(|s| s.partial) {
+                    damaged(window, &bytes);
+                }
+                Ok(stored)
+            });
         found.push((window.to_owned(), read));
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -362,7 +508,12 @@ impl Checkpoints {
 
     pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
-        let mut found = self.read_all()?;
+        let mut failed = Vec::new();
+        let mut found = read_records(root, |owner, bytes| {
+            if left_out::keep_window(root, owner, bytes).is_err() {
+                failed.push(owner.to_owned());
+            }
+        })?;
         let uncopied = self.keep_waiting(&mut found, waiting);
         let (discarded, mut kept_originals) = self.settle_discarded(waiting);
         // A checkpoint may predate a Save As or the move of an open file.
@@ -370,9 +521,6 @@ impl Checkpoints {
         for (_, stored) in &mut found {
             let Ok(Some(stored)) = stored else { continue };
             for tab in &mut stored.workspace.tabs {
-                if !tab.has_document() {
-                    continue;
-                }
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
@@ -447,6 +595,8 @@ impl Checkpoints {
             kept_originals.extend(kept);
             recovered
         });
+        claim.taken.retain(|owner| !failed.contains(owner));
+        claim.unreadable.extend(failed);
         claim.kept_originals = kept_originals;
         claim.uncopied = uncopied;
         Ok(claim)
@@ -939,25 +1089,10 @@ fn plan(
     });
     if !unshown.is_empty() {
         if windows.is_empty() {
-            let pane = super::model::new_id("pane");
             windows.push(Stored {
+                partial: false,
                 directories: BTreeMap::new(),
-                workspace: Workspace {
-                    native_placement: None,
-                    version: 1,
-                    captured_at: 0,
-                    active_pane_id: Some(pane.clone()),
-                    active_tab_id: None,
-                    layout: Some(Node::leaf(&pane)),
-                    panes: vec![PaneState {
-                        pane_id: pane,
-                        tab_ids: Vec::new(),
-                        active_tab_id: None,
-                    }],
-                    tabs: Vec::new(),
-                    not_reopened: None,
-                    restoring: false,
-                },
+                workspace: Workspace::single_pane(Vec::new()),
             });
         }
         let target = windows.last_mut().unwrap();
@@ -1012,6 +1147,7 @@ mod tests {
     fn window(captured_at: i64, tabs: &[(&str, Option<&str>, Option<&str>)]) -> Stored {
         let pane = format!("pane-{captured_at}");
         Stored {
+            partial: false,
             directories: tabs
                 .iter()
                 .filter_map(|(tab, dir, _)| Some((tab.to_string(), (*dir)?.to_string())))
@@ -1097,6 +1233,191 @@ mod tests {
     }
 
     #[test]
+    fn damaged_session_keeps_ten_tabs_and_defaults_only_the_bad_view() {
+        let names: Vec<_> = (0..10).map(|i| format!("tab-{i}")).collect();
+        let tabs: Vec<_> = names.iter().map(|id| (id.as_str(), None, None)).collect();
+        let mut value: Value = serde_json::from_slice(&window(5, &tabs).encode()).unwrap();
+        let tab = &mut value["layout"]["checkpoint"]["tabs"][4];
+        tab["zoom"] = json!("bad");
+        tab["viewMode"] = json!(false);
+        tab["scanReview"] = json!(["digest", "choices"]);
+        let saved = Stored::decode(&serde_json::to_vec(&value).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(saved.partial);
+        assert_eq!(
+            saved.workspace.tabs[4].scan_review,
+            Some(("digest".into(), "choices".into()))
+        );
+        assert_eq!(saved.workspace.tabs.len(), 10);
+        for (i, tab) in saved.workspace.tabs.iter().enumerate() {
+            assert_eq!(tab.source_ref, Some(format!("/books/tab-{i}.pdf")));
+            assert_eq!(tab.current_page, Some(3));
+        }
+    }
+
+    #[test]
+    fn damaged_session_recovers_a_broken_layout_but_distinguishes_empty_from_unreadable() {
+        let mut value: Value =
+            serde_json::from_slice(&window(1, &[("a", None, None), ("b", None, None)]).encode())
+                .unwrap();
+        let decode = |v: &Value| Stored::decode(&serde_json::to_vec(v).unwrap());
+        value["layout"]["checkpoint"]["notReopened"] = json!([{"fileName":"later.pdf"}]);
+        value["layout"]["checkpoint"]["layout"] = json!("broken");
+        let saved = decode(&value).unwrap().unwrap();
+        assert!(saved.partial);
+        assert_eq!(
+            saved.workspace.not_reopened.unwrap()[0]
+                .file_name
+                .as_deref(),
+            Some("later.pdf")
+        );
+        assert_eq!(saved.workspace.panes.len(), 1);
+        assert_eq!(saved.workspace.panes[0].tab_ids, ["a", "b"]);
+        value["layout"]["checkpoint"]["tabs"] = json!([false, null]);
+        assert!(decode(&value).is_err());
+        assert_eq!(Stored::decode(&window(1, &[]).encode()), Ok(None));
+        value["layout"]["checkpoint"]["tabs"] = json!([]);
+        assert!(decode(&value).is_err(), "pane still names missing tabs");
+    }
+
+    #[test]
+    fn damaged_save_as_flag_keeps_the_generated_tabs_review() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let output = root.path().join("output.pdf");
+        fs::write(&output, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let edits = crate::pilot_edit::PilotEdit::generated_in(
+            &store,
+            root.path().join("Combined.pdf"),
+            &output,
+        )
+        .unwrap();
+        let id = edits.directory_id().unwrap();
+        let mut stored = window(1, &[("combined", Some(&id), None)]);
+        let tab = &mut stored.workspace.tabs[0];
+        tab.source_ref = None;
+        tab.file_name = Some("Combined.pdf".into());
+        tab.scan_review = Some(("lease".into(), "choices".into()));
+        let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
+        value["layout"]["checkpoint"]["tabs"][0]["requiresSaveAsOnFirstSave"] = json!("bad");
+        drop(edits);
+        let checkpoints = Checkpoints::new(store);
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+        let claim = checkpoints.plan_claim().unwrap();
+        assert_eq!(claim.documents(), 1);
+        let tab = &claim.windows[0].workspace.tabs[0];
+        assert_eq!(tab.tab_id, "combined");
+        assert_eq!(tab.requires_save_as_on_first_save, Some(true));
+        assert_eq!(tab.current_page, Some(3));
+        assert_eq!(tab.scan_review, stored.workspace.tabs[0].scan_review);
+    }
+
+    #[test]
+    fn repeated_interrupted_starts_keep_one_copy_and_one_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let checkpoints = Checkpoints::new(Store::open(root.path()).unwrap());
+        let mut value: Value =
+            serde_json::from_slice(&window(1, &[("a", None, None)]).encode()).unwrap();
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let strings = crate::shell::catalog::Strings::new(0);
+        for (zoom, copies, notices) in [("bad", 1, 1), ("bad", 1, 0), ("changed", 2, 1)] {
+            value["layout"]["checkpoint"]["tabs"][0]["zoom"] = json!(zoom);
+            fs::write(&path, value.to_string()).unwrap();
+            // A crash before handover leaves the original checkpoint in place.
+            assert_eq!(checkpoints.plan_claim().unwrap().taken, ["owner"]);
+            let untold = left_out::untold(root.path());
+            assert_eq!(untold.notices(root.path(), &strings).len(), notices);
+            untold.told(root.path()).unwrap();
+            assert_eq!(
+                fsio::list(&left_out::dir(root.path()))
+                    .unwrap()
+                    .iter()
+                    .filter(|name| name.starts_with("owner."))
+                    .count(),
+                copies
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_evidence_flush_keeps_the_original_window() {
+        use crate::store::drill::testing;
+        let root = tempfile::tempdir().unwrap();
+        let checkpoints = Checkpoints::new(Store::open(root.path()).unwrap());
+        let stored = window(1, &[("good", None, None)]);
+        let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
+        value["tabs"]["missing"] = json!({"directory":"draft"});
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        testing::on("full-sync", || {
+            Err(io::Error::other("failed evidence flush"))
+        });
+        let claim = checkpoints.plan_claim();
+        testing::clear();
+        let claim = claim.unwrap();
+        assert_eq!(claim.documents(), 1);
+        assert!(claim.taken.is_empty());
+        assert_eq!(claim.unreadable, ["owner"]);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn damaged_session_offers_an_omitted_tabs_unsaved_work_once() {
+        let root = crate::store::testing::scratch("damaged-tab");
+        let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
+        let stored = window(1, &[("good", None, None), ("bad", Some("draft"), None)]);
+        let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
+        value["layout"]["checkpoint"]["tabs"][1]["tabId"] = json!(42);
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let dir = root.join(DOCUMENTS_DIR).join("draft");
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest = manifest::Manifest::new("pdf".into(), None);
+        manifest.destination = Some(root.join("work.pdf").to_string_lossy().into());
+        manifest.drafts = Some("drafts-1.json".into());
+        fs::write(dir.join(MANIFEST_NAME), manifest::encode_bytes(&manifest)).unwrap();
+        let claim = checkpoints.plan_claim().unwrap();
+        assert!(claim.unreadable.is_empty());
+        assert_eq!(claim.documents(), 2);
+        assert_eq!(claim.windows[0].workspace.tabs[0].tab_id, "good");
+        assert_eq!(
+            claim.windows[0]
+                .directories
+                .values()
+                .filter(|id| *id == "draft")
+                .count(),
+            1
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        checkpoints.write("replacement", &claim.windows[0]).unwrap();
+
+        checkpoints
+            .hand_over("owner", &["replacement".into()])
+            .unwrap();
+        let saved = fs::read_dir(root.join("left-out"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        assert_eq!(fs::read(saved.path()).unwrap(), bytes);
+        let notice = left_out::untold(&root);
+        let strings = crate::shell::catalog::Strings::new(0);
+        assert!(notice.notices(&root, &strings)[0].contains(saved.path().to_str().unwrap()));
+        notice.told(&root).unwrap();
+        assert!(left_out::untold(&root).is_empty());
+        assert_eq!(checkpoints.plan_claim().unwrap().documents(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn placement_is_optional_and_damage_does_not_discard_tabs() {
         let old = window(5, &[("tab-a", Some("doc-1"), None)]);
         let mut value: Value = serde_json::from_slice(&old.encode()).unwrap();
@@ -1119,8 +1440,15 @@ mod tests {
         let mut absurd = valid;
         absurd["bounds"]["origin"]["x"] = json!(1e80);
         for broken in [Value::Null, json!("bad"), json!({"mode":"unknown"}), absurd] {
+            let partial = !broken.is_null();
             value["layout"]["checkpoint"]["nativePlacement"] = broken;
-            assert_eq!(decode(&value), old);
+            assert_eq!(
+                decode(&value),
+                Stored {
+                    partial,
+                    ..old.clone()
+                }
+            );
         }
     }
 
@@ -1136,7 +1464,14 @@ mod tests {
         ] {
             value["layout"]["checkpoint"]["tabs"][0]["anchor"] = odd.clone();
             let stored = Stored::decode(&serde_json::to_vec(&value).unwrap()).unwrap();
-            assert_eq!(stored.as_ref(), Some(&old), "{odd}");
+            assert_eq!(
+                stored.unwrap(),
+                Stored {
+                    partial: !odd.is_null(),
+                    ..old.clone()
+                },
+                "{odd}"
+            );
         }
         value["layout"]["checkpoint"]["tabs"][0]["fileName"] = json!("half HALF.pdf");
         let text = value.to_string().replace("HALF", r"\ud83d");

@@ -27,7 +27,7 @@ use crate::{
     shell::settings::Settings,
     store::lease::ReadLease,
 };
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
 
@@ -43,8 +43,8 @@ pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
-/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. A larger
-/// one is read after its first edit.
+/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
+/// local files also get a whole read when their change time is too recent to trust.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
 /// A failure remembers the command, never a destination or a replacement approval.
@@ -192,6 +192,7 @@ pub struct SharedDocument {
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
+    opening_witness: Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>>,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -399,6 +400,7 @@ impl SharedDocument {
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
+            opening_witness: None,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -658,12 +660,16 @@ impl SharedDocument {
             return;
         }
         let ready = self.edits.as_ref().is_none_or(PilotEdit::ready);
-        if (!ready || self.pending_scan.is_some())
+        // A restored draft may already have annotations before its first scan review.
+        if self.opening_witness.is_none()
+            && (!ready || self.scan.on_disk.is_some())
             && let Some(edits) = self.edits.clone()
         {
+            let (done, witness) = futures::channel::oneshot::channel();
+            self.opening_witness = Some(witness.shared());
             files::run_detached(self.destination(), cx.background_executor(), move || {
-                edits.remember_content(CONTENT_AT_OPEN_BYTES);
-                edits.remember_sample(CONTENT_AT_OPEN_BYTES);
+                edits.remember_opening(CONTENT_AT_OPEN_BYTES);
+                let _ = done.send(());
             });
         }
         if ready {

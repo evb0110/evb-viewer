@@ -4218,27 +4218,26 @@ impl WorkspaceWindow {
             let mut found = None;
             while let Ok(Some(entry)) = this.update(cx, |_, cx| session::pop_closed_tab(cx)) {
                 let path = entry.path.clone();
-                let mut asked =
-                    files::run(entry.path.clone(), cx.background_executor(), move || {
-                        path.metadata()
-                    })
-                    .fuse();
+                let mut asked = files::run(
+                    entry.path.clone(),
+                    cx.background_executor(),
+                    move || match path.metadata() {
+                        Ok(meta) => Some(meta.is_file()),
+                        Err(error) if super::recent::missing_on_disk(&path, &error) => Some(false),
+                        Err(_) => None,
+                    },
+                )
+                .fuse();
                 let mut limit = cx.background_executor().timer(REOPEN_LIMIT).fuse();
                 let metadata = futures::select_biased! {
                     found = asked => found,
-                    () = limit => Err(std::io::ErrorKind::TimedOut.into()),
+                    () = limit => None,
                 };
-                match metadata {
-                    Ok(metadata) if metadata.is_file() => {
-                        found = Some((entry, true));
-                        break;
-                    }
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        found = Some((entry, false));
-                        break;
-                    }
-                    // Gone, or a folder took the name: there is no file to come back to.
-                    _ => missing.push(entry.title),
+                if metadata == Some(false) {
+                    missing.push(entry.title);
+                } else {
+                    found = Some((entry, metadata.is_some()));
+                    break;
                 }
             }
             let shown = this.update_in(cx, |workspace, window, cx| {
@@ -5367,6 +5366,7 @@ impl WorkspaceWindow {
             }
         }
         Stored {
+            partial: false,
             directories,
             workspace: Workspace {
                 native_placement: Some(self.placement.clone()),

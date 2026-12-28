@@ -84,8 +84,17 @@ pub(super) fn publish(destination: &str, temp: Option<&str>) -> String {
     format!("{destination}\n{}", temp.unwrap_or_default())
 }
 
-fn dir(root: &Path) -> PathBuf {
+pub(crate) fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
+}
+
+pub(crate) fn keep_window(root: &Path, owner: &str, bytes: &[u8]) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let name = format!("{owner}.{:x}.json", Sha256::digest(bytes));
+    if durable_copy(root, &name, Some(bytes))? {
+        return Ok(());
+    }
+    publish_copy(root, &name, bytes)
 }
 
 fn document_place(root: &Path, id: &str) -> PathBuf {
@@ -227,6 +236,9 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                 WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
                     let (stored, _) = inspection::window(&place)?;
+                    if stored.partial {
+                        return Ok(None);
+                    }
                     let mut shown = stored.workspace.tabs.iter().filter(|t| t.has_document());
                     // A tab without a file shows a document that only the store can hold. A directory
                     // that is missing can be one an interrupted import still brings.
