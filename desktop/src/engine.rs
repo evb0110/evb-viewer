@@ -1330,11 +1330,10 @@ enum WireReply {
         missing_text: bool,
         #[serde(default)]
         substituted: bool,
-        provisional: Option<u64>,
+        #[serde(default)]
+        provisional: bool,
     },
-    FontsChanged {
-        generation: u64,
-    },
+    FontsReady,
     Data {
         generation: u64,
         data: Option<Value>,
@@ -1368,39 +1367,20 @@ fn tile_bytes(width: u32, height: u32) -> Option<usize> {
 
 type FontChange = futures::future::Shared<futures::channel::oneshot::Receiver<()>>;
 
-/// One wakeup shared by the tiles waiting on this process's font generation.
-/// Dropping the process also releases waiters on its obsolete outlines.
-#[derive(Default)]
+/// All early tiles wait on the same font list. Process exit releases them too.
 struct FontEvents {
-    generation: u64,
-    waiting: Option<(futures::channel::oneshot::Sender<()>, FontChange)>,
+    send: Option<futures::channel::oneshot::Sender<()>>,
+    ready: FontChange,
 }
 
-impl FontEvents {
-    fn advance(&mut self, generation: u64) {
-        if generation > self.generation {
-            self.generation = generation;
-            if let Some((send, _)) = self.waiting.take() {
-                let _ = send.send(());
-            }
-        }
-    }
-
-    fn changed_after(&mut self, seen: u64) -> FontChange {
+impl Default for FontEvents {
+    fn default() -> Self {
         use futures::FutureExt;
-        self.advance(seen);
-        if seen < self.generation {
-            let (send, receive) = futures::channel::oneshot::channel();
-            let _ = send.send(());
-            return receive.shared();
+        let (send, receive) = futures::channel::oneshot::channel();
+        Self {
+            send: Some(send),
+            ready: receive.shared(),
         }
-        self.waiting
-            .get_or_insert_with(|| {
-                let (send, receive) = futures::channel::oneshot::channel();
-                (send, receive.shared())
-            })
-            .1
-            .clone()
     }
 }
 
@@ -1428,11 +1408,13 @@ fn read_view_reply(reader: &mut impl BufRead, fonts: &mut FontEvents) -> Result<
         }
         let frame: Header =
             serde_json::from_slice(&line).map_err(|error| protocol(error.to_string()))?;
-        if let WireReply::FontsChanged { generation } = frame.reply {
+        if let WireReply::FontsReady = frame.reply {
             if frame.bytes != 0 {
                 return Err(protocol("font notification has a payload".into()));
             }
-            fonts.advance(generation);
+            if let Some(send) = fonts.send.take() {
+                let _ = send.send(());
+            }
         } else {
             break frame;
         }
@@ -1464,7 +1446,7 @@ fn read_view_reply(reader: &mut impl BufRead, fonts: &mut FontEvents) -> Result<
             _ => error.into(),
         })?;
     Ok(match reply {
-        WireReply::FontsChanged { .. } => unreachable!(),
+        WireReply::FontsReady => unreachable!(),
         WireReply::Opened { djvu: None } => Reply::Opened,
         WireReply::Interned { digest } => Reply::Interned(digest),
         WireReply::Opened {
@@ -1496,7 +1478,7 @@ fn read_view_reply(reader: &mut impl BufRead, fonts: &mut FontEvents) -> Result<
                 height,
                 reused,
                 substituted,
-                font_change: provisional.map(|seen| fonts.changed_after(seen)),
+                font_change: provisional.then(|| fonts.ready.clone()),
                 pixels: payload,
             };
             if partial {
@@ -2156,12 +2138,12 @@ mod tests {
 
     #[test]
     fn font_arrivals_do_not_consume_a_request_reply() {
-        let mut bytes = br#"{"type":"fonts-changed","generation":4,"bytes":0}
+        let mut bytes = br#"{"type":"fonts-ready","bytes":0}
 {"type":"released","bytes":0}
 "#
         .as_slice();
         let mut fonts = FontEvents::default();
-        let waiting = fonts.changed_after(3);
+        let waiting = fonts.ready.clone();
         let neighbour = waiting.clone();
         assert!(waiting.peek().is_none());
         assert!(matches!(
@@ -2171,8 +2153,7 @@ mod tests {
         use futures::FutureExt;
         assert!(waiting.now_or_never().is_some());
         assert!(neighbour.now_or_never().is_some());
-        assert!(fonts.changed_after(3).now_or_never().is_some());
-        assert!(fonts.changed_after(4).now_or_never().is_none());
+        assert!(fonts.ready.clone().now_or_never().is_some());
     }
 
     #[test]

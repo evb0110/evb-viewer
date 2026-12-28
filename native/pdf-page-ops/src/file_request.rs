@@ -104,7 +104,7 @@ pub trait FileRequestIo: Clone {
 
     /// Record missing text and installed font dependencies for this page.
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn note_text(&self, _missing: bool, _substituted: bool, _provisional: Option<u64>) {}
+    fn note_text(&self, _missing: bool, _substituted: bool, _provisional: bool) {}
 
     /// Only a desktop host opts in to validating and drawing larger pictures in bands.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
@@ -140,6 +140,14 @@ pub trait FileRequestIo: Clone {
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn release_prepared_tile_pages() {
     PREPARED_PAGES.take();
+}
+
+/// Drop only pages that drew before the installed font list was available.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn release_pending_font_pages() {
+    let mut pages = PREPARED_PAGES.take();
+    pages.retain(|(_, page)| !page.awaits_fonts());
+    PREPARED_PAGES.set(pages);
 }
 
 /// Frees the pictures kept for the next tile, but no page.
@@ -692,7 +700,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     self.host.note_text(
                         page.lacks_text(),
                         page.uses_system_fonts(),
-                        page.provisional_generation(),
+                        page.awaits_fonts(),
                     );
                     if let Some(key) = key {
                         keep_prepared_page(key, page, limit);

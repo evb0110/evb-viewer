@@ -27,7 +27,7 @@ use std::{
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread,
@@ -137,12 +137,9 @@ enum Reply {
         /// Some text on this page could not be drawn.
         missing_text: bool,
         substituted: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        provisional: Option<u64>,
+        provisional: bool,
     },
-    FontsChanged {
-        generation: u64,
-    },
+    FontsReady,
     Data {
         generation: u64,
         data: Option<Box<RawValue>>,
@@ -592,7 +589,7 @@ struct Host<'a> {
     partial: Cell<bool>,
     missing_text: Cell<bool>,
     substituted: Cell<bool>,
-    provisional: Cell<Option<u64>>,
+    provisional: Cell<bool>,
 }
 
 impl<'a> Host<'a> {
@@ -613,7 +610,7 @@ impl<'a> Host<'a> {
             partial: Cell::new(false),
             missing_text: Cell::new(false),
             substituted: Cell::new(false),
-            provisional: Cell::new(None),
+            provisional: Cell::new(false),
         }
     }
 
@@ -651,7 +648,7 @@ impl FileRequestIo for &Host<'_> {
         true
     }
 
-    fn note_text(&self, missing: bool, substituted: bool, provisional: Option<u64>) {
+    fn note_text(&self, missing: bool, substituted: bool, provisional: bool) {
         self.provisional.set(provisional);
         self.missing_text.set(missing);
         self.substituted.set(substituted);
@@ -715,7 +712,7 @@ impl FileRequestIo for &Host<'_> {
 }
 
 enum Incoming {
-    FontsChanged(u64),
+    FontsReady,
     Request(
         std::result::Result<Request, String>,
         Option<mpsc::SyncSender<()>>,
@@ -734,14 +731,14 @@ pub fn serve_with_idle_hook(
     output: impl Write,
     on_idle_release: impl FnMut(),
 ) -> io::Result<()> {
-    serve_inner(input, output, on_idle_release, |_| {})
+    serve_inner(input, output, on_idle_release, |_, _| {})
 }
 
 /// Installs the process font resolver with a wakeup for the view reply writer.
 pub fn serve_with_fonts(
     input: impl BufRead + Send,
     output: impl Write,
-    install: impl FnOnce(Arc<dyn Fn(u64) + Send + Sync>),
+    install: impl FnOnce(Arc<AtomicBool>, Box<dyn FnOnce() + Send>),
 ) -> io::Result<()> {
     serve_inner(input, output, || {}, install)
 }
@@ -750,7 +747,7 @@ fn serve_inner(
     input: impl BufRead + Send,
     output: impl Write,
     mut on_idle_release: impl FnMut(),
-    install: impl FnOnce(Arc<dyn Fn(u64) + Send + Sync>),
+    install: impl FnOnce(Arc<AtomicBool>, Box<dyn FnOnce() + Send>),
 ) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
@@ -758,12 +755,15 @@ fn serve_inner(
     let (tx, rx) = mpsc::channel::<Incoming>();
     let tx = Arc::new(tx);
     let wake = Arc::downgrade(&tx);
-    install(Arc::new(move |generation| {
-        if let Some(tx) = wake.upgrade() {
-            let _ = tx.send(Incoming::FontsChanged(generation));
-        }
-    }));
-    let mut watch_fonts = false;
+    let watch_fonts = Arc::new(AtomicBool::new(false));
+    install(
+        watch_fonts.clone(),
+        Box::new(move || {
+            if let Some(tx) = wake.upgrade() {
+                let _ = tx.send(Incoming::FontsReady);
+            }
+        }),
+    );
     thread::scope(|scope| {
         let cancelled = &cancelled_before;
         scope.spawn(move || {
@@ -822,12 +822,13 @@ fn serve_inner(
             };
             let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
-                Incoming::FontsChanged(generation) => {
-                    if watch_fonts {
+                Incoming::FontsReady => {
+                    evb_pdf_page_ops::release_pending_font_pages();
+                    if watch_fonts.load(Ordering::Acquire) {
                         serde_json::to_writer(
                             &mut output,
                             &Header {
-                                reply: Reply::FontsChanged { generation },
+                                reply: Reply::FontsReady,
                                 bytes: 0,
                             },
                         )?;
@@ -844,7 +845,7 @@ fn serve_inner(
                 ..
             }) = &request
             {
-                watch_fonts = *enabled;
+                watch_fonts.store(*enabled, Ordering::Release);
             }
             let generation = match &request {
                 Ok(
@@ -1037,7 +1038,7 @@ fn font_arrival_wakes_an_idle_view_without_a_tile_request() {
         serve_with_fonts(
             io::BufReader::new(server.try_clone().unwrap()),
             server,
-            |notify| send.send(notify).unwrap(),
+            |_, notify| send.send(notify).unwrap(),
         )
         .unwrap();
     });
@@ -1056,11 +1057,8 @@ fn font_arrival_wakes_an_idle_view_without_a_tile_request() {
     )
     .unwrap();
     assert_eq!(next()["type"], "opened");
-    receive.recv().unwrap()(7);
-    assert_eq!(
-        next(),
-        serde_json::json!({"type":"fonts-changed","generation":7,"bytes":0})
-    );
+    receive.recv().unwrap()();
+    assert_eq!(next(), serde_json::json!({"type":"fonts-ready","bytes":0}));
     writeln!(client, "\"close\"").unwrap();
     assert_eq!(next()["type"], "closed");
     worker.join().unwrap();

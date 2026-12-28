@@ -11,6 +11,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+const JAPANESE: &str = "<</Type/Font/Subtype/Type0/BaseFont/MS-Mincho/Encoding/90ms-RKSJ-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/MS-Mincho/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/FontDescriptor<</Type/FontDescriptor/FontName/MS-Mincho/Flags 6>>>>]>>";
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -93,6 +95,23 @@ fn render(home: &Scratch, font: &str, text: &str, missing: bool) -> Vec<u8> {
     let result: Value = serde_json::from_str(answer.lines().last().unwrap()).unwrap();
     let output = result["result"]["output"].as_str().expect(&answer);
     assert_eq!(fs::read(home.0.join(output)).unwrap(), frame[2], "{text}");
+    fs::remove_file(home.0.join(output)).unwrap();
+    let job = home.0.join("job.json");
+    fs::write(&job, request.to_string()).unwrap();
+    let file_run = Command::new(env!("CARGO_BIN_EXE_evb-engine"))
+        .arg("run")
+        .arg(job)
+        .env("HOME", &home.0)
+        .output()
+        .unwrap();
+    assert!(file_run.status.success());
+    let answer = String::from_utf8(file_run.stdout).unwrap();
+    let result: Value = serde_json::from_str(answer.lines().last().unwrap()).unwrap();
+    let output = result["result"]["output"].as_str().expect(&answer);
+    assert!(
+        fs::read(home.0.join(output)).unwrap() == frame[2],
+        "run job.json {text}"
+    );
     frame[2].to_vec()
 }
 
@@ -106,7 +125,7 @@ fn text_without_its_font_is_drawn_or_reported() {
         home.0.join(".fonts/msmincho.ttc"),
     )
     .unwrap();
-    let japanese = "<</Type/Font/Subtype/Type0/BaseFont/MS-Mincho/Encoding/90ms-RKSJ-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/MS-Mincho/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/FontDescriptor<</Type/FontDescriptor/FontName/MS-Mincho/Flags 6>>>>]>>";
+    let japanese = JAPANESE;
     // The installed face has a five-pixel bar for A. The original A in this
     // Japanese collection spans 34 columns and must keep both legs.
     let latin = render(&home, japanese, "<41>", false);
@@ -184,4 +203,88 @@ fn vertical_punctuation_uses_another_style_when_the_first_face_cannot_draw_it() 
     assert!(render(&home, font, "<8141>", false) == expected);
     fs::write(&regular, b"damaged").unwrap();
     assert!(render(&home, font, "<8141>", false) == expected);
+}
+
+#[test]
+fn list_ready_replaces_a_prepared_page_with_missing_text() {
+    use evb_pdf_tile::{set_system_fonts, SystemFont};
+    use std::{
+        io::{BufRead, BufReader, Read},
+        os::unix::net::UnixStream,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        },
+        task::Poll,
+        time::Duration,
+    };
+
+    let home = Scratch(std::env::temp_dir().join(format!("fonts-ready-{}", std::process::id())));
+    fs::create_dir_all(&home.0).unwrap();
+    let path = home.0.join("early.pdf");
+    fs::write(&path, pdf(JAPANESE, "<93FA>")).unwrap();
+    let ready = Arc::new(AtomicBool::new(false));
+    let listed = ready.clone();
+    let font = SystemFont::new(
+        Arc::new(include_bytes!("fixtures/boxes.ttf").as_slice()),
+        "",
+        400.,
+    )
+    .unwrap();
+    set_system_fonts(Arc::new(move |query| {
+        if listed.load(Ordering::Acquire) {
+            Poll::Ready(font.resolve(query))
+        } else {
+            Poll::Pending
+        }
+    }));
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (send, receive) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        evb_engine::view::serve_with_fonts(
+            BufReader::new(server.try_clone().unwrap()),
+            server,
+            |_, notify| send.send(notify).unwrap(),
+        )
+        .unwrap();
+    });
+    let mut input = BufReader::new(client.try_clone().unwrap());
+    let mut frame = || {
+        let mut line = String::new();
+        input.read_line(&mut line).unwrap();
+        let header: Value = serde_json::from_str(&line).unwrap();
+        let mut pixels = vec![0; header["bytes"].as_u64().unwrap() as usize];
+        input.read_exact(&mut pixels).unwrap();
+        (header, pixels)
+    };
+    writeln!(
+        client,
+        "{}",
+        json!({"open":{"path":path,"revision":"v1","watchFonts":true}})
+    )
+    .unwrap();
+    assert_eq!(frame().0["type"], "opened");
+    let render = |id: u32| json!({"render":{"generation":id,"page":1,"width":100,"height":100,"opaque":true,"matrix":[1,0,0,-1,0,100],"slice":{"intent":"display"}}});
+    writeln!(client, "{}", render(1)).unwrap();
+    let (early, first) = frame();
+    assert_eq!(early["provisional"], true, "{early}");
+    writeln!(client, "{}", render(2)).unwrap();
+    let (cached, second) = frame();
+    assert_eq!(cached["reused"], true, "{cached}");
+    assert!(first == second);
+    ready.store(true, Ordering::Release);
+    receive.recv().unwrap()();
+    assert_eq!(frame().0["type"], "fonts-ready");
+    writeln!(client, "{}", render(3)).unwrap();
+    let (fresh, third) = frame();
+    assert_eq!(fresh["reused"], false, "{fresh}");
+    assert_eq!(fresh["missingText"], false);
+    assert_eq!(fresh["substituted"], true);
+    assert!(first != third && dark(&third) > 100);
+    writeln!(client, "\"close\"").unwrap();
+    assert_eq!(frame().0["type"], "closed");
+    worker.join().unwrap();
 }

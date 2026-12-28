@@ -118,7 +118,8 @@ pub(crate) use decrypt::*;
 pub(crate) use equalize_sizes::*;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub use file_request::{
-    prepared_tile_page_bytes, release_held_tile_pictures, release_prepared_tile_pages,
+    prepared_tile_page_bytes, release_held_tile_pictures, release_pending_font_pages,
+    release_prepared_tile_pages,
 };
 pub use file_request::{FileOperation, FileReport, FileRequest, FileRequestIo, FileRequestRunner};
 pub(crate) use incremental::*;

@@ -3,29 +3,40 @@
 //! The engine resolves missing forms lazily, outside the desktop process.
 //! Only the filenames below can be opened.
 
-use evb_pdf_tile::{
-    set_system_fonts, CjkCollection, SystemFont, SystemFontMatch, SystemFontQuery, SystemGlyph,
-};
+use evb_pdf_tile::{set_system_fonts, CjkCollection, SystemFont, SystemFontQuery, SystemGlyph};
 use std::{
     cmp::Reverse,
     collections::HashMap,
     env,
     fs::File,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-    sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
+    sync::atomic::{AtomicBool, Ordering},
+    sync::OnceLock,
+    sync::{mpsc, Arc, Mutex, PoisonError},
+    task::Poll,
 };
 use CjkCollection::{Japanese, Korean, SimplifiedChinese, TraditionalChinese};
 use Script::{Alphabetic, Any, Regional};
 
 /// Lends the installed fonts to every page that this process draws.
-pub fn install(notify: Arc<dyn Fn(u64) + Send + Sync>) {
-    let cache = LazyLock::new(move || Mutex::new(Resolver::watch(folders(), notify)));
+pub fn install(interactive: Arc<AtomicBool>, notify: impl FnOnce() + Send + 'static) {
+    let cache = Resolver::watch(folders(), notify);
     set_system_fonts(Arc::new(move |query| {
-        cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .lookup(query)
+        // A job has no second frame. Only a subscribed view can draw early.
+        let resolver = if interactive.load(Ordering::Acquire) {
+            let Some(resolver) = cache.get() else {
+                return Poll::Pending;
+            };
+            resolver
+        } else {
+            cache.wait()
+        };
+        Poll::Ready(
+            resolver
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lookup(query),
+        )
     }));
 }
 
@@ -218,60 +229,59 @@ type Candidate = (Face, PathBuf, bool);
 type Matches = (Arc<Vec<Candidate>>, HashMap<Form, Option<SystemGlyph>>);
 const LIMIT: usize = 32 << 20;
 
+#[derive(Default)]
 struct Resolver {
     roots: Vec<Paths>,
-    deadline: std::time::Instant,
-    scanning: mpsc::Receiver<(usize, Paths)>,
-    reads: mpsc::Sender<PathBuf>,
-    results: mpsc::Receiver<Option<Vec<u8>>>,
-    pending: Option<PathBuf>,
-    arrivals: Arc<AtomicU64>,
     files: HashMap<PathBuf, Option<Arc<Vec<u8>>>>,
     faces: HashMap<(PathBuf, &'static str, bool), Option<SystemFont>>,
     orders: HashMap<Style, Matches>,
 }
 
 impl Resolver {
-    #[cfg(test)]
-    fn new(roots: Vec<PathBuf>) -> Self {
-        Self::watch(roots, Arc::new(|_| {}))
+    fn watch(
+        roots: Vec<PathBuf>,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Arc<OnceLock<Mutex<Self>>> {
+        let cache = Arc::new(OnceLock::new());
+        let ready = cache.clone();
+        if std::thread::Builder::new()
+            .spawn(move || {
+                let _ = ready.set(Mutex::new(Self::new(roots)));
+                notify();
+            })
+            .is_err()
+        {
+            let _ = cache.set(Mutex::new(Self::default()));
+        }
+        cache
     }
 
-    fn watch(roots: Vec<PathBuf>, notify: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
-        let arrivals = Arc::new(AtomicU64::new(0));
-        let (tx, scanning) = mpsc::channel();
-        for (i, root) in roots.iter().cloned().enumerate() {
+    fn new(roots: Vec<PathBuf>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let count = roots.len();
+        for (i, root) in roots.into_iter().enumerate() {
             let tx = tx.clone();
-            let clock = arrivals.clone();
-            let notify = notify.clone();
             let _ = std::thread::Builder::new().spawn(move || {
                 let _ = tx.send((i, discover(vec![root], 20_000)));
-                drop(tx);
-                notify(clock.fetch_add(1, Ordering::Release) + 1);
             });
         }
-        let (reads, requests) = mpsc::channel();
-        let (send, results) = mpsc::channel();
-        let clock = arrivals.clone();
-        let _ = std::thread::Builder::new().spawn(move || {
-            for path in requests {
-                if send.send(read_font(path, LIMIT)).is_err() {
-                    break;
-                }
-                notify(clock.fetch_add(1, Ordering::Release) + 1);
-            }
-        });
+        drop(tx);
+        Self::snapshot(count, rx)
+    }
+
+    // A stalled folder cannot hold up the other roots. Publish once, in search order.
+    fn snapshot(count: usize, rx: mpsc::Receiver<(usize, Paths)>) -> Self {
+        use std::time::{Duration, Instant};
+        let mut roots = vec![Paths::new(); count];
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while let Ok((i, paths)) =
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            roots[i] = paths;
+        }
         Self {
-            roots: vec![Paths::new(); roots.len()],
-            deadline: std::time::Instant::now() + std::time::Duration::from_millis(100),
-            scanning,
-            reads,
-            results,
-            pending: None,
-            arrivals,
-            files: HashMap::new(),
-            faces: HashMap::new(),
-            orders: HashMap::new(),
+            roots,
+            ..Self::default()
         }
     }
 }
@@ -301,24 +311,7 @@ fn style_key(query: &SystemFontQuery) -> Style {
 }
 
 impl Resolver {
-    fn lookup(&mut self, query: &SystemFontQuery) -> SystemFontMatch {
-        use std::time::{Duration, Instant};
-        // Snapshot before polling so a completion racing this lookup cannot be lost.
-        let seen = self.arrivals.load(Ordering::Acquire);
-        let incomplete = loop {
-            let wait = self.deadline.saturating_duration_since(Instant::now());
-            match self.scanning.recv_timeout(wait) {
-                Ok((i, paths)) => {
-                    self.roots[i] = paths;
-                    self.orders.clear();
-                }
-                Err(reason) => break reason == mpsc::RecvTimeoutError::Timeout,
-            }
-        };
-        if let (Some(path), Ok(data)) = (&self.pending, self.results.try_recv()) {
-            self.files.insert(path.clone(), data.map(Arc::new));
-            self.pending = None;
-        }
+    fn lookup(&mut self, query: &SystemFontQuery) -> Option<SystemGlyph> {
         let key = style_key(query);
         let query = &SystemFontQuery {
             collection: key.1,
@@ -346,33 +339,18 @@ impl Resolver {
         });
         let form = (query.character, query.selector, query.vertical);
         if let Some(hit) = forms.get(&form) {
-            return SystemFontMatch {
-                glyph: hit.clone(),
-                provisional: None,
-            };
+            return hit.clone();
         }
         let mut found = None;
-        let mut skipped = incomplete;
         for &(face, ref path, uncertain) in candidates.clone().iter() {
             if !self.files.contains_key(path) {
-                if self.pending.is_some() {
-                    skipped = true;
-                    continue;
-                }
                 let used: usize = self.files.values().flatten().map(|b| b.len()).sum();
                 if used > 2 * LIMIT {
                     self.files.clear();
                     self.faces.clear();
                     self.orders.clear();
                 }
-                if self.reads.send(path.clone()).is_err() {
-                    return SystemFontMatch::default();
-                }
-                let Ok(data) = self.results.recv_timeout(Duration::from_millis(100)) else {
-                    self.pending = Some(path.clone());
-                    skipped = true;
-                    continue;
-                };
+                let data = read_font(path.clone(), LIMIT);
                 self.files.insert(path.clone(), data.map(Arc::new));
             }
             let id = (path.clone(), face.1, query.bold);
@@ -382,16 +360,10 @@ impl Resolver {
                 .entry(id)
                 .or_insert_with(|| SystemFont::new(self.files[path].clone()?, face.1, weight));
             if let Some(mut glyph) = font.as_ref().and_then(|f| f.resolve(query)) {
-                glyph.uncertain = uncertain || skipped;
+                glyph.uncertain = uncertain;
                 found = Some(glyph);
                 break;
             }
-        }
-        if skipped {
-            return SystemFontMatch {
-                glyph: found,
-                provisional: Some((self.arrivals.clone(), seen)),
-            };
         }
         if let Some((_, forms)) = self.orders.get_mut(&key) {
             if forms.len() >= 512 {
@@ -399,10 +371,7 @@ impl Resolver {
             }
             forms.insert(form, found.clone());
         }
-        SystemFontMatch {
-            glyph: found,
-            provisional: None,
-        }
+        found
     }
 }
 
@@ -417,6 +386,7 @@ fn read_font(path: PathBuf, remaining: usize) -> Option<Vec<u8>> {
     {
         use rayon::prelude::*;
         use std::os::unix::fs::FileExt;
+        use std::sync::LazyLock;
         static POOL: LazyLock<Option<rayon::ThreadPool>> =
             LazyLock::new(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok());
         let chunk = bytes.len().div_ceil(4).max(4 << 20);
@@ -742,8 +712,8 @@ mod tests {
             Some(CjkCollection::SimplifiedChinese)
         );
     }
-    fn resolved(result: SystemFontMatch) -> SystemGlyph {
-        result.glyph.expect("expected a resident glyph")
+    fn resolved(result: Option<SystemGlyph>) -> SystemGlyph {
+        result.expect("expected a resident glyph")
     }
 
     fn fixture() -> PathBuf {
@@ -751,48 +721,34 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_root_does_not_hide_fonts_and_completion_restores_certainty() {
-        let mut resolver = Resolver::new(vec![]);
-        resolver.roots.resize(2, Paths::new());
-        let (tx, scanning) = mpsc::channel();
-        resolver.scanning = scanning;
-        let paths = Paths::from([("msmincho.ttc".into(), vec![fixture()])]);
-        tx.send((0, paths)).unwrap();
-        let q = query(b"MS-Mincho", '日', None);
-        assert!(resolved(resolver.lookup(&q)).uncertain);
-        tx.send((1, Paths::new())).unwrap();
-        drop(tx);
-        assert!(!resolved(resolver.lookup(&q)).uncertain);
+    fn a_blocked_root_does_not_hide_local_fonts() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((1, Paths::from([("msmincho.ttc".into(), vec![fixture()])])))
+            .unwrap();
+        let mut resolver = Resolver::snapshot(2, rx);
+        assert!(!resolved(resolver.lookup(&query(b"MS-Mincho", '日', None))).uncertain);
         let mut vertical = query(b"SourceHanSansSC", '日', None);
         vertical.vertical = true;
         assert!(resolved(resolver.lookup(&vertical)).uncertain);
     }
 
     #[test]
-    fn a_pending_read_keeps_resident_shapes_available() {
-        let mut resolver = Resolver::new(vec![]);
-        resolver.roots.push(Paths::from([
-            ("arial.ttf".into(), vec![fixture()]),
-            ("msmincho.ttc".into(), vec!["slow".into()]),
-        ]));
-        let local = query(b"Arial", 'Б', None);
-        resolved(resolver.lookup(&local));
-        let (tx, results) = mpsc::channel();
-        resolver.results = results;
-        let (reads, rx) = mpsc::channel();
-        resolver.reads = reads;
-        let slow = query(b"MS-Mincho", '日', None);
-        assert!(resolved(resolver.lookup(&slow)).uncertain);
-        assert!(resolver
-            .lookup(&query(b"MS-Mincho", '本', None))
-            .provisional
-            .is_some());
-        assert_eq!(rx.try_recv().unwrap(), PathBuf::from("slow"));
-        resolved(resolver.lookup(&local));
-        resolved(resolver.lookup(&query(b"Arial", '日', None)));
+    fn reloading_a_known_font_does_not_renew_pages() {
+        let root = env::temp_dir().join(format!("font-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::copy(fixture(), root.join("arial.ttf")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let cache = Resolver::watch(vec![root.clone()], move || tx.send(()).unwrap());
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        let mut resolver = cache.wait().lock().unwrap();
+        for _ in 0..3 {
+            resolved(resolver.lookup(&query(b"Arial", 'Б', None)));
+            resolver.files.clear();
+            resolver.faces.clear();
+            resolver.orders.clear();
+        }
         assert!(rx.try_recv().is_err());
-        tx.send(Some(std::fs::read(fixture()).unwrap())).unwrap();
-        assert!(!resolved(resolver.lookup(&slow)).uncertain);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

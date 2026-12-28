@@ -333,6 +333,8 @@ enum State<I> {
 #[derive(Debug)]
 struct Entry<I> {
     font_change: Option<gpui::Task<()>>,
+    /// The sharp image still on screen while its replacement is in flight.
+    prior: Option<(I, Lease)>,
     state: State<I>,
     lease: Lease,
     wanted: bool,
@@ -344,6 +346,17 @@ struct Entry<I> {
     base: bool,
     /// Last frame that painted it, for retained eviction order.
     painted: u64,
+}
+
+impl<I> Entry<I> {
+    fn image(&self) -> Option<&I> {
+        match &self.state {
+            State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
+                Some(image)
+            }
+            _ => self.prior.as_ref().map(|(image, _)| image),
+        }
+    }
 }
 
 /// Lossy JPEG preview decoded from the on-disk cache: serves the page list
@@ -845,6 +858,7 @@ impl<I> Tiles<I> {
                 key.clone(),
                 Entry {
                     font_change: None,
+                    prior: None,
                     state: State::Reserved,
                     lease,
                     wanted: true,
@@ -915,6 +929,7 @@ impl<I> Tiles<I> {
                 key,
                 Entry {
                     font_change: None,
+                    prior: None,
                     state: State::Reserved,
                     lease,
                     wanted: true,
@@ -993,6 +1008,7 @@ impl<I> Tiles<I> {
                 key.clone(),
                 Entry {
                     font_change: None,
+                    prior: None,
                     state: State::Reserved,
                     lease,
                     wanted: true,
@@ -1057,6 +1073,7 @@ impl<I> Tiles<I> {
                     key.clone(),
                     Entry {
                         font_change: None,
+                        prior: None,
                         state: State::Reserved,
                         lease,
                         wanted: true,
@@ -1214,6 +1231,7 @@ impl<I> Tiles<I> {
                         key.clone(),
                         Entry {
                             font_change: None,
+                            prior: None,
                             state: State::Reserved,
                             lease,
                             wanted: true,
@@ -1528,18 +1546,34 @@ impl<I> Tiles<I> {
     }
 
     pub fn font_changed(&mut self, key: &TileKey, ledger: &mut Ledger) {
-        if self
-            .entries
-            .get(key)
-            .is_some_and(|entry| entry.font_change.is_some())
-        {
-            let _ = self.retire(key, ledger);
-            self.replan = true;
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        if entry.font_change.take().is_none() {
+            return;
         }
+        if entry.wanted && !entry.ahead {
+            let old = std::mem::replace(&mut entry.state, State::Reserved);
+            if let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
+                old
+            {
+                let lease =
+                    std::mem::replace(&mut entry.lease, ledger.reserve_required(key.bytes()));
+                entry.prior = Some((image, lease));
+            } else {
+                entry.state = old;
+            }
+        } else {
+            self.retire(key, ledger);
+        }
+        self.replan = true;
     }
 
     fn retire(&mut self, key: &TileKey, ledger: &mut Ledger) -> Option<I> {
         let entry = self.entries.remove(key)?;
+        if let Some((image, lease)) = entry.prior {
+            self.draining.push((Some(image), lease, self.frame));
+        }
         match entry.state {
             State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
                 if entry.lease.gpu() == 0 {
@@ -1937,6 +1971,9 @@ impl<I> Tiles<I> {
             return;
         };
         if let Some(entry) = self.entries.remove(key) {
+            if let Some((image, lease)) = entry.prior {
+                self.draining.push((Some(image), lease, self.frame));
+            }
             slot.abandoned_lease = Some(entry.lease);
         }
     }
@@ -2148,6 +2185,9 @@ impl<I> Tiles<I> {
         if let Some(entry) = self.entries.get_mut(key)
             && matches!(entry.state, State::CpuReady)
         {
+            if let Some((old, lease)) = entry.prior.take() {
+                self.draining.push((Some(old), lease, self.frame));
+            }
             let base = entry.base;
             entry.state = if base {
                 State::Retained(image)
@@ -2224,22 +2264,18 @@ impl<I> Tiles<I> {
 
     /// The lossless engine image to paint for a wanted key, if it has one.
     pub fn image(&self, key: &TileKey) -> Option<&I> {
-        match &self.entries.get(key)?.state {
-            State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
-                Some(image)
-            }
-            _ => None,
-        }
+        self.entries.get(key)?.image()
     }
 
     /// Live CPU bytes split between page tiles and rail thumbnails.
     pub fn memory_breakdown(&self) -> TileMemoryBreakdown {
         let mut out = TileMemoryBreakdown::default();
         for entry in self.entries.values() {
+            let cpu = entry.lease.cpu() + entry.prior.as_ref().map_or(0, |(_, lease)| lease.cpu());
             if entry.thumbnail {
-                out.thumbnail_cpu_bytes += entry.lease.cpu();
+                out.thumbnail_cpu_bytes += cpu;
             } else {
-                out.page_cpu_bytes += entry.lease.cpu();
+                out.page_cpu_bytes += cpu;
             }
         }
         for entry in self.disk_thumbnails.values() {
@@ -2284,8 +2320,7 @@ impl<I> Tiles<I> {
     /// `(document, page)` across Save, page-op reopens, and annotation edits.
     pub fn thumbnail_image<'a>(&'a self, demand: &'a TileKey) -> Option<(&'a TileKey, &'a I)> {
         if let Some((key, entry)) = self.entries.get_key_value(demand)
-            && let State::UploadPending(image) | State::Visible(image) | State::Retained(image) =
-                &entry.state
+            && let Some(image) = entry.image()
         {
             return Some((key, image));
         }
@@ -2425,7 +2460,7 @@ impl<I> Tiles<I> {
             !entry.thumbnail
                 && !entry.base
                 && key.same_raster(probe)
-                && matches!(entry.state, State::Visible(_))
+                && (entry.prior.is_some() || matches!(entry.state, State::Visible(_)))
                 && entry.painted > 0
                 && entry.painted.saturating_add(1) >= self.frame
         })
@@ -2485,19 +2520,14 @@ impl<I> Tiles<I> {
         let frame = self.frame;
         for key in page_keys {
             let entry = self.entries.get(key);
-            let is_ready = entry.is_some_and(|entry| {
-                matches!(
-                    entry.state,
-                    State::UploadPending(_) | State::Visible(_) | State::Retained(_)
-                )
-            });
+            let is_ready = entry.and_then(Entry::image).is_some();
             if !is_ready {
                 all_ready = false;
             } else if !has_painted_same_raster
                 && let (Some(probe), Some(entry)) = (probe, entry)
                 && !entry.thumbnail
                 && !entry.base
-                && matches!(entry.state, State::Visible(_))
+                && (entry.prior.is_some() || matches!(entry.state, State::Visible(_)))
                 && entry.painted > 0
                 && entry.painted.saturating_add(1) >= frame
                 && key.same_raster(probe)
@@ -2571,7 +2601,7 @@ impl<I> Tiles<I> {
                 if entry.thumbnail || key.page < min_page || key.page > max_page {
                     continue;
                 }
-                let is_visible = matches!(entry.state, State::Visible(_));
+                let is_visible = entry.prior.is_some() || matches!(entry.state, State::Visible(_));
                 let is_ready_state = is_visible
                     || matches!(entry.state, State::Retained(_) | State::UploadPending(_));
                 if !is_ready_state {
@@ -2640,14 +2670,9 @@ impl<I> Tiles<I> {
                 .iter()
                 .filter_map(|key| {
                     let entry = self.entries.get(key)?;
-                    let image = match &entry.state {
-                        State::UploadPending(image)
-                        | State::Visible(image)
-                        | State::Retained(image) => image,
-                        _ => return None,
-                    };
+                    let image = entry.image()?;
                     let recently_visible = !entry.thumbnail
-                        && matches!(entry.state, State::Visible(_))
+                        && (entry.prior.is_some() || matches!(entry.state, State::Visible(_)))
                         && entry.painted > 0
                         && entry.painted.saturating_add(1) >= frame;
                     (recently_visible || summary.row_ready(key.rect[1])).then_some((key, image))
@@ -3021,6 +3046,7 @@ impl<I> Tiles<I> {
                 key,
                 Entry {
                     font_change: None,
+                    prior: None,
                     state: State::UploadPending(image),
                     lease,
                     wanted: false,
@@ -3099,6 +3125,7 @@ impl<I> Tiles<I> {
                 adopted_key,
                 Entry {
                     font_change: None,
+                    prior: None,
                     state: State::Retained(image),
                     lease: entry.lease,
                     wanted: false,
@@ -3187,6 +3214,16 @@ impl<I> Tiles<I> {
     /// adoption) while its GPU charge was still zero. True for that first paint.
     pub fn painted(&mut self, key: &TileKey, ledger: &mut Ledger) -> bool {
         let frame = self.frame;
+        if let Some(entry) = self.entries.get_mut(key)
+            && let Some((_, lease)) = &mut entry.prior
+        {
+            entry.painted = frame;
+            let first = lease.gpu() == 0;
+            if first {
+                ledger.charge_gpu(lease, key.bytes());
+            }
+            return first;
+        }
         if let Some(entry) = self.entries.get_mut(key)
             && matches!(
                 entry.state,
@@ -3671,17 +3708,33 @@ mod tests {
             );
             tiles.uploaded(&key, 1, &mut ledger);
         }
+        assert!(tiles.painted(&first, &mut ledger));
+        let original = ledger.used();
         tiles.watch_font(&first, gpui::Task::ready(()));
         assert_eq!(tiles.flaw(&first), Some(Flaw::MissingText));
         assert_eq!(tiles.flaw(&second), None);
         tiles.font_changed(&second, &mut ledger);
         assert!(!tiles.needs_plan());
         tiles.font_changed(&first, &mut ledger);
+        assert_eq!(tiles.image(&first), Some(&1));
+        assert_eq!(ledger.used(), original + first.bytes());
         assert_eq!(tiles.flaw(&first), None);
         assert!(tiles.needs_plan());
         tiles.plan(wanted, &mut ledger);
-        assert_eq!(tiles.next_request(3, &ledger), Some(first));
-        assert!(tiles.image(&second).is_some());
+        assert_eq!(tiles.next_request(3, &ledger), Some(first.clone()));
+        assert_eq!(tiles.image(&first), Some(&1));
+        assert_eq!(
+            tiles.delivered(3, true, &mut ledger),
+            Delivery::Ready(first.clone())
+        );
+        assert_eq!(tiles.image(&first), Some(&1));
+        tiles.uploaded(&first, 2, &mut ledger);
+        assert_eq!(tiles.image(&first), Some(&2));
+        assert!(tiles.painted(&first, &mut ledger));
+        assert!(tiles.frame_painted(&mut ledger).is_empty());
+        assert_eq!(tiles.frame_painted(&mut ledger), vec![1]);
+        assert_eq!(ledger.used(), original);
+        assert_eq!(tiles.image(&second), Some(&1));
         assert!(tiles.next_request(4, &ledger).is_none());
     }
 
