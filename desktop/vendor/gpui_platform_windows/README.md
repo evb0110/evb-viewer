@@ -7,6 +7,9 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
 Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
+**Text size.** `src/platform.rs` exposes the Windows accessibility text scale through
+GPUI. It forwards WinRT changes to the foreground executor before notifying the app.
+
 **Window placement.** `src/events.rs` ignores `WM_MOVE` for a minimized window before its
 deferred visibility notification can reach bounds observers.
 

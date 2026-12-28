@@ -1267,6 +1267,11 @@ pub fn run(
         }
         field::install(cx);
         cx.set_global(settings);
+        cx.on_text_scale_factor_change(|cx| {
+            cx.spawn(async move |cx| cx.update(App::refresh_windows))
+                .detach();
+        })
+        .detach();
         crate::ui::install(cx);
         crate::ui::motion::follow_system(cx);
         crate::ui::contrast::follow_system(cx);

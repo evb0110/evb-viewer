@@ -131,6 +131,8 @@ pub struct WindowsPlatform {
     has_package_identity: bool,
     app_identity: RefCell<Option<(String, String)>>,
     system_notifications: RefCell<SystemNotificationState>,
+    text_scale: Rc<Cell<f32>>,
+    text_subscription: RefCell<Option<(UISettings, i64)>>,
 }
 
 pub(crate) struct WindowsPlatformInner {
@@ -350,6 +352,8 @@ impl WindowsPlatform {
             drop_target_helper,
             app_identity: RefCell::new(None),
             system_notifications: RefCell::new(system_notifications),
+            text_scale: Rc::new(Cell::new(1.)),
+            text_subscription: RefCell::new(None),
         })
     }
 
@@ -729,6 +733,45 @@ impl Platform for WindowsPlatform {
             .callbacks
             .keyboard_layout_change
             .set(Some(callback));
+    }
+
+    fn text_scale_factor(&self) -> f32 {
+        self.text_scale.get()
+    }
+
+    fn on_text_scale_factor_change(&self, mut callback: Box<dyn FnMut()>) {
+        use futures::{StreamExt as _, channel::mpsc};
+        use windows::Foundation::TypedEventHandler;
+
+        let Ok(settings) = UISettings::new() else {
+            return;
+        };
+        // WinRT may notify on a worker. Only touch GPUI on its foreground executor.
+        let (send, mut changes) = mpsc::unbounded();
+        let notify = TypedEventHandler::<UISettings, IInspectable>::new(move |_, _| {
+            let _ = send.unbounded_send(());
+            Ok(())
+        });
+        let token = settings.TextScaleFactorChanged(&notify);
+        let scale = self.text_scale.clone();
+        scale.set(settings.TextScaleFactor().unwrap_or(1.) as f32);
+        let Ok(token) = token else { return };
+        if let Some((old, cookie)) = self
+            .text_subscription
+            .replace(Some((settings.clone(), token)))
+        {
+            let _ = old.RemoveTextScaleFactorChanged(cookie);
+        }
+        self.foreground_executor
+            .spawn(async move {
+                while changes.next().await.is_some() {
+                    if let Ok(value) = settings.TextScaleFactor() {
+                        scale.set(value as f32);
+                        callback();
+                    }
+                }
+            })
+            .detach();
     }
 
     fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
@@ -1659,6 +1702,9 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
+        if let Some((settings, token)) = self.text_subscription.take() {
+            let _ = settings.RemoveTextScaleFactorChanged(token);
+        }
         self.uninstall_cloak_hook();
         if let Some(waker) = self.inner.state.vsync_waker.borrow_mut().take() {
             waker.stop();

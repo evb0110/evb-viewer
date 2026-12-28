@@ -660,9 +660,9 @@ pub struct Preferences {
     /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
     /// Tests lay out the same on every platform.
     follows_display: bool,
-    /// The display scale of the window being drawn or handling input; `follow_display` sets it.
+    /// The automatic interface scale of the window being drawn or handling input.
     /// Windows draw one at a time, so each gets the size for its own display.
-    display_scale: std::cell::Cell<f32>,
+    automatic_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -788,10 +788,25 @@ impl Preferences {
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
             follows_display: cfg!(all(windows, not(test))),
-            display_scale: std::cell::Cell::new(1.0),
+            automatic_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
+    }
+
+    fn follow_scale(&self, display: f32, text: f32) {
+        let base = if self.follows_display {
+            auto_scale(display)
+        } else {
+            1.
+        };
+        // Large is the largest size covered by the 480-point toolbar and sidebar layouts.
+        let text = if text.is_finite() && text > 0. {
+            text
+        } else {
+            1.
+        };
+        self.automatic_scale.set((base * text).clamp(0.85, 1.25));
     }
 
     pub fn scale(&self) -> f32 {
@@ -800,7 +815,7 @@ impl Preferences {
             return scale;
         }
         match SCALES[self.scale] {
-            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
+            ("auto", ..) => self.automatic_scale.get(),
             (_, _, scale) => scale,
         }
     }
@@ -1210,7 +1225,7 @@ impl Settings {
         let shown = &store.active;
         let prev_language = shown.strings.language;
         reloaded.active.follows_display = shown.follows_display;
-        reloaded.active.display_scale = shown.display_scale.clone();
+        reloaded.active.automatic_scale = shown.automatic_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
@@ -1267,7 +1282,7 @@ impl Settings {
     /// own display scale changes is redrawn by GPUI.
     pub fn follow_display(window: &gpui::Window, cx: &App) {
         let active = &cx.global::<Self>().active;
-        active.display_scale.set(window.scale_factor());
+        active.follow_scale(window.scale_factor(), cx.text_scale_factor());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1836,6 +1851,44 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_text_size_follows_the_display_without_changing_page_zoom() {
+        let mut prefs = Preferences::from_json(&json!({"defaultZoomPreset":"150"}));
+        prefs.follow_display_for_test();
+        assert_eq!(prefs.default_zoom_preset(), "150");
+        for (display, text, expected) in [
+            (1., 1., 1.),
+            (1., 1.2, 1.2),
+            (1.25, 1.25, 1.15),
+            (1., 2., 1.25),
+            (2., 2.25, 1.25),
+            (2., 1., 0.85),
+            (1., f32::NAN, 1.),
+            (1., 0., 1.),
+        ] {
+            prefs.follow_scale(display, text);
+            assert!((prefs.scale() - expected).abs() < 1e-5);
+            assert_eq!(prefs.default_zoom_preset(), "150");
+        }
+        prefs.follows_display = false;
+        prefs.follow_scale(2., 1.2);
+        assert_eq!(prefs.scale(), 1.2);
+        prefs.follow_scale(1., 0.5);
+        assert_eq!(prefs.scale(), 0.85);
+    }
+
+    #[test]
+    fn explicit_interface_sizes_ignore_accessibility_and_display_changes() {
+        for &(id, _, expected) in &SCALES[1..] {
+            let mut prefs = Preferences::from_json(&json!({"uiScale":id}));
+            prefs.follow_display_for_test();
+            prefs.follow_scale(1.5, 2.25);
+            assert_eq!(prefs.scale(), expected);
+            prefs.follow_scale(1., 1.);
+            assert_eq!(prefs.scale(), expected);
+        }
+    }
 
     #[gpui::test]
     fn settings_retry_without_a_profile_never_waits_for_a_writer(cx: &mut gpui::TestAppContext) {
