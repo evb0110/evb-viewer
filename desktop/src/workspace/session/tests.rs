@@ -5644,7 +5644,7 @@ fn explicit_reopen_rechecks_a_second_write_during_comparison(cx: &mut gpui::Test
 fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("reopen-two-owners");
     let path = root.join("book.pdf");
-    let (dirty, clean) = cx.update(|cx| {
+    let dirty = cx.update(|cx| {
         let options = test_session(cx);
         let (dirty, first) = seed_dirty_for_restart(&root, "book.pdf", false, cx);
         register(&dirty, cx);
@@ -5659,10 +5659,10 @@ fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::T
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.from_disk = true;
         window::open(options, vec![seed], None, cx);
-        let clean = documents(cx).find(|owner| *owner != dirty).unwrap();
-        (dirty, clean)
+        dirty
     });
     cx.run_until_parked();
+    let clean = cx.read(|cx| documents(cx).find(|owner| *owner != dirty).unwrap());
     cx.read(|cx| {
         clean
             .read(cx)
