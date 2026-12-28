@@ -157,6 +157,69 @@ fn session_files(root: &Path) -> PathBuf {
     root.join("store").join(checkpoint::WORKSPACES_DIR)
 }
 
+fn close_one(cx: &mut TestAppContext) {
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.finish_close(cx);
+            window.remove_window();
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn closed_windows_stay_closed_when_the_writer_stops(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("stopped-writer");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        for name in ["One.pdf", "Two.pdf", "Three.pdf"] {
+            let seed = disk.seed(name, None, cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 3);
+    close_one(cx);
+    let accepted = disk.jobs.try_recv().unwrap();
+    drop(disk.jobs);
+    drop(accepted);
+    cx.run_until_parked();
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 2);
+    close_one(cx);
+    cx.run_until_parked();
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn restart_waits_for_a_failed_window_removal(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("restart-removal");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        for name in ["One.pdf", "Two.pdf"] {
+            let seed = disk.seed(name, None, cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    drill::on("workspace-remove", || Err(io::Error::other("held")));
+    close_one(cx);
+    let drain = |cx: &mut TestAppContext| {
+        let result = cx.update(|cx| checkpoints_written(cx));
+        for job in disk.jobs.try_iter() {
+            disk.ledger.perform(job);
+        }
+        result.now_or_never().unwrap().unwrap()
+    };
+    assert!(!drain(cx), "restart would restore a closed window");
+    drill::clear();
+    assert!(drain(cx));
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn kill_at_marker(mut command: Command, marker: &Path, step: &str) {
     let mut child = command.spawn().unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
