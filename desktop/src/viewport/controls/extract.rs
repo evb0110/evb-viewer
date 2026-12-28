@@ -267,6 +267,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn bottom_of_spread_commands_follow_the_only_visible_leaf(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{
+            Zoom,
+            tab::tests::{linked, operated},
+        };
+        use gpui::{Bounds, point, px, size};
+
+        for rtl in [false, true] {
+            let (tabs, cx) = linked(cx, "bottom-spread");
+            let (dir, log) = cx.update(|window, cx| {
+                let tabs = tabs.read(cx);
+                let files = (tabs.dir.clone(), tabs.log.clone());
+                for (view, action) in [
+                    (tabs.a.clone(), Action::ExtractPages),
+                    (tabs.b.clone(), Action::RotatePagesClockwise),
+                ] {
+                    view.update(cx, |v, cx| {
+                        v.viewport = (800., 600.);
+                        v.continuous = true;
+                        v.view_mode = crate::layout::ViewMode::Facing;
+                        v.right_to_left = Some(rtl);
+                        v.zoom = Zoom::Manual(2.);
+                        v.jump(1);
+                        v.scroll_by(0., 10_000.);
+                        v.fit(v.viewport, 1., cx);
+                        assert_eq!(v.page_text(), "3");
+                        assert_eq!(v.agent_tab(cx).current_page, Some(3));
+                        v.prepare_rail(
+                            Bounds::new(point(px(0.), px(0.)), size(px(240.), px(600.))),
+                            1.,
+                            cx,
+                        );
+                        assert_eq!(v.rail_followed_for_test(), 3);
+                        v.run_action(action, Origin::Menu, window, cx);
+                        if action == Action::ExtractPages {
+                            let Panel::Extract(dialog) = &v.controls.dialog.as_ref().unwrap().panel
+                            else {
+                                panic!("expected extraction options");
+                            };
+                            assert_eq!(dialog.targets.pages, [2]);
+                        }
+                    });
+                }
+                files
+            });
+            assert_eq!(operated(&log, "tab-b"), [serde_json::json!([3])]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
     fn extract_dialog_explains_extras_offers_omit_toggles_and_skips_plain_documents(
         cx: &mut gpui::TestAppContext,
     ) {

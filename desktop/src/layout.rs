@@ -1585,13 +1585,9 @@ impl Geometry {
         let top = scroll.top + self.physical_scroll_origin;
         let right = left + self.viewport_width;
         let bottom = top + self.viewport_height;
-        if top > 0.0
+        let at_end = top > 0.0
             && self.content_height > self.viewport_height
-            && bottom >= self.content_height - 0.5
-            && !self.page_rects.is_empty()
-        {
-            return self.page_rects.len();
-        }
+            && bottom >= self.content_height - 0.5;
         let viewport_area = self.viewport_width * self.viewport_height;
         let mut page = previous;
         let mut fraction = -1.0;
@@ -1605,6 +1601,10 @@ impl Geometry {
                 let height = (bottom.min(rect.top + rect.height) - top.max(rect.top)).max(0.0);
                 if width <= 0.0 || height <= 0.0 {
                     continue;
+                }
+                // The last leaf of a spread can be entirely outside a narrow pane.
+                if at_end && candidate == self.page_rects.len() {
+                    return candidate;
                 }
                 let area = (rect.width * rect.height).min(viewport_area);
                 let visible = (width * height / area * 1_000_000.).round();
