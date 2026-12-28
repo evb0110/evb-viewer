@@ -126,8 +126,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
             cx.refresh_windows();
         }
     });
-    let search_label = text(cx, "assistant.searchModels");
-    let picker_search = cx.new(|cx| Field::inline_search("", search_label, cx));
+    let picker_search = cx.new(|cx| Field::search("", cx).with_inline_style());
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
