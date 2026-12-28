@@ -486,14 +486,22 @@ impl Viewer {
         cx.notify();
     }
 
-    fn capture_result(&mut self, result: Result<(), Error>, area: Rect, cx: &mut Context<Self>) {
+    fn capture_result(&mut self, result: Result<bool, Error>, area: Rect, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"capture-finished","copied":result.is_ok()}));
-        let delay = if result.is_ok() { 850 } else { 4500 };
+        let delay = if matches!(result, Ok(false)) {
+            850
+        } else {
+            4500
+        };
         self.capture = Capture::Result {
-            failure: result.err().map(|error| {
-                crate::app_log::error(&format!("capture failed: {error}"));
-                NoticeText::from_error(&error, "errors.capture.failed")
-            }),
+            failure: match result {
+                Ok(false) => None,
+                Ok(true) => Some(NoticeText::Key("common.pageTextMissing")),
+                Err(error) => {
+                    crate::app_log::error(&format!("capture failed: {error}"));
+                    Some(NoticeText::from_error(&error, "errors.capture.failed"))
+                }
+            },
             area,
             _timer: cx.spawn(async move |viewer, cx| {
                 cx.background_executor()
@@ -513,7 +521,7 @@ impl Viewer {
         self.capture = Capture::Copying;
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, capture.png);
         cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
-        self.capture_result(Ok(()), area, cx);
+        self.capture_result(Ok(capture.missing_text), area, cx);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -549,7 +557,7 @@ impl Viewer {
                 .await;
             let _ = viewer.update(cx, |viewer, cx| {
                 if matches!(viewer.capture, Capture::Copying) {
-                    viewer.capture_result(result, area, cx);
+                    viewer.capture_result(result.map(|()| capture.missing_text), area, cx);
                 }
             });
         })
@@ -632,6 +640,15 @@ fn capture_size_refusal_shows_the_active_language(cx: &mut gpui::TestAppContext)
     crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
         let strings = Strings::new(crate::shell::catalog::language("de"));
         cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.capture_result(
+            Ok(true),
+            Bounds::from_corners(point(px(0.), px(0.)), point(px(50.), px(50.))),
+            cx,
+        );
+        assert_eq!(
+            viewer.capture.hint(&strings).as_deref(),
+            Some(strings.text("common.pageTextMissing"))
+        );
         let error = Plan::freeze(
             [0, 0, 5000, 100],
             [Page {

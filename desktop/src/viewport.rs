@@ -2031,10 +2031,11 @@ impl Viewer {
         // before `Tiles` sees them: zero ledger impact, zero repaint churn.
         match &reply {
             Ok(Reply::Tile(tile))
-                if document
-                    .idle_preview_in_flight
-                    .as_ref()
-                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
+                if !tile.substituted
+                    && document
+                        .idle_preview_in_flight
+                        .as_ref()
+                        .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 let page = key.page;
@@ -2085,8 +2086,8 @@ impl Viewer {
                 }
                 return;
             }
-            // The disk cache cannot say that something is missing.
-            Ok(Reply::PartialTile(tile, _))
+            // Disk previews cannot track warnings or a changed font installation.
+            Ok(Reply::PartialTile(tile, _) | Reply::Tile(tile))
                 if document
                     .idle_preview_in_flight
                     .as_ref()
@@ -7265,6 +7266,7 @@ impl Viewer {
                 height: 4,
                 pixels: vec![0xff; 4 * 4 * 4],
                 reused: false,
+                substituted: false,
             };
             self.reply(
                 doc_id,
@@ -8577,6 +8579,7 @@ mod tests {
                     width,
                     height,
                     reused: false,
+                    substituted: false,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
                 viewer.reply(
@@ -12090,6 +12093,7 @@ mod tests {
                     width: 128,
                     height: 192,
                     reused: false,
+                    substituted: false,
                     pixels: lossless_bgra.clone(),
                 })),
                 None,
@@ -12193,6 +12197,7 @@ mod tests {
                         width: 128,
                         height: 166,
                         reused: false,
+                        substituted: false,
                         pixels: bgra.clone(),
                     })),
                     None,
@@ -12247,6 +12252,39 @@ mod tests {
             });
         });
 
+        // A page drawn with an installed font is never stored, and not asked for again.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.idle_preview_in_flight = Some((600, doc.idle_preview_key(2).unwrap()));
+                let tile = crate::engine::Tile {
+                    generation: 600,
+                    width: 128,
+                    height: 166,
+                    reused: false,
+                    substituted: true,
+                    pixels: bgra.clone(),
+                };
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::Tile(tile)),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_mut().unwrap();
+                assert!(!doc.preview_writing_pages.contains(&2));
+                assert!(doc.preview_skip_warm(2));
+                doc._preview_warm_task = None;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(!doc.preview_cached_pages.contains(&2));
+        });
+
         // A page with a cut picture is never stored, and not asked for again.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
@@ -12257,6 +12295,7 @@ mod tests {
                     width: 128,
                     height: 166,
                     reused: false,
+                    substituted: false,
                     pixels: bgra.clone(),
                 };
                 viewer.reply(
@@ -12308,6 +12347,7 @@ mod tests {
                         width: 128,
                         height: 166,
                         reused: false,
+                        substituted: false,
                         pixels: bgra.clone(),
                     })),
                     None,
@@ -12348,6 +12388,7 @@ mod tests {
                         width: 128,
                         height: 166,
                         reused: false,
+                        substituted: false,
                         pixels: bgra.clone(),
                     })),
                     None,

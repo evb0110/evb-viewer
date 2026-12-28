@@ -640,9 +640,10 @@ impl Viewer {
                 let result = plan
                     .render(&source, tile, &stop)
                     .map_err(|e| e.message)
-                    .map(|crate::output::capture::Captured { png, .. }| {
+                    .map(|capture| {
                         use base64::Engine as _;
-                        json!({"pageNumber": number,
+                        let png = capture.png;
+                        json!({"pageNumber": number, "missingText": capture.missing_text,
                             "crop": {"x": left, "y": top, "width": width, "height": height},
                             "image": {"mimeType": "image/png", "sizeBytes": png.len(),
                                 "data": base64::engine::general_purpose::STANDARD.encode(&png)}})

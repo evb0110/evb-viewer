@@ -4,7 +4,6 @@
 //! Only the filenames below can be opened.
 
 use evb_pdf_tile::{set_system_fonts, CjkCollection, SystemFont, SystemFontQuery, SystemGlyph};
-use memmap2::Mmap;
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -47,28 +46,14 @@ struct Family {
     faces: &'static [Face],
 }
 
-const fn family(
-    script: Script,
-    serif: bool,
-    names: &'static [&'static str],
-    faces: &'static [Face],
-) -> Family {
-    Family {
-        script,
-        serif,
-        mono: false,
-        names,
-        faces,
-    }
-}
-
 // The suffixes for regular, bold, italic and bold italic differ between
 // packages. Some Windows families also ship under a longer name on macOS.
 macro_rules! latin {
     ($style:ident, $names:expr => $base:literal, $reg:literal, $bold:literal, $italic:literal, $both:literal $(, $mac:literal)?) => {
         Family {
             mono: matches!(LatinStyle::$style, LatinStyle::Mono),
-            ..family(Alphabetic, matches!(LatinStyle::$style, LatinStyle::Serif), $names, &[
+            script: Alphabetic, serif: matches!(LatinStyle::$style, LatinStyle::Serif),
+            names: $names, faces: &[
                 (concat!($base, $reg, ".ttf"), "", 0),
                 (concat!($base, $bold, ".ttf"), "", BOLD),
                 (concat!($base, $italic, ".ttf"), "", ITALIC),
@@ -77,7 +62,7 @@ macro_rules! latin {
                   (concat!($mac, " bold.ttf"), "", BOLD),
                   (concat!($mac, " italic.ttf"), "", ITALIC),
                   (concat!($mac, " bold italic.ttf"), "", BOLD | ITALIC),)?
-            ])
+            ]
         }
     };
 }
@@ -91,17 +76,17 @@ enum LatinStyle {
 // Single-face files need no PostScript selector.
 macro_rules! files {
     ($script:ident, $serif:literal, $names:expr => [$($regular:literal),+] $(bold [$($bold:literal),+])?) => {
-        family($script, $serif, $names, &[
+        collection!($script, $serif, $names =>
             $(($regular, "", 0),)+
             $($(($bold, "", BOLD),)+)?
-        ])
+        )
     };
 }
 
 // The PostScript name selects a face inside a collection.
 macro_rules! collection {
     ($script:ident, $serif:literal, $names:expr => $($face:expr),+ $(,)?) => {
-        family($script, $serif, $names, &[$($face),+])
+        Family { script: $script, serif: $serif, mono: false, names: $names, faces: &[$($face),+] }
     };
 }
 
@@ -207,29 +192,21 @@ const FAMILIES: &[Family] = &[
     noto_cjk!(Korean, false, "sans", "Sans", "kr", "k"),
     collection!(Any, false, &["arialunicode"] =>
         ("arialuni.ttf", "", 0), ("arial unicode.ttf", "", 0)),
-    family(Any, false, &["segoeui"], &[("segoeui.ttf", "", 0)]),
-    family(Any, false, &[], &[("seguisym.ttf", "", 0)]),
-    family(Any, false, &[], &[("apple symbols.ttf", "", 0)]),
-    family(Any, false, &[], &[("leelawui.ttf", "", 0)]),
-    family(Any, false, &[], &[("thonburi.ttc", "", 0)]),
-    family(Any, false, &[], &[("notosansthai-regular.ttf", "", 0)]),
-    family(Any, false, &[], &[("notosanshebrew-regular.ttf", "", 0)]),
-    family(Any, false, &[], &[("notosansarmenian-regular.ttf", "", 0)]),
-    family(Any, false, &[], &[("notosansgeorgian-regular.ttf", "", 0)]),
-    family(Any, false, &[], &[("notosanssymbols2-regular.ttf", "", 0)]),
-    family(Any, false, &[], &[("notosansmath-regular.ttf", "", 0)]),
-    family(Any, false, &[], &[("simsunb.ttf", "", 0)]),
-    family(Any, false, &[], &[("mingliub.ttc", "", 0)]),
-    family(Any, false, &[], &[("droidsansfallbackfull.ttf", "", 0)]),
+    files!(Any, false, &["segoeui"] => ["segoeui.ttf"]),
+    files!(Any, false, &[] => ["seguisym.ttf", "apple symbols.ttf", "leelawui.ttf",
+        "thonburi.ttc", "notosansthai-regular.ttf", "notosanshebrew-regular.ttf",
+        "notosansarmenian-regular.ttf", "notosansgeorgian-regular.ttf",
+        "notosanssymbols2-regular.ttf", "notosansmath-regular.ttf", "simsunb.ttf",
+        "mingliub.ttc", "droidsansfallbackfull.ttf"]),
 ];
 
 type Form = (char, Option<char>, bool);
 type Style = (String, Option<CjkCollection>, Script, bool, bool, u8);
-type Matches = (Vec<Face>, HashMap<Form, Option<SystemGlyph>>);
+type Matches = (Vec<(Face, bool)>, HashMap<Form, Option<SystemGlyph>>);
 
 #[derive(Default)]
 struct Resolver {
-    files: HashMap<&'static str, Option<Arc<Mmap>>>,
+    files: HashMap<&'static str, Option<Arc<Vec<u8>>>>,
     faces: HashMap<(Face, bool), Option<SystemFont>>,
     orders: HashMap<Style, Matches>,
 }
@@ -245,20 +222,17 @@ fn style_key(query: &SystemFontQuery) -> Style {
     let style = u8::from(query.bold) | (u8::from(query.italic) * ITALIC);
     let script = scripts(query, &name, None)[0];
     let serif = serif_by_words(raw, &name).unwrap_or(query.serif);
-    (
-        name,
-        query.collection,
-        script,
-        query.fixed_pitch,
-        serif,
-        style,
-    )
+    let pitch = query.fixed_pitch;
+    (name, query.collection, script, pitch, serif, style)
 }
 
 fn find(query: &SystemFontQuery) -> Option<SystemGlyph> {
     static CACHE: LazyLock<Mutex<Resolver>> = LazyLock::new(Default::default);
+    static PATHS: LazyLock<HashMap<String, PathBuf>> =
+        LazyLock::new(|| bounded(|| discover(folders(), 20_000)).unwrap_or_default());
+    let paths = LazyLock::force(&PATHS);
     let key = style_key(query);
-    let style = key.5;
+
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     let Resolver {
         files,
@@ -273,44 +247,82 @@ fn find(query: &SystemFontQuery) -> Option<SystemGlyph> {
         let styles = [[0, 1, 2, 3], [1, 0, 3, 2], [2, 0, 3, 1], [3, 1, 0, 2]];
         let mut candidates = Vec::new();
         for family in ranked(query, &key.0, key.4) {
-            for wanted in styles[usize::from(style)] {
-                candidates.extend(family.faces.iter().copied().filter(|face| face.2 == wanted));
+            let uncertain = query.collection.is_some() && family.script != key.2;
+            for wanted in styles[usize::from(key.5)] {
+                for &face in family.faces {
+                    if face.2 == wanted && paths.contains_key(face.0) {
+                        candidates.push((face, uncertain));
+                    }
+                }
             }
         }
         (candidates, HashMap::new())
     });
-    if forms.len() >= 512 {
+    let form = (query.character, query.selector, query.vertical);
+    if forms.len() >= 512 && !forms.contains_key(&form) {
         forms.clear();
     }
     forms
-        .entry((query.character, query.selector, query.vertical))
+        .entry(form)
         .or_insert_with(|| {
-            candidates.iter().find_map(|&face| {
+            candidates.iter().find_map(|&(face, uncertain)| {
                 let font = faces.entry((face, query.bold)).or_insert_with(|| {
-                    let data = files.entry(face.0).or_insert_with(|| map_file(face.0));
+                    let used = files.values().flatten().map(|b| b.len()).sum::<usize>();
+                    let data = files.entry(face.0).or_insert_with(|| {
+                        let path = paths[face.0].clone();
+                        bounded(move || read_font(path, (96 << 20) - used))?.map(Arc::new)
+                    });
                     SystemFont::new(data.clone()?, face.1, if query.bold { 700. } else { 400. })
                 });
-                font.as_ref()?.resolve(query)
+                let mut glyph = font.as_ref()?.resolve(query)?;
+                glyph.uncertain = uncertain;
+                Some(glyph)
             })
         })
         .clone()
 }
 
-fn map_file(name: &str) -> Option<Arc<Mmap>> {
-    let file = File::open(installed(name)?).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || !(1..=128 * 1024 * 1024).contains(&meta.len()) {
+// One failed deadline disables further disk reads, even for a hung home mount.
+fn bounded<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STALLED: AtomicBool = AtomicBool::new(false);
+    if STALLED.load(Ordering::Relaxed) {
         return None;
     }
-    // SAFETY: read-only for the lifetime of this engine. Installed fonts must
-    // be replaced atomically. An in-place truncation can fault this process.
-    unsafe {
-        memmap2::MmapOptions::new()
-            .len(meta.len() as usize)
-            .map(&file)
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || tx.send(read()))
+        .ok()?;
+    // Allow one scheduler bandwidth period even if the worker starts throttled.
+    rx.recv_timeout(std::time::Duration::from_millis(100))
+        .inspect_err(|_| STALLED.store(true, Ordering::Relaxed))
+        .ok()
+}
+
+fn read_font(path: PathBuf, remaining: usize) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !(1..=remaining.min(32 << 20) as u64).contains(&meta.len()) {
+        return None;
     }
-    .ok()
-    .map(Arc::new)
+    let mut bytes = vec![0; meta.len() as usize];
+    #[cfg(unix)]
+    std::thread::scope(|scope| {
+        use std::os::unix::fs::FileExt;
+        let chunk = bytes.len().div_ceil(4).max(4 << 20);
+        let (first, rest) = bytes.split_at_mut(chunk.min(meta.len() as usize));
+        let mut jobs = Vec::new();
+        for (i, part) in rest.chunks_mut(chunk).enumerate() {
+            let source = &file;
+            let read = move || source.read_exact_at(part, ((i + 1) * chunk) as u64);
+            jobs.push(std::thread::Builder::new().spawn_scoped(scope, read).ok()?);
+        }
+        file.read_exact_at(first, 0).ok()?;
+        jobs.into_iter().try_for_each(|job| job.join().ok()?.ok())
+    })?;
+    #[cfg(not(unix))]
+    std::io::Read::read_exact(&mut &file, &mut bytes).ok()?;
+    Some(bytes)
 }
 
 fn ranked(query: &SystemFontQuery, name: &str, serif: bool) -> Vec<&'static Family> {
@@ -428,44 +440,43 @@ fn scripts(query: &SystemFontQuery, name: &str, region: Option<Script>) -> [Scri
     order
 }
 
-/// Windows and macOS keep fonts directly in known folders, and their file
-/// systems ignore the case and the composition of a name.
-#[cfg(any(windows, target_os = "macos"))]
-fn installed(file: &str) -> Option<PathBuf> {
-    let mut paths = folders().into_iter().map(|folder| folder.join(file));
-    paths.find(|path| path.is_file())
-}
-
-/// Linux systems sort fonts into folders of their own. Only names are read, once.
-#[cfg(not(any(windows, target_os = "macos")))]
-fn installed(file: &str) -> Option<PathBuf> {
-    static FILES: LazyLock<HashMap<String, PathBuf>> = LazyLock::new(|| {
-        const MAX_FILES: usize = 20_000;
-        let wanted: std::collections::HashSet<&str> = FAMILIES
-            .iter()
-            .flat_map(|family| family.faces.iter().map(|face| face.0))
-            .collect();
-        let mut files = HashMap::new();
-        let mut seen = 0;
-        let mut folders: Vec<_> = folders().into_iter().map(|folder| (folder, 0)).collect();
-        while let Some((folder, depth)) = folders.pop() {
-            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-                seen += 1;
-                if seen > MAX_FILES {
-                    return files;
-                }
-                if depth < 4 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    folders.push((entry.path(), depth + 1));
-                } else if let Some(name) = entry.file_name().to_str().map(str::to_lowercase) {
-                    if wanted.contains(&*name) {
+fn discover(roots: Vec<PathBuf>, limit: usize) -> HashMap<String, PathBuf> {
+    let wanted: std::collections::HashSet<_> = FAMILIES
+        .iter()
+        .flat_map(|f| f.faces.iter().map(|face| face.0))
+        .collect();
+    let mut files = HashMap::new();
+    for root in roots {
+        let mut left = limit;
+        let mut pending = vec![(root, 0)];
+        while let Some((folder, depth)) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            let mut entries: Vec<_> = entries.take(left + 1).flatten().collect();
+            if entries.len() > left {
+                break;
+            }
+            left -= entries.len();
+            entries.sort_by_cached_key(|e| e.file_name());
+            let start = pending.len();
+            for entry in entries {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if depth < 4 && kind.is_dir() {
+                    pending.push((entry.path(), depth + 1));
+                } else if kind.is_file() {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if wanted.contains(name.as_str()) {
                         files.entry(name).or_insert_with(|| entry.path());
                     }
                 }
             }
+            pending[start..].reverse();
         }
-        files
-    });
-    FILES.get(file).cloned()
+    }
+    files
 }
 
 fn folders() -> Vec<PathBuf> {
@@ -487,10 +498,10 @@ fn folders() -> Vec<PathBuf> {
         ]
     } else {
         vec![
-            Some("/usr/share/fonts".into()),
-            Some("/usr/local/share/fonts".into()),
-            under("HOME", ".local/share/fonts"),
             under("HOME", ".fonts"),
+            under("HOME", ".local/share/fonts"),
+            Some("/usr/local/share/fonts".into()),
+            Some("/usr/share/fonts".into()),
         ]
     };
     folders.into_iter().flatten().collect()
@@ -499,6 +510,40 @@ fn folders() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_survive_truncation_and_respect_the_remaining_budget() {
+        let path = env::temp_dir().join(format!("font-data-{}", std::process::id()));
+        std::fs::write(&path, b"test").unwrap();
+        assert!(read_font(path.clone(), 3).is_none());
+        let bytes = read_font(path.clone(), 4).unwrap();
+        std::fs::write(&path, []).unwrap();
+        assert_eq!(&*bytes, b"test");
+        assert!(read_font(path.clone(), 4).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn ordered_roots_and_entries_decide_which_file_is_used() {
+        let root = env::temp_dir().join(format!("font-folders-{}", std::process::id()));
+        let roots = ["full", "first", "last"].map(|name| root.join(name));
+        for folder in &roots {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for name in ["c", "b", "a"] {
+            std::fs::write(roots[0].join(name), []).unwrap();
+        }
+        for folder in &roots[1..] {
+            for name in ["arial.ttf", "Arial.ttf"] {
+                std::fs::write(folder.join(name), []).unwrap();
+            }
+        }
+        assert_eq!(
+            discover(roots.to_vec(), 2)["arial.ttf"],
+            roots[1].join("Arial.ttf")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn query(name: &[u8], character: char, collection: Option<CjkCollection>) -> SystemFontQuery {
         SystemFontQuery {

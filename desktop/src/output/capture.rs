@@ -72,6 +72,7 @@ impl Plan {
         let [left, top, right, bottom] = self.bounds;
         let mut image = RgbaImage::new((right - left) as u32, (bottom - top) as u32);
         let mut generation = 0;
+        let mut missing_text = false;
         for piece in &self.pieces {
             let [x, y, r, b] = piece.bounds;
             // Use the same grid as the viewport. A differently clipped transform can
@@ -97,9 +98,11 @@ impl Plan {
                     slice: serde_json::json!({"intent":"display"}),
                 })?;
                 let tile = match receive(&mut session, stop, deadline)? {
-                    // No font on this computer has the missing text, so no capture
-                    // could show more.
-                    Reply::Tile(tile) | Reply::PartialTile(tile, Flaw::MissingText) => tile,
+                    Reply::Tile(tile) => tile,
+                    Reply::PartialTile(tile, Flaw::MissingText) => {
+                        missing_text = true;
+                        tile
+                    }
                     Reply::PartialTile(_, Flaw::Damaged) => {
                         return Err(Error::new("damaged-image", "A part of the page is damaged"));
                     }
@@ -122,7 +125,7 @@ impl Plan {
         }
         session.close()?;
         snapshot::check(stop)?;
-        Captured::encode(image)
+        Captured::encode(image, missing_text)
     }
 }
 
@@ -144,12 +147,13 @@ fn receive(session: &mut Session, stop: &Stop, deadline: Instant) -> Result<Repl
 
 pub struct Captured {
     pub png: Vec<u8>,
+    pub missing_text: bool,
     #[cfg(not(target_os = "macos"))]
     pub image: RgbaImage,
 }
 
 impl Captured {
-    fn encode(image: RgbaImage) -> Result<Self, Error> {
+    fn encode(image: RgbaImage, missing_text: bool) -> Result<Self, Error> {
         let mut png = Vec::new();
         PngEncoder::new(&mut png)
             .write_image(
@@ -167,6 +171,7 @@ impl Captured {
         }
         Ok(Self {
             png,
+            missing_text,
             #[cfg(not(target_os = "macos"))]
             image,
         })

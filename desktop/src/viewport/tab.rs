@@ -3465,6 +3465,7 @@ pub(super) mod tests {
                 width,
                 height,
                 reused: false,
+                substituted: false,
                 pixels: vec![200; (width * height * 4) as usize],
             };
             viewer.reply(

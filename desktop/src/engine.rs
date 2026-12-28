@@ -1245,6 +1245,7 @@ pub struct Tile {
     pub height: u32,
     /// The engine reused its prepared page instead of preparing one.
     pub reused: bool,
+    pub substituted: bool,
     pub pixels: Vec<u8>,
 }
 
@@ -1318,6 +1319,8 @@ enum WireReply {
         reused: bool,
         partial: bool,
         missing_text: bool,
+        #[serde(default)]
+        substituted: bool,
     },
     Data {
         generation: u64,
@@ -1417,12 +1420,14 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             reused,
             partial,
             missing_text,
+            substituted,
         } => {
             let tile = Tile {
                 generation,
                 width,
                 height,
                 reused,
+                substituted,
                 pixels: payload,
             };
             if partial {

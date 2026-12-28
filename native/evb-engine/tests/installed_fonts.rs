@@ -79,6 +79,11 @@ fn render(home: &Scratch, font: &str, text: &str, missing: bool) -> Vec<u8> {
     let header: Value = serde_json::from_slice(frame[1]).unwrap();
     assert_eq!(header["type"], "tile", "{header}");
     assert_eq!(header["missingText"], missing, "{text}");
+    assert_eq!(
+        header["substituted"],
+        !missing && text != "<41>",
+        "{header}"
+    );
 
     let request = json!({"inputs": [path], "scratch": home.0, "job": {"kind": "pdf-operation", "options": {
         "operation": "renderPageTile", "pages": [1], "payload": tile,

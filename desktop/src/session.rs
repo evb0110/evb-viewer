@@ -557,6 +557,7 @@ mod tests {
             width: 1,
             height: 1,
             reused: false,
+            substituted: false,
             pixels: vec![0; 4],
         }))
     }

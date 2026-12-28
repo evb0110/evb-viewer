@@ -102,9 +102,9 @@ pub trait FileRequestIo: Clone {
         false
     }
 
-    /// The reader could not draw some text on this page.
+    /// Record missing text and installed font dependencies for this page.
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn note_missing_text(&self) {}
+    fn note_text(&self, _missing: bool, _substituted: bool) {}
 
     /// Only a desktop host opts in to validating and drawing larger pictures in bands.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
@@ -689,9 +689,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 {
-                    if page.lacks_text() {
-                        self.host.note_missing_text();
-                    }
+                    self.host
+                        .note_text(page.lacks_text(), page.uses_system_fonts());
                     if let Some(key) = key {
                         keep_prepared_page(key, page, limit);
                     }

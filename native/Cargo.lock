@@ -459,7 +459,6 @@ dependencies = [
  "flate2",
  "jni",
  "jpeg-encoder",
- "memmap2",
  "png",
  "rayon",
  "serde",
@@ -590,7 +589,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ee5029940fc64b92805bbe462ebed42b9eb2ae6b#ee5029940fc64b92805bbe462ebed42b9eb2ae6b"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=eacc5d83807d27a8bd65198b68dbb0464251c8eb#eacc5d83807d27a8bd65198b68dbb0464251c8eb"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -625,7 +624,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ee5029940fc64b92805bbe462ebed42b9eb2ae6b#ee5029940fc64b92805bbe462ebed42b9eb2ae6b"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=eacc5d83807d27a8bd65198b68dbb0464251c8eb#eacc5d83807d27a8bd65198b68dbb0464251c8eb"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -646,7 +645,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ee5029940fc64b92805bbe462ebed42b9eb2ae6b#ee5029940fc64b92805bbe462ebed42b9eb2ae6b"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=eacc5d83807d27a8bd65198b68dbb0464251c8eb#eacc5d83807d27a8bd65198b68dbb0464251c8eb"
 dependencies = [
  "serde",
  "serde_json",
@@ -893,7 +892,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ee5029940fc64b92805bbe462ebed42b9eb2ae6b#ee5029940fc64b92805bbe462ebed42b9eb2ae6b"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=eacc5d83807d27a8bd65198b68dbb0464251c8eb#eacc5d83807d27a8bd65198b68dbb0464251c8eb"
 dependencies = [
  "bitflags",
  "hayro-ccitt",
@@ -909,6 +908,7 @@ dependencies = [
  "siphasher",
  "skrifa 0.50.0",
  "smallvec",
+ "unicode-properties",
  "zlib-rs",
  "zune-jpeg 0.5.15+evb",
 ]
@@ -1127,15 +1127,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "memmap2"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "miniz_oxide"
@@ -1807,7 +1798,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.4.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ee5029940fc64b92805bbe462ebed42b9eb2ae6b#ee5029940fc64b92805bbe462ebed42b9eb2ae6b"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=eacc5d83807d27a8bd65198b68dbb0464251c8eb#eacc5d83807d27a8bd65198b68dbb0464251c8eb"
 dependencies = [
  "bytemuck",
  "fearless_simd",

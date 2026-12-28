@@ -134,6 +134,7 @@ enum Reply {
         partial: bool,
         /// Some text on this page could not be drawn.
         missing_text: bool,
+        substituted: bool,
     },
     Data {
         generation: u64,
@@ -422,6 +423,7 @@ impl View {
                         reused,
                         partial,
                         missing_text,
+                        substituted: host.substituted.get(),
                     },
                     pixels,
                 ))
@@ -580,6 +582,7 @@ struct Host<'a> {
     expanded: Cell<bool>,
     partial: Cell<bool>,
     missing_text: Cell<bool>,
+    substituted: Cell<bool>,
 }
 
 impl<'a> Host<'a> {
@@ -599,6 +602,7 @@ impl<'a> Host<'a> {
             expanded: Cell::new(false),
             partial: Cell::new(false),
             missing_text: Cell::new(false),
+            substituted: Cell::new(false),
         }
     }
 
@@ -636,8 +640,9 @@ impl FileRequestIo for &Host<'_> {
         true
     }
 
-    fn note_missing_text(&self) {
-        self.missing_text.set(true);
+    fn note_text(&self, missing: bool, substituted: bool) {
+        self.missing_text.set(missing);
+        self.substituted.set(substituted);
     }
 
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
