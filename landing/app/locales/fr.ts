@@ -554,7 +554,7 @@ export default {
             li2: 'Le mode édition permet la création de signets, le renommage, l’insertion de frères/enfants et la suppression.',
             li3: 'Les actions contextuelles de signet incluent gras, italique et couleur de texte personnalisée.',
             li4: 'La plage de style permet de définir un style sur un signet de départ et de l’appliquer à une plage contiguë.',
-            li5: 'Le glisser-déposer permet de réordonner l’arbre des signets.',
+            li5: 'Sur ordinateur, activez Modifier les signets et faites glisser la poignée à six points pour réordonner ou imbriquer les signets.',
         },
         search: {
             heading: 'Recherche et navigation',
@@ -583,15 +583,15 @@ export default {
             shortcutCol: 'Raccourci',
             menuFile: 'Fichier',
             menuFileActions:
-                'Ouvrir un fichier, Ouvrir récent, Combiner des fichiers en PDF, Enregistrer, Enregistrer sous, Imprimer, Exporter un document Word/Images/TIFF, maintenance PDF, Nouvel onglet, Rouvrir l’onglet fermé, Fermer l’onglet',
+                'Ouvrir un fichier, Ouvrir récent, Combiner des fichiers en PDF, Enregistrer, Enregistrer sous, Imprimer, Exporter en PDF… (bureau), Exporter un document Word/Images/TIFF, maintenance PDF, Nouvel onglet, Rouvrir l’onglet fermé, Fermer l’onglet',
             menuActions: 'Édition',
             menuActionsActions:
                 'Annuler, Rétablir, Couper, Copier, Copier en paragraphes, Coller, Tout sélectionner, Rechercher / Occurrence suivante / Occurrence précédente',
             menuPages: 'Pages',
-            menuPagesActions: 'Supprimer, extraire, pivoter, insérer, recadrer, uniformiser la taille des pages et numéroter les pages',
+            menuPagesActions: 'Supprimer, extraire, pivoter, insérer, Insérer une page vierge (bureau), recadrer, uniformiser la taille des pages et numéroter les pages',
             menuView: 'Affichage',
             menuViewActions:
-                'Zoom, mise en page, faire pivoter la vue, navigation de pages, Main/Sélection de texte, Capturer une zone, Barre latérale, Plein écran, fractionner et agrandir les volets, Mode tablette graphique, Nouveau tableau blanc',
+                'Zoom, mise en page, Pages de droite à gauche (bureau), faire pivoter la vue, navigation de pages, Main/Sélection de texte, Capturer une zone, Barre latérale, Plein écran, fractionner et agrandir les volets, Mode tablette graphique, Nouveau tableau blanc',
             menuAnnotate: 'Annoter',
             menuAnnotateActions:
                 'Panneau Annotations (surligner, souligner, barrer, ligne ondulée, texte, dessiner, formes), Ajouter une note, Insérer une image depuis un fichier, Coller une image depuis le presse-papiers',
@@ -626,7 +626,7 @@ export default {
             heading: 'Lecteurs d’écran et accès clavier',
             intro: 'L’application de bureau expose ses menus, sa barre d’outils, sa barre latérale, ses Réglages, ses boîtes de dialogue et les pages PDF visibles aux lecteurs d’écran du système (VoiceOver sur macOS, Narrateur et NVDA sur Windows, Orca sur Linux).',
             li1: 'Les PDF balisés exposent titres, liens, figures avec texte alternatif et blocs de texte ; les PDF non balisés exposent le texte dans l’ordre de lecture, et les annotations de la page sont exposées après le texte de la page ainsi que dans le panneau Annotations.',
-            li2: 'Limites connues : la sélection de plages de texte par lecteur d’écran n’est pas encore prise en charge sur les pages PDF (utilisez Tout sélectionner et Copier ou la sélection au pointeur), les scans image uniquement nécessitent d’abord l’OCR et les poignées de nettoyage de scan ne sont pas encore manipulables au clavier.',
+            li2: 'Vous pouvez sélectionner le texte disponible avec un lecteur d’écran. Les scans contenant uniquement des images nécessitent d’abord l’OCR. Dans Nettoyage des scans, placez le focus sur une poignée et utilisez les touches fléchées. Maintenez Maj enfoncée pour la déplacer davantage.',
             li3: 'Les vérifications automatisées de l’arbre d’accessibilité réussissent ; les essais vocaux en conditions réelles avec VoiceOver, Narrateur, NVDA et Orca sont encore en cours.',
         },
         license: {

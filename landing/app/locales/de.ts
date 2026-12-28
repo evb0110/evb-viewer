@@ -553,7 +553,7 @@ export default {
             li2: 'Der Bearbeitungsmodus ermöglicht Erstellen, Umbenennen, Einfügen von Geschwistern/Kindern und Löschen von Lesezeichen.',
             li3: 'Lesezeichen-Kontextaktionen umfassen Fett, Kursiv und benutzerdefinierte Textfarbe.',
             li4: 'Der Stilbereich lässt dich Stil an einem Startlesezeichen setzen und auf einen zusammenhängenden Bereich anwenden.',
-            li5: 'Drag-and-drop unterstützt das Neuordnen des Lesezeichenbaums.',
+            li5: 'Wähle in der Desktop-App „Lesezeichen bearbeiten“. Ziehe ein Lesezeichen am Anfasser, um es neu anzuordnen oder zu verschachteln.',
         },
         search: {
             heading: 'Suche und Navigation',
@@ -582,15 +582,15 @@ export default {
             shortcutCol: 'Tastenkürzel',
             menuFile: 'Datei',
             menuFileActions:
-                'Datei öffnen, Zuletzt geöffnet, Dateien zu PDF kombinieren, Speichern, Speichern unter, Drucken, Word-Dokument/Bilder/TIFF exportieren, PDF-Wartung, Neuer Tab, Geschlossenen Tab wiederherstellen, Tab schließen',
+                'Datei öffnen, Zuletzt geöffnet, Dateien zu PDF kombinieren, Speichern, Speichern unter, Drucken, PDF exportieren… (Desktop), Word-Dokument/Bilder/TIFF exportieren, PDF-Wartung, Neuer Tab, Geschlossenen Tab wiederherstellen, Tab schließen',
             menuActions: 'Bearbeiten',
             menuActionsActions:
                 'Rückgängig, Wiederholen, Ausschneiden, Kopieren, Als Absätze kopieren, Einfügen, Alles auswählen, Suchen / Weitersuchen / Rückwärts suchen',
             menuPages: 'Seiten',
-            menuPagesActions: 'Seiten löschen, extrahieren, drehen, einfügen, zuschneiden, Seitengrößen angleichen und Seiten nummerieren',
+            menuPagesActions: 'Seiten löschen, extrahieren, drehen, einfügen, zuschneiden, Seitengrößen angleichen, Seiten nummerieren und Leere Seite einfügen (Desktop)',
             menuView: 'Ansicht',
             menuViewActions:
-                'Zoom, Seitenlayout, Ansicht drehen, Seitennavigation, Hand-/Textauswahl, Bereich aufnehmen, Seitenleiste, Vollbild, Bereiche teilen und maximieren, Grafiktablett-Modus, Neues Whiteboard',
+                'Zoom, Seitenlayout, Seiten von rechts nach links (Desktop), Ansicht drehen, Seitennavigation, Hand-/Textauswahl, Bereich aufnehmen, Seitenleiste, Vollbild, Bereiche teilen und maximieren, Grafiktablett-Modus, Neues Whiteboard',
             menuAnnotate: 'Kommentieren',
             menuAnnotateActions:
                 'Seitenleiste „Anmerkungen“ (Hervorheben, Unterstreichen, Durchstreichen, Wellenlinie, Text, Zeichnen, Formen), Notiz hinzufügen, Bild aus Datei einfügen, Bild aus Zwischenablage einfügen',
@@ -625,7 +625,7 @@ export default {
             heading: 'Screenreader und Tastaturbedienung',
             intro: 'Die Desktop-App stellt Menüs, Werkzeugleiste, Seitenleiste, Einstellungen, Dialoge und sichtbare PDF-Seiten für Screenreader des Betriebssystems bereit (VoiceOver unter macOS, Sprachausgabe und NVDA unter Windows, Orca unter Linux).',
             li1: 'PDF-Dateien mit Struktur-Tags stellen Überschriften, Links, Abbildungen mit Alternativtext und Textläufe bereit; ungetaggte PDFs stellen Textläufe in Lesereihenfolge bereit, und Seitenanmerkungen erscheinen sowohl nach dem Seitentext als auch in der Seitenleiste „Anmerkungen“.',
-            li2: 'Bekannte Einschränkungen: Textbereichsauswahl über Screenreader wird auf PDF-Seiten noch nicht unterstützt (nutze „Alles auswählen“ und Kopieren oder die Zeigerauswahl), reine Bildscans benötigen zuerst OCR und die Anfasser der Scan-Bereinigung sind noch nicht per Tastatur bedienbar.',
+            li2: 'Mit Screenreadern kannst du Text in PDF- und DjVu-Dokumenten auswählen. Reine Bildscans benötigen zuerst OCR. Fokussiere einen Anfasser der Scanbereinigung und verschiebe ihn mit den Pfeiltasten. Halte die Umschalttaste gedrückt, um ihn weiter zu verschieben.',
             li3: 'Automatisierte Prüfungen des Barrierefreiheitsbaums laufen erfolgreich; praktische Sprachausgabe-Tests mit VoiceOver, Sprachausgabe, NVDA und Orca laufen noch.',
         },
         license: {

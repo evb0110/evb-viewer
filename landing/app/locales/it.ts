@@ -546,7 +546,7 @@ export default {
             li2: 'La modalità modifica abilita creazione, rinomina, inserimento fratello/figlio ed eliminazione dei segnalibri.',
             li3: 'Le azioni contestuali dei segnalibri includono grassetto, corsivo e colore testo personalizzato.',
             li4: 'L’intervallo stile permette di impostare uno stile su un segnalibro iniziale e applicarlo a un intervallo contiguo.',
-            li5: 'Il trascinamento supporta il riordino dell’albero dei segnalibri.',
+            li5: 'Su desktop, attiva Modifica segnalibri e trascina la maniglia a sei punti per riordinare o annidare i segnalibri.',
         },
         search: {
             heading: 'Ricerca e navigazione',
@@ -575,15 +575,15 @@ export default {
             shortcutCol: 'Scorciatoia',
             menuFile: 'File',
             menuFileActions:
-                'Apri file, Apri recenti, Combina file in PDF, Salva, Salva con nome, Stampa, Esporta documento Word/Immagini/TIFF, manutenzione PDF, Nuova scheda, Riapri scheda chiusa, Chiudi scheda',
+                'Apri file, Apri recenti, Combina file in PDF, Salva, Salva con nome, Stampa, Esporta PDF… (desktop), Esporta documento Word/Immagini/TIFF, manutenzione PDF, Nuova scheda, Riapri scheda chiusa, Chiudi scheda',
             menuActions: 'Modifica',
             menuActionsActions:
                 'Annulla, Ripeti, Taglia, Copia, Copia come paragrafi, Incolla, Seleziona tutto, Trova / Trova successivo / Trova precedente',
             menuPages: 'Pagine',
-            menuPagesActions: 'Elimina, estrai, ruota, inserisci, ritaglia, uniforma le dimensioni delle pagine e numera le pagine',
+            menuPagesActions: 'Elimina, estrai, ruota, inserisci, Inserisci pagina vuota (desktop), ritaglia, uniforma le dimensioni delle pagine e numera le pagine',
             menuView: 'Vista',
             menuViewActions:
-                'Zoom, layout di pagina, ruota vista, navigazione pagine, Mano/Selezione testo, Cattura area, Barra laterale, Schermo intero, dividi e ingrandisci riquadri, Modalità tavoletta grafica, Nuova lavagna',
+                'Zoom, layout di pagina, Pagine da destra a sinistra (desktop), ruota vista, navigazione pagine, Mano/Selezione testo, Cattura area, Barra laterale, Schermo intero, dividi e ingrandisci riquadri, Modalità tavoletta grafica, Nuova lavagna',
             menuAnnotate: 'Annota',
             menuAnnotateActions:
                 'Pannello Annotazioni (evidenzia, sottolinea, barra, linea ondulata, testo, disegna, forme), Aggiungi nota, Inserisci immagine da file, Incolla immagine dagli appunti',
@@ -618,7 +618,7 @@ export default {
             heading: 'Screen reader e accesso da tastiera',
             intro: 'L’app desktop espone menu, barra degli strumenti, barra laterale, Impostazioni, finestre di dialogo e pagine PDF visibili agli screen reader di sistema (VoiceOver su macOS, Assistente vocale e NVDA su Windows, Orca su Linux).',
             li1: 'I PDF con tag espongono titoli, link, figure con testo alternativo e blocchi di testo; i PDF senza tag espongono il testo in ordine di lettura, e le annotazioni della pagina sono esposte dopo il testo della pagina oltre che nel pannello Annotazioni.',
-            li2: 'Limiti noti: la selezione di intervalli di testo tramite screen reader sulle pagine PDF non è ancora supportata (usa Seleziona tutto e Copia oppure il puntatore), le scansioni solo immagine richiedono prima l’OCR e le maniglie di Pulizia scansioni non sono ancora utilizzabili da tastiera.',
+            li2: 'Puoi selezionare il testo disponibile tramite uno screen reader. Le scansioni che contengono solo immagini richiedono prima l’OCR. In Pulizia delle scansioni, porta il focus su una maniglia e usa i tasti freccia. Tieni premuto Maiusc per spostarla di più.',
             li3: 'I controlli automatici dell’albero di accessibilità sono superati; i test vocali dal vivo su VoiceOver, Assistente vocale, NVDA e Orca sono ancora in corso.',
         },
         license: {

@@ -51,14 +51,17 @@ To turn a sideways page just for reading, choose **View → Rotate View Clockwis
 
 ## Split the workspace
 
-Choose **Split view** at the end of the tab row. On desktop, click one of the
-four direction icons (**Split Left**, **Split Right**, **Split Up**, or
-**Split Down**) to immediately open another view of the current document in
-that direction (or an empty pane when no document is open). **Open File...**,
-**New Whiteboard**, and **Move an open tab** open a new pane to the right. (In
-the browser app, pick a direction first and then choose **Another view of this
-PDF**, **Open File**, **New Whiteboard**, or another tab.) Linked views of the
-same PDF share edits and keep their own reading positions.
+On desktop, choose **Split view** on the toolbar or under **More tools**.
+Choose **Side by side** or **One above the other** for another view of the
+current document (or an empty pane when no document is open). Change an
+existing split's orientation with **Switch to side by side** or **Switch to
+one above the other**. Under **Open on the other side**, choose **Open File...**,
+**New Whiteboard**, or an existing tab.
+
+In the browser app, choose **Split view** at the end of the tab row. Pick a
+direction first and then choose **Another view of this PDF**, **Open File**,
+**New Whiteboard**, or another tab. Linked views of the same PDF share edits
+and keep their own reading positions.
 
 You can also drag a tab to an edge of the page. The shaded area shows where
 the pane will appear. Drag the current PDF to its own edge for a second view,
@@ -69,8 +72,10 @@ Each pane has its own tabs. The shared toolbar acts on the active pane.
 Double-click a tab to maximize its pane and double-click again to restore the
 layout. You can also use **View → Maximize Pane** (Command-Shift-Return on
 macOS, Ctrl+Shift+Enter on Windows and Linux). To return to one tab row, choose
-**Split view → Join all panes**. Each document stays open once. If two views
-show the same PDF, join from the view you want to keep.
+**Split view → Close this side** on desktop. Its unique tabs stay open on the
+surviving side, and redundant linked views close. Repeat until one pane remains.
+In the browser app, choose **Split view → Join all panes**. Each document stays
+open once. If two views show the same PDF, join from the view you want to keep.
 
 Drawing with a pen tablet such as a Wacom is covered in
 [pen tablets](pen-tablets.md).
@@ -100,11 +105,12 @@ background tabs keep their memory. Expand **Keyboard Shortcuts** to see
 the shortcuts available on your device.
 
 **Updates** (on direct-download desktop builds) checks for and installs new
-releases. Stable and Nightly are separate installers on native desktop (there is
-no in-app channel switch), and Nightly builds are currently available only for
-Apple silicon Macs. Nightly builds show a **Nightly** badge beside the version
-in **About** and also receive newer Stable releases when Stable overtakes
-Nightly. Microsoft Store builds update through Microsoft Store.
+releases. Nightly builds are currently available only for Apple silicon Macs.
+On those Macs, enable **Get Nightly versions** to receive Nightly builds.
+They show a **Nightly** badge beside the version in **Settings**, and a newer
+Stable release can overtake Nightly. Turning off **Get Nightly versions**
+never downgrades the installed app. Microsoft Store builds update through
+Microsoft Store.
 
 ## Screen readers and keyboard access
 
@@ -114,20 +120,19 @@ interface (VoiceOver on macOS, Narrator and NVDA on Windows, and Orca on Linux).
 For tagged PDFs, the page tree exposes headings, links, figures with alt text,
 and text runs; for untagged PDFs, it exposes text runs in reading order. Page
 annotations are exposed after the page text as well as in the Annotations
-sidebar. On Windows, system contrast themes are followed automatically.
+sidebar. Screen readers can select text ranges on PDF and DjVu pages with text.
+On Windows, system contrast themes are followed automatically.
+
+In Scan Cleanup, focus a handle and use the arrow keys to move it. Hold Shift
+to move it farther.
 
 Current limitations:
 
 - **Live speech testing is still in progress.** Automated accessibility tree
   checks pass, but end-to-end speech output across VoiceOver, Narrator, NVDA,
   and Orca has not yet been fully verified by hand.
-- **No screen-reader text-range selection on PDF pages.** Assistive technology
-  cannot drag arbitrary character ranges on a PDF page; use keyboard shortcuts
-  such as Select All and Copy, or pointer selection.
 - **Scanned pages without OCR have no text.** Run **Scan & OCR → Recognize text
   (OCR)** first so a screen reader can read image-only scans.
-- **Scan Cleanup handles.** The cut line and content box handles in Scan Cleanup
-  cannot yet be adjusted with the keyboard alone.
 - **High-contrast and text-size overrides.** High-contrast themes on macOS and
   Linux and OS text-size overrides are not yet followed automatically; use
   **Interface scale** in Settings to adjust UI size.

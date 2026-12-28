@@ -548,7 +548,7 @@ export default {
             li2: 'O modo de edição permite criação de marcadores, renomeação, inserção de irmão/filho e exclusão.',
             li3: 'Ações de contexto de marcadores incluem negrito, itálico e cor de texto personalizada.',
             li4: 'O intervalo de estilo permite definir estilo em um marcador inicial e aplicar a um intervalo contíguo.',
-            li5: 'Arraste e solte suporta reordenação da árvore de marcadores.',
+            li5: 'No aplicativo para computador, escolha Editar marcadores. Arraste a alça pontilhada para alterar a ordem ou o nível dos marcadores.',
         },
         search: {
             heading: 'Pesquisa e navegação',
@@ -577,15 +577,15 @@ export default {
             shortcutCol: 'Atalho',
             menuFile: 'Arquivo',
             menuFileActions:
-                'Abrir Arquivo, Abrir Recente, Combinar Arquivos em PDF, Salvar, Salvar Como, Imprimir, Exportar documento do Word/Imagens/TIFF, manutenção de PDF, Nova Aba, Reabrir Aba Fechada, Fechar Aba',
+                'Abrir Arquivo, Abrir Recente, Combinar Arquivos em PDF, Salvar, Salvar Como, Imprimir, Exportar PDF… (computador), Exportar documento do Word/Imagens/TIFF, manutenção de PDF, Nova Aba, Reabrir Aba Fechada, Fechar Aba',
             menuActions: 'Editar',
             menuActionsActions:
                 'Desfazer, Refazer, Recortar, Copiar, Copiar como parágrafos, Colar, Selecionar Tudo, Localizar / Localizar próximo / Localizar anterior',
             menuPages: 'Páginas',
-            menuPagesActions: 'Excluir, extrair, girar, inserir, recortar, igualar tamanhos de página e numerar páginas',
+            menuPagesActions: 'Excluir, extrair, girar, inserir, Inserir página em branco (computador), recortar, igualar tamanhos de página e numerar páginas',
             menuView: 'Exibir',
             menuViewActions:
-                'Zoom, disposição das páginas, girar visualização, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Tela cheia, dividir e maximizar painéis, Modo mesa digitalizadora, Novo quadro branco',
+                'Zoom, disposição das páginas, Páginas da direita para a esquerda (computador), girar visualização, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Tela cheia, dividir e maximizar painéis, Modo mesa digitalizadora, Novo quadro branco',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
                 'Painel Anotações (destacar, sublinhar, tachar, linha ondulada, texto, desenhar, formas), Adicionar nota, Inserir imagem do arquivo, Colar imagem da área de transferência',
@@ -620,7 +620,7 @@ export default {
             heading: 'Leitores de tela e acesso por teclado',
             intro: 'O aplicativo desktop expõe menus, barra de ferramentas, barra lateral, Configurações, caixas de diálogo e páginas PDF visíveis aos leitores de tela do sistema (VoiceOver no macOS, Narrador e NVDA no Windows, Orca no Linux).',
             li1: 'PDFs com tags expõem títulos, links, figuras com texto alternativo e blocos de texto; PDFs sem tags expõem o texto em ordem de leitura, e as anotações da página ficam expostas após o texto da página, além do painel Anotações.',
-            li2: 'Limites conhecidos: a seleção de trechos de texto via leitor de tela em páginas PDF ainda não é suportada (use Selecionar Tudo e Copiar ou a seleção com o ponteiro), digitalizações apenas de imagem exigem OCR primeiro e as alças da Limpeza de digitalizações ainda não funcionam pelo teclado.',
+            li2: 'Você pode selecionar texto de PDF e DjVu com um leitor de tela, quando o texto está disponível. Digitalizações apenas de imagem exigem OCR primeiro. Na Limpeza de digitalização, coloque o foco em uma alça e mova-a com as teclas de seta. Use Shift para mover mais de cada vez.',
             li3: 'As verificações automáticas da árvore de acessibilidade passam; os testes reais com leitura em voz alta no VoiceOver, Narrador, NVDA e Orca ainda estão em andamento.',
         },
         license: {

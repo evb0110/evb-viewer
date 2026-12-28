@@ -549,7 +549,7 @@ export default {
             li2: 'El modo de edición permite crear marcadores, renombrar, insertar hermanos/hijos y eliminar.',
             li3: 'Las acciones contextuales de marcadores incluyen negrita, cursiva y color de texto personalizado.',
             li4: 'El rango de estilo permite definir un estilo en un marcador inicial y aplicarlo a un rango contiguo.',
-            li5: 'Arrastrar y soltar permite reordenar el árbol de marcadores.',
+            li5: 'En la aplicación de escritorio, activa Editar marcadores y arrastra el control de seis puntos para reordenar o anidar marcadores.',
         },
         search: {
             heading: 'Búsqueda y navegación',
@@ -578,15 +578,15 @@ export default {
             shortcutCol: 'Atajo',
             menuFile: 'Archivo',
             menuFileActions:
-                'Abrir archivo, Abrir reciente, Combinar archivos a PDF, Guardar, Guardar como, Imprimir, Exportar documento de Word/Imágenes/TIFF, mantenimiento de PDF, Nueva pestaña, Volver a abrir pestaña cerrada, Cerrar pestaña',
+                'Abrir archivo, Abrir reciente, Combinar archivos a PDF, Guardar, Guardar como, Imprimir, Exportar PDF… (escritorio), Exportar documento de Word/Imágenes/TIFF, mantenimiento de PDF, Nueva pestaña, Volver a abrir pestaña cerrada, Cerrar pestaña',
             menuActions: 'Editar',
             menuActionsActions:
                 'Deshacer, Rehacer, Cortar, Copiar, Copiar como párrafos, Pegar, Seleccionar todo, Buscar / Buscar siguiente / Buscar anterior',
             menuPages: 'Páginas',
-            menuPagesActions: 'Eliminar, extraer, girar, insertar, recortar, igualar tamaños de página y numerar páginas',
+            menuPagesActions: 'Eliminar, extraer, girar, insertar, Insertar página en blanco (escritorio), recortar, igualar tamaños de página y numerar páginas',
             menuView: 'Ver',
             menuViewActions:
-                'Zoom, disposición de páginas, girar vista, navegación de páginas, Mano/Selección de texto, Capturar región, Barra lateral, Pantalla completa, dividir y maximizar paneles, Modo tableta digitalizadora, Nueva pizarra',
+                'Zoom, disposición de páginas, Páginas de derecha a izquierda (escritorio), girar vista, navegación de páginas, Mano/Selección de texto, Capturar región, Barra lateral, Pantalla completa, dividir y maximizar paneles, Modo tableta digitalizadora, Nueva pizarra',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
                 'Panel Anotaciones (resaltar, subrayar, tachar, línea ondulada, texto, dibujar, formas), Añadir nota, Insertar imagen desde archivo, Pegar imagen desde el portapapeles',
@@ -621,7 +621,7 @@ export default {
             heading: 'Lectores de pantalla y acceso por teclado',
             intro: 'La aplicación de escritorio expone sus menús, barra de herramientas, barra lateral, Configuración, diálogos y páginas PDF visibles a los lectores de pantalla del sistema (VoiceOver en macOS, Narrador y NVDA en Windows, Orca en Linux).',
             li1: 'Los PDF etiquetados exponen encabezados, enlaces, figuras con texto alternativo y bloques de texto; los PDF sin etiquetar exponen el texto en orden de lectura, y las anotaciones de la página se exponen después del texto de la página además de en el panel Anotaciones.',
-            li2: 'Límites conocidos: todavía no se admite la selección de rangos de texto mediante lector de pantalla en páginas PDF (usa Seleccionar todo y Copiar o selección con puntero), los escaneos solo de imagen necesitan OCR primero y los controles de recorte de Limpiar escaneo aún no se manejan por teclado.',
+            li2: 'Puedes seleccionar texto disponible mediante un lector de pantalla. Los escaneos que solo contienen imágenes necesitan OCR primero. En Limpieza de escaneos, enfoca un control y usa las flechas. Mantén pulsada Mayús para moverlo más.',
             li3: 'Las comprobaciones automáticas del árbol de accesibilidad pasan; las pruebas de lectura en vivo con VoiceOver, Narrador, NVDA y Orca siguen en curso.',
         },
         license: {
