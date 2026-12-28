@@ -1638,6 +1638,7 @@ export default {
         preparing: 'A preparar impressão...',
         waitingForSystem: 'A aguardar o serviço de impressão…',
         submitted: 'Trabalho de impressão enviado.',
+        reducedResolution: 'Folhas com resolução reduzida: {count}. Resolução mínima: {dpi} ppp.',
         unconfirmed: 'O serviço de impressão não confirmou a receção do trabalho. Verifique a fila antes de tentar novamente.',
         cancelled: 'Impressão cancelada.',
         noService: 'Não foi encontrada nenhuma janela de impressão ou impressora disponível.',
@@ -2685,6 +2686,7 @@ export default {
         channel: 'Canal de atualizações',
         stable: 'Estável',
         nightly: 'Nightly',
+        getNightly: 'Receber versões Nightly',
         channelHelp: 'As versões Nightly incluem as alterações mais recentes, mas podem ser menos fiáveis.',
         androidChannelHelp:
             'Mudar de canal mantém os seus ficheiros e definições. O canal Nightly inclui alterações que ainda estão a ser testadas.',
