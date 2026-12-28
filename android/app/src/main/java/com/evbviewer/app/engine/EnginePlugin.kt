@@ -11,6 +11,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.evbviewer.app.ENGINE_ROUTE
+import com.evbviewer.app.JobAlerts
 import com.evbviewer.app.MainActivity
 import com.evbviewer.app.R
 import com.evbviewer.app.UPDATE_ROUTE
@@ -198,7 +199,9 @@ abstract class EnginePlugin : UpdaterPlugin() {
 
     @PluginMethod
     fun acknowledgeEngine(call: PluginCall) = command(call) {
-        it.acknowledge(requireNotNull(call.getString("id")))
+        val id = requireNotNull(call.getString("id"))
+        it.acknowledge(id)
+        activity.runOnUiThread { JobAlerts.acknowledged(id) }
         call.resolve()
     }
 

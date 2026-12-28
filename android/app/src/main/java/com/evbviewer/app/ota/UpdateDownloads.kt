@@ -42,6 +42,18 @@ internal data class DownloadState(
     val percent get() = if (total > 0) (100L * received / total).toInt() else -1
 }
 
+// Capture the queued request before probing its selection. Never cancel a replacement.
+internal fun checkIdle(
+    attached: () -> Boolean, queued: () -> DownloadRequest?, worker: (() -> Unit) -> Unit,
+    post: (() -> Unit) -> Unit, matches: (DownloadRequest) -> Boolean, idle: () -> Unit,
+) {
+    if (attached()) return
+    val request = queued() ?: return idle()
+    worker {
+        if (!matches(request)) post { if (!attached() && queued() == request) idle() }
+    }
+}
+
 /**
  * Single owner for user-requested transfers. Android owns redelivery, not the
  * WebView. State transitions and subscription changes run on the main thread;
@@ -59,11 +71,15 @@ internal object UpdateDownloads {
     fun matches(context: Context, request: DownloadRequest) =
         runCatching { Ota.selection(context) == request.selection }.getOrDefault(false)
 
-    private fun pending(context: Context): DownloadRequest? {
+    private fun pending(context: Context, validate: Boolean = true): DownloadRequest? {
         if (Build.VERSION.SDK_INT < 34) return null
         return context.getSystemService(JobScheduler::class.java)
-            ?.getPendingJob(UPDATE_JOB)?.extras?.request()?.takeIf { matches(context, it) }
+            ?.getPendingJob(UPDATE_JOB)?.extras?.request()?.takeIf { !validate || matches(context, it) }
     }
+
+    fun whenIdle(app: Context, idle: () -> Unit) =
+        checkIdle({ current != null }, { pending(app, validate = false) }, { Ota.worker.execute { it() } },
+            { main.post { it() } }, { matches(app, it) }, idle)
 
     // A renderer may be recreated before Android starts a queued job.
     fun busy(context: Context) = current != null || pending(context) != null

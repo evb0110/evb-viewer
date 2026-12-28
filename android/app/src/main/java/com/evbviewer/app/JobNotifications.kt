@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.AsyncTask
+import android.os.Handler
+import android.os.Looper
 import com.evbviewer.app.engine.jobDirectory
 import com.evbviewer.app.engine.jobRoot
 import com.evbviewer.app.ota.UPDATE_JOB
@@ -22,6 +25,32 @@ internal fun Context.openRoute(route: String) = PendingIntent.getActivity(
     this, 0, Intent(this, MainActivity::class.java).setAction(route), PendingIntent.FLAG_IMMUTABLE,
 )
 
+// Main-thread owner. A fresh visible identity rejects results across Home/return.
+internal class JobAlertState {
+    var visible: Any? = null
+    var pendingResult: Pair<String, Int>? = null
+
+    fun started(): Any = Any().also {
+        visible = it
+        pendingResult = pendingResult?.copy()
+    }
+
+    fun deliver(
+        worker: (() -> Unit) -> Unit, post: (() -> Unit) -> Unit, exists: (String) -> Boolean,
+        show: (Int) -> Unit, done: () -> Unit,
+    ) {
+        val pending = pendingResult ?: return done()
+        worker {
+            val found = runCatching { exists(pending.first) }.getOrDefault(false)
+            post {
+                if (visible != null || pendingResult !== pending) return@post done()
+                pendingResult = null
+                try { if (found) show(pending.second) } finally { done() }
+            }
+        }
+    }
+}
+
 // EngineService lives in :engine. Serialize both kinds of alert with Activity
 // start/stop on the app main thread, including when the app has been killed.
 class JobAlerts : BroadcastReceiver() {
@@ -29,36 +58,38 @@ class JobAlerts : BroadcastReceiver() {
         val title = intent.getIntExtra("title", 0)
         val id = intent.identifier
         if (id != null) {
-            pendingResult = id to title
-            if (!visible) deliverResult(context)
-        } else if (!visible) {
+            state.pendingResult = id to title
+            if (state.visible == null) goAsync().let { deliverResult(context.applicationContext, it::finish) }
+        } else if (state.visible == null) {
             context.showAlert(title, requireNotNull(intent.action))
         }
     }
 
     companion object {
-        private var visible = false
-        // A fast job can finish between Home and onStop, before the UI takes its result.
-        private var pendingResult: Pair<String, Int>? = null
+        private val state = JobAlertState()
+        private val main = Handler(Looper.getMainLooper())
 
-        private fun deliverResult(context: Context) {
-            val (id, title) = pendingResult ?: return
-            pendingResult = null
+        @Suppress("DEPRECATION")
+        private fun deliverResult(app: Context, done: () -> Unit = {}) =
             // Acknowledgement atomically moves the job out of this directory.
-            if (context.jobRoot.jobDirectory(id).isDirectory) context.showAlert(title, ENGINE_ROUTE)
-        }
+            state.deliver({ AsyncTask.THREAD_POOL_EXECUTOR.execute { it() } }, { main.post { it() } },
+                { app.jobRoot.jobDirectory(it).isDirectory }, { app.showAlert(it, ENGINE_ROUTE) }, done)
+
+        internal fun acknowledged(id: String) { if (state.pendingResult?.first == id) state.pendingResult = null }
 
         internal fun started(context: Context) {
-            visible = true
+            val visit = state.started()
             val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
             manager.cancel(ENGINE_ALERT)
             manager.cancel(UPDATE_ALERT)
-            if (!UpdateDownloads.busy(context)) manager.cancel(UPDATE_JOB)
+            UpdateDownloads.whenIdle(context.applicationContext) {
+                if (state.visible === visit) manager.cancel(UPDATE_JOB)
+            }
         }
 
         internal fun stopped(context: Context) {
-            visible = false
-            deliverResult(context)
+            state.visible = null
+            deliverResult(context.applicationContext)
         }
     }
 }
