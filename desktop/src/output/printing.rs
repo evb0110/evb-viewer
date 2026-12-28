@@ -502,6 +502,47 @@ mod tests {
 
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
+    fn literal_preview_uses_the_actual_page_without_strict_extraction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("book.pdf");
+        let bytes = super::super::tests::two_page_pdf("/Annots 99 0 R", "/MediaBox [0 0 100 300]");
+        fs::write(&path, &bytes).unwrap();
+        let source = super::super::tests::local_source(&root, path.clone());
+        let strings = crate::shell::catalog::Strings::default();
+        let stop = Stop::default();
+        let request = |pages| Export {
+            format: Format::Pdf,
+            pages,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let layout = PdfLayout::default();
+        for (n, size) in [(1, [200., 200.]), (2, [100., 300.])] {
+            let (count, pages, actual, _) = request(vec![1, 2])
+                .preview_pdf(&source, layout, n, &stop)
+                .unwrap();
+            assert_eq!((count, pages, actual), (2, vec![n], size));
+        }
+        let dest = root.join("copy.pdf");
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), dest.clone(), &strings)
+            .unwrap();
+        assert!(matches!(
+            request(vec![1, 2]).save_layout(layout, &source, copy, &stop, &strings, &mut |_, _| {}),
+            super::super::Outcome::Saved { .. }
+        ));
+        assert_eq!(fs::read(dest).unwrap(), bytes);
+        assert!(
+            request(vec![1])
+                .preview_pdf(&source, layout, 1, &stop)
+                .is_err()
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn export_pdf_respects_each_all_page_omission() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();

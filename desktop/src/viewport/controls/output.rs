@@ -2684,6 +2684,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn omissions_stay_visible_and_reversible_across_scopes(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-omissions", cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.open_output(Action::ExportPdf, w, cx);
+                v.output_dialog_mut().unwrap().extras = (true, true);
+                for setting in [Row::Metadata, Row::Attachments] {
+                    v.choose_row(Row::Range, 1, w, cx);
+                    v.choose_row(setting, 1, w, cx);
+                    v.choose_row(Row::All, 1, w, cx);
+                    let d = v.output_dialog_mut().unwrap();
+                    assert!(d.rows().contains(&setting));
+                    assert_ne!(d.layout.extras, Default::default());
+                    v.choose_row(setting, 1, w, cx);
+                    v.choose_row(Row::Range, 1, w, cx);
+                    assert_eq!(
+                        v.output_dialog_mut().unwrap().layout.extras,
+                        Default::default()
+                    );
+                }
+            })
+        });
+    }
+
+    #[gpui::test]
     fn save_requires_a_valid_plan_but_not_a_preview_image(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-preview", cx);
         let store = crate::store::Store::open(&dir.join("profile")).unwrap();
