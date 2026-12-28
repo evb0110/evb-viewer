@@ -278,7 +278,7 @@ impl Stored {
 
     /// Only a genuinely empty window is absent. A lost tab must leave evidence.
     #[cfg(test)]
-    fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
         Ok(Some(Self::record(bytes)?).filter(Self::has_view))
     }
 
