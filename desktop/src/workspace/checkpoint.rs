@@ -251,43 +251,6 @@ pub struct Stored {
     pub workspace: Workspace,
 }
 
-/// A validated Electron record can name directories before it has a window view.
-pub(crate) enum Record {
-    Window(Stored),
-    DirectoryOnly(BTreeMap<String, String>),
-}
-
-impl Record {
-    fn visible(self) -> Option<Stored> {
-        let Self::Window(stored) = self else {
-            return None;
-        };
-        (stored.partial
-            || !stored.workspace.tabs.is_empty()
-            || !stored.directories.is_empty()
-            || stored
-                .workspace
-                .not_reopened
-                .as_ref()
-                .is_some_and(|lost| !lost.is_empty()))
-        .then_some(stored)
-    }
-
-    pub(crate) fn directories(&self) -> &BTreeMap<String, String> {
-        match self {
-            Self::Window(stored) => &stored.directories,
-            Self::DirectoryOnly(directories) => directories,
-        }
-    }
-
-    pub(crate) fn sources(&self) -> Vec<PathBuf> {
-        match self {
-            Self::Window(stored) => stored.sources(),
-            Self::DirectoryOnly(_) => Vec::new(),
-        }
-    }
-}
-
 impl Stored {
     pub fn has_document(&self) -> bool {
         !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
@@ -315,11 +278,17 @@ impl Stored {
 
     /// Only a genuinely empty window is absent. A lost tab must leave evidence.
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
-        Self::record(bytes).map(Record::visible)
+        Ok(Some(Self::record(bytes)?).filter(Self::has_view))
+    }
+
+    fn has_view(&self) -> bool {
+        self.partial
+            || !self.workspace.tabs.is_empty()
+            || self.workspace.not_reopened.as_ref().is_some_and(|lost| !lost.is_empty())
     }
 
     /// Store inspection must distinguish a valid empty record from a broken one.
-    pub(crate) fn record(bytes: &[u8]) -> Result<Record, String> {
+    pub(crate) fn record(bytes: &[u8]) -> Result<Self, String> {
         let mut value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
@@ -339,7 +308,11 @@ impl Stored {
         // The Electron app names a document's directory before it first writes the window's view.
         // Nothing is damaged then, and the document is offered by its directory.
         if invalid.is_empty() && value.get("layout").is_some_and(Value::is_null) {
-            return Ok(Record::DirectoryOnly(directories));
+            return Ok(Self {
+                partial: false,
+                directories,
+                workspace: Workspace::single_pane(Vec::new()),
+            });
         }
         let graph = value
             .get_mut("layout")
@@ -393,27 +366,23 @@ impl Stored {
             }
         };
         partial |= !graph["nativePlacement"].is_null() && workspace.native_placement.is_none();
-        Ok(Record::Window(Self {
+        Ok(Self {
             partial,
             directories,
             workspace,
-        }))
+        })
     }
 }
 
-/// One checkpoint file read back: `Err` when it cannot be read, `Ok(None)` when it holds no window.
+/// One checkpoint file read back: `Err` when it cannot be read, `Ok(None)` when it holds neither a view nor a directory.
 pub type Found = (String, Result<Option<Stored>, String>);
 
 /// Every window's checkpoint in a store. A crashed write's temporary file is no checkpoint.
 pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
-    read_records(root, false, |_, _| {})
+    read_records(root, |_, _| {})
 }
 
-fn read_records(
-    root: &Path,
-    claiming: bool,
-    mut damaged: impl FnMut(&str, &[u8]),
-) -> io::Result<Vec<Found>> {
+fn read_records(root: &Path, mut damaged: impl FnMut(&str, &[u8])) -> io::Result<Vec<Found>> {
     let dir = root.join(WORKSPACES_DIR);
     let mut found = Vec::new();
     for name in fsio::list(&dir)? {
@@ -427,16 +396,12 @@ fn read_records(
             .map_err(|error| error.to_string())
             .and_then(|bytes| {
                 let record = Stored::record(&bytes)?;
-                if matches!(&record, Record::Window(s) if s.partial) {
+                if record.partial {
                     damaged(window, &bytes);
                 }
-                Ok(record)
+                Ok(Some(record).filter(|s| s.has_view() || !s.directories.is_empty()))
             });
-        // There is no visible window to hand over. Keep the original evidence on disk.
-        if claiming && matches!(&read, Ok(Record::DirectoryOnly(_))) {
-            continue;
-        }
-        found.push((window.to_owned(), read.map(Record::visible)));
+        found.push((window.to_owned(), read));
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
@@ -548,7 +513,7 @@ impl Checkpoints {
     pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
         let mut failed = Vec::new();
-        let mut found = read_records(root, true, |owner, bytes| {
+        let mut found = read_records(root, |owner, bytes| {
             if left_out::keep_window(root, owner, bytes).is_err() {
                 failed.push(owner.to_owned());
             }
@@ -760,7 +725,9 @@ impl Checkpoints {
         let named = found.and_then(|found| {
             let mut named = BTreeSet::new();
             for (_, stored) in found {
-                named.extend(stored.ok()??.directories.into_values());
+                if let Some(stored) = stored.ok()? {
+                    named.extend(stored.directories.into_values());
+                }
             }
             Some(named)
         });
@@ -981,12 +948,17 @@ fn plan(
 ) -> Claim {
     let mut claim = Claim::default();
     let mut windows = Vec::new();
-    let mut held = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut held = BTreeMap::new();
     for (owner, read) in found {
         match read {
             Ok(Some(stored)) => {
-                let tabs = stored.workspace.tabs.iter();
-                held.insert(owner.clone(), tabs.map(|tab| tab.tab_id.clone()).collect());
+                let tabs: BTreeSet<_> = stored.workspace.tabs.iter().map(|tab| tab.tab_id.clone()).collect();
+                let directories: BTreeSet<_> = if stored.has_view() {
+                    BTreeSet::new()
+                } else {
+                    stored.directories.values().cloned().collect()
+                };
+                held.insert(owner.clone(), (tabs, directories));
                 windows.push(stored);
                 claim.taken.push(owner);
             }
@@ -1163,16 +1135,24 @@ fn plan(
             });
         }
     }
+    // A viewless record hands over by directory, not by its never-displayed tab ids.
     claim.heirs = held
         .into_iter()
-        .map(|(owner, held)| {
+        .filter_map(|(owner, (held, directories))| {
+            if directories.iter().any(|id| {
+                !windows.iter().any(|stored| stored.directories.values().any(|found| found == id)) && unsaved(id)
+            }) {
+                claim.taken.retain(|taken| taken != &owner);
+                claim.unreadable.push(owner);
+                return None;
+            }
             let has_one = |stored: &Stored| {
-                let mut tabs = stored.workspace.tabs.iter();
-                tabs.any(|tab| held.contains(&tab.tab_id))
+                stored.workspace.tabs.iter().any(|tab| held.contains(&tab.tab_id))
+                    || stored.directories.values().any(|id| directories.contains(id))
             };
             let places = windows.iter().enumerate();
             let heirs = places.filter(|(_, stored)| has_one(stored));
-            (owner, heirs.map(|(place, _)| place).collect())
+            Some((owner, heirs.map(|(place, _)| place).collect()))
         })
         .collect();
     claim.windows = windows;
