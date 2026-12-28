@@ -575,6 +575,31 @@ fn document_writer_stops_at_the_output_cap_with_a_typed_error() {
 }
 
 #[test]
+fn conformance_distinguishes_a_single_revision_from_a_saved_edit() {
+    let input = test_pdf_bytes();
+    let edit = save_mutations(
+        &input,
+        br#"{"modifiedAt":"D:20260831150000Z","mutations":{"pageCrops":[{"pageIndex":0,"top":10,"bottom":5,"left":12,"right":8}]}}"#,
+        None,
+    )
+    .unwrap();
+    for (pdf, single) in [(edit.data.as_slice(), false), (input.as_slice(), true)] {
+        for strict in [false, true] {
+            let facts = crate::conformance::pdf_conformance_facts_from_source(
+                &pdf,
+                pdf.len() as u64,
+                strict,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(facts).unwrap()["singleRevision"],
+                single
+            );
+        }
+    }
+}
+
+#[test]
 fn native_mutation_crop_and_remove_crop_append_incrementally() {
     let input = test_pdf_bytes();
     let crop_payload = br#"{"modifiedAt":"D:20260831150000Z","mutations":{"pageCrops":[{"pageIndex":0,"top":10,"bottom":5,"left":12,"right":8}]}}"#;
