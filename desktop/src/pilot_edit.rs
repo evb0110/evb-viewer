@@ -552,13 +552,11 @@ impl Slot {
             return None;
         }
         match evidence {
-            Evidence::Same => (),
-            Evidence::Unknown if self.trusted(&after) => (),
+            Evidence::Same => {}
+            Evidence::Unknown if self.trusted(&after) => {}
             Evidence::Unknown
                 if !checkpoint && witness::approved_fact(&after) == self.fact.as_deref() =>
-            {
-                ()
-            }
+            {}
             _ => return None,
         }
         Some(witness::hex(&hash.finalize()))
