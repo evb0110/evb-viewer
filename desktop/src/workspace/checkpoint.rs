@@ -23,6 +23,9 @@
 //!   document that stops the viewer cannot do it again on every start. With
 //!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
+
+/// Open-file witness or immutable working revision, optional digest, and page choices.
+pub type ScanCheckpoint = (String, Option<String>, String);
 use crate::{
     bounded_json,
     layout::Anchor,
@@ -96,6 +99,12 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scan_review: Option<ScanCheckpoint>,
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,
@@ -365,6 +374,11 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
+                if waiting.adoptions.contains(id) {
+                    *tab = TabState::blank(tab.tab_id.clone(), tab.pane_id.clone());
+                    stored.directories.remove(&tab.tab_id);
+                    continue;
+                }
                 if uncopied.contains(id)
                     || waiting.copies.contains(id)
                     || self.store.stays_closed(id)
@@ -547,6 +561,7 @@ impl Checkpoints {
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
             if !manifest::is_store_id(&id)
                 || self.store.leaves_alone(&id)
+                || waiting.adoptions.contains(&id)
                 || waiting.unsaved(root, &id)
             {
                 continue;
@@ -587,7 +602,8 @@ impl Checkpoints {
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
         for id in fsio::list(&dir).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || named.contains(&id) {
+            if !manifest::is_store_id(&id) || named.contains(&id) || waiting.adoptions.contains(&id)
+            {
                 continue;
             }
             // A manifest that exists but cannot be read is offered too: its recovery fails, which the

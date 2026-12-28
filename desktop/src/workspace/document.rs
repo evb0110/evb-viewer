@@ -204,6 +204,8 @@ pub struct SharedDocument {
     pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub scan_review: String,
+    pending_scan: Option<super::checkpoint::ScanCheckpoint>,
     pub(super) scan_run: Option<files::Cancel>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
@@ -398,6 +400,8 @@ impl SharedDocument {
             correction: None,
             correction_seq: 0,
             scan: Review::of_file(on_disk),
+            scan_review: super::model::new_id("review"),
+            pending_scan: None,
             scan_run: None,
             scan_progress: Default::default(),
             paging: false,

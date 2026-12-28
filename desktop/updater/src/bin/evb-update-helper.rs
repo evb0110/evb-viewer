@@ -170,6 +170,7 @@ fn run(mode: Mode) -> ExitCode {
             let request = CheckRequest {
                 running,
                 channel: handoff.channel.into(),
+                native_nightly: handoff.native_nightly,
                 cohort: handoff.cohort.as_deref(),
             };
             let stage = updater.recheck(&request, staging, verifier)?;

@@ -535,6 +535,7 @@ export default {
             failed: 'Não foi possível guardar estas definições. Aplicam-se até fechar o documento.',
         },
         notSavedYet: 'Ainda não foi guardado.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Guardar como já não está disponível nesta notificação. Use Guardar como no separador do PDF limpo ou reabra o PDF.',
@@ -1104,6 +1105,7 @@ export default {
         singlePage: 'Página única',
         facingPages: 'Páginas opostas',
         facingWithFirstSingle: 'Opostas (primeira página única)',
+        rightToLeftPages: 'Páginas da direita para a esquerda',
         continuousScroll: 'Deslocamento contínuo',
         handTool: 'Ferramenta de mão',
         textSelect: 'Selecionar texto',
@@ -2685,6 +2687,7 @@ export default {
         channel: 'Canal de atualizações',
         stable: 'Estável',
         nightly: 'Nightly',
+        getNightly: 'Receber versões Nightly',
         channelHelp: 'As versões Nightly incluem as alterações mais recentes, mas podem ser menos fiáveis.',
         androidChannelHelp:
             'Mudar de canal mantém os seus ficheiros e definições. O canal Nightly inclui alterações que ainda estão a ser testadas.',
@@ -2856,11 +2859,11 @@ export default {
             failed: 'Não foi possível copiar a captura de ecrã. Tente novamente.',
         },
         copy: {
-            partial: 'O restante texto foi copiado. Páginas selecionadas que não foi possível ler: {count}.',
-            unreadable: 'Páginas selecionadas cujo texto não foi possível ler: {count}.',
+            partial: 'Pode faltar parte do texto. Páginas afetadas ({count}): {pages}.',
+            unreadable: 'Não foi possível copiar o texto. Páginas afetadas ({count}): {pages}.',
             notLoaded: 'Algumas páginas selecionadas não estão carregadas e não foi possível copiá-las.',
             truncated: 'A seleção excedeu o limite de tamanho da área de transferência. Apenas a primeira parte foi copiada.',
-            partialTotal: 'O restante texto foi copiado. Páginas selecionadas que não foi possível ler: {count} de {total}.',
+            partialTotal: 'Pode faltar parte do texto. Páginas afetadas ({count} de {total}): {pages}.',
             failed: 'Não foi possível copiar o texto. Tente novamente.',
         },
         recent: {
