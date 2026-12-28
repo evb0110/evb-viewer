@@ -3,10 +3,8 @@
 //! in a private regular file. Rotate an unverified token before serving.
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-#[cfg(windows)]
-use std::os::windows::fs::OpenOptionsExt;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write},
     path::Path,
     sync::{Mutex, PoisonError},
@@ -87,7 +85,7 @@ fn open_private(path: &Path) -> io::Result<Option<File>> {
         if before.mode() & 0o777 != 0o600 {
             return Ok(None);
         }
-        let file = match OpenOptions::new()
+        let file = match File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
@@ -109,12 +107,15 @@ fn open_private(path: &Path) -> io::Result<Option<File>> {
 
 #[cfg(windows)]
 fn open_private(path: &Path) -> io::Result<Option<File>> {
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     // A directory writer can swap the entry, so verify the handle we actually read.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    let mut opts = File::options();
+    opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = match crate::store::fsio::retry_windows(|| opts.open(path)) {
+        Err(e) if e.raw_os_error() == Some(5) => return Ok(None), // ERROR_ACCESS_DENIED
+        opened => opened?,
+    };
     let meta = file.metadata()?;
     Ok((meta.is_file() && windows::private(&file, &meta)?).then_some(file))
 }
@@ -122,18 +123,19 @@ fn open_private(path: &Path) -> io::Result<Option<File>> {
 fn read(path: &Path) -> io::Result<Found> {
     let file = match open_private(path) {
         Ok(Some(file)) => file,
+        Err(e) if cfg!(windows) && e.raw_os_error() != Some(2) => return Err(e),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
-        Err(e) if !cfg!(windows) => return Err(e),
-        _ => return Ok(Found::Rotate),
+        Err(e) => return Err(e),
+        Ok(None) => return Ok(Found::Rotate),
     };
     let mut text = String::new();
-    if file.take(MAX_BYTES + 1).read_to_string(&mut text).is_ok()
-        && text.len() as u64 <= MAX_BYTES
-        && is_token(text.trim())
-    {
-        return Ok(Found::Token(text.trim().to_owned()));
+    match file.take(MAX_BYTES + 1).read_to_string(&mut text) {
+        Ok(n) if n as u64 <= MAX_BYTES && is_token(text.trim()) => {
+            Ok(Found::Token(text.trim().to_owned()))
+        }
+        Err(e) if cfg!(windows) && e.kind() != io::ErrorKind::InvalidData => Err(e),
+        _ => Ok(Found::Rotate),
     }
-    Ok(Found::Rotate)
 }
 
 fn write_new(path: &Path, token: &str) -> io::Result<()> {
@@ -141,7 +143,7 @@ fn write_new(path: &Path, token: &str) -> io::Result<()> {
     let mut file = windows::create(path, windows::volume_flags)?;
     #[cfg(unix)]
     let mut file = {
-        let file = OpenOptions::new()
+        let file = File::options()
             .write(true)
             .create_new(true)
             .mode(0o600)

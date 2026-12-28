@@ -59,7 +59,7 @@ fn inherited_private_token_is_reused_without_writing_or_replacing() {
         if (!(Get-Acl -LiteralPath $path).Access[0].IsInherited) { throw 'expected inheritance' }
     "#,
     );
-    let _held = OpenOptions::new()
+    let _held = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(&path)
@@ -136,4 +136,23 @@ fn a_published_file_that_loses_privacy_cannot_start_the_server() {
             .get_ref()
             .is_some_and(|e| e.is::<windows::TokenStorage>())
     );
+}
+
+#[test]
+fn exclusive_lock_reports_a_sharing_error_without_rotating_the_private_token() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = path(profile.path());
+    let token = ensure(profile.path()).unwrap();
+    let original = fs::read(&path).unwrap();
+    let held = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    // A failed rename could also leave the bytes intact. The read itself must return the error.
+    assert!(matches!(read(&path), Err(e) if e.raw_os_error() == Some(32)));
+    assert!(matches!(ensure(profile.path()), Err(e) if e.raw_os_error() == Some(32)));
+    drop(held);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(ensure(profile.path()).unwrap(), token);
 }
