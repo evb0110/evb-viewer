@@ -1064,7 +1064,7 @@ fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
     cx.update(shutdown);
 }
 
-/// The old token can still be read but Windows will not let the server replace it.
+/// A readable but shared key must be rotated. A sharing lock prevents replacement.
 #[cfg(windows)]
 #[gpui::test]
 fn a_blocked_token_replacement_turns_off_saved_external_access(cx: &mut gpui::TestAppContext) {
@@ -1077,6 +1077,12 @@ fn a_blocked_token_replacement_turns_off_saved_external_access(cx: &mut gpui::Te
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let original = "a".repeat(64);
     std::fs::write(&path, &original).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&path)
+        .args(["/grant", "*S-1-1-0:(R)"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
     let _held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)

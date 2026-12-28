@@ -278,7 +278,7 @@ impl Assistant {
     /// Reads or writes a file, so it is for a worker.
     fn external_token(&self, profile: PathBuf) -> TokenRead {
         let configured = self.var("EVB_MCP_TOKEN");
-        Box::new(move || super::token::external(&profile, configured, false))
+        Box::new(move || super::token::external(&profile, configured))
     }
 
     /// Ends the access to the external server. Its port is released by the worker.

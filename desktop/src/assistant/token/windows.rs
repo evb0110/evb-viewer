@@ -1,17 +1,22 @@
-//! Protect the file at creation, even in a profile moved to a shared folder.
+//! Verify the file we read, and give new files a protected DACL at creation.
 use super::{File, Path, io};
 use std::{
-    os::windows::io::{AsRawHandle, FromRawHandle},
+    ffi::CStr,
+    os::windows::{
+        fs::MetadataExt,
+        io::{AsRawHandle, FromRawHandle},
+    },
     ptr::null_mut,
 };
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
-    Security::{
-        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-        SECURITY_ATTRIBUTES,
+    Security::{Authorization::*, *},
+    Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, GetVolumeInformationByHandleW,
     },
-    Storage::FileSystem::{CREATE_NEW, CreateFileW, GetVolumeInformationByHandleW},
-    System::SystemServices::FILE_PERSISTENT_ACLS,
+    System::SystemServices::{
+        ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
+    },
 };
 
 #[derive(Debug)]
@@ -23,40 +28,107 @@ impl std::fmt::Display for TokenStorage {
     }
 }
 
+fn user(buffer: &mut [u64; 32]) -> io::Result<PSID> {
+    // SAFETY: GetCurrentProcessToken's pseudo-handle needs no closing. TOKEN_USER and
+    // its SID fit in this aligned buffer, which the caller keeps alive for the SID.
+    let token = -4isize as _;
+    let data = buffer.as_mut_ptr().cast();
+    let size = std::mem::size_of_val(buffer) as u32;
+    unsafe {
+        if GetTokenInformation(token, TokenUser, data, size, &mut 0) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((*data.cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
 pub(super) fn volume_flags(file: &File) -> io::Result<u32> {
     let mut flags = 0;
-    // SAFETY: the file stays open, and only the flags output is requested.
-    let ok = unsafe {
-        GetVolumeInformationByHandleW(
-            file.as_raw_handle(),
-            null_mut(),
-            0,
-            null_mut(),
-            null_mut(),
-            &mut flags,
-            null_mut(),
-            0,
-        )
-    };
-    if ok == 0 {
+    let handle = file.as_raw_handle();
+    let (name, number) = (null_mut(), null_mut());
+    // SAFETY: the file stays open and only the flags output is requested.
+    if unsafe {
+        GetVolumeInformationByHandleW(handle, name, 0, number, number, &mut flags, name, 0)
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(flags)
 }
 
+pub(super) fn private(file: &File, meta: &std::fs::Metadata) -> io::Result<bool> {
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || volume_flags(file)? & FILE_PERSISTENT_ACLS == 0
+    {
+        return Ok(false);
+    }
+    let mut buffer = [0; 32];
+    let me = user(&mut buffer)?;
+    let (mut owner, mut acl, mut sd) = (null_mut(), null_mut(), null_mut());
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    // SAFETY: Windows returns owner and ACL within sd. Inspect only standard allow
+    // ACEs as ACCESS_ALLOWED_ACE and finish all SID comparisons before freeing sd.
+    unsafe {
+        if GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            info,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut sd,
+        ) != 0
+        {
+            return Ok(false);
+        }
+        let trusted = |sid| {
+            EqualSid(sid, me) != 0
+                || IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+        };
+        let private = !owner.is_null()
+            && trusted(owner)
+            && !acl.is_null()
+            && (0..(*acl).AceCount).all(|i| {
+                let mut entry = null_mut();
+                if GetAce(acl, i.into(), &mut entry) == 0 {
+                    return false;
+                }
+                match u32::from((*entry.cast::<ACE_HEADER>()).AceType) {
+                    ACCESS_DENIED_ACE_TYPE => true,
+                    ACCESS_ALLOWED_ACE_TYPE => {
+                        let sid = (&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+                        trusted(sid) || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
+                    }
+                    _ => false,
+                }
+            });
+        LocalFree(sd);
+        Ok(private)
+    }
+}
+
 pub(super) fn create(path: &Path, flags: fn(&File) -> io::Result<u32>) -> io::Result<File> {
     let path = crate::store::fsio::wide(path)?;
-    // Protected DACL. Only the file owner, SYSTEM and local administrators have full access.
-    let sddl = windows_sys::w!("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)");
+    let mut buffer = [0; 32];
+    let me = user(&mut buffer)?;
     let mut attrs = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         ..Default::default()
     };
-    // SAFETY: both strings are NUL terminated. Windows allocates the descriptor
-    // for CreateFileW only. Capture the error before LocalFree and own the handle once.
+    // SAFETY: Windows returns a NUL-terminated ASCII SID. Free both allocations
+    // after use, preserving CreateFileW's error, and take ownership of the handle once.
     let file = unsafe {
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl,
+        let mut text = null_mut();
+        if ConvertSidToStringSidA(me, &mut text) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sid = CStr::from_ptr(text.cast()).to_string_lossy();
+        let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)\0");
+        LocalFree(text.cast());
+        if ConvertStringSecurityDescriptorToSecurityDescriptorA(
+            sddl.as_ptr(),
             SDDL_REVISION_1,
             &mut attrs.lpSecurityDescriptor,
             null_mut(),
@@ -64,15 +136,8 @@ pub(super) fn create(path: &Path, flags: fn(&File) -> io::Result<u32>) -> io::Re
         {
             return Err(io::Error::last_os_error());
         }
-        let handle = CreateFileW(
-            path.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            &attrs,
-            CREATE_NEW,
-            0,
-            null_mut(),
-        );
+        let access = GENERIC_READ | GENERIC_WRITE;
+        let handle = CreateFileW(path.as_ptr(), access, 0, &attrs, CREATE_NEW, 0, null_mut());
         let result = if handle == INVALID_HANDLE_VALUE {
             Err(io::Error::last_os_error())
         } else {
@@ -81,7 +146,6 @@ pub(super) fn create(path: &Path, flags: fn(&File) -> io::Result<u32>) -> io::Re
         LocalFree(attrs.lpSecurityDescriptor);
         result?
     };
-    // Check the actual volume before writing any bytes, including through a junction.
     if flags(&file)? & FILE_PERSISTENT_ACLS == 0 {
         return Err(io::ErrorKind::Unsupported.into());
     }
