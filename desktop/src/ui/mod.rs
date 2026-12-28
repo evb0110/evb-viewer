@@ -56,7 +56,7 @@ pub use icon_button::IconButton;
 #[allow(unused_imports)]
 pub use kept::Kept;
 pub use markdown::{
-    CodeCopyHandler, MarkdownLabels, PageLinks, PageTarget, linkify_page_references, markdown,
+    CodeCopyHandler, MarkdownLabels, PageLinks, PageTarget, linkify_citations, markdown,
 };
 pub use menu::{
     Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuItem, MenuSearch,

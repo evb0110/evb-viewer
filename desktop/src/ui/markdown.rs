@@ -84,7 +84,17 @@ fn parse_page_link(raw: &str) -> Option<usize> {
 
 /// Walk only prose. Source offsets preserve the original escaping and formatting,
 /// including the syntax of links, code, headings and tables we leave alone.
-pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<'a, str> {
+#[cfg(test)]
+fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<'a, str> {
+    linkify_citations(source, target, "changed", None)
+}
+
+pub fn linkify_citations<'a>(
+    source: &'a str,
+    target: &PageTarget,
+    changed: &str,
+    resolve: Option<&dyn Fn(u64, u64, u32) -> Option<usize>>,
+) -> Cow<'a, str> {
     use markdown::mdast::Node;
     fn prose(node: &Node, ranges: &mut Vec<Range<usize>>) {
         match node {
@@ -151,6 +161,29 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
     let mut out = String::new();
     let mut copied = 0;
     for range in ranges {
+        if let Some(resolve) = resolve {
+            static MARKED: OnceLock<regex::Regex> = OnceLock::new();
+            let marked = MARKED.get_or_init(|| {
+                regex::Regex::new(r"\b(page ([1-9][0-9]*)) \(evb-([0-9]+)-([0-9a-f]{16})\)")
+                    .unwrap()
+            });
+            for caps in marked.captures_iter(&source[range.clone()]) {
+                let matched = caps.get(0).unwrap();
+                out.push_str(&source[copied..range.start + matched.start()]);
+                if let Ok(from) = caps[3].parse()
+                    && let Ok(id) = u64::from_str_radix(&caps[4], 16)
+                    && let Ok(original) = caps[2].parse()
+                    && let Some(page) = resolve(from, id, original)
+                    && page <= target.page_count
+                {
+                    out.push_str(&format!("[{}]({}{page})", &caps[1], page_link_prefix()));
+                } else {
+                    out.push_str(&format!("{} ({changed})", &caps[1]));
+                }
+                copied = range.start + matched.end();
+            }
+            continue;
+        }
         for captures in reference.captures_iter(&source[range.clone()]) {
             let matched = captures.get(0).unwrap();
             let start = range.start + matched.start();

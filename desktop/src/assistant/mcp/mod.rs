@@ -23,6 +23,20 @@ use std::sync::OnceLock;
 
 const CONTRACT_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp_contract.json.gz"));
 
+/// A reopened document cannot inherit a citation from an earlier process.
+pub(super) fn citation_id(instance: u64, generation: u64, page: u64) -> u64 {
+    use std::hash::BuildHasher;
+    static SESSION: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
+    SESSION
+        .get_or_init(Default::default)
+        .hash_one((instance, generation, page))
+}
+
+fn citation(tab: &TabView, page: u64) -> Option<String> {
+    let id = citation_id(tab.instance?, tab.generation, page);
+    Some(format!("page {page} (evb-{}-{id:016x})", tab.generation))
+}
+
 const MAX_CHARS_PER_PAGE: usize = 6000;
 const MAX_CHARS_CAP: usize = 30_000;
 const DEFAULT_SEARCH_RESULTS: usize = 25;
@@ -725,6 +739,7 @@ impl Context<'_> {
                     let truncated = next_offset < chars;
                     let mut page = json!({
                         "page": entry.page,
+                        "citeVerbatim": citation(&tab, entry.page),
                         "text": slice,
                         "textLength": chars,
                         "charCount": chars,
@@ -807,6 +822,7 @@ impl Context<'_> {
             .map(|hit| {
                 let mut result = json!({
                     "pageNumber": hit.page_number,
+                    "citeVerbatim": citation(&tab, u64::from(hit.page_number)),
                     "pageMatchIndex": hit.page_match_index,
                     "matchIndex": hit.match_index,
                     "startOffset": hit.start_offset,
@@ -1646,7 +1662,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 // Embedded providers already receive the role prompt, including the safety rules.
                 "instructions": match cx.caller {
                     Caller::External => c.instructions.as_str(),
-                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. When citing a sheet, copy its citeVerbatim field exactly. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
                 },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,

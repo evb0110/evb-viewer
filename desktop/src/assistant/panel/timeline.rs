@@ -179,7 +179,7 @@ impl ScrollFollowState {
 struct CachedPageBlock {
     raw: Arc<str>,
     page_count: usize,
-    labels: crate::page_labels::PageLabels,
+    generation: u64,
     linked: SharedString,
 }
 
@@ -205,11 +205,17 @@ fn resolve_page_links(target: Option<&Rc<Target>>, cx: &App) -> Option<crate::ui
     }
     let labels = viewer.page_labels();
     let viewer_entity = target.viewer.clone();
+    let generation = viewer.owner()?.read(cx).generation;
     Some(crate::ui::PageLinks {
         target: crate::ui::PageTarget { page_count, labels },
         on_click: Arc::new(move |page, _, cx| {
             viewer_entity.update(cx, |viewer, cx| {
-                viewer.follow_page_reference(expected_document, page, cx);
+                if viewer
+                    .owner()
+                    .is_some_and(|d| d.read(cx).generation == generation)
+                {
+                    viewer.follow_page_reference(expected_document, page, cx);
+                }
             });
         }),
     })
@@ -220,13 +226,15 @@ fn sync_page_link_cache(
     state: &mut TimelineState,
     conversation: Option<&Conversation>,
     target: Option<&crate::ui::PageTarget>,
+    document: Option<&crate::workspace::document::SharedDocument>,
+    strings: &Strings,
 ) {
     if state.scroll_follow.last_session_key.as_deref()
         != conversation.map(Conversation::session_key)
     {
         state.page_link_cache.clear();
     }
-    let (Some(conversation), Some(target)) = (conversation, target) else {
+    let (Some(conversation), Some(target), Some(doc)) = (conversation, target, document) else {
         return;
     };
     for (index, message) in conversation.messages.iter().enumerate() {
@@ -238,11 +246,28 @@ fn sync_page_link_cache(
             if state.page_link_cache.get(&key).is_some_and(|entry| {
                 Arc::ptr_eq(&entry.raw, raw)
                     && entry.page_count == target.page_count
-                    && entry.labels.same_as(&target.labels)
+                    && entry.generation == doc.generation
             }) {
                 continue;
             }
-            let linked = match crate::ui::linkify_page_references(raw, target) {
+            let linked = match crate::ui::linkify_citations(
+                raw,
+                target,
+                strings.text("optimizePdf.notice.documentChangedTitle"),
+                Some(&|from, id, page| {
+                    if from > doc.generation
+                        || id != crate::assistant::mcp::citation_id(doc.key, from, u64::from(page))
+                    {
+                        return None;
+                    }
+                    let original = page.checked_sub(1)?;
+                    let mapped = match doc.moves_since(from).ok()? {
+                        Some(map) => map.map(original)?,
+                        None => original,
+                    };
+                    Some(mapped as usize + 1)
+                }),
+            ) {
                 std::borrow::Cow::Borrowed(_) => SharedString::from(Arc::clone(raw)),
                 std::borrow::Cow::Owned(text) => SharedString::from(text),
             };
@@ -251,7 +276,7 @@ fn sync_page_link_cache(
                 CachedPageBlock {
                     raw: Arc::clone(raw),
                     page_count: target.page_count,
-                    labels: target.labels.clone(),
+                    generation: doc.generation,
                     linked,
                 },
             );
@@ -275,14 +300,11 @@ pub(super) enum TimelineRow<'a> {
 pub(super) fn build_timeline_rows(conversation: &Conversation) -> Vec<TimelineRow<'_>> {
     let mut rows: Vec<TimelineRow<'_>> = Vec::new();
     let msg_len = conversation.messages.len();
+    let mut events = conversation.work_items.iter().peekable();
     for msg_index in 0..=msg_len {
-        for item in conversation.work_items.iter().filter(|item| {
-            if msg_index == msg_len {
-                item.before_message >= msg_len
-            } else {
-                item.before_message == msg_index
-            }
-        }) {
+        while let Some(item) =
+            events.next_if(|item| msg_index == msg_len || item.before_message <= msg_index)
+        {
             if let Some(TimelineRow::Work { turn, items, .. }) = rows.last_mut()
                 && *turn == item.turn
             {
@@ -645,6 +667,11 @@ pub(super) fn render_timeline(
             state,
             conversation,
             page_links.as_ref().map(|links| &links.target),
+            target
+                .as_ref()
+                .and_then(|t| t.viewer.read(cx).owner())
+                .map(|d| d.read(cx)),
+            strings,
         );
         let answer = conversation.and_then(|c| c.completed_answer);
         if state.scroll_follow.last_session_key != session_key || !window.is_a11y_active() {
@@ -1525,6 +1552,25 @@ mod tests {
             TimelineRow::Work { id: 3, turn: 1, items } if items.len() == 1
         ));
         assert!(matches!(rows[4], TimelineRow::Message { index: 2, .. }));
+
+        let item = convo.work_items[0].clone();
+        convo.messages = vec![convo.messages[0].clone(); 1000];
+        convo.work_items = (0..10_000)
+            .map(|i| WorkItem {
+                before_message: i / 10 + 1,
+                id: i as u64,
+                ..item.clone()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let rows = build_timeline_rows(convo);
+        eprintln!("1000 messages, 10000 events: {:?}", start.elapsed());
+        assert_eq!(rows.len(), 2000);
+        for (index, pair) in rows.chunks_exact(2).enumerate() {
+            assert!(matches!(&pair[0], TimelineRow::Message { index: i, .. } if *i == index));
+            assert!(matches!(&pair[1], TimelineRow::Work { items, .. }
+                if items.len() == 10 && items[0].id == index as u64 * 10 && items[9].id == index as u64 * 10 + 9));
+        }
     }
 
     struct TimelineHarness {
@@ -2088,7 +2134,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn page_references_in_assistant_replies_use_page_labels_cache_and_leave_streaming_untouched(
+    fn page_references_in_assistant_replies_follow_tool_sheets_and_leave_streaming_untouched(
         cx: &mut TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -2233,7 +2279,14 @@ mod tests {
             let owner = DocumentTab::of("tab-page-ref".into(), viewer.read(cx), cx);
             assert!(owner.document.is_some());
             super::super::ensure(&owner, cx);
-            let streaming = Message::streaming(None, "See page 2".into(), false, Some(1));
+            let tab = viewer.read(cx).agent_tab(cx);
+            let id = crate::assistant::mcp::citation_id(tab.instance.unwrap(), tab.generation, 2);
+            let streaming = Message::streaming(
+                None,
+                format!("See page 2 or page 2 (evb-{}-{id:016x})", tab.generation),
+                false,
+                Some(1),
+            );
             let (key, chat_dir) = install_test_chat(&owner, vec![streaming], Vec::new(), cx);
             host.update(cx, |harness, cx| {
                 harness.owner = owner.clone();
@@ -2315,20 +2368,55 @@ mod tests {
             );
         });
 
-        // 3. Clicking "page 2" jumps to physical page 6 (printed page label "2"), not physical 2.
+        // 3. Clicking "page 2" follows the tool citation even when printed labels differ.
         visual.simulate_click(page_2_point, Modifiers::none());
         visual.run_until_parked();
         visual.update(|_, cx| {
             assert_eq!(
                 viewer.read(cx).agent_tab(cx).current_page,
-                Some(6),
-                "clicking 'page 2' must follow printed page label '2' (physical page 6)"
+                Some(2),
+                "the tool read physical page 2"
             );
             let doc_key = owner.document.unwrap();
             assert!(!viewer.update(cx, |v, cx| v.follow_page_reference(999_999, 1, cx)));
             assert!(!viewer.update(cx, |v, cx| v.follow_page_reference(doc_key, 99, cx)));
-            assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(6));
+            assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(2));
+            viewer
+                .read(cx)
+                .owner()
+                .unwrap()
+                .clone()
+                .update(cx, |doc, cx| {
+                    doc.commit_moved(
+                        crate::history::pages::PageMap::reorder(&[0, 2, 1, 3, 4, 5, 6, 7, 8, 9])
+                            .unwrap(),
+                        cx,
+                    );
+                });
+            cx.refresh_windows();
         });
+        let (_, moved) = inspect_links(visual);
+        visual.simulate_click(
+            gpui::point(moved[0].center().x, moved[0].top() - px(4.)),
+            Modifiers::none(),
+        );
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(3));
+            viewer
+                .read(cx)
+                .owner()
+                .unwrap()
+                .clone()
+                .update(cx, |doc, cx| {
+                    doc.commit_moved(
+                        crate::history::pages::PageMap::delete(10, &[2]).unwrap(),
+                        cx,
+                    );
+                });
+            cx.refresh_windows();
+        });
+        assert!(inspect_links(visual).0.is_empty());
     }
     #[gpui::test]
     fn screen_reader_announces_only_completed_answers(cx: &mut TestAppContext) {

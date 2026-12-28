@@ -45,6 +45,7 @@ pub struct TabView {
     pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's process-unique key.
     pub instance: Option<u64>,
+    pub generation: u64,
     /// What the document says: an edit changes it, a Save does not.
     pub content: Option<String>,
     /// Its view is reading the document's new bytes.
@@ -448,6 +449,7 @@ pub mod double {
             total_pages: Some(4),
             page_labels: Some(crate::page_labels::PageLabels::default()),
             instance: Some(id.len() as u64),
+            generation: 0,
             content: Some(content.into()),
             reopening: false,
         }

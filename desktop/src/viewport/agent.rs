@@ -34,6 +34,7 @@ pub struct AgentTab {
     pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's key: a replaced document has another.
     pub instance: Option<u64>,
+    pub generation: u64,
     /// What the document says (`PilotEdit::content`): a Save leaves it alone, the user's edits do not.
     pub content: Option<String>,
     /// The view is reading new bytes of the same document, as after a Save.
@@ -245,6 +246,7 @@ impl Viewer {
                 d.labels.clone().with_dirty(dirty)
             }),
             instance: shared.map(|s| s.key),
+            generation: shared.map_or(0, |s| s.generation),
             content: shared.map(|s| s.edits.as_ref().map_or(0, PilotEdit::content).to_string()),
             reopening: self.reopening(),
             read: document

@@ -196,6 +196,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             total_pages: state.page_count,
             page_labels: state.page_labels,
             instance: state.instance,
+            generation: state.generation,
             content: state.content,
             reopening: state.reopening,
         });
