@@ -40,9 +40,6 @@ const ANSWER: Duration = Duration::from_secs(5);
 const READING: Duration = Duration::from_secs(60);
 /// How long apt may resolve and download while the user looks at the app.
 const DOWNLOADING: Duration = Duration::from_secs(10 * 60);
-/// How long the user waits for an earlier installation to be finished. It goes
-/// on after that.
-const SETTLING: Duration = Duration::from_secs(5 * 60);
 /// For an app that did not hand the message over in the user's language.
 const STILL_INSTALLING: &str = "The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.";
 const INCOMPLETE: &str = "The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.";
@@ -63,6 +60,7 @@ pub fn install() -> ExitCode {
     let system = System {
         package,
         log: dir.join(LOG_FILE),
+        journal: DPKG_JOURNAL.into(),
         gone: || let_go(&io::stdin()),
     };
     let site = Site {
@@ -360,6 +358,7 @@ fn private_directory(dir: &Path) -> io::Result<()> {
 struct System {
     package: &'static str,
     log: PathBuf,
+    journal: PathBuf,
     /// Whether the app has let go of the installer. Before the commit that
     /// cancels the install, after it the app has only closed.
     gone: fn() -> bool,
@@ -370,20 +369,11 @@ impl Packages for System {
         installed(self.package, READING)
     }
 
-    fn settle(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), String> {
         if work(self.package) != Work::Ended {
             return Err(UNSETTLED.into());
         }
-        if !interrupted(Path::new(DPKG_JOURNAL)) && self.installed()?.is_none_or(|it| it.complete) {
-            return Ok(());
-        }
-        let log = self.log()?;
-        // Everything that was cut off, because apt works on nothing before.
-        let mut dpkg = start(self.detached("dpkg").args(CONFIGURE).arg("--pending"), &log)?;
-        if settled(&mut dpkg, SETTLING, &self.gone)? {
-            return Ok(());
-        }
-        Err(self.logged())
+        check_journal(&self.journal)
     }
 
     fn fields(&self, deb: &Path) -> Result<Fields, String> {
@@ -448,7 +438,7 @@ impl Packages for System {
 
     fn install(&self, deb: &Path) -> Result<(), String> {
         let log = self.log()?;
-        let mut both = self.detached("sh");
+        let mut both = detached(self.package, "sh");
         // systemd reads `$` in an argument as one of its variables.
         both.args(["-c", &INSTALL.replace('$', "$$"), self.package, "apt-get"]);
         let done = run(apt(both, 60).arg(deb), &log)?;
@@ -466,14 +456,7 @@ impl System {
     fn logged(&self) -> String {
         fs::read(&self.log).map_or_else(|error| error.to_string(), |bytes| said(&bytes))
     }
-
-    fn detached(&self, program: &str) -> Command {
-        detached(self.package, program)
-    }
 }
-
-/// Settings the user changed stay as they are.
-const CONFIGURE: [&str; 3] = ["--force-confdef", "--force-confold", "--configure"];
 
 /// Runs its arguments, which are apt, for the package in `$0`. Unpacked but not
 /// set up: finish it instead of leaving it broken. One unit does both, so that
@@ -485,29 +468,14 @@ exec dpkg --force-confdef --force-confold --configure "$0""#;
 /// What `Problem::Busy` is recognised by.
 const UNSETTLED: &str = "the last update is still being installed";
 
-fn start(command: &mut Command, log: &File) -> Result<Child, String> {
+fn run(command: &mut Command, log: &File) -> Result<bool, String> {
     let output = || log.try_clone().map_err(|error| error.to_string());
     command
         .stdout(output()?)
         .stderr(output()?)
-        .spawn()
-        .map_err(|error| error.to_string())
-}
-
-fn run(command: &mut Command, log: &File) -> Result<bool, String> {
-    let status = start(command, log)?
-        .wait()
-        .map_err(|error| error.to_string())?;
-    Ok(status.success())
-}
-
-/// Whether dpkg succeeded. It changes packages, so without an answer in time it
-/// is left to finish.
-fn settled(dpkg: &mut Child, limit: Duration, unwanted: &dyn Fn() -> bool) -> Result<bool, String> {
-    wait_within(dpkg, limit, unwanted)
-        .map_err(|error| error.to_string())?
+        .status()
         .map(|status| status.success())
-        .ok_or_else(|| UNSETTLED.to_owned())
+        .map_err(|error| error.to_string())
 }
 
 /// What is known of the work on our package.
@@ -601,13 +569,20 @@ fn state(text: &str) -> Option<Installed> {
     })
 }
 
-fn interrupted(journal: &Path) -> bool {
-    fs::read_dir(journal).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            let name = entry.file_name();
-            !name.is_empty() && name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
-        })
-    })
+fn check_journal(journal: &Path) -> Result<(), String> {
+    let unreadable = |e: io::Error| format!("Cannot read dpkg journal: {e}");
+    match journal.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(unreadable(e)),
+        Ok(_) => {}
+    }
+    for entry in fs::read_dir(journal).map_err(unreadable)? {
+        let name = entry.map_err(unreadable)?.file_name();
+        if !name.is_empty() && name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            return Err("dpkg was interrupted. Finish the system update before retrying.".into());
+        }
+    }
+    Ok(())
 }
 
 /// `apt-get install`, never removing a package or replacing a changed setting.
@@ -804,26 +779,6 @@ mod tests {
     }
 
     #[test]
-    fn a_package_change_goes_on_when_nobody_waits_for_it() {
-        let place = tempfile::tempdir().unwrap();
-        let log = File::create(place.path().join("log")).unwrap();
-        for (name, limit, unwanted) in [
-            ("late", Duration::from_millis(50), false),
-            ("gone", Duration::from_secs(60), true),
-        ] {
-            let done = place.path().join(name);
-            let mut command = tool("sh");
-            command.args(["-c", "sleep 1; : > \"$1\"", "sh"]).arg(&done);
-            let mut dpkg = start(&mut command, &log).unwrap();
-            let said = settled(&mut dpkg, limit, &|| unwanted).unwrap_err();
-            assert_eq!(super::super::apt_problem(&said), Problem::Busy);
-            assert!(!done.exists());
-            assert!(dpkg.wait().unwrap().success());
-            assert!(done.exists());
-        }
-    }
-
-    #[test]
     fn an_app_that_lets_go_is_noticed_before_its_bytes_are_read() {
         let (mut input, mut app) = io::pipe().unwrap();
         assert!(!let_go(&input));
@@ -869,10 +824,33 @@ mod tests {
 
         let journal = tempfile::tempdir().unwrap();
         fs::write(journal.path().join("tmp.i"), "").unwrap();
-        assert!(!interrupted(journal.path()));
-        fs::write(journal.path().join("0003"), "").unwrap();
-        assert!(interrupted(journal.path()));
-        assert!(!interrupted(&journal.path().join("missing")));
+        let mut system = System {
+            package: "evb-test-interrupted",
+            log: journal.path().join(LOG_FILE),
+            journal: journal.path().to_owned(),
+            gone: || false,
+        };
+        system.check().unwrap();
+        let pending = journal.path().join("0003");
+        fs::write(
+            &pending,
+            "Package: unrelated\nStatus: install ok unpacked\n",
+        )
+        .unwrap();
+        let reason = system.check().unwrap_err();
+        assert_eq!(super::super::apt_problem(&reason), Problem::Dependencies);
+        assert!(pending.exists());
+        assert!(!system.log.exists());
+        system.journal = journal.path().join("missing");
+        system.check().unwrap();
+        std::os::unix::fs::symlink("absent", &system.journal).unwrap();
+        let reason = system.check().unwrap_err();
+        assert_eq!(super::super::apt_problem(&reason), Problem::Dependencies);
+        // A regular file gives ENOTDIR even when tests run as root.
+        system.journal = pending;
+        let reason = system.check().unwrap_err();
+        assert_eq!(super::super::apt_problem(&reason), Problem::Dependencies);
+        assert!(!system.log.exists());
     }
 
     #[test]

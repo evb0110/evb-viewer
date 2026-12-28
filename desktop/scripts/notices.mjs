@@ -296,7 +296,7 @@ export function reviewEmbeddedAssets(append = () => {}) {
     }
     append(path.join(icons, 'LICENSE'));
     // EVB's own icons, described in notices/assets.txt.
-    for (const name of ['book-open-first-single', 'loading-circle', 'print-current-page']) {
+    for (const name of ['book-open-first-single', 'loading-circle', 'print-current-page', 'scan-text']) {
         reviewed.add(path.join(desktop, 'assets/evb', `${name}.svg`));
     }
     // The app icon in the About window, described there too.

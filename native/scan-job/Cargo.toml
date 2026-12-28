@@ -12,6 +12,7 @@ workspace = true
 bindings = ["dep:ts-rs"]
 
 [dependencies]
+evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-scan-cleanup = { version = "0.1.0", path = "../scan-cleanup" }
 evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops" }

@@ -216,6 +216,20 @@ impl ComponentMap {
         &self.components
     }
 
+    /// Stream one component in row order without copying other labels' runs.
+    pub fn pixels_for(&self, label: u32) -> impl Iterator<Item = (usize, usize)> + Clone + '_ {
+        let c = &self.components[label as usize - 1];
+        (c.top..=c.bottom).flat_map(move |y| {
+            let row = &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]];
+            let first = row.partition_point(|run| run.end as usize <= c.left);
+            row[first..]
+                .iter()
+                .take_while(move |r| r.start as usize <= c.right)
+                .filter(move |r| r.label == label)
+                .flat_map(move |r| (r.start as usize..r.end as usize).map(move |x| (x, y)))
+        })
+    }
+
     /// Visits every labeled horizontal run `(y, start, end, label)` in row-major order.
     #[inline]
     pub fn for_each_run(&self, mut visit: impl FnMut(usize, usize, usize, u32)) {

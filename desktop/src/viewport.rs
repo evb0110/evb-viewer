@@ -673,7 +673,7 @@ struct Frame {
     /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
-    refused: Vec<(u32, Bounds<Pixels>)>,
+    refused: Vec<(TileKey, Bounds<Pixels>)>,
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
@@ -929,8 +929,7 @@ pub struct Viewer {
     scale_factor: f32,
     /// Window origin of the page area, logical.
     origin: (f32, f32),
-    /// Monotonic tile request counter (high bit set so tile IDs never collide
-    /// with plan `generation` used by `document.text` and DjVu zone reads).
+    /// One ID per tile or text request, even within an unchanged plan.
     tile_request_id: u64,
     generation: u64,
     planned: Vec<TileKey>,
@@ -1152,6 +1151,8 @@ type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 struct HeldView {
     document_id: u64,
     page: usize,
+    zoom: Zoom,
+    zoom_scale: f64,
     geometry: Arc<Geometry>,
     scroll: Scroll,
     rotation: u16,
@@ -1554,7 +1555,7 @@ impl Viewer {
                 }));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
-                doc.session.plan(&kept);
+                doc.session.plan(&kept, None);
                 self.planned = doc.tiles.viewport_plan().to_vec();
             } else {
                 retired.extend(doc.tiles.release_hidden(&mut self.ledger));
@@ -1562,7 +1563,7 @@ impl Viewer {
                 self.label_pictures.clear();
                 self.planned.clear();
                 self.rested = false;
-                doc.session.plan(&[]);
+                doc.session.plan(&[], None);
                 if !self.pane_visible {
                     self.ledger.set_hidden(true);
                 }
@@ -1746,16 +1747,30 @@ impl Viewer {
         if id != self.next_document {
             return;
         }
-        let Opened {
-            grant,
-            lease,
-            path,
-            revision,
-            pages,
-            reader,
-            source,
-            file,
-        } = match opened {
+        let opened = opened.and_then(|opened| {
+            let (session, replies) = opened.reader.subscribe();
+            // An inert reader has no engine thread or replies to pump.
+            #[cfg(test)]
+            if session.process_id() == reader::INERT_PID {
+                return Ok((opened, session, Task::ready(())));
+            }
+            let pump = self.pump(id, replies, cx)?;
+            Ok((opened, session, pump))
+        });
+        let (
+            Opened {
+                grant,
+                lease,
+                path,
+                revision,
+                pages,
+                reader,
+                source,
+                file,
+            },
+            session,
+            pump,
+        ) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 // M18: a protected or damaged PDF opens through its own working copy.
@@ -1789,17 +1804,6 @@ impl Viewer {
         };
         self.controls.recent_click = None;
         self.planned.clear();
-        let (session, replies) = reader.subscribe();
-        #[cfg(not(test))]
-        let pump = self.pump(id, replies, cx);
-        // An inert test reader has no engine thread. Keep its subscription on
-        // the deterministic GPUI test scheduler as well.
-        #[cfg(test)]
-        let pump = if session.process_id() == reader::INERT_PID {
-            Task::ready(())
-        } else {
-            self.pump(id, replies, cx)
-        };
         if crate::workspace::session::logging(cx) {
             crate::workspace::session::log(
                 json!({"event":"reader-attached", "tab":self.tab.id, "pid":session.process_id()}),
@@ -1958,9 +1962,9 @@ impl Viewer {
         id: u64,
         replies: std::sync::mpsc::Receiver<reader::Message>,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) -> Result<Task<()>, Error> {
         let (sender, mut receiver) = channel::unbounded();
-        let spawned = thread::Builder::new()
+        thread::Builder::new()
             .name("evb-view-pump".into())
             .spawn(move || {
                 for reader::Message {
@@ -1990,11 +1994,9 @@ impl Viewer {
                         break;
                     }
                 }
-            });
-        if spawned.is_err() {
-            return Task::ready(());
-        }
-        cx.spawn(async move |this, cx| {
+            })
+            .map_err(|error| Error::new("spawn", error))?;
+        Ok(cx.spawn(async move |this, cx| {
             while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
                     .update(cx, |viewer, cx| {
@@ -2005,7 +2007,7 @@ impl Viewer {
                     break;
                 }
             }
-        })
+        }))
     }
 
     fn reply(
@@ -2207,7 +2209,11 @@ impl Viewer {
                 if let Some(generation) = generation {
                     match kind {
                         reader::RequestKind::Text => {
-                            document.text.receive(generation, None);
+                            if error.code == "cancelled" {
+                                document.text.cancelled(generation);
+                            } else {
+                                document.text.receive(generation, None);
+                            }
                         }
                         reader::RequestKind::Tile => {
                             if let Some(key) = document.tiles.pending(generation) {
@@ -2992,7 +2998,7 @@ impl Viewer {
             .as_mut()
             .filter(|d| d.tiles.has_in_flight_outside(&keys))
         {
-            d.session.plan(&keys);
+            d.session.plan(&keys, None);
         }
     }
 
@@ -3061,7 +3067,7 @@ impl Viewer {
             .filter(|d| d.id == hold.frame.document_id)
         {
             let rail = self.rail.wanted().to_vec();
-            doc.session.plan(&keep);
+            doc.session.plan(&keep, None);
             doc.tiles
                 .plan_with_rail(keep, rail, vec![], vec![], &mut self.ledger);
             doc.tiles.clear_held(true, &mut self.ledger);
@@ -3146,15 +3152,15 @@ impl Viewer {
         self.jump_landing = self.continuous.then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
-        if !self.continuous && self.page != previous {
-            self.publish_paged_turn(previous);
+        if self.page != previous {
+            self.publish_turn(previous);
         }
     }
 
-    /// Publishes a paged row change to the reader immediately at click time so
+    /// Publishes a page change to the reader immediately at click time so
     /// abandoned decodes cancel without waiting for the next paint frame, and
     /// stale replies cannot dispatch more tiles for the old row.
-    fn publish_paged_turn(&mut self, previous: usize) {
+    fn publish_turn(&mut self, previous: usize) {
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -3162,14 +3168,26 @@ impl Viewer {
         if total == 0 {
             return;
         }
-        let next = self.view_mode.row_bounds(self.page, total);
-        if self.view_mode.row_bounds(previous, total) == next {
-            return;
-        }
+        let next = if self.continuous {
+            // A continuous landing can still show part of the previous row.
+            let (Source::Pdf(_), Some(geometry)) = (&document.source, &self.geometry) else {
+                return;
+            };
+            let Some(range) = geometry.visibility(geometry.settled(self.scroll), 0.).range else {
+                return;
+            };
+            range
+        } else {
+            let row = self.view_mode.row_bounds(self.page, total);
+            if self.view_mode.row_bounds(previous, total) == row {
+                return;
+            }
+            row
+        };
         let keep = document
             .tiles
             .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
-        document.session.plan(&keep);
+        document.session.plan(&keep, None);
     }
 
     // The minimum scale can leave even a fitted strip taller than the window.
@@ -4440,8 +4458,10 @@ impl Viewer {
             {
                 tiles::HeldCoexistence::FitsNow => {}
                 tiles::HeldCoexistence::WaitForRelease => {
-                    doc.session
-                        .plan(&self.page_turn_hold.as_ref().expect("held").frame.keys);
+                    doc.session.plan(
+                        &self.page_turn_hold.as_ref().expect("held").frame.keys,
+                        None,
+                    );
                     return true;
                 }
                 tiles::HeldCoexistence::CannotCoexist => {
@@ -4514,7 +4534,11 @@ impl Viewer {
                     wanted.clone()
                 };
                 keep.retain(|key| !document.tiles.refused(key));
-                document.session.plan(&keep);
+                let unmet = match document.source {
+                    Source::Djvu(_) => document.tiles.first_unmet(&viewport_wanted),
+                    Source::Pdf(_) => None,
+                };
+                document.session.plan(&keep, unmet);
                 document
                     .tiles
                     .set_paged_ahead((!self.continuous).then_some(primary_ahead));
@@ -4897,16 +4921,18 @@ impl Viewer {
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
         let mut started_text = false;
+        let read_id = self.tile_request_id.wrapping_add(1);
         if failed.is_none()
             && asks.speculative
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
-            && let Some(query) = document.text.request(generation, self.page)
+            && let Some(query) = document.text.request(read_id, self.page)
         {
+            self.tile_request_id = read_id;
             let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
-                Source::Djvu(_) => document.session.read_djvu(generation, query),
+                Source::Pdf(_) => document.session.read_viewer_data(read_id, query),
+                Source::Djvu(_) => document.session.read_djvu(read_id, query),
             };
             if let Err(error) = sent {
                 failed = Some(error.to_string());
@@ -5341,7 +5367,7 @@ impl Viewer {
             let Some(summary) = summary else {
                 all_complete = false;
                 cannot_draw = true;
-                frame.refused.push((probe.page, page_bounds));
+                frame.refused.push((probe.clone(), page_bounds));
                 continue;
             };
             if count_rows {
@@ -5525,6 +5551,8 @@ impl Viewer {
                 view: self.geometry.clone().map(|geometry| HeldView {
                     document_id: doc_id,
                     page: self.page,
+                    zoom: self.zoom,
+                    zoom_scale: self.scale(self.viewport),
                     geometry,
                     scroll: self.scroll,
                     rotation: self.rotation,
@@ -6632,7 +6660,7 @@ impl Render for Viewer {
                             let refused = frame
                                 .refused
                                 .iter()
-                                .any(|(page, _)| *page as usize == viewer.page);
+                                .any(|(key, _)| key.page as usize == viewer.page);
                             let dropped = viewer.painted(keys, refused, window, cx);
                             if let Some(picture) = picture {
                                 viewer.observe_painted_page(
@@ -7344,6 +7372,85 @@ mod tests {
             control, pixels,
             "a second swap is the deliberately swapped control"
         );
+    }
+
+    #[gpui::test]
+    fn restarting_with_a_pending_text_read_allows_the_next_page(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let id = doc.id;
+            doc.text = Layer::default();
+            doc.text
+                .place((1..=2).map(|number| crate::selection::layer::Placement {
+                    number,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+            assert!(doc.text.request(41, 1).is_some());
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Err(Error::new("exited", "engine stopped")),
+                None,
+                cx,
+            );
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert!(text.request(42, 2).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn cancelled_text_can_be_read_again_only_while_wanted(cx: &mut gpui::TestAppContext) {
+        use crate::selection::layer::{Placement, TextStatus};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let id = doc.id;
+            doc.text = Layer::default();
+            doc.text.place(std::iter::once(Placement {
+                number: 1,
+                matrix: [1., 0., 0., -1., 0., 792.],
+                bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                view: [0., 0., 612., 792.],
+            }));
+            let query = doc.text.request(41, 1).unwrap();
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(41),
+                    error: Error::new("cancelled", "withdrawn"),
+                }),
+                None,
+                cx,
+            );
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert_eq!(text.status(1), TextStatus::Pending);
+            assert_eq!(text.request(42, 1), Some(query));
+            text.place(std::iter::empty());
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(42),
+                    error: Error::new("cancelled", "withdrawn"),
+                }),
+                None,
+                cx,
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .text
+                    .request(43, 1)
+                    .is_none()
+            );
+        });
     }
 
     /// A failed text read whose generation collides with a pending thumbnail
@@ -8504,6 +8611,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_retry_follows_the_visible_raster(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("page-retry", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let current = cx.read(|cx| view.read(cx).planned[0].clone());
+        for (old, shown, retry) in [
+            ("too-large", "process-lost", true),
+            ("process-lost", "too-large", false),
+        ] {
+            view.update(cx, |viewer, cx| {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                let mut other = current.clone();
+                other.scale = (f64::from_bits(current.scale) * 2.).to_bits();
+                tiles.refuse(other, Error::new(old, "earlier zoom"));
+                tiles.refuse(current.clone(), Error::new(shown, "current zoom"));
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let card = cx.debug_bounds("page-notice").unwrap();
+            cx.simulate_click(card.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("page-notice").is_none(), retry, "{shown}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8537,7 +8671,7 @@ mod tests {
                 let frame = viewer.prepare(bounds, 1.0, false, cx);
                 assert_eq!(next(viewer, 102), None, "one refusal covers the raster");
                 assert_eq!(frame.refused.len(), 1);
-                assert_eq!(frame.refused[0].0, 1);
+                assert_eq!(frame.refused[0].0.page, 1);
                 assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
             }
             viewer.jump(2);
@@ -13441,6 +13575,108 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    #[gpui::test]
+    fn xyz_with_null_left_keeps_the_narrow_landing_beside_a_wider_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::layer::{Destination, LinkTarget};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = |w, h| PageBox {
+                view_box: [0., 0., w, h],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages = vec![page(2600., 1200.), page(140., 100.), page(520., 1200.)];
+            doc.pages_generation += 1;
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(2.);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            viewer.scroll_by(1500., 0.);
+            viewer.prepare(area, 1., false, cx);
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let scroll = geometry.scroll_for_anchor(&Anchor::page_start(2), None);
+            let target = viewer
+                .visible_keys(&viewer.place_at(geometry, scroll, 1.), false)
+                .into_iter()
+                .find(|k| k.page == 2)
+                .unwrap();
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            tiles.plan_ahead(vec![], vec![target.clone()], &mut viewer.ledger);
+            assert_eq!(
+                tiles.next_ahead_request(1001, &viewer.ledger),
+                Some(target.clone())
+            );
+
+            let dest = Destination::bookmark(&json!({"kind":"XYZ","coordinates":[null,100.,null]}));
+            viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
+            let g = viewer.geometry.as_ref().unwrap();
+            assert_eq!(
+                g.visibility(g.settled(viewer.scroll), 0.).range,
+                Some((2, 3))
+            );
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            assert_eq!(
+                tiles.delivered(1001, true, &mut viewer.ledger),
+                Delivery::Ready(target)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn continuous_turn_withdraws_passed_work_before_layout_and_keeps_overlapping_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            let page = |height| PageBox {
+                view_box: [0., 0., 480., height],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            doc.pages = vec![page(1702.), page(250.), page(1702.)];
+            doc.pages_generation += 1;
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            let reader = doc.reader.clone();
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            assert_eq!(reader.queued_tiles(), vec![(1, false); 2]);
+
+            // A reply in the gap before paint must not refill the old plan.
+            viewer.turn(true);
+            viewer.send_requests(cx);
+            assert!(reader.queued_tiles().is_empty());
+            viewer.prepare(area, 1., false, cx);
+            let queued = reader.queued_tiles();
+            assert!(queued.contains(&(2, false)) && queued.contains(&(3, false)));
+
+            viewer.turn(true);
+            assert_eq!(reader.queued_tiles(), vec![(3, false)]);
+            // Reversing before paint lands on the short page with page 3 still visible.
+            viewer.turn(false);
+            assert_eq!(reader.queued_tiles(), vec![(3, false)]);
+            viewer.turn(false);
+            assert!(reader.queued_tiles().is_empty());
+        });
     }
 
     #[gpui::test]

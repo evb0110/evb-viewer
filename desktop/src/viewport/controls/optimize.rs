@@ -15,7 +15,6 @@ use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{self, Stop, files},
-    output::pdf_copy::PdfCopy,
     pilot_edit::{
         PilotEdit,
         optimize::{
@@ -1402,7 +1401,7 @@ impl Viewer {
                 let event = json!({"event": "optimize-ready", "original": candidate.original,
                     "optimized": candidate.optimized, "pages": candidate.pages,
                     "minimal": candidate.minimal_savings(), "changed": candidate.changed_pages});
-                (State::Ready(Arc::new(candidate), generation), event)
+                (State::Ready(Arc::from(candidate), generation), event)
             }
             Ok(
                 outcome @ Optimized::NotSmaller {
@@ -1725,15 +1724,7 @@ impl Viewer {
             return;
         }
         let strings = cx.global::<Settings>().active.strings.clone();
-        let store = cx
-            .global::<crate::workspace::session::Session>()
-            .store
-            .as_ref()
-            .map(|store| store.root().to_path_buf());
-        let mut protected = vec![source.clone()];
-        if let Some(doc) = &self.document {
-            protected.push(doc.grant.path.clone());
-        }
+        let output = self.copy_source(cx);
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
         if let Some((_, dialog)) = self.optimize_dialog() {
@@ -1741,11 +1732,8 @@ impl Viewer {
             dialog.save_error = None;
         }
         let task = files::run(destination.clone(), cx.background_executor(), move || {
-            let protected: Vec<_> = protected.iter().map(PathBuf::as_path).collect();
-            let copy = match store {
-                Some(store) => {
-                    PdfCopy::select_since(closed, destination, &protected, &store, &strings)
-                }
+            let copy = match output {
+                Some(output) => output.choose_copy(closed, destination, &strings),
                 None => Err(crate::engine::Error::new(
                     "destination",
                     strings.text("errors.export.writeFailed"),
@@ -3971,7 +3959,9 @@ mod tests {
                 viewer.dismiss(window, cx);
                 let candidate = test_candidate(copy, Choice::Preset(0), 1);
                 viewer.optimize_ran(
-                    Ok(Optimized::Ready(Arc::try_unwrap(candidate).ok().unwrap())),
+                    Ok(Optimized::Ready(Box::new(
+                        Arc::try_unwrap(candidate).ok().unwrap(),
+                    ))),
                     Choice::Preset(0),
                     generation,
                     cx,
@@ -5005,7 +4995,7 @@ mod tests {
             let generation = viewer.shared().unwrap().read(cx).generation;
             let choice = Choice::Preset(preset);
             let made = Arc::into_inner(test_candidate(copy.clone(), choice.clone(), 3)).unwrap();
-            viewer.optimize_ran(Ok(Optimized::Ready(made)), choice, generation, cx);
+            viewer.optimize_ran(Ok(Optimized::Ready(Box::new(made))), choice, generation, cx);
         };
         let selectors = [
             "optimize-preview-image-before",

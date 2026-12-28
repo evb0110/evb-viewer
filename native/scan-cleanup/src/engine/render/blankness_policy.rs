@@ -1,6 +1,7 @@
 //! Single owner for leaf blankness classification and bilevel-collapse rescue.
 
 use super::*;
+use crate::mode_select::accumulate_hist_4way;
 
 pub(super) fn unexplained_mark_on_leaf(source: &GrayImage, dpi: f64) -> bool {
     crate::coherent_edges::has_unexplained_source_mark(source)
@@ -341,40 +342,6 @@ pub(crate) fn may_fail_closed_blank(gray: &GrayImage, dpi: f64) -> bool {
             &build_analysis_level(gray, dpi, ANALYSIS_DPI_CEILING).image,
             None,
         )
-}
-
-#[inline]
-fn accumulate_hist_4way(
-    slice: &[u8],
-    h0: &mut [u32; 256],
-    h1: &mut [u32; 256],
-    h2: &mut [u32; 256],
-    h3: &mut [u32; 256],
-) {
-    let chunks = slice.chunks_exact(8);
-    let remainder = chunks.remainder();
-    for chunk in chunks {
-        let i0 = chunk[0] as usize;
-        let i1 = chunk[1] as usize;
-        let i2 = chunk[2] as usize;
-        let i3 = chunk[3] as usize;
-        h0[i0] = h0[i0].wrapping_add(1);
-        h1[i1] = h1[i1].wrapping_add(1);
-        h2[i2] = h2[i2].wrapping_add(1);
-        h3[i3] = h3[i3].wrapping_add(1);
-        let i4 = chunk[4] as usize;
-        let i5 = chunk[5] as usize;
-        let i6 = chunk[6] as usize;
-        let i7 = chunk[7] as usize;
-        h0[i4] = h0[i4].wrapping_add(1);
-        h1[i5] = h1[i5].wrapping_add(1);
-        h2[i6] = h2[i6].wrapping_add(1);
-        h3[i7] = h3[i7].wrapping_add(1);
-    }
-    for &value in remainder {
-        let idx = value as usize;
-        h0[idx] = h0[idx].wrapping_add(1);
-    }
 }
 
 /// Evaluates `is_effectively_blank(gray, dpi) || leaf_interior_is_blank(gray, dpi)`

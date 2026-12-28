@@ -183,6 +183,13 @@ pub(crate) fn analyze_content_evidence_calibrated_with_wolf(
     }
 }
 
+// A filled spot or hole has no stroke. Keep even a solid stem.
+pub(crate) fn filled_spot(component: &Component) -> bool {
+    let w = component.right - component.left + 1;
+    let h = component.bottom - component.top + 1;
+    w.min(h) * 2 >= w.max(h) && component.area * 4 >= 3 * w * h
+}
+
 fn detect_content_at_analysis_scale(
     working: &GrayImage,
     picture_mask: Option<&BinaryImage>,
@@ -413,6 +420,13 @@ fn detect_content_at_analysis_scale(
     });
     let rail_source = rail_binary.as_ref().unwrap_or(&binary);
     let rail_map = ComponentMap::from_binary(rail_source);
+    // A rim belongs only to the raw ink object that actually met the
+    // certificate. Dilating across white paper cannot claim another glyph.
+    let certified_ink = certified_acquisition.as_ref().map(|mask| {
+        let seeds = mask.and(&binary);
+        let linked = scan_primitives::morphology::reconstruct_binary(&seeds, &binary);
+        (dilate(&seeds, 2, 2).and(&linked), linked)
+    });
     let (rails, side_rail_reach) = crate::edge_artifacts::side_edge_rails_with_map(
         rail_source.width(),
         rail_source.height(),
@@ -500,33 +514,117 @@ fn detect_content_at_analysis_scale(
     let crop_artifacts = early_picture_qualification
         .as_ref()
         .map(|qualification| borders.or(&qualification.excluded));
-    // Take the census before despeckling. The rail map still has the
-    // original components, including thin type that never forms a block.
+    // Only the part outside the measured strip can extend the shipped crop.
+    // Keep it out of the size vote by using this map only for the census.
     let mut detached = Vec::new();
+    let mut conserved_marks = Vec::new();
+    let mut rail_map = rail_map;
     if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
-        let owned = rail_map.mask_counts_by_component(crop_artifacts.as_ref().unwrap_or(&borders));
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
         let (w, h) = (working.width(), working.height());
-        for component in rail_map.components() {
+        let qualifies = |map: &ComponentMap, component: &Component| {
             let rect = component_bounds(component);
             let long = rect.width().max(rect.height());
-            let short = rect.width().min(rect.height());
-            if long < minimum
-                || touches_raster_edge(component, w, h)
-                || owned[component.label as usize] * 2 >= component.area
-            {
-                continue;
+            if long >= minimum && crate::edge_artifacts::corner_connected_rule(map, component, h) {
+                return true;
             }
-            // A filled spot or hole has no stroke. Keep even a solid stem.
-            let spot = short * 2 >= long && component.area * 4 >= 3 * long * short;
+            if long < minimum || touches_raster_edge(component, w, h) {
+                return false;
+            }
             // The scanner bed may sit inside an outer paper margin.
             let frame = (rect.width() * 2 >= w
                 && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
                 || (rect.height() * 2 >= h
                     && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
-            if !spot && !frame {
-                detached.push((rect, component.label, component.area));
+            !filled_spot(component) && !frame
+        };
+        let mut original = Vec::new();
+        let artifacts = crop_artifacts.as_ref().unwrap_or(&borders);
+        if artifacts.count_black() > 0 {
+            let mut residual = rail_source.subtract(artifacts);
+            if let Some(body) =
+                crate::engine::edge_band::measured_rail_mask(&rail_map, &rails, &horizontal_rails)
+            {
+                // A short detached stroke can be grouped with a long rail.
+                // Group membership alone cannot certify that stroke for cropping.
+                let mut candidates = rails.or(&horizontal_rails).subtract(&body);
+                if let Some((_, linked)) = &certified_ink {
+                    let isolated = body.and(&binary).subtract(linked);
+                    let short = rail_map.retain(|c| {
+                        (c.bottom + 1 - c.top) * 40 < working.height()
+                            && (c.right + 1 - c.left) * 40 < working.width()
+                    });
+                    candidates = candidates.or(&isolated.and(&short));
+                }
+                residual = residual.or(&candidates);
+                if let Some(acq) = &effective_acquisition {
+                    residual = residual.subtract(acq);
+                }
             }
+            // A heuristic border or picture halo cannot shorten a stroke
+            // that the original census kept. Only certified ink may do so.
+            let covered = rail_map.mask_counts_by_component(artifacts);
+            let mut partial = rail_map.retain(|c| {
+                let count = covered[c.label as usize];
+                count > 0 && count * 2 < c.area
+            });
+            if let Some(certified) = &certified_acquisition {
+                partial = partial.subtract(certified);
+            }
+            residual = residual.or(&partial);
+            // Keep the original census outside certified ink. Inferred rim and
+            // grain evidence may reject only newly recovered marks.
+            let counted = rail_map
+                .retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(&rail_map, c));
+            rail_map = ComponentMap::from_binary(&residual);
+            original = rail_map.mask_counts_by_component(&counted);
+        }
+        for component in rail_map.components() {
+            let mark = (component_bounds(component), component.label, component.area);
+            if original
+                .get(component.label as usize)
+                .is_some_and(|&n| n > 0)
+            {
+                conserved_marks.push(mark);
+            } else if qualifies(&rail_map, component) {
+                detached.push(mark);
+            }
+        }
+        // Only crop evidence discounts repeated bed grain at 20% coverage.
+        if base_borders.count_black() != 0 {
+            let contact = rail_map.mask_counts_by_component(&dilate(&base_borders, 1, 1));
+            let limit = calibration.nominal_text_height() * calibration.stroke_width_px;
+            let substantial = calibration.despeckle_substantial_area(calibration.effective_dpi);
+            let grain = |label: u32| {
+                let i = label as usize;
+                let area = rail_map.components()[i - 1].area;
+                contact[i] != 0 && area < substantial && area as f64 <= limit
+            };
+            let (mut rows, mut cols) = (vec![0; h], vec![0; w]);
+            rail_map.for_each_run(|y, start, end, label| {
+                if grain(label) {
+                    rows[y] += end - start;
+                    for col in &mut cols[start..end] {
+                        *col += 1;
+                    }
+                }
+            });
+            // Dense grain elsewhere on the same rows cannot identify a
+            // detached stroke. Look for another grain on either side of it.
+            let (dx, dy) = calibration.content_neighborhood();
+            let isolated = |counts: &[usize], start: usize, end: usize, reach: usize| {
+                counts[start.saturating_sub(reach)..start]
+                    .iter()
+                    .chain(&counts[end + 1..(end + 1 + reach).min(counts.len())])
+                    .all(|&n| n == 0)
+            };
+            detached.retain(|&(r, label, _)| {
+                !grain(label)
+                    || ((rows[r.top..=r.bottom].iter().any(|n| n * 5 < w)
+                        || isolated(&cols, r.left, r.right, dx))
+                        && (cols[r.left..=r.right].iter().any(|n| n * 5 < h)
+                            || isolated(&rows, r.top, r.bottom, dy)))
+            });
         }
     }
     let mut artifact_free_binary = binary.subtract(crop_artifacts.as_ref().unwrap_or(&borders));
@@ -601,7 +699,7 @@ fn detect_content_at_analysis_scale(
     let (neighborhood_x, neighborhood_y) = calibration.content_neighborhood();
     let dirt_radius_squared = calibration.content_dirt_radius_squared();
     let centers = ComponentCenterGrid::build(map.components(), neighborhood_x, neighborhood_y);
-    let beds = scanner_bed_labels(&map, &cleaned, calibration.nominal_text_height());
+    let (beds, _) = scanner_bed_labels(&map, &cleaned, calibration.nominal_text_height());
     for (index, component) in map.components().iter().enumerate() {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
@@ -632,45 +730,51 @@ fn detect_content_at_analysis_scale(
             picture_mask_overlap_pixels,
         });
     }
-    // A surviving component is acquisition-owned only when positively certified
-    // physical acquisition ink (never heuristic `borders` or rejected picture
-    // masks) owned the majority of its pre-subtraction connected ink object and
-    // the surviving piece itself hugs the carved boundary as a thin residual
-    // rim. A separate printed rule one pixel beside a scan edge — or a rule
-    // touching a scan edge end-on — stays unowned.
-    let acquisition_owned = certified_acquisition
-        .as_ref()
-        .zip(effective_acquisition.as_ref())
-        .map(|(certified, effective)| {
-            let raw_map = ComponentMap::from_binary(&binary);
-            let raw_certified_counts = raw_map.mask_counts_by_component(certified);
-            let raw_certified_owned: Vec<bool> = std::iter::once(false)
-                .chain(raw_map.components().iter().map(|component| {
-                    raw_certified_counts[component.label as usize].saturating_mul(2)
-                        >= component.area
-                }))
-                .collect();
-            let mut from_certified_raw = vec![0usize; map.components().len() + 1];
-            map.for_each_run(|y, start, end, label| {
-                let mut count = 0usize;
-                for x in start..end {
-                    let raw_label = raw_map.label_at(x, y) as usize;
-                    if raw_certified_owned[raw_label] {
-                        count += 1;
+    let certified_rim = certified_ink.map(|(rim, _)| rim);
+    let rim_labels = |components: &ComponentMap, rim: &BinaryImage| {
+        let counts = components.mask_counts_by_component(rim);
+        let minimum = (calibration.effective_dpi / 25.4).round() as usize;
+        let explained = |c: &Component| {
+            let covered = counts[c.label as usize];
+            if covered == c.area {
+                return true;
+            }
+            if covered == 0 || c.area - covered >= minimum * minimum {
+                return false;
+            }
+            // Apply the same speck rule to what protrudes beyond a certified rim.
+            let mut tip = Component {
+                left: c.right,
+                right: c.left,
+                top: c.bottom,
+                bottom: c.top,
+                area: c.area - covered,
+                label: c.label,
+            };
+            for y in c.top..=c.bottom {
+                for x in c.left..=c.right {
+                    if components.label_at(x, y) == c.label && !rim.get(x, y) {
+                        tip.left = tip.left.min(x);
+                        tip.right = tip.right.max(x);
+                        tip.top = tip.top.min(y);
+                        tip.bottom = tip.bottom.max(y);
                     }
                 }
-                from_certified_raw[label as usize] += count;
-            });
-            let carved_rim = dilate(effective, 1, 1);
-            let rim_counts = map.mask_counts_by_component(&carved_rim);
-            std::iter::once(false)
-                .chain(map.components().iter().map(|component| {
-                    let slot = component.label as usize;
-                    from_certified_raw[slot].saturating_mul(10) >= component.area.saturating_mul(9)
-                        && rim_counts[slot].saturating_mul(4) >= component.area.saturating_mul(3)
-                }))
-                .collect::<Vec<_>>()
-        });
+            }
+            tip.right + 1 - tip.left < minimum
+                && tip.bottom + 1 - tip.top < minimum
+                && filled_spot(&tip)
+        };
+        std::iter::once(false)
+            .chain(components.components().iter().map(explained))
+            .collect::<Vec<_>>()
+    };
+    let acquisition_owned = certified_rim.as_ref().map(|rim| rim_labels(&map, rim));
+    if let Some(rim) = &certified_rim {
+        let owned = rim_labels(&rail_map, rim);
+        detached.retain(|&(_, label, _)| !owned[label as usize]);
+    }
+    detached.append(&mut conserved_marks);
     let clustered = cluster_content_blocks(
         &map,
         &candidates,
@@ -5126,6 +5230,240 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_picture_halo_cannot_shorten_an_independent_stroke() {
+        for scale in [1, 2, 4] {
+            let n = 480 * scale;
+            let dpi = 150. * scale as f64;
+            let mut body = GrayImage::new(n, n, 246);
+            for row in 0..10 {
+                draw_glyph_line(
+                    &mut body,
+                    100 * scale,
+                    (60 + row * 34) * scale,
+                    16,
+                    7 * scale,
+                    18 * scale,
+                    14 * scale,
+                );
+            }
+            for side in 0..4 {
+                let point = |i, j| match side {
+                    0 => (i, j),
+                    1 => (n - 1 - i, j),
+                    2 => (j, i),
+                    _ => (j, n - 1 - i),
+                };
+                let mut page = body.clone();
+                let start = 40 * scale;
+                for i in start..start + 7 * scale {
+                    let (x, y) = point(i, n / 2);
+                    page.set(x, y, 0);
+                }
+                let (x, y) = point(start, n / 2);
+                for overlap in [0, 1, 2] {
+                    let mut halo = BinaryImage::new(n, n);
+                    for i in 0..start + overlap {
+                        for j in n / 3..2 * n / 3 {
+                            let (u, v) = point(i, j);
+                            halo.set(u, v, true);
+                        }
+                    }
+                    let crop = detect_content_and_margins_calibrated_with_crop_authority(
+                        &page,
+                        Some(&halo),
+                        None,
+                        [None, None],
+                        None,
+                        dpi,
+                        None,
+                        Some([0.; 4]),
+                        PageCalibration {
+                            effective_dpi: dpi,
+                            stroke_width_px: 3. * scale as f64,
+                            x_height_px: 14. * scale as f64,
+                            valid: true,
+                            config: CalibrationConfig::default(),
+                        },
+                    )
+                    .content
+                    .unwrap();
+                    assert!(
+                        crop.x <= x as f64
+                            && crop.y <= y as f64
+                            && crop.right() > x as f64
+                            && crop.bottom() > y as f64,
+                        "{dpi} dpi side {side} overlap {overlap} stroke ({x},{y}) crop {crop:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_white_gap_keeps_a_separate_stem_out_of_the_scanner_rim() {
+        for scale in [1, 2, 4] {
+            let n = 480 * scale;
+            let dpi = 150. * scale as f64;
+            let mut body = GrayImage::new(n, n, 246);
+            for row in 0..10 {
+                draw_glyph_line(
+                    &mut body,
+                    100 * scale,
+                    (60 + row * 34) * scale,
+                    16,
+                    7 * scale,
+                    18 * scale,
+                    14 * scale,
+                );
+            }
+            for side in 0..4 {
+                let point = |x, y| match side {
+                    0 => (x, y),
+                    1 => (n - 1 - x, y),
+                    2 => (y, x),
+                    _ => (y, n - 1 - x),
+                };
+                let mut page = body.clone();
+                let mut rail = BinaryImage::new(n, n);
+                for y in 0..n {
+                    for x in 0..4 * scale {
+                        let (u, v) = point(x, y);
+                        rail.set(u, v, true);
+                        page.set(u, v, 0);
+                    }
+                }
+                let measure = |image: &GrayImage| {
+                    let result = detect_content_and_margins_calibrated_with_crop_authority(
+                        image,
+                        None,
+                        None,
+                        [None, None],
+                        Some(&rail),
+                        dpi,
+                        None,
+                        Some([0.; 4]),
+                        PageCalibration {
+                            effective_dpi: dpi,
+                            stroke_width_px: 3. * scale as f64,
+                            x_height_px: 14. * scale as f64,
+                            valid: true,
+                            config: CalibrationConfig::default(),
+                        },
+                    );
+                    let d = result.diagnostics.unwrap();
+                    (
+                        result.content.unwrap(),
+                        d.size_voting_bounds.or(d.shipped_bounds),
+                    )
+                };
+                let (_, vote) = measure(&page);
+                for gap in [1, 2] {
+                    let mut marked = page.clone();
+                    let (x, y) = point(4 * scale + gap, n / 2);
+                    for i in 0..7 * scale {
+                        let (u, v) = point(4 * scale + gap, n / 2 + i);
+                        marked.set(u, v, 0);
+                    }
+                    let (crop, marked_vote) = measure(&marked);
+                    assert!(
+                        crop.x <= x as f64
+                            && crop.y <= y as f64
+                            && crop.right() > x as f64
+                            && crop.bottom() > y as f64,
+                        "{dpi} dpi side {side} gap {gap} stem ({x},{y}) crop {crop:?}"
+                    );
+                    // The original size voter already includes the 28px horizontal
+                    // rule at 600 dpi when two white rows separate it from the bar.
+                    let mut expected = vote.unwrap();
+                    if scale == 4 && gap == 2 && side >= 2 {
+                        if side == 2 {
+                            expected.height_px += expected.y_px - y;
+                            expected.y_px = y;
+                        } else {
+                            expected.height_px = y + 1 - expected.y_px;
+                        }
+                    }
+                    assert_eq!(
+                        marked_vote,
+                        Some(expected),
+                        "{dpi} dpi side {side} gap {gap}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crop_conserves_a_digit_joined_to_a_rail_without_a_size_vote() {
+        let mut image = GrayImage::new(600, 800, 246);
+        for row in 0..12 {
+            draw_glyph_line(&mut image, 100, 60 + row * 34, 18, 7, 18, 14);
+        }
+        let mut acquisition = BinaryImage::new(600, 800);
+        for y in 0..800 {
+            for x in 0..4 {
+                acquisition.set(x, y, true);
+                image.set(x, y, 0);
+            }
+        }
+        let crop = |page: &GrayImage| {
+            detect_content_and_margins_calibrated_with_crop_authority(
+                page,
+                None,
+                None,
+                [None, None],
+                Some(&acquisition),
+                150.0,
+                None,
+                Some([0.; 4]),
+                PageCalibration {
+                    effective_dpi: 150.,
+                    stroke_width_px: 3.,
+                    x_height_px: 14.,
+                    valid: true,
+                    config: CalibrationConfig::default(),
+                },
+            )
+        };
+        let reference = crop(&image);
+        for y in 400..414 {
+            for x in 4..15 {
+                if y == 400 || (x >= 7 && (!(9..13).contains(&x) || y >= 412)) {
+                    image.set(x, y, 0);
+                }
+            }
+        }
+        let result = crop(&image);
+        let body = reference.content.unwrap();
+        let shipped = result.content.unwrap();
+        assert!(
+            body.x > 50. && shipped.x <= 7.,
+            "body {body:?} crop {shipped:?}"
+        );
+        let diagnostics = result.diagnostics.unwrap();
+        assert_eq!(
+            diagnostics.size_voting_bounds,
+            reference.diagnostics.unwrap().shipped_bounds
+        );
+    }
+
+    #[test]
+    fn scanner_bed_does_not_claim_a_connected_thin_stem() {
+        let mut image = GrayImage::new(600, 800, 246);
+        for y in 0..800 {
+            for x in 0..40 {
+                image.set(x, y, 10);
+            }
+        }
+        for x in 40..60 {
+            image.set(x, 400, 10);
+        }
+        let bed = crate::edge_artifacts::scanner_bed_mask(&image, 14.);
+        assert!(bed.get(20, 400));
+        assert!(!bed.get(58, 400));
+    }
+
+    #[test]
     fn acquisition_carved_gutter_picture_halo_stays_excluded_from_crop() {
         let mut image = GrayImage::new(600, 800, 246);
         for row in 0..6 {
@@ -5993,6 +6331,64 @@ mod tests {
     }
 
     #[test]
+    fn margin_dust_cannot_authorize_removing_unrelated_writing() {
+        let options = crate::CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let mut trimmed = Vec::new();
+        for case in [
+            "tick",
+            "tick and dust",
+            "adjacent",
+            "comma",
+            "light and dust",
+        ] {
+            let light = case == "light and dust";
+            let mut image = GrayImage::new(1069, 1423, if light { 230 } else { 255 });
+            for row in 0..24 {
+                draw_glyph_line(&mut image, 178, 160 + row * 46, 44, 6, 12, 10);
+            }
+            if case != "tick" && case != "comma" {
+                for y in 1138..1141 {
+                    image.row_mut(y)[984..987].fill(127);
+                }
+                image.set(985, 1139, 0);
+            }
+            if case == "comma" {
+                for y in 510..513 {
+                    image.row_mut(y)[82..85].fill(24);
+                }
+                image.set(83, 513, 24);
+                image.set(82, 514, 24);
+            } else {
+                let (x, y) = if case == "adjacent" {
+                    (978, 1120)
+                } else {
+                    (82, 510)
+                };
+                for row in y..y + 15 {
+                    image.row_mut(row)[x..x + 2].fill(240);
+                }
+                for row in y + 11..y + 13 {
+                    image.row_mut(row)[x - 4..x].fill(240);
+                }
+            }
+            let page = crate::engine::render::analyze_page(&image, &options).unwrap();
+            let leaf = &page.outputs[0];
+            assert!(leaf.intact_straight_frame, "{case}");
+            if leaf.trim_margin_specks {
+                trimmed.push(case);
+            }
+        }
+        assert!(trimmed.is_empty(), "{trimmed:?}");
+    }
+
+    #[test]
     fn corner_edge_speckle_cluster_does_not_expand_the_content_box() {
         let mut image = GrayImage::new(880, 1180, 255);
         // Title-page display text with large x_height (~20 px).
@@ -6118,6 +6514,68 @@ mod tests {
             fill(left, top, width, height);
         }
         page
+    }
+
+    #[test]
+    fn irregular_bed_grain_does_not_claim_corner_connected_print() {
+        let mut page = two_column_page(&[(0, 0, 1240, 40)]);
+        let mut seed = 594u32;
+        let mut draw = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        // Stagger one- to three-pixel runs along the bed. The row density
+        // falls as runs end. Leave space to add each print control below.
+        for x in (0..1236).step_by(4) {
+            if (592..644).contains(&x) {
+                continue;
+            }
+            page.set(x, 40, 0);
+            let mut y = 41;
+            let mut dx = 1;
+            while y < 50 {
+                let len = 1 + draw() as usize % 3;
+                for row in y..(y + len).min(50) {
+                    page.set(x + dx, row, 0);
+                }
+                if draw().is_multiple_of(50) {
+                    break;
+                }
+                y += len;
+                dx = 3 - dx;
+            }
+        }
+        assert!(crop_of(&page).y >= 100.);
+        for marks in [
+            &[(600, 41, 1, 20)][..],
+            &[
+                (600, 41, 8, 1),
+                (600, 48, 8, 1),
+                (600, 42, 1, 6),
+                (607, 42, 1, 6),
+            ],
+            &[(600, 41, 36, 1), (600, 42, 1, 7)],
+        ] {
+            let mut printed = page.clone();
+            printed.set(599, 40, 0);
+            for &(x, y, w, h) in marks {
+                for j in y..y + h {
+                    for i in x..x + w {
+                        printed.set(i, j, 0);
+                    }
+                }
+            }
+            let crop = crop_of(&printed);
+            assert!(crop.y <= 41., "{marks:?} cropped to {crop:?}");
+        }
+    }
+
+    #[test]
+    fn minority_acquisition_contacts_keep_the_detached_stroke() {
+        let page = two_column_page(&[(1148, 700, 1, 8), (1146, 702, 2, 1), (1146, 706, 2, 1)]);
+        let mask = acquisition_bordering((1240, 1650), &[(1146, 702, 1, 1), (1146, 706, 1, 1)]);
+        let crop = crop_of_with_acquisition(&page, &mask);
+        assert!(crop.right() >= 1149., "lost stroke: {crop:?}");
     }
 
     fn crop_of(page: &GrayImage) -> Rect {
@@ -6267,6 +6725,35 @@ mod tests {
             }
         }
         mask
+    }
+
+    #[test]
+    fn a_speck_joined_to_a_certified_rim_changes_neither_crop_nor_size_vote() {
+        let acquisition = acquisition_bordering((1240, 1650), &[(1146, 700, 3, 9)]);
+        let measure = |marks: &[(usize, usize, usize, usize)]| {
+            let page = two_column_page(marks);
+            let result = detect_content_and_margins_calibrated_with_crop_authority(
+                &page,
+                None,
+                None,
+                [None, None],
+                Some(&acquisition),
+                150.0,
+                None,
+                Some([0.; 4]),
+                PageCalibration::estimate(&page, 150.0, CalibrationConfig::default()),
+            );
+            let diagnostics = result.diagnostics.unwrap();
+            (
+                result.content.unwrap(),
+                diagnostics
+                    .size_voting_bounds
+                    .or(diagnostics.shipped_bounds),
+            )
+        };
+        let body = measure(&[]);
+        assert_eq!(measure(&[(1144, 700, 5, 9)]), body);
+        assert_eq!(measure(&[(1144, 700, 5, 9), (1143, 704, 1, 1)]), body);
     }
 
     #[test]

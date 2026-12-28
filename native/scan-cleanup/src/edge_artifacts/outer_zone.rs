@@ -305,6 +305,36 @@ pub(super) fn outer_zone(
         if band_end + 1 - start > px(BAND_MAX_MM) {
             break;
         }
+        // A wide side plate can have the same silhouette as a scanner bed.
+        // Look for sustained tone changes along the edge, not just the gradient
+        // across a binding shadow. Measure the band without its paper halo.
+        let depth = band_end + 1 - start;
+        if matches!(side, Side::Left | Side::Right) && depth > px(super::MAX_TRUNK_RUN_MM) {
+            let mut band = scan_primitives::GrayImage::new(depth, sampled.len(), 0);
+            let mut levels = Vec::with_capacity(sampled.len());
+            for (row, &along) in sampled.iter().enumerate() {
+                let values = band.row_mut(row);
+                for (i, value) in values.iter_mut().enumerate() {
+                    let (x, y) = frame.point(start + i, along);
+                    *value = search.raw.get(x, y);
+                }
+                levels.push(values.iter().map(|&v| usize::from(v)).sum::<usize>() / depth);
+            }
+            let tail = levels.len() / 10;
+            let high = levels.len() - 1 - tail;
+            // A broken sheet edge mixed with light paper also produces
+            // midtones after resampling. A dark plate stays dark across
+            // its width even at the brighter end of the row averages.
+            let bright = *levels.select_nth_unstable(high).1;
+            let spread = bright - *levels.select_nth_unstable(tail).1;
+            if bright < 128
+                && spread as f64 > 2. * super::GROW_CONTRAST
+                && crate::tonal_evidence::measure_bilevel_tonal_evidence(&band)
+                    .requires_tonal_preservation()
+            {
+                break;
+            }
+        }
         // At head and tail, print runs in lines along the edge too: running
         // heads, folios, head and foot rules. A leaf's edge or a scanner bar
         // is the edge of something larger than the page, so it runs past the
@@ -341,8 +371,26 @@ pub(super) fn outer_zone(
             end = Some(band_end);
         }
     }
-    // The zone takes the band gap past its last band, as the band would.
-    let end = (end? + gap).min(span - 1);
+    // A solid rail has its own measured edge. A short branch and the
+    // clustering gap are not part of it. Broken leaf fans still need
+    // the gap between their individual streaks.
+    let end = end?;
+    // Only a flush gray rail has a definite sheet edge. An inset rail
+    // still needs the gap to cover the shading beside its track.
+    let solid = coverage[0] >= 1.0
+        || (0..=end).any(|depth| {
+            sampled.iter().all(|&along| {
+                let (x, y) = frame.point(depth, along);
+                search.raw.get(x, y) <= super::HARD_INK_SEED
+            })
+        });
+    let end = if solid {
+        coverage[..=end]
+            .iter()
+            .rposition(|&share| share >= BAND_MIN_COVERAGE)?
+    } else {
+        (end + gap).min(span - 1)
+    };
     let strip = (end + 1)..=(end + corridor).min(across - 1);
     let strip_width = strip.clone().count();
     let inside = labels_through(0..=end, &everywhere);

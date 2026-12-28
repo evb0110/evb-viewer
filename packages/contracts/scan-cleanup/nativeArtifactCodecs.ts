@@ -313,6 +313,7 @@ const pageMetadataShapeSchema = v.looseObject({
 });
 /** One indexed detection result. The index and page identity are checked by the range reader. */
 export const SCAN_DETECTION_RECORD_SCHEMA = v.object({
+    bookReadingOrder: v.exactOptional(v.picklist(['ltr', 'rtl'])),
     pageNumber: SCAN_CLEANUP_PAGE_NUMBER_SCHEMA,
     revision: v.exactOptional(positiveInteger),
     classification: isLayout,

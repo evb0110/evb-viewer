@@ -2237,7 +2237,7 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
-                                    icon: (!show_label).then_some("ph:scan"),
+                                    icon: (!show_label).then_some(icons::SCAN_TEXT),
                                     show_label,
                                     actions: super::SCAN_OCR_MENU,
                                 },
@@ -2465,9 +2465,13 @@ impl Viewer {
             if !silent.asking && !silent.arrives {
                 let retry_viewer = weak.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
-                    if let Some(viewer) = retry_viewer.upgrade() {
-                        crate::workspace::session::ask_drive_again(&viewer, cx);
-                    }
+                    // The search for tabs sharing this draft must also read the clicked window.
+                    let weak = retry_viewer.clone();
+                    cx.defer(move |cx| {
+                        if let Some(viewer) = weak.upgrade() {
+                            crate::workspace::session::ask_drive_again(&viewer, cx);
+                        }
+                    });
                 };
                 let label = text(cx, "common.retry");
                 item = item.action(ToastAction::new("retry-drive", label, retry).primary());
@@ -3164,12 +3168,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { key, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text(update::held_description(refusal)).to_owned())
+            .description(strings.text(key).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -4522,10 +4526,11 @@ impl Viewer {
                     .iter()
                     .find(|(now, _)| now == job)
                     .and_then(|(_, pages)| *pages);
-                [
-                    pages.map(|pages| pages_done(pages, cx)),
-                    Some(text(cx, words(job.kind).1)),
-                ]
+                let mut description = text(cx, words(job.kind).1);
+                if let Some(name) = crate::workspace::session::extracted_from(job, cx) {
+                    description = format!("\u{2068}{name}\u{2069} · {description}");
+                }
+                [pages.map(|pages| pages_done(pages, cx)), Some(description)]
             })
             .flatten()
             .collect();
@@ -6402,19 +6407,28 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.draftOff",
                 },
                 cx,
             );
             let held_toast = Viewer::update_toast(false, cx).expect("held toast");
             assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(
+                held_toast.description.as_deref(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("updates.draftOff")
+                )
+            );
             assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
             assert!(held_toast.actions.is_empty());
             (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);

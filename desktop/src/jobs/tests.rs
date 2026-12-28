@@ -51,6 +51,18 @@ if options.get("output"):
     with open(os.path.join(scratch, "job", "output"), "w") as f:
         f.write("pages %d" % steps)
     output = "job/output"
+    if options.get("parts"):
+        with open(os.path.join(scratch,"job","leaf-1-0.pdf"),"wb") as part:
+            part.write(os.urandom(16*1024*1024))
+            part.flush()
+            os.fsync(part.fileno())
+            with open(options["parts"],"w") as receipt:
+                receipt.write(str(os.fstat(part.fileno()).st_blocks*512))
+    if options.get("seal"):
+        open(os.path.join(scratch,"job","record-1"),"w").close()
+        os.chmod(os.path.join(scratch, "job"), 0o500)
+        with open(options["seal"], "w") as receipt:
+            receipt.write(os.path.join(scratch, output))
 emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done, "cores": request.get("cores"), "memoryMb": request.get("memoryMb")}}})
 "#;
 
@@ -233,6 +245,47 @@ fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
 }
 
 #[test]
+fn finished_output_survives_an_unwritable_handoff_and_another_job() {
+    use std::os::unix::fs::PermissionsExt;
+    for resumable in [false, true] {
+        let fixture = Fixture::new(&format!("handoff-{resumable}"));
+        let supervisor = fixture.supervisor(1);
+        let receipt = fixture.pid_file("written");
+        let options = json!({"output":true, "seal":receipt});
+        let run = || {
+            let (sender, updates) = mpsc::channel();
+            supervisor
+                .submit(spec(1, options.clone(), resumable), sender)
+                .unwrap();
+            let result = ending(&updates).report;
+            let path = PathBuf::from(fs::read_to_string(&receipt).unwrap());
+            if path.exists() {
+                fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+            let Report::Completed {
+                output: Some(output),
+                ..
+            } = result
+            else {
+                panic!("the finished file must not need another rename");
+            };
+            assert_eq!(output.path, path);
+            output
+        };
+        let first = run();
+        supervisor.sweep();
+        let second = run();
+        assert_ne!(first.path, second.path);
+        drop(second);
+        assert_eq!(fs::read_to_string(&first.path).unwrap(), "pages 1");
+        drop(first);
+        cleanup_done();
+        assert!(fixture.leftovers().is_empty());
+    }
+}
+
+#[test]
 fn a_job_reports_progress_and_hands_over_its_output() {
     let fixture = Fixture::new("complete");
     let supervisor = fixture.supervisor(2);
@@ -260,6 +313,7 @@ fn a_job_reports_progress_and_hands_over_its_output() {
     // Only the output's own scratch is left, and it goes with the output.
     assert_eq!(fixture.leftovers().len(), 1);
     drop(output);
+    cleanup_done();
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
     assert_eq!(supervisor.running(), 0);
 }
@@ -401,19 +455,139 @@ fn long_jobs_stay(supervisor: &Supervisor, ids: [JobId; 2]) -> bool {
 }
 
 #[test]
+fn quit_reaps_optional_ocr_without_counting_it_as_a_job() {
+    for kind in ["ocr-language", "ocr-scan-language"] {
+        let fixture = Fixture::new(kind);
+        let pid_file = fixture.pid_file("ignored");
+        crate::test_exec::write_script(
+            &fixture.engine,
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+                pid_file.display()
+            ),
+        );
+        let supervisor = fixture.supervisor(1);
+        let worker = supervisor.clone();
+        let request = Arc::new(AtomicBool::new(true));
+        let pending = Arc::downgrade(&request);
+        let task = thread::spawn(move || {
+            worker.probe_language(
+                &pending,
+                &[],
+                json!({"kind":kind,"options":[2,3]}),
+                Instant::now() + Duration::from_secs(30),
+            )
+        });
+        let pid = read_pid(&pid_file);
+        assert!(supervisor.active_jobs().is_empty());
+        assert_eq!(supervisor.running(), 0);
+        let clean = supervisor.stop_all(true, Instant::now() + shutdown::Clocks::BASE.step);
+        let survived = alive(pid);
+        request.store(false, Ordering::Relaxed);
+        assert!(task.join().unwrap().is_none());
+        assert!(clean && !survived, "{kind} was not reaped by shutdown");
+    }
+}
+
+#[test]
+fn optional_text_and_scan_share_one_slot() {
+    let fixture = Fixture::new("one-optional");
+    let supervisor = fixture.supervisor(1);
+    let request = Arc::new(AtomicBool::new(true));
+    assert!(supervisor.admit_probe(Arc::downgrade(&request)));
+    for kind in ["ocr-language", "ocr-scan-language"] {
+        let pid = fixture.pid_file(kind);
+        let job = json!({"kind":kind,"options":{"pidFile":pid}});
+        let other = Arc::new(AtomicBool::new(true));
+        assert!(
+            supervisor
+                .probe_language(
+                    &Arc::downgrade(&other),
+                    &[],
+                    job,
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .is_none()
+        );
+        assert!(!pid.exists());
+    }
+}
+
+fn failed_probe_exit(reader_failure: bool) {
+    use crate::engine::watch;
+    let fixture = Fixture::new(if reader_failure {
+        "no-reader"
+    } else {
+        "late-reap"
+    });
+    crate::test_exec::write_script(&fixture.engine, "#!/bin/sh\nexec sleep 60\n");
+    let supervisor = fixture.supervisor(1);
+    let request = Arc::new(AtomicBool::new(true));
+    watch::FAIL_READER.set(reader_failure);
+    watch::FAIL_KILL.set(true);
+    let result = supervisor.probe_language(
+        &Arc::downgrade(&request),
+        &[],
+        json!({"kind":"ocr-scan-language","options":[2,3]}),
+        Instant::now() + Duration::from_secs(1),
+    );
+    let pid = watch::FAILED_PID.take();
+    assert_ne!(pid, 0);
+    // SAFETY: waitpid checks only our child and WNOHANG never blocks. If the
+    // probe returned with a live child, clean it up before failing the test.
+    let status = unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
+    if status == 0 {
+        // SAFETY: waitpid established ownership and no other reaper is running.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+            libc::waitpid(pid as i32, std::ptr::null_mut(), 0);
+        }
+    }
+    assert_eq!(status, -1, "child survived failed termination");
+    assert_eq!(
+        io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD)
+    );
+    assert!(result.is_none());
+    assert!(
+        supervisor.stop_all(true, Instant::now()),
+        "reaped child still registered"
+    );
+}
+
+#[test]
+fn a_probe_recovers_after_an_unconfirmed_exit() {
+    failed_probe_exit(false);
+}
+
+#[test]
+fn reader_creation_failure_keeps_ownership_until_exit() {
+    failed_probe_exit(true);
+}
+
+#[test]
 fn a_probe_never_queues_or_blocks_a_real_job() {
     let fixture = Fixture::new("ocr-probe");
     let supervisor = fixture.supervisor(1);
-    let permit = supervisor.language_probe().unwrap();
-    assert!(supervisor.language_probe().is_none());
+    let request = Arc::new(AtomicBool::new(true));
+    let pending = Arc::downgrade(&request);
+    let worker = supervisor.clone();
+    let pid_file = fixture.pid_file("scan");
+    let job = json!({"kind":"ocr-scan-language","options":{"pidFile":pid_file,"delayMs":60000}});
+    let task = thread::spawn(move || {
+        worker.probe_language(&pending, &[], job, Instant::now() + Duration::from_secs(30))
+    });
+    let pid = read_pid(&pid_file);
+    assert!(!supervisor.admit_probe(Weak::new()));
     let (tx, rx) = mpsc::channel();
     supervisor
         .submit(spec(1, json!({"steps":10000,"delayMs":5}), false), tx)
         .unwrap();
     while !matches!(next(&rx).report, Report::Started { .. }) {}
     assert!(supervisor.probe_interrupted());
-    drop(permit);
-    assert!(supervisor.language_probe().is_none());
+    assert!(task.join().unwrap().is_none());
+    assert!(!alive(pid));
+    assert!(!supervisor.admit_probe(Weak::new()));
     assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
 }
 
@@ -548,6 +722,7 @@ fn a_crashed_engine_keeps_its_checkpoint_and_a_retry_resumes() {
     };
     assert_eq!(report["resumedFrom"], 2);
     drop(output);
+    cleanup_done();
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
     assert!(supervisor.forget(id));
 }
@@ -1087,4 +1262,49 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     assert!(supervisor.forget(id1));
     assert!(supervisor.forget(id2));
     assert!(supervisor.forget(id3));
+}
+
+#[test]
+fn drop_does_not_walk_two_thousand_records_on_the_caller() {
+    let fixture = Fixture::new("drop-records");
+    let output = Output::for_test(&fixture.root);
+    let dir = output.path.parent().unwrap().to_owned();
+    for i in 0..2000 {
+        fs::write(dir.join(format!("record-{i}")), b"x").unwrap();
+    }
+    let (tx, rx) = mpsc::sync_channel(0);
+    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+    drop(output);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2001);
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    cleanup_done();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn adoption_has_room_from_pruned_checkpoint_before_releasing_output() {
+    let fixture = Fixture::new("parts");
+    let supervisor = fixture.supervisor(1);
+    let receipt = fixture.pid_file("blocks");
+    let (tx, rx) = mpsc::channel();
+    supervisor
+        .submit(spec(1, json!({"output":true,"parts":receipt}), true), tx)
+        .unwrap();
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx).report
+    else {
+        panic!("missing output")
+    };
+    assert!(fs::read_to_string(receipt).unwrap().parse::<u64>().unwrap() >= 16 * 1024 * 1024);
+    let dir = output.path.parent().unwrap();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    assert!(!dir.parent().unwrap().join("done-0").exists());
+    supervisor.sweep();
+    let adopted = fixture.root.join("adopted.pdf");
+    fs::copy(&output.path, &adopted).unwrap();
+    assert_eq!(fs::read(adopted).unwrap(), b"pages 1");
+    drop(output);
+    cleanup_done();
 }
