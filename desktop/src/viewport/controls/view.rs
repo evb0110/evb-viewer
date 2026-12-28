@@ -2465,9 +2465,13 @@ impl Viewer {
             if !silent.asking && !silent.arrives {
                 let retry_viewer = weak.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
-                    if let Some(viewer) = retry_viewer.upgrade() {
-                        crate::workspace::session::ask_drive_again(&viewer, cx);
-                    }
+                    // The search for tabs sharing this draft must also read the clicked window.
+                    let weak = retry_viewer.clone();
+                    cx.defer(move |cx| {
+                        if let Some(viewer) = weak.upgrade() {
+                            crate::workspace::session::ask_drive_again(&viewer, cx);
+                        }
+                    });
                 };
                 let label = text(cx, "common.retry");
                 item = item.action(ToastAction::new("retry-drive", label, retry).primary());

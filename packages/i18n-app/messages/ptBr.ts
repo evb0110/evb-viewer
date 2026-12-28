@@ -3097,6 +3097,8 @@ export default {
         annotation: {
             gone: 'Essa anotação não está mais disponível.',
             lockedNote: 'Este comentário está bloqueado no arquivo. Ele pode ser lido aqui, mas não alterado.',
+            unmatchedNote: 'Não foi possível identificar esta nota, por isso ela não foi excluída.',
+            keptThread: 'Durante a recuperação, um comentário foi mantido porque uma resposta impede sua exclusão.',
             lockedReply: 'Este comentário tem uma resposta bloqueada no arquivo e, por isso, não pode ser excluído.',
             readOnlyLabel: 'Não é possível editar o estilo da borda desta caixa de texto aqui. A aparência original é mantida.',
             enterText: 'Digite o texto desta caixa de texto.',

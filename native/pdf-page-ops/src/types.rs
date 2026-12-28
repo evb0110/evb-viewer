@@ -467,6 +467,11 @@ pub(crate) struct NoteGeometryUpdate {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TextNote {
     #[serde(default)]
+    pub(crate) create_only: bool,
+    /// A collision may change /NM, but never the history key in the binding report.
+    #[serde(skip)]
+    pub(crate) written_name: std::cell::RefCell<Option<String>>,
+    #[serde(default)]
     pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u32,
     pub(crate) stable_key: String,

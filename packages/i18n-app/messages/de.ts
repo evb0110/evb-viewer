@@ -3148,6 +3148,8 @@ export default {
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
             lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
+            unmatchedNote: 'Diese Notiz konnte nicht mehr zugeordnet werden und wurde deshalb nicht gelöscht.',
+            keptThread: 'Bei der Wiederherstellung wurde ein Kommentar beibehalten, weil eine Antwort das Löschen verhindert.',
             lockedReply: 'Dieser Kommentar hat eine gesperrte Antwort in der Datei und kann daher nicht gelöscht werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',

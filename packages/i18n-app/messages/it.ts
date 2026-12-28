@@ -3104,6 +3104,8 @@ export default {
         annotation: {
             gone: 'Questa annotazione non è più presente.',
             lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
+            unmatchedNote: 'Non è stato possibile identificare questa nota, quindi non è stata eliminata.',
+            keptThread: 'Durante il recupero è stato mantenuto un commento perché una risposta ne impedisce l’eliminazione.',
             lockedReply: 'Questo commento ha una risposta bloccata nel file, quindi non può essere eliminato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
