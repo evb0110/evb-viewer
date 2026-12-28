@@ -8,6 +8,7 @@ mod metadata;
 mod rotation;
 
 use super::{PilotEdit, Status, Viewer, Zoom};
+use crate::assistant::scope::Turn;
 use crate::{
     pilot_edit::{Commit, Committed},
     shell::{
@@ -123,6 +124,7 @@ pub(super) fn later(timeout: Duration) -> (Answer, Wait) {
 pub(super) struct PageReceipt {
     answer: Answer,
     payload: Value,
+    pub(super) turn: Turn,
     commit: Commit,
 }
 
@@ -133,6 +135,7 @@ impl PageReceipt {
         let receipt = Self {
             answer,
             payload,
+            turn: Turn::default(),
             commit: commit.clone(),
         };
         (receipt, wait, commit)
@@ -288,10 +291,11 @@ impl Viewer {
     }
 
     /// The Save command, as the toolbar runs it, and the wait for how it ends.
-    pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Wait {
-        let (receipt, wait) = super::editor::SaveReceipt::new(
+    pub fn agent_save(&mut self, turn: &Turn, window: &mut Window, cx: &mut Context<Self>) -> Wait {
+        let (mut receipt, wait) = super::editor::SaveReceipt::new(
             "The Save did not complete; re-read the document before reporting it saved.",
         );
+        receipt.turn = turn.clone();
         self.commit_inline_editors(window, cx);
         if self.finish_image(true, cx) {
             self.save_with_receipt(Some(receipt), cx);
@@ -396,13 +400,26 @@ impl Viewer {
         (self.scale(self.viewport) * 1e4).round() / 1e4
     }
 
-    /// One capability of this view (`runAgentAction`): parse, refuse while a job holds the document,
-    /// stop at a dry run, then run it through the command a user would.
+    #[cfg(test)]
     pub fn agent_action(
         &mut self,
         id: &str,
         input: &Map<String, Value>,
         dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        self.agent_action_for_turn(id, input, dry_run, &Default::default(), window, cx)
+    }
+
+    /// One capability of this view (`runAgentAction`): parse, refuse while a job holds the document,
+    /// stop at a dry run, then run it through the command a user would.
+    pub fn agent_action_for_turn(
+        &mut self,
+        id: &str,
+        input: &Map<String, Value>,
+        dry_run: bool,
+        turn: &Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -437,7 +454,7 @@ impl Viewer {
             return Err("The picture being placed could not be applied.".into());
         }
         if let Some((clockwise, plan, generation)) = rotation {
-            return self.agent_rotate(clockwise, plan, generation, window, cx);
+            return self.agent_rotate(clockwise, plan, generation, turn, window, cx);
         }
         let done = |value: Value| Ok(Run::Done(value));
         match id {
@@ -516,11 +533,16 @@ impl Viewer {
                     .ok_or_else(|| format!("{name} is not currently available."))?
                     .content();
                 let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
-                self.agent_dispatch(
-                    Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
+                let action = Action::Reader(if redo { Reader::Redo } else { Reader::Undo });
+                let target = self.agent_enabled(action, window, cx)?;
+                self.dispatch_for(
+                    action,
+                    (Origin::Agent, turn.clone()),
+                    target,
+                    None,
                     window,
                     cx,
-                )?;
+                );
                 let answer = move |view: &Self, cx: &App| {
                     let edits = view.shared().and_then(|s| s.read(cx).edits.as_ref());
                     // After exactly one replay the opposite cursor names the command just crossed.
@@ -583,8 +605,10 @@ impl Viewer {
             "document.read_opening_page"
             | "document.set_opening_page"
             | "document.clear_opening_page" => done(self.agent_opening(id, input, cx)?),
-            id if id.starts_with("annotation.") => self.agent_annotation(id, input, window, cx),
-            _ => self.agent_job(id, input, window, cx),
+            id if id.starts_with("annotation.") => {
+                self.agent_annotation(id, input, turn, window, cx)
+            }
+            _ => self.agent_job(id, input, turn, window, cx),
         }
     }
 

@@ -334,6 +334,7 @@ impl Viewer {
         clockwise: bool,
         plan: super::rotation::Rotation,
         generation: u64,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -343,6 +344,7 @@ impl Viewer {
             Action::RotatePagesCounterclockwise
         };
         self.agent_page_op(
+            turn,
             action,
             plan.reply(),
             window,
@@ -361,6 +363,7 @@ impl Viewer {
     /// answer is the operation's own end, not what the document says later.
     fn agent_page_op(
         &mut self,
+        turn: &super::Turn,
         action: Action,
         payload: Value,
         window: &mut Window,
@@ -377,7 +380,8 @@ impl Viewer {
             Action::ExtractPages => EXTRACTION_TIMEOUT,
             _ => PAGE_OP_TIMEOUT,
         };
-        let (receipt, wait, commit) = PageReceipt::new(payload, timeout);
+        let (mut receipt, wait, commit) = PageReceipt::new(payload, timeout);
+        receipt.turn = turn.clone();
         if self.editor.composing() {
             self.after_note(window, cx, move |viewer, window, cx| {
                 start(viewer, receipt, window, cx)
@@ -393,10 +397,12 @@ impl Viewer {
         &mut self,
         action: Action,
         unfinished: &'static str,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Wait, String> {
-        let (receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
+        let (mut receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
+        receipt.turn = turn.clone();
         self.editor.pending_agent_save = Some(receipt);
         let dispatched = self.agent_dispatch(action, window, cx);
         drop(self.editor.pending_agent_save.take());
@@ -671,6 +677,7 @@ impl Viewer {
         &mut self,
         id: &str,
         input: &Map<String, Value>,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -689,13 +696,14 @@ impl Viewer {
             "file.save_as" => Ok(Run::Wait(self.agent_save_wait(
                 Action::Reader(Reader::SaveAs),
                 "Save As did not complete.",
+                turn,
                 window,
                 cx,
             )?)),
             "file.repair_save" => {
                 let unfinished = "Repair save did not complete.";
                 let Wait { mut poll, timeout } =
-                    self.agent_save_wait(Action::RepairAndSave, unfinished, window, cx)?;
+                    self.agent_save_wait(Action::RepairAndSave, unfinished, turn, window, cx)?;
                 let viewer = cx.entity();
                 Ok(Run::Wait(Wait {
                     poll: Box::new(move |cx| {
@@ -749,6 +757,7 @@ impl Viewer {
             "page_ops.delete_selected" => {
                 let payload = self.agent_selection();
                 self.agent_page_op(
+                    turn,
                     Action::DeletePages,
                     payload,
                     window,
@@ -764,6 +773,7 @@ impl Viewer {
             "page_ops.extract_selected" => {
                 let payload = self.agent_selection();
                 self.agent_page_op(
+                    turn,
                     Action::ExtractPages,
                     payload,
                     window,
@@ -788,6 +798,7 @@ impl Viewer {
                     }
                 };
                 self.agent_page_op(
+                    turn,
                     Action::InsertPagesAfter,
                     json!({}),
                     window,
@@ -810,10 +821,17 @@ impl Viewer {
                 } else {
                     (None, json!({"pages": pages, "cropRemoved": true}))
                 };
-                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, _, cx| {
-                    let shown = viewer.shown_generation();
-                    viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
-                })
+                self.agent_page_op(
+                    turn,
+                    crop,
+                    payload,
+                    window,
+                    cx,
+                    move |viewer, receipt, _, cx| {
+                        let shown = viewer.shown_generation();
+                        viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
+                    },
+                )
             }
             "page_ops.convert_to_pdf" => {
                 if self.agent_djvu() {

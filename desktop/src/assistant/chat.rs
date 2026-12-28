@@ -458,7 +458,8 @@ impl Conversation {
     /// Ends the provider's process and answers once it is told to go. Never waits here: a worker can
     /// hold the session for good, in a write that the provider does not read. The next message starts
     /// another process.
-    fn end_process(&mut self) -> std::sync::mpsc::Receiver<()> {
+    fn end_process(&mut self, scopes: &Scopes) -> std::sync::mpsc::Receiver<()> {
+        scopes.revoke_session(&self.session_key);
         let process = std::mem::take(&mut self.process);
         let children = std::mem::take(&mut self.children);
         let (tell, told) = std::sync::mpsc::channel();
@@ -725,10 +726,11 @@ impl Chats {
                 .as_ref()
                 .is_some_and(|with| *with != outgoing.settings)
         {
-            conversation.end_process();
+            conversation.end_process(&scopes);
         }
         let sent_for = guard.clone();
         scopes.bind(Binding {
+            leave_unsaved: outgoing.leave_unsaved || outgoing.text.trim().is_empty(),
             session: conversation.session_key.clone(),
             turn,
             window,
@@ -754,7 +756,7 @@ impl Chats {
         let children = conversation.children.clone();
         conversation.cancel = Arc::default();
         let cancel = conversation.cancel.clone();
-        let session_key = conversation.session_key.clone();
+        let token = needs_start.then(|| scopes.issue(&conversation.session_key));
         let resume = conversation.resumable.clone();
         conversation.resuming = (needs_start
             && conversation.driver == Driver::Claude
@@ -789,14 +791,18 @@ impl Chats {
                 event,
             };
             if let Some(error) = refused {
-                let _ = events.unbounded_send(tag(Ok(Event::Failed(error.to_string()))));
+                let event = if needs_start {
+                    Err(Notice::ProviderError(error.to_string()))
+                } else {
+                    Ok(Event::Failed(error.to_string()))
+                };
+                let _ = events.unbounded_send(tag(event));
                 return;
             }
-            if needs_start {
+            if let Some(token) = token {
                 match start(
                     &environment,
-                    &scopes,
-                    &session_key,
+                    token,
                     &instance,
                     turn.settings.clone(),
                     resume,
@@ -892,12 +898,11 @@ impl Chats {
     /// No remote erasure is implied; the provider may keep its own history.
     pub fn discard(&mut self, key: &Key) {
         if let Some(mut conversation) = self.conversations.remove(key) {
-            self.scopes.revoke_session(&conversation.session_key);
             // A start still running sends nothing and drops the session it made.
             conversation
                 .cancel
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            conversation.end_process();
+            conversation.end_process(&self.scopes);
         }
     }
 
@@ -919,9 +924,9 @@ impl Chats {
             }
             self.stop(&key);
             let conversation = self.conversations.get_mut(&key).expect("listed above");
-            self.scopes.revoke_session(&conversation.session_key);
+
             // A start still running sees its cancelled turn and sends nothing.
-            conversation.end_process();
+            conversation.end_process(&self.scopes);
             conversation.started_with = None;
             let generation = conversation.generation;
             if conversation.busy() {
@@ -949,7 +954,7 @@ impl Chats {
         conversation.turn = None;
         conversation.tool = None;
         conversation.status = Status::Idle;
-        conversation.end_process();
+        conversation.end_process(&self.scopes);
     }
 
     /// Retire every provider instance when its document tab goes away.
@@ -972,11 +977,13 @@ impl Chats {
             .conversations
             .drain()
             .map(|(_, mut conversation)| {
-                self.scopes.revoke_session(&conversation.session_key);
                 conversation
                     .cancel
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                (conversation.children.clone(), conversation.end_process())
+                (
+                    conversation.children.clone(),
+                    conversation.end_process(&self.scopes),
+                )
             })
             .collect();
         for (_, told) in &ending {
@@ -1060,6 +1067,7 @@ impl Chats {
         };
         match tagged.event {
             Err(notice) => {
+                self.scopes.revoke_session(&conversation.session_key);
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
@@ -1070,7 +1078,7 @@ impl Chats {
                 let waited = conversation.turn.is_some();
                 end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
                 conversation.resumable = None;
-                conversation.end_process();
+                conversation.end_process(&self.scopes);
                 conversation.status = Status::Idle;
                 if stopped {
                     conversation
@@ -1217,7 +1225,7 @@ impl Chats {
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
-                conversation.end_process();
+                conversation.end_process(&self.scopes);
                 // The next message starts a new process, resuming when it can.
                 if conversation.status != Status::Idle || conversation.driver == Driver::Pi {
                     conversation.messages.push(Message::notice(Notice::new(
@@ -1235,8 +1243,7 @@ impl Chats {
 #[allow(clippy::too_many_arguments)]
 fn start(
     environment: &Environment,
-    scopes: &Scopes,
-    session_key: &str,
+    token: std::io::Result<String>,
     instance: &Instance,
     settings: Settings,
     resume: Option<String>,
@@ -1279,9 +1286,7 @@ fn start(
         )
     };
     let url = (environment.server_url)().map_err(reported)?;
-    let token = scopes
-        .issue(session_key)
-        .map_err(|e| reported(e.to_string()))?;
+    let token = token.map_err(|e| reported(e.to_string()))?;
     let (send, receive) = std::sync::mpsc::channel();
     let started = providers::start(
         instance.driver,

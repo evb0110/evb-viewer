@@ -1044,7 +1044,7 @@ impl Viewer {
                 op,
                 pages,
                 generation,
-                false,
+                None,
                 (stop.clone(), move |at| {
                     if let PageProgress::Steps(completed, tot) = at
                         && let Ok(mut guard) = progress_writer.lock()

@@ -380,15 +380,19 @@ impl Viewer {
             event["whiteboard"] = json!(whiteboard);
         }
         self.record(event);
+        let turn = agent.as_ref().map(|a| a.turn.clone());
+        if turn.as_ref().is_some_and(|t| t.over()) {
+            return;
+        }
         let started = match &op {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
-                self.start_insert(&shared, (op, files), pages, generation, agent.is_some(), cx)
+                self.start_insert(&shared, (op, files), pages, generation, turn, cx)
                     .map(|(task, stop)| (task, Some(stop)))
             }
             _ => shared
                 .update(cx, |shared, cx| {
-                    shared.run_pages(op, pages, generation, agent.is_some(), cx)
+                    shared.run_pages(op, pages, generation, turn, cx)
                 })
                 .map(|task| (task, None)),
         };
@@ -480,7 +484,7 @@ impl Viewer {
         (op, files): (PageOp, usize),
         pages: Arc<[PageBox]>,
         generation: u64,
-        by_agent: bool,
+        by_agent: Option<crate::assistant::scope::Turn>,
         cx: &mut Context<Self>,
     ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();

@@ -252,6 +252,7 @@ enum BusyKind {
 /// An Assistant's Save, Save As or Repair settles on this request's own publication: the tab can be clean
 /// before it, and another pane can save the document meanwhile.
 pub(super) struct SaveReceipt {
+    pub(super) turn: crate::assistant::scope::Turn,
     answer: super::agent::Answer,
     /// The answer when it is dropped, as nothing was published.
     unfinished: &'static str,
@@ -260,7 +261,14 @@ pub(super) struct SaveReceipt {
 impl SaveReceipt {
     pub(super) fn new(unfinished: &'static str) -> (Self, super::agent::Wait) {
         let (answer, wait) = super::agent::later(crate::assistant::limits::SAVE_TIMEOUT);
-        (Self { answer, unfinished }, wait)
+        (
+            Self {
+                answer,
+                unfinished,
+                turn: Default::default(),
+            },
+            wait,
+        )
     }
 
     pub(super) fn finish(self, result: Result<serde_json::Value, String>) {
@@ -839,7 +847,7 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, false, None, cx);
+        self.step_history(redo, None, None, cx);
     }
 
     /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
@@ -847,11 +855,11 @@ impl Viewer {
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        by_agent: bool,
+        agent: Option<crate::assistant::scope::Turn>,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if agent.as_ref().is_some_and(|turn| turn.over()) || self.editor.busy() {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
@@ -883,7 +891,7 @@ impl Viewer {
                     self.drop_missing(&edits);
                 }
                 self.stepped(redo, cx);
-                if !by_agent {
+                if agent.is_none() {
                     self.tab.changed_places = Some((self.shown_generation(), places));
                     self.show_changed_places(cx);
                 }
@@ -894,13 +902,13 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        by_agent,
+                        agent,
                         ticket,
                     },
                     cx,
                 );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -913,15 +921,17 @@ impl Viewer {
     /// every view follows when it is done.
     fn run_step(
         &mut self,
-        ticket: StepTicket,
+        mut ticket: StepTicket,
         redo: bool,
-        by_agent: bool,
+        agent: Option<crate::assistant::scope::Turn>,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
+        let by_agent = agent.is_some();
+        ticket.turn = agent.unwrap_or_default();
         let task = match shared.update(cx, |shared, cx| {
             shared.run_step(
                 ticket,
@@ -2550,7 +2560,7 @@ impl Viewer {
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() {
+        if receipt.as_ref().is_some_and(|r| r.turn.over()) || self.editor.busy() {
             self.settle_close(false, cx);
             return;
         }

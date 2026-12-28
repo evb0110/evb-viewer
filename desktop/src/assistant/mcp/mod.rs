@@ -350,7 +350,10 @@ impl Identity {
 #[derive(Clone)]
 pub enum Caller {
     External,
-    Internal { scopes: Scopes, session: String },
+    Internal {
+        scopes: Scopes,
+        admitted: Option<Binding>,
+    },
 }
 
 impl Caller {
@@ -364,11 +367,17 @@ impl Caller {
     fn binding(&self) -> Result<Option<Binding>, String> {
         match self {
             Self::External => Ok(None),
-            Self::Internal { scopes, session } => {
-                scopes.current(session).map(Some).ok_or_else(|| {
-                    "No active assistant turn is bound to the internal EVB MCP session.".into()
+            Self::Internal { scopes, admitted } => admitted
+                .as_ref()
+                .and_then(|b| {
+                    scopes
+                        .current(&b.session)
+                        .filter(|live| live.turn == b.turn)
                 })
-            }
+                .map(Some)
+                .ok_or_else(|| {
+                    "No active assistant turn is bound to the internal EVB MCP session.".into()
+                }),
         }
     }
 }
@@ -489,6 +498,9 @@ impl Context<'_> {
             binding.check_tab_id(command.tab())?;
         }
         let command = match command {
+            Command::Save { tab_id: None } => Command::Save {
+                tab_id: Some(tab.tab_id.clone()),
+            },
             Command::GoToPage { tab_id: None, page } => Command::GoToPage {
                 tab_id: Some(tab.tab_id.clone()),
                 page,
@@ -1718,6 +1730,18 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
     if notification {
         return None;
     }
+    if matches!(method, "tools/call" | "resources/read" | "resources/list")
+        && let Caller::Internal {
+            admitted: Some(_), ..
+        } = &cx.caller
+        && let Err(message) = cx.caller.binding()
+    {
+        return Some(if method == "tools/call" {
+            result_response(id, tool_error(&message, &Value::Null))
+        } else {
+            error_response(id, -32603, &message)
+        });
+    }
     Some(match result {
         Ok(result) => result_response(id, result),
         Err(message) => error_response(id, -32603, &message),
@@ -1748,7 +1772,18 @@ pub fn process_body(body: &[u8], cx: &Context) -> (u16, Option<Value>) {
                     )),
                 );
             }
-            let responses: Vec<Value> = items.iter().filter_map(|item| process(item, cx)).collect();
+            let mut responses: Vec<Value> =
+                items.iter().filter_map(|item| process(item, cx)).collect();
+            // A later call can outlive the admission of earlier reads in the same batch.
+            if let Caller::Internal {
+                admitted: Some(_), ..
+            } = &cx.caller
+                && let Err(message) = cx.caller.binding()
+            {
+                for response in &mut responses {
+                    *response = error_response(response["id"].take(), -32603, &message);
+                }
+            }
             if responses.is_empty() {
                 (202, None)
             } else {

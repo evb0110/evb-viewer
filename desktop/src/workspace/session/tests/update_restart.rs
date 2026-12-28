@@ -1033,7 +1033,7 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
                         },
                         std::sync::Arc::from([PAGE]),
                         generation,
-                        false,
+                        None,
                         cx,
                     )
                     .err()

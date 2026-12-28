@@ -451,6 +451,7 @@ impl Viewer {
         &mut self,
         id: &str,
         input: &Map<String, Value>,
+        turn: &crate::assistant::scope::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -553,6 +554,7 @@ impl Viewer {
                 let (answer, wait) = later(Duration::from_secs(60));
                 let commit = Commit::default();
                 let committed = commit.clone();
+                let turn = turn.clone();
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
@@ -562,7 +564,7 @@ impl Viewer {
                             let change =
                                 viewer.agent_edit("annotation-note-updated", cx, |edits| {
                                     let before = edits.content();
-                                    edits.accept_agent_note(prepared, &entity)?;
+                                    edits.accept_agent_note(prepared, &entity, &turn)?;
                                     Ok(Committed {
                                         before,
                                         after: edits.content(),

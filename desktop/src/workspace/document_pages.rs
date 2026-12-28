@@ -264,17 +264,10 @@ impl SharedDocument {
         op: PageOp,
         pages: Arc<[PageBox]>,
         generation: u64,
-        by_agent: bool,
+        agent: Option<crate::assistant::scope::Turn>,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
-        self.run_pages_cancellable(
-            op,
-            pages,
-            generation,
-            by_agent,
-            (Stop::default(), |_| {}),
-            cx,
-        )
+        self.run_pages_cancellable(op, pages, generation, agent, (Stop::default(), |_| {}), cx)
     }
 
     /// Starts `op` with live progress notifications and cooperative cancellation.
@@ -283,7 +276,7 @@ impl SharedDocument {
         op: PageOp,
         pages: Arc<[PageBox]>,
         generation: u64,
-        by_agent: bool,
+        agent: Option<crate::assistant::scope::Turn>,
         (stop, on_progress): (Stop, impl FnMut(PageProgress) + Send + 'static),
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
@@ -311,7 +304,8 @@ impl SharedDocument {
         let name = op.name();
         let local = !self.published_destination && !matches!(op, PageOp::Insert { .. });
         let revision = self.revision.clone();
-        let prior_agent_removals = by_agent.then(|| self.agent_removed_count());
+        let by_agent = agent.is_some();
+        let prior_agent_removals = agent.map(|turn| (turn, self.agent_removed_count()));
         let edits = self.edits.as_mut().expect("checked above");
         let mut ticket = edits.begin_pages(op, &revision, pages)?;
         ticket.review = self.review.snapshot();
@@ -1087,7 +1081,7 @@ mod draft_receipts {
                     PageOp::Delete { pages: vec![1] },
                     Arc::from([PAGE; 2]),
                     doc.generation,
-                    true,
+                    Some(Default::default()),
                     cx,
                 )
                 .unwrap()

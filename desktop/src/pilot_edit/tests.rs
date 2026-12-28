@@ -3968,15 +3968,20 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
 
 #[test]
 fn assistant_delayed_label_update_cannot_restore_a_deleted_box() {
-    delayed_agent_label(true);
+    delayed_agent_label(Some(true));
 }
 
 #[test]
 fn assistant_delayed_label_update_cannot_overwrite_newer_text() {
-    delayed_agent_label(false);
+    delayed_agent_label(Some(false));
 }
 
-fn delayed_agent_label(delete: bool) {
+#[test]
+fn stop_save_during_layout_cannot_commit_a_text_box_update() {
+    delayed_agent_label(None);
+}
+
+fn delayed_agent_label(delete: Option<bool>) {
     let mut edits = PilotEdit::new("sample.pdf".into(), None);
     let mut saved = entity(
         Kind::TextBox,
@@ -4004,8 +4009,39 @@ fn delayed_agent_label(delete: bool) {
         bytes: vec![],
     };
     let mut live = edits.clone();
-    live.accept_agent_note(prepare(), &original).unwrap();
+    live.accept_agent_note(prepare(), &original, &Default::default())
+        .unwrap();
     assert_eq!(live.get(&id).unwrap().fields["text"], "Assistant");
+    let Some(delete) = delete else {
+        use crate::assistant::{
+            scope::{Binding, Scopes, Turn},
+            workspace::Guard,
+        };
+        let scopes = Scopes::default();
+        let binding = Binding {
+            leave_unsaved: false,
+            session: "chat".into(),
+            turn: scopes.next_turn(),
+            window: 1,
+            guard: Guard {
+                tab_id: "a".into(),
+                instance: Some(1),
+                content: Some(edits.content().to_string()),
+            },
+        };
+        scopes.bind(binding.clone());
+        let turn = Turn::of(&scopes, &binding);
+        assert!(!turn.over());
+        let held = prepare();
+        let before = edits.content();
+        scopes.unbind("chat", binding.turn);
+        assert!(turn.over());
+        let result = edits.accept_agent_note(held, &original, &turn);
+        assert_eq!(edits.get(&id), Some(&original));
+        assert_eq!(edits.content(), before);
+        assert!(result.is_err());
+        return;
+    };
     let held = prepare();
     if delete {
         edits.remove(&id).unwrap();
@@ -4015,7 +4051,7 @@ fn delayed_agent_label(delete: bool) {
             .unwrap();
     }
     let before = edits.content();
-    let result = edits.accept_agent_note(held, &original);
+    let result = edits.accept_agent_note(held, &original, &Default::default());
     if delete {
         assert!(edits.get(&id).is_none(), "deleted text box returned");
     } else {

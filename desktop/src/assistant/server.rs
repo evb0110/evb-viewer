@@ -94,11 +94,10 @@ impl McpHandler {
                 equal(presented.as_bytes(), token.as_bytes()).then_some(Caller::External)
             }
             Auth::Scoped(scopes) => {
-                scopes.authenticate(presented)?;
-                let session = scopes.session_of(presented)?;
+                let admitted = scopes.authenticate(presented)?;
                 Some(Caller::Internal {
                     scopes: scopes.clone(),
-                    session,
+                    admitted,
                 })
             }
         }
@@ -376,6 +375,7 @@ mod tests {
         let b = scopes.issue("chat-b").unwrap();
         let guard = fake.view.lock().unwrap().tab("tab-b").unwrap().guard();
         scopes.bind(Binding {
+            leave_unsaved: false,
             session: "chat-b".into(),
             turn: scopes.next_turn(),
             window: 1,

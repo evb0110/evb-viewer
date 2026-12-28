@@ -1064,7 +1064,11 @@ fn close_after_a_save_that_left_bookmarks(
     };
     // Before any Save the reader is asked.
     assert_eq!(ask(cx), Decision::Prompted);
-    let mut wait = cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
+    let mut wait = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_save(&Default::default(), window, cx)
+        })
+    });
     cx.run_until_parked();
     let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     cx.read(|cx| {
@@ -2536,7 +2540,7 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
                     crate::pilot_edit::PageOp::Delete { pages: vec![3] },
                     vec![PAGE; 4].into(),
                     generation,
-                    false,
+                    None,
                     cx,
                 )
             })

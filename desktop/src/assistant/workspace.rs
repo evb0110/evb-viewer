@@ -248,7 +248,7 @@ impl Guard {
     pub fn check_document(&self, tab: Option<&TabView>) -> Result<(), String> {
         match tab {
             None => Err("The active assistant document tab is no longer open.".into()),
-            Some(tab) if tab.instance != self.instance => Err(
+            Some(tab) if tab.tab_id != self.tab_id || tab.instance != self.instance => Err(
                 "Another document replaced the active assistant document before the internal EVB MCP request completed."
                     .into(),
             ),

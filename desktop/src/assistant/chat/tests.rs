@@ -1916,3 +1916,49 @@ fn a_retry_shows_until_the_provider_goes_on() {
         }
     }
 }
+
+#[test]
+fn stop_save_preset_restricts_only_its_turn() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    for preset in [true, false] {
+        let mut outgoing = say(
+            if preset {
+                "Add bookmarks and leave unsaved"
+            } else {
+                "Save"
+            },
+            None,
+        );
+        outgoing.leave_unsaved = preset;
+        rig.chats
+            .send(&key, &instance, 1, rig.guard("tab-a"), outgoing)
+            .unwrap();
+        let session = rig.chats.get(&key).unwrap().session_key();
+        assert_eq!(
+            rig.chats.scopes.current(session).unwrap().leave_unsaved,
+            preset
+        );
+        rig.settle(&key);
+    }
+    rig.chats.shutdown();
+}
+
+#[test]
+fn stop_save_provider_grant_ends_on_exit() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    rig.chats
+        .send(&key, &instance, 1, rig.guard("tab-a"), say("one", None))
+        .unwrap();
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    let pid = chat.process_id().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
+    assert_eq!(rig.chats.scopes.authenticate(&token), None);
+    rig.chats.shutdown();
+}

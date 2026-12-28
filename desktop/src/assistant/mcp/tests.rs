@@ -172,10 +172,7 @@ fn strict_contract_matches_typescript_and_discovery_is_compact() {
     let scopes = Scopes::default();
     let internal = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "s".into(),
-        },
+        caller: internal(&scopes, "s"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -434,8 +431,16 @@ fn external_callers_see_the_window_and_navigate_by_page() {
     );
 }
 
+fn internal(scopes: &Scopes, session: &str) -> Caller {
+    Caller::Internal {
+        scopes: scopes.clone(),
+        admitted: scopes.current(session),
+    }
+}
+
 fn bound(scopes: &Scopes, guard: Guard) -> Binding {
     let binding = Binding {
+        leave_unsaved: false,
         session: "chat-a".into(),
         turn: scopes.next_turn(),
         window: 1,
@@ -458,10 +463,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -519,10 +521,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     );
     // Another conversation's token has no turn.
     let other = Context {
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-b".into(),
-        },
+        caller: internal(&scopes, "chat-b"),
         ..cx
     };
     denied(
@@ -537,10 +536,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
         a.file_name = Some("other.pdf".into());
     }
     let cx = Context {
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         ..other
     };
     denied(
@@ -587,10 +583,7 @@ fn go_to_page_without_a_tab_moves_only_the_linked_view_it_was_planned_for() {
     let cancel = Cancel::default();
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -673,10 +666,7 @@ fn a_late_effect_after_the_user_switches_documents_is_denied() {
     bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -726,10 +716,7 @@ fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
     bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -788,10 +775,7 @@ fn an_embedded_turn_is_denied_the_tools_its_cli_was_told_to_drop() {
     bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -931,10 +915,7 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
     let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: internal(&scopes, "chat-a"),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -1368,10 +1349,7 @@ fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
     let _binding = bound(&scopes, guard.clone());
-    let caller = || Caller::Internal {
-        scopes: scopes.clone(),
-        session: "chat-a".into(),
-    };
+    let caller = || internal(&scopes, "chat-a");
     let write = json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}});
     let cancel = Cancel::default();
     let gone = cancel.clone();
@@ -1803,4 +1781,98 @@ fn external_aliases_must_agree_before_changing_the_document() {
     ] {
         validate_tool("evb_run_action", &call).unwrap();
     }
+}
+
+#[test]
+fn stop_save_markup_cannot_borrow_the_following_turn() {
+    let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(2, "office".into());
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
+        scopes.unbind("chat-a", binding.turn);
+        bound(&scopes, binding.guard);
+    }));
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id":"annotation.mark_text","input":{"page":2,"text":"ffi","markup":"underline"}}),
+    );
+    assert!(fake.after_page_read.lock().unwrap().is_none(), "{result}");
+    assert!(fake.applied.lock().unwrap().is_empty(), "{result}");
+    assert_eq!(result["isError"], true);
+}
+
+#[test]
+fn stop_save_read_cannot_return_after_stop() {
+    let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.interleave.lock().unwrap() =
+        Some(Box::new(move |_| scopes.unbind("chat-a", binding.turn)));
+    let result = tool(&cx, "evb_read_action", json!({"id":"annotation.list"}));
+    assert!(fake.interleave.lock().unwrap().is_none(), "{result}");
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(result["structuredContent"].get("currentPage").is_none());
+}
+
+#[test]
+fn stop_save_resolves_before_switching_documents() {
+    save_after_switch(false);
+}
+
+#[test]
+fn stop_save_keeps_the_linked_view() {
+    save_after_switch(true);
+}
+
+fn save_after_switch(linked: bool) {
+    let mut left = tab("left", "book.pdf", "r1");
+    left.dirty = true;
+    let mut right = if linked {
+        left.clone()
+    } else {
+        tab("right", "other.pdf", "r2")
+    };
+    right.tab_id = "right".into();
+    right.dirty = true;
+    let fake = Fake::new(vec![left, right]);
+    let scopes = Scopes::default();
+    bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.interleave.lock().unwrap() =
+        Some(Box::new(|view| view.active_tab = Some("right".into())));
+    let result = tool(&cx, "evb_run_action", json!({"id":"file.save"}));
+    assert_eq!(result["structuredContent"]["saved"], true, "{result}");
+    assert_eq!(fake.applied.lock().unwrap()[0].tab(), Some("left"));
+    let view = fake.view.lock().unwrap();
+    assert_eq!(view.active_tab.as_deref(), Some("right"));
+    assert!(!view.tabs[0].dirty && view.tabs[1].dirty);
+}
+
+#[test]
+fn stop_save_guard_rejects_another_view_of_the_same_document() {
+    let left = tab("left", "book.pdf", "r1");
+    let mut right = left.clone();
+    right.tab_id = "right".into();
+    assert!(left.guard().check_document(Some(&right)).is_err());
 }

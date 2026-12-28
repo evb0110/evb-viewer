@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
     pub session: String,
+    pub leave_unsaved: bool,
     pub turn: u64,
     pub window: u64,
     pub guard: Guard,
@@ -52,23 +53,23 @@ impl Binding {
 
 /// The turn a request belongs to. An external request has none, and none ends for it.
 #[derive(Clone, Default)]
-pub struct Turn(Option<(Scopes, String, u64)>);
+pub struct Turn(Option<(Scopes, Binding)>);
 
 impl Turn {
     pub fn of(scopes: &Scopes, binding: &Binding) -> Self {
-        Self(Some((
-            scopes.clone(),
-            binding.session.clone(),
-            binding.turn,
-        )))
+        Self(Some((scopes.clone(), binding.clone())))
     }
 
     pub fn over(&self) -> bool {
-        self.0.as_ref().is_some_and(|(scopes, session, turn)| {
+        self.0.as_ref().is_some_and(|(scopes, b)| {
             scopes
-                .current(session)
-                .is_none_or(|live| live.turn != *turn)
+                .current(&b.session)
+                .is_none_or(|live| live.turn != b.turn)
         })
+    }
+
+    pub fn leave_unsaved(&self) -> bool {
+        self.0.as_ref().is_some_and(|(_, b)| b.leave_unsaved)
     }
 
     /// An embedded turn's: it never brings its tab to the front.
@@ -146,10 +147,6 @@ impl Scopes {
         Some(state.bindings.get(session).cloned())
     }
 
-    pub fn session_of(&self, token: &str) -> Option<String> {
-        self.0.lock().unwrap().tokens.get(&hash(token)).cloned()
-    }
-
     /// The live binding of a request's session, re-read before each step.
     pub fn current(&self, session: &str) -> Option<Binding> {
         self.0.lock().unwrap().bindings.get(session).cloned()
@@ -196,6 +193,7 @@ mod tests {
         assert_eq!(scopes.authenticate(&a), Some(None));
         let turn = scopes.next_turn();
         scopes.bind(Binding {
+            leave_unsaved: false,
             session: "a".into(),
             turn,
             window: 1,
@@ -214,6 +212,7 @@ mod tests {
         let scopes = Scopes::default();
         let turn = scopes.next_turn();
         let binding = Binding {
+            leave_unsaved: false,
             session: "a".into(),
             turn,
             window: 1,

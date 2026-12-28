@@ -2727,6 +2727,22 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let origin = (source, Default::default());
+        self.dispatch_for(action, origin, target, pages, window, cx);
+    }
+
+    pub(super) fn dispatch_for(
+        &mut self,
+        action: Action,
+        (source, turn): (Origin, crate::assistant::scope::Turn),
+        target: Option<u64>,
+        pages: Option<Targets>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if turn.over() {
+            return;
+        }
         use Action::*;
         use Command::*;
         // Capture the clicked attempt before any note or picture can defer this command.
@@ -2814,7 +2830,7 @@ impl Viewer {
             self.command_event(action, source, "deferred");
             self.after_note(window, cx, move |viewer, window, cx| {
                 viewer.editor.pending_agent_save = receipt;
-                viewer.dispatch_on(action, source, target, pages, window, cx);
+                viewer.dispatch_for(action, (source, turn), target, pages, window, cx);
             });
             return;
         }
@@ -2982,7 +2998,12 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
+                self.step_history(
+                    action == Reader(Redo),
+                    (source == Origin::Agent).then_some(turn),
+                    None,
+                    cx,
+                )
             }
             Reader(Save | SaveAs) | RepairAndSave => {
                 use protected::Saving;
