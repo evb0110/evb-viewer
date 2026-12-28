@@ -3506,11 +3506,19 @@ fn cleaned_sizes(
     pages: &[&str],
     extra: serde_json::Value,
 ) -> Checked<(Vec<(f64, f64)>, Summary)> {
+    cleaned_pdf_sizes(label, annotated_scan_pdf(pages), extra)
+}
+
+fn cleaned_pdf_sizes(
+    label: &str,
+    pdf: Vec<u8>,
+    extra: serde_json::Value,
+) -> Checked<(Vec<(f64, f64)>, Summary)> {
     let dir = std::env::temp_dir().join(format!("scan-notes-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
     let src = dir.join("input.pdf");
-    fs::write(&src, annotated_scan_pdf(pages))?;
+    fs::write(&src, pdf)?;
     let host = Files { dir, src };
     let mut settings = serde_json::json!({
         "layoutMode": "force-single", "outputMode": "grayscale", "crop": true,
@@ -5712,5 +5720,35 @@ fn check_turn_at_dpi(
         }
     }
     fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
+    let mut pdf = annotated_scan_pdf(&[
+        "",
+        "<< /Subtype /Widget /FT /Tx /T (filled) /V (answer) /Rect [35 35 200 60] >>",
+        "<< /Subtype /Widget /FT /Tx /T (empty) /V () /Rect [35 35 200 60] >>",
+        "<< /Subtype /Widget /FT /Tx /T (hidden) /V (answer) /F 2 /Rect [35 35 200 60] >>",
+    ]);
+    let contents = b"/Contents 4 0 R";
+    let offsets: Vec<_> = pdf
+        .windows(contents.len())
+        .enumerate()
+        .filter_map(|(i, v)| (v == contents).then_some(i))
+        .collect();
+    assert_eq!(offsets.len(), 4);
+    for &offset in &offsets[1..] {
+        pdf[offset..offset + contents.len()].fill(b' ');
+    }
+    let (sizes, summary) = cleaned_pdf_sizes(
+        "blank-fields",
+        pdf,
+        serde_json::json!({
+            "skipBlankPages": true, "crop": false, "preserveOriginalQuality": false
+        }),
+    )?;
+    assert_eq!(sizes.len(), 2);
+    assert_eq!(summary.blank_pages_skipped, 2);
     Ok(())
 }
