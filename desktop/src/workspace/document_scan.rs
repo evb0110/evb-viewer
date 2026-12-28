@@ -203,6 +203,21 @@ impl SharedDocument {
             return Err("scanCleanup.runDisabled.loadingChoices");
         }
         let total_pages = page_boxes.len() as u32;
+        // The run and the check it waits for read one base, so a base that a stopped check
+        // still holds is left before the run takes its lease.
+        if self
+            .scan
+            .records_for(self.generation, &self.scan.options)
+            .is_none()
+            && self
+                .scan
+                .detecting
+                .as_ref()
+                .is_none_or(|d| d.stop.stopped())
+            && let Some(edits) = &self.edits
+        {
+            edits.leave_busy_scan_base();
+        }
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
         if let (Some(shown), Some(current)) = (shown_revision, basis.file_revision.as_deref())
             && shown != current
@@ -4810,6 +4825,67 @@ mod tests {
                 );
             });
         });
+    }
+
+    #[gpui::test]
+    fn clean_up_after_a_stopped_check_that_hangs_reads_the_base_of_the_new_check(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("source.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let doc = cx.update(|cx| {
+            install_test_session(profile, cx);
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx))
+        });
+        let (end, ends) = std::sync::mpsc::channel::<()>();
+        let hanging = cx.update(|cx| {
+            doc.update(cx, |doc, _| {
+                let (basis, hung) = doc.scan_basis().unwrap();
+                doc.scan.begin(basis, 1);
+                let (begun, begins) = std::sync::mpsc::channel();
+                let hanging = std::thread::spawn(move || {
+                    let _ = hung.pin(|| {
+                        let _ = begun.send(());
+                        let _ = ends.recv();
+                        false
+                    });
+                });
+                begins.recv().unwrap();
+                doc.scan.stop();
+                hanging
+            })
+        });
+        let queued = cx.update(|cx| {
+            doc.update(cx, |doc, cx| {
+                let page = crate::layout::PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    None,
+                    cx,
+                )
+                .unwrap();
+                doc.scan.queued_run.take().unwrap()
+            })
+        });
+        let (told, tells) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = told.send(queued.lease.pin(|| true).is_ok());
+        });
+        let answer = tells.recv_timeout(std::time::Duration::from_secs(20));
+        drop(end);
+        hanging.join().unwrap();
+        assert_eq!(answer, Ok(true), "the run waits behind the stopped check");
     }
 
     fn single_record(p: u32) -> job::PageRecord {

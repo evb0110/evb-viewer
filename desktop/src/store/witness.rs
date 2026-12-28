@@ -758,7 +758,7 @@ pub(super) fn holds_choice(path: &Path, content: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Whether another program made or wrote the file at `path` after `closed`, when the chooser gave this name to the reader,
+/// Whether another program made, wrote or moved the file at `path` after `closed`, when the chooser gave this name to the reader,
 /// and before now. The question of the system whether to replace the file cannot have been about it then.
 /// A drive whose clock is wrong says no more than one that does not tell when a file was made.
 pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
@@ -766,11 +766,32 @@ pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
         return false;
     };
     let now = std::time::SystemTime::now();
-    let times = [found.created(), found.modified()];
-    times
-        .into_iter()
-        .flatten()
-        .any(|time| time > closed && time <= now)
+    [
+        found.created().ok(),
+        found.modified().ok(),
+        placed(path, &found),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|time| time > closed && time <= now)
+}
+
+/// When the file last changed in any way. An old file that was moved to `path` keeps its other times.
+#[cfg(unix)]
+fn placed(_path: &Path, found: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let seconds = u64::try_from(found.ctime()).ok()?;
+    std::time::UNIX_EPOCH.checked_add(Duration::new(seconds, found.ctime_nsec() as u32))
+}
+
+#[cfg(windows)]
+fn placed(path: &Path, _found: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    /// Steps of 100 ns from 1601, where Windows starts, to 1970.
+    const TO_UNIX: i128 = 116_444_736_000_000_000;
+    let file = open_for_metadata(path).ok()?;
+    let steps = change_time(&file, &stat(&file).ok()?).ok()?? - TO_UNIX;
+    let nanos = u64::try_from(steps.checked_mul(100)?).ok()?;
+    std::time::UNIX_EPOCH.checked_add(Duration::from_nanos(nanos))
 }
 
 /// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes

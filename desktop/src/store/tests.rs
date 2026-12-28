@@ -6977,3 +6977,21 @@ fn failed_pre_commit_mutations_remove_own_drafts_file_and_retry_applies_once() {
     let reopened = fixture.reopen();
     assert_eq!(reopened.drafts().unwrap(), Some(after_sync_draft));
 }
+
+#[test]
+fn an_old_file_moved_to_a_name_after_the_chooser_closed_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let [stays, moved, target] =
+        ["stays.pdf", "moved.pdf", "target.pdf"].map(|name| dir.path().join(name));
+    fs::write(&stays, b"%PDF-1").unwrap();
+    fs::write(&moved, b"%PDF-1").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let closed = std::time::SystemTime::now();
+    std::thread::sleep(Duration::from_millis(50));
+    fs::rename(&moved, &target).unwrap();
+    assert!(
+        witness::came_since(&target, closed),
+        "nobody was asked whether to replace it"
+    );
+    assert!(!witness::came_since(&stays, closed));
+}

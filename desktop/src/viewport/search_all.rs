@@ -1064,7 +1064,8 @@ impl AllSearch {
                 generation: event_gen,
                 message,
             } if event_gen == generation => {
-                crate::app_log::error(&format!("all-documents search failed: {message}"));
+                // Parser diagnostics can echo the reader’s search expression.
+                crate::app_log::error(&format!("all-documents search failed: {}", message.code));
                 let entry = &mut self.entries[idx];
                 entry.worker = None;
                 entry.visuals = Default::default();
