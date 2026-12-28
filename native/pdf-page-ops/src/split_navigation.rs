@@ -382,7 +382,7 @@ fn restore_source_catalog<S: ByteSource>(
     )? {
         catalog.set("AcroForm", form);
     }
-    let lost = crate::page_structure_edit::restore_attachments(&source, &mut catalog)?;
+    let lost = crate::page_structure_edit::restore_attachments(&source, &source_pdf, &mut catalog)?;
     if catalog.is_empty() {
         return Ok((!annotations.is_empty(), lost));
     }

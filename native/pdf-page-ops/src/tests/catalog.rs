@@ -1356,6 +1356,14 @@ fn final_overlay_never_reads_a_source_attachment_assembly_drops() {
         }],
     };
 
+    let (_, mut staged) = SourcePdf::open_append_base_path(&output_path).unwrap();
+    let (file, len) = open_source_file(&source_path).unwrap();
+    let original = crate::split_navigation::navigation_source(file, len).unwrap();
+    let report = crate::split_navigation::rebind_retained_destinations_in(
+        &mut staged, original, &instructions,
+    ).unwrap();
+    assert_eq!(report.omitted_attachments, Some(vec!["scan.bin".to_owned()]));
+    drop(staged);
     rebind_retained_destinations(&output_path, &source_path, &instructions).unwrap();
     let output = Document::load(&output_path).unwrap();
     let catalog = output.catalog().unwrap();

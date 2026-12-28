@@ -20,7 +20,7 @@ pub(super) fn merge_attachments(
     let mut shown = HashMap::new();
     for &source_index in contributing {
         let source = clone_context.sources[source_index];
-        let (entries, files, whole) = attached_files(source, |_| {})?;
+        let (entries, files, whole) = attached_files(source, |_| {}, |_| true)?;
         added_names |= source_index != 0 && !entries.is_empty();
         let mut listed = HashMap::new();
         for (key, original) in entries {
@@ -93,29 +93,29 @@ fn set_files(catalog: &mut Dictionary, entries: Vec<(Object, Object)>) {
 fn attached_files(
     source: &Document,
     mut lost: impl FnMut(String),
+    mut admit: impl FnMut(HashSet<ObjectId>) -> bool,
 ) -> Result<(Vec<Entry<'_>>, Vec<&Object>, bool)> {
     let mut entries = Vec::new();
     let mut associated = Vec::new();
     let mut whole = true;
-    if let Ok(files) = source.catalog()?.get(b"AF") {
-        match deref_local(source, files) {
-            Some(Object::Array(files)) => {
-                for file in files {
-                    if is_file(source, file) {
-                        associated.push(file);
-                    } else {
-                        whole = false;
-                        if let Ok(dict) = source.dereference(file).and_then(|(_, v)| v.as_dict()) {
-                            if let Some(name) = shown_name(source, dict) {
-                                lost(name);
-                            }
-                        }
-                    }
+    let mut keep = |file| file_objects(source, file).is_some_and(&mut admit);
+    let files = source.catalog()?.get(b"AF").ok();
+    match files.map(|f| deref_local(source, f)) {
+        Some(Some(Object::Array(files))) => {
+            for file in files {
+                if keep(file) {
+                    associated.push(file);
+                    continue;
+                }
+                whole = false;
+                let spec = deref_local(source, file).and_then(|v| v.as_dict().ok());
+                if let Some(name) = spec.and_then(|d| shown_name(source, d)) {
+                    lost(name);
                 }
             }
-            Some(Object::Null) => (),
-            _ => whole = false,
         }
+        None | Some(Some(Object::Null)) => (),
+        _ => whole = false,
     }
     let Some(tree) = action_dictionary(source, source.catalog()?, b"Names")
         .and_then(|names| names.get(b"EmbeddedFiles").ok())
@@ -128,7 +128,7 @@ fn attached_files(
         if entries.len() >= MAX_COLLECTION_ITEMS {
             return Err("Too many attached files".into());
         }
-        if is_file(source, file) {
+        if keep(file) {
             entries.push((key, file));
         } else {
             lost(text(key));
@@ -141,12 +141,26 @@ fn attached_files(
 }
 
 /// Reuse Combine's admission and keep source identities for the final catalog import.
-pub(crate) fn restore_attachments(
+pub(crate) fn restore_attachments<S: ByteSource>(
     source: &Document,
+    pdf: &SourcePdf<S>,
     catalog: &mut Dictionary,
 ) -> Result<Option<Vec<String>>> {
     let mut lost = Vec::new();
-    let (entries, files, whole) = attached_files(source, |name| lost.push(name))?;
+    let mut copied = HashSet::new();
+    let mut left = MAX_ENCODED_PDF_BYTES as u64;
+    let fits = |ids: HashSet<ObjectId>| {
+        let sizes = ids
+            .difference(&copied)
+            .filter_map(|id| pdf.stream_range(*id));
+        let Some(next) = sizes.map(|(_, _, n)| n).try_fold(left, u64::checked_sub) else {
+            return false;
+        };
+        left = next;
+        copied.extend(ids);
+        true
+    };
+    let (entries, files, whole) = attached_files(source, |name| lost.push(name), fits)?;
     if !entries.is_empty() {
         let owned = entries.into_iter().map(|(k, f)| (k.clone(), f.clone()));
         set_files(catalog, owned.collect());
@@ -159,20 +173,16 @@ pub(crate) fn restore_attachments(
     Ok((!whole).then_some(lost))
 }
 
-/// Whether `file` is a file specification with everything it refers to.
-fn is_file(source: &Document, file: &Object) -> bool {
-    let Some(specification) = deref_local(source, file).and_then(|file| file.as_dict().ok()) else {
-        return false;
-    };
+/// All references from a complete file specification.
+fn file_objects(source: &Document, file: &Object) -> Option<HashSet<ObjectId>> {
+    let specification = deref_local(source, file)?.as_dict().ok()?;
     if let Ok(embedded) = specification.get(b"EF") {
         let streams = deref_local(source, embedded).and_then(|embedded| embedded.as_dict().ok());
-        let Some(streams) = streams.filter(|streams| !streams.is_empty()) else {
-            return false;
-        };
+        let streams = streams.filter(|streams| !streams.is_empty())?;
         if !streams.iter().all(|(_, stream)| {
             deref_local(source, stream).is_some_and(|stream| stream.as_stream().is_ok())
         }) {
-            return false;
+            return None;
         }
     }
     let mut seen = HashSet::new();
@@ -181,10 +191,7 @@ fn is_file(source: &Document, file: &Object) -> bool {
         match object {
             Object::Reference(id) => {
                 if seen.insert(*id) {
-                    let Some(object) = source.objects.get(id) else {
-                        return false;
-                    };
-                    open.push(object);
+                    open.push(source.objects.get(id)?);
                 }
             }
             Object::Array(items) => open.extend(items),
@@ -195,7 +202,7 @@ fn is_file(source: &Document, file: &Object) -> bool {
             _ => {}
         }
     }
-    true
+    Some(seen)
 }
 
 /// The name a reader shows for a file.

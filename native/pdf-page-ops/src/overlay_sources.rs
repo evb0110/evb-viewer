@@ -1155,15 +1155,10 @@ pub(crate) fn overlay_text_to_sink_with_limit<
         )?;
     }
     let omitted_pages = omitted_source_pages(&parsed, &omitted);
-    let report = if rebind.accessibility_tags_removed
-        || rebind.omitted_attachments.is_some()
-        || !omitted_pages.is_empty()
-    {
-        scan_cleanup_page_ops_report(
-            rebind.accessibility_tags_removed,
-            &omitted_pages,
-            rebind.omitted_attachments,
-        )?
+    let tags = rebind.accessibility_tags_removed;
+    let files = rebind.omitted_attachments;
+    let report = if tags || files.is_some() || !omitted_pages.is_empty() {
+        scan_cleanup_page_ops_report(tags, &omitted_pages, files)?
     } else {
         Vec::new()
     };
