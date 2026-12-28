@@ -281,7 +281,7 @@ fn apply_native_mutations_internal(
     if let Some(edit) = &mutations.ocr_correction {
         crate::ocr_layer::correction::apply(document, edit)?;
     }
-    validate_text_box_targets(document, mutations)?;
+    let translations = validate_text_box_targets(document, mutations)?;
     if !mutations.updates.is_empty() {
         update_note_text(document, &mutations.updates, modified_at)?;
     }
@@ -299,6 +299,7 @@ fn apply_native_mutations_internal(
     upsert_text_boxes_with_counter(
         document,
         &mutations.text_boxes,
+        &translations,
         modified_at,
         &mut annotation_visits,
         &mut identity_bindings,

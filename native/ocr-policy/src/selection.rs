@@ -148,7 +148,9 @@ pub fn recognizes(
     languages: &[String],
 ) -> bool {
     let class = classify(text, v, languages);
-    if class.should_ocr(policy, v, text, languages) {
+    if class.should_ocr(policy, v, text, languages)
+        || policy == Policy::ReplaceAll && v.hidden_text && v.uncertain.is_none()
+    {
         return true;
     }
     let Some(unreadable) = unreadable.filter(|_| !v.evb_ocr_layer) else {

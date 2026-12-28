@@ -17,8 +17,8 @@ fn complete(version: &str) -> Installed {
 
 struct Dpkg {
     installed: RefCell<Option<Installed>>,
-    /// What dpkg says to an attempt to repair, and what that leaves.
-    settled: Result<(), &'static str>,
+    /// A busy or interrupted package database.
+    available: Result<(), &'static str>,
     fields: Fields,
     free: u64,
     /// apt's output when it refuses to prepare or to install.
@@ -32,7 +32,7 @@ impl Dpkg {
     fn new() -> Self {
         Self {
             installed: RefCell::new(Some(complete(OLD))),
-            settled: Ok(()),
+            available: Ok(()),
             fields: Fields {
                 package: PACKAGE.into(),
                 version: NEW.into(),
@@ -53,8 +53,8 @@ impl Packages for Dpkg {
         Ok(self.installed.borrow().clone())
     }
 
-    fn settle(&self) -> Result<(), String> {
-        self.settled.map_err(str::to_owned)
+    fn check(&self) -> Result<(), String> {
+        self.available.map_err(str::to_owned)
     }
 
     fn fields(&self, deb: &Path) -> Result<Fields, String> {
@@ -282,6 +282,9 @@ fn an_installed_release_is_never_replaced_by_the_same_or_an_older_one() {
     for installed in [NEW, "0.1.631~nightly.20261221.1", "0.1.631"] {
         let dpkg = Dpkg::new();
         *dpkg.installed.borrow_mut() = Some(complete(installed));
+        let short = [request(TAG, BYTES.len() + 1), BYTES.to_vec()].concat();
+        let replies = serve_with(&release, &dpkg, &short);
+        assert_eq!(refusal(&replies).0, Problem::Unverified);
         // Installed by hand while the app ran: a restart is all that is left.
         assert_eq!(
             serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
@@ -412,19 +415,31 @@ fn an_interrupted_install_is_finished_by_the_next_one() {
         dpkg
     };
     // Killed while unpacking: dpkg still names the old version.
-    let mut dpkg = cut_off(OLD);
-    dpkg.settled = Err("dpkg: error processing package evb-viewer-next");
+    let dpkg = cut_off(OLD);
     assert_eq!(
         serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
         [Reply::Ready, Reply::Committed, Reply::Installed]
     );
     assert_eq!(dpkg.installs.get(), 1);
     // A package that cannot be set up is never reported as installed.
-    let mut dpkg = cut_off(NEW);
-    dpkg.settled = Err("dpkg: dependency problems prevent configuration");
+    let dpkg = cut_off(NEW);
     let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
     assert_eq!(refusal(&replies).0, Problem::Dependencies);
     assert_eq!(dpkg.installs.get(), 0);
+}
+
+#[test]
+fn an_interrupted_package_database_never_reaches_ready_or_install() {
+    let release = Release::new(LINUX, TAG);
+    let mut dpkg = Dpkg::new();
+    dpkg.available = Err("dpkg was interrupted");
+    for end in [b"".as_slice(), COMMIT] {
+        let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, end));
+        assert_eq!(refusal(&replies).0, Problem::Dependencies);
+        assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+        assert_eq!(dpkg.installed(), Ok(Some(complete(OLD))));
+    }
+    assert!(release.server.requests().is_empty());
 }
 
 #[test]
@@ -435,7 +450,7 @@ fn an_install_that_still_runs_is_left_alone() {
         "dpkg: error: dpkg frontend lock was locked by another process with pid 7",
     ] {
         let mut dpkg = Dpkg::new();
-        dpkg.settled = Err(output);
+        dpkg.available = Err(output);
         let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
         assert_eq!(refusal(&replies).0, Problem::Busy, "{output}");
         assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
