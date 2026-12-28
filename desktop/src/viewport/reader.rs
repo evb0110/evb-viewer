@@ -85,6 +85,8 @@ pub(super) struct Reader {
     asked: AtomicBool,
     #[cfg(test)]
     release_count: AtomicUsize,
+    #[cfg(test)]
+    fixture_hash: Option<String>,
 }
 
 /// Nobody can ask for a page again. The worker ends a request under way with
@@ -201,9 +203,25 @@ impl Readers {
     ) -> super::Opened {
         let grant = Grant::acquire(path).unwrap();
         let revision = crate::engine::file_revision(&grant.path).unwrap();
-        let mut reader = Reader::inert(grant.clone(), pages);
+        let hash = crate::preview_cache::hash_file(&grant.path).ok();
+        let _reader = self.register_fixture(grant.clone(), revision, pages, catalog, wake, hash);
+        super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
+    }
+
+    #[cfg(test)]
+    fn register_fixture(
+        &self,
+        grant: Grant,
+        revision: String,
+        pages: Vec<PageBox>,
+        catalog: Option<crate::engine::PdfCatalog>,
+        wake: Option<mpsc::SyncSender<()>>,
+        hash: Option<String>,
+    ) -> Arc<Reader> {
+        let mut reader = Reader::inert(grant, pages);
         let inner = Arc::get_mut(&mut reader).unwrap();
         inner.revision = revision;
+        inner.fixture_hash = hash;
         inner.catalog = catalog;
         inner.queue.lock().unwrap().closed = false;
         if let Some(wake) = wake {
@@ -212,7 +230,35 @@ impl Readers {
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
         self.entries.lock().unwrap().push(Arc::downgrade(&reader));
-        super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
+        reader
+    }
+
+    /// A new engine for a synthetic PDF. Supply the fixture geometry only
+    /// for the original bytes. Never give a weak opening the old reader.
+    #[cfg(test)]
+    pub(super) fn open_fixture(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
+        let fixture = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter_map(Weak::upgrade)
+            .find(|r| {
+                r.fixture_hash.is_some() && r.revision == revision && r.grant.same_document(grant)
+            })?;
+        let hash = crate::preview_cache::hash_file(&grant.path).ok()?;
+        if fixture.fixture_hash.as_ref() != Some(&hash) {
+            return None;
+        }
+        Some(self.register_fixture(
+            grant.clone(),
+            revision.to_owned(),
+            fixture.pages(),
+            fixture.catalog.clone(),
+            None,
+            Some(hash),
+        ))
     }
 
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
@@ -275,6 +321,8 @@ impl Readers {
             asked: AtomicBool::new(false),
             #[cfg(test)]
             release_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            fixture_hash: None,
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
@@ -391,6 +439,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
+            && self.grant.may_reuse(grant)
             && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
@@ -444,6 +493,8 @@ impl Reader {
             restart_requested: Arc::new(AtomicBool::new(false)),
             asked: AtomicBool::new(false),
             release_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            fixture_hash: None,
         })
     }
 }
@@ -2043,6 +2094,203 @@ mod tests {
         pdf += &table;
         pdf += &format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
         pdf.into_bytes()
+    }
+
+    #[test]
+    fn reopen_proof_counts_whole_reads_on_takeover() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("takeover.pdf");
+        let bytes = colored("1 0 0");
+        std::fs::write(&path, &bytes).unwrap();
+        for weak in [false, true] {
+            testing::let_time_pass();
+            if weak {
+                testing::no_file_ids();
+            }
+            let readers = Readers::default();
+            let held = readers.inert_pdf_pages(path.clone(), Vec::new());
+            testing::take_read();
+            let grant = Grant::acquire(path.clone()).unwrap();
+            let lasting = grant.lasting;
+            let found = readers.find(&grant, &held.revision);
+            let read = testing::take_read();
+            testing::clear();
+            assert_eq!(
+                found.is_some_and(|reader| Arc::ptr_eq(&held.reader, &reader)),
+                lasting
+            );
+            assert_eq!(read, 0);
+        }
+    }
+
+    #[test]
+    fn reopen_proof_rejects_a_write_after_the_comparison() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("after-check.pdf");
+        std::fs::write(&path, colored("1 0 0")).unwrap();
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let readers = Readers::default();
+        let held = readers.inert_pdf_pages(path.clone(), Vec::new());
+        let grant = Grant::acquire(path.clone()).unwrap();
+        std::fs::write(&path, colored("0 0 1")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        testing::stop_clock();
+        let result = crate::application::open_queued(Ok(grant), readers, None);
+        testing::clear();
+        assert!(!result.is_ok_and(|opened| Arc::ptr_eq(&held.reader, &opened.reader)));
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn explicit_reopen_draws_a_fresh_tile_after_touch(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::session;
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("touch.pdf");
+        std::fs::write(&path, colored("1 0 0")).unwrap();
+        let readers = cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.global::<session::Session>().readers.clone()
+        });
+        let show = |cx: &mut gpui::TestAppContext| {
+            let opened = crate::application::open_queued(
+                Grant::acquire(path.clone()),
+                readers.clone(),
+                None,
+            )
+            .map_err(|e| e.error)
+            .unwrap();
+            cx.update(|cx| session::present(opened, false, cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let w = session::workspaces(cx)[0].read(cx).unwrap();
+                let v = w.active_viewer().unwrap().read(cx);
+                (
+                    v.shared().unwrap().clone(),
+                    v.document.as_ref().unwrap().reader.clone(),
+                )
+            })
+        };
+        let (owner, old) = show(cx);
+        let edits = cx.read(|cx| owner.read(cx).edits.clone().unwrap());
+        edits.remember_content(4096);
+        let expected = first_page(&old);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let (current, reader) = show(cx);
+        assert_eq!(owner, current);
+        assert!(first_page(&reader) == expected);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn reopen_proof_cannot_give_a_transient_reader_the_original_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::session;
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("coarse.pdf");
+        let readers = cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.global::<session::Session>().readers.clone()
+        });
+        let put = |color| {
+            std::fs::write(&path, colored(color)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+        };
+        let open = || {
+            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
+                .map_err(|e| e.error)
+                .unwrap()
+        };
+        let show = |opened, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| session::present(opened, false, cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let w = session::workspaces(cx)[0].read(cx).unwrap();
+                let v = w.active_viewer().unwrap().read(cx);
+                (
+                    v.shared().unwrap().clone(),
+                    v.document.as_ref().unwrap().reader.clone(),
+                )
+            })
+        };
+        crate::store::drill::testing::no_file_ids();
+        crate::store::drill::testing::stop_clock();
+        put("1 0 0");
+        let (owner, old) = show(open(), cx);
+        cx.read(|cx| {
+            owner
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .remember_content(4096)
+        });
+        let expected = first_page(&old);
+        put("0 0 1");
+        let other = open();
+        assert!(first_page(&other.reader) != expected);
+        let transient = other.reader.clone();
+        put("1 0 0");
+        let (current, reader) = show(other, cx);
+        crate::store::drill::testing::clear();
+        assert!(!Arc::ptr_eq(&transient, &reader));
+        assert_eq!(owner, current);
+        assert!(first_page(&reader) == expected);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn explicit_reopen_draws_new_bytes_at_the_same_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("revised.pdf");
+        let readers = Readers::default();
+        use crate::store::drill::testing;
+        testing::no_file_ids();
+        testing::stop_clock();
+        let put = |color| {
+            std::fs::write(&path, colored(color)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+        };
+        put("1 0 0");
+        let red =
+            crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
+                .map_err(|e| e.error)
+                .unwrap();
+        let pixels = first_page(&red.reader);
+        let next = Grant::acquire(path.clone()).unwrap();
+        let _before = crate::store::witness::reader_proof(&path, next.version())
+            .unwrap()
+            .unwrap();
+        put("0 0 1");
+        let blue = crate::application::open_queued(Ok(next), readers, None)
+            .map_err(|e| e.error)
+            .unwrap();
+        testing::clear();
+        assert!(first_page(&blue.reader) != pixels);
     }
 
     /// Extract can write over a PDF that is open. On a share without file ids the new file then has the name,

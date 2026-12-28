@@ -5610,6 +5610,23 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
     };
     assert_eq!(show(1, &mut view), (1, Some(1)));
 
+    std::fs::write(&path, b"%PDF-1.4\n% rewritten in place\n").unwrap();
+    assert_eq!(show(3, &mut view), (1, Some(3)), "reload in the same tab");
+    assert_eq!(show(3, &mut view), (1, Some(3)));
+
+    let viewer = handle
+        .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+        .unwrap();
+    view.update(|_, cx| {
+        viewer.update(cx, |v, _| {
+            v.set_view_for_test(2, crate::viewport::Zoom::Manual(1.5))
+        })
+    });
+    std::fs::write(&path, b"%PDF-1.4\n% rewritten again, four pages\n").unwrap();
+    assert_eq!(show(4, &mut view), (1, Some(4)));
+    let state = view.read(|cx| viewer.read(cx).checkpoint_tab("active", "pane", cx));
+    assert_eq!((state.current_page, state.zoom), (Some(2), Some(1.5)));
+
     let replacement = root.join("replacement.pdf");
     std::fs::write(&replacement, b"%PDF-1.5\n").unwrap();
     std::fs::rename(&path, root.join("displaced.pdf")).unwrap();
@@ -5619,6 +5636,276 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
         (2, Some(2)),
         "open the replacement's pages"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-touched", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    let edits = view.read(|cx| owner.read(cx).edits.clone().unwrap());
+    edits.remember_content(1024);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    drop(file);
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+    let grant = crate::application::grant::Grant::acquire(path).unwrap();
+    assert!(view.read(|cx| crate::store::witness::same_version(
+        owner.read(cx).version(),
+        Some(grant.version())
+    )));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn explicit_reopen_rechecks_a_second_write_during_comparison(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-changed-twice", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    let edits = view.read(|cx| owner.read(cx).edits.clone().unwrap());
+    edits.remember_content(1024);
+    let readers = view.read(|cx| cx.global::<Session>().readers.clone());
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    std::fs::write(&path, b"%PDF-1.5\n").unwrap();
+    let candidate = readers.inert_pdf_pages(path.clone(), vec![page; 2]);
+    std::fs::write(&path, b"%PDF-1.6\n% final revision\n").unwrap();
+    let _latest = readers.inert_pdf_pages(path, vec![page; 3]);
+    gpui::TestAppContext::update(&view, |cx| present(candidate, false, cx));
+    view.run_until_parked();
+    let count = handle
+        .update(&mut view, |w, _, cx| {
+            w.active_viewer().unwrap().read(cx).page_count()
+        })
+        .unwrap();
+    assert_eq!(count, 3);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("reopen-two-owners");
+    let path = root.join("book.pdf");
+    let dirty = cx.update(|cx| {
+        let options = test_session(cx);
+        let (dirty, first) = seed_dirty_for_restart(&root, "book.pdf", false, cx);
+        register(&dirty, cx);
+        window::open(options.clone(), vec![first], None, cx);
+        std::fs::write(&path, b"%PDF-1.4\n% newer edition\n").unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.from_disk = true;
+        window::open(options, vec![seed], None, cx);
+        dirty
+    });
+    cx.run_until_parked();
+    let clean = cx.read(|cx| documents(cx).find(|owner| *owner != dirty).unwrap());
+    cx.read(|cx| {
+        clean
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .remember_content(1024)
+    });
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    present_path(&path, None, cx);
+    let grant = Grant::acquire(path).unwrap();
+    cx.read(|cx| {
+        assert!(dirty.read(cx).dirty());
+        assert!(dirty.read(cx).changed_on_disk(&grant));
+        assert!(crate::store::witness::same_version(
+            clean.read(cx).version(),
+            Some(grant.version())
+        ));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_proof_first_open_does_not_join_the_old_clean_revision(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-clean-revision", &["book.pdf"], cx);
+    let old = front_document(handle, &mut view).1;
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.5\n% new revision\n").unwrap();
+    gpui::TestAppContext::update(&view, |cx| {
+        let session = cx.global::<Session>();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let next = session.readers.inert_pdf_pages(path, vec![page; 2]);
+        window::open(
+            session.options.clone(),
+            vec![Seed::opened(Ok(next))],
+            None,
+            cx,
+        );
+    });
+    view.run_until_parked();
+    let other = view.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    assert_ne!(front_document(other, &mut view).1, old);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("reopen-late-owner");
+    let path = root.join("book.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (options, readers) =
+        cx.update(|cx| (test_session(cx), cx.global::<Session>().readers.clone()));
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let first = readers.inert_pdf(path.clone(), page);
+    std::fs::write(&path, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let next = readers.inert_pdf_pages(path, vec![page; 2]);
+    cx.update(|cx| window::open(options, vec![Seed::opened(Ok(first))], None, cx));
+    cx.run_until_parked();
+    cx.update(|cx| present(next, false, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let w = workspaces(cx)[0].read(cx).unwrap();
+        assert_eq!(w.active_viewer().unwrap().read(cx).page_count(), 2);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reopen-saved", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    view.update(|_, cx| owner.update(cx, |doc, _| doc.saved_for_test()));
+    std::fs::write(&path, b"%PDF-1.5\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let grant = Grant::acquire(path).unwrap();
+    assert!(view.read(|cx| owner.read(cx).changed_on_disk(&grant)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
+    let owner = front_document(handle, &mut view).1;
+    view.update(|_, cx| owner.update(cx, |doc, _| doc.saving = true));
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised\n").unwrap();
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+    assert!(view.read(|cx| owner.read(cx).saving));
+    assert!(!view.read(|cx| owner.read(cx).save_failed()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_file_raises_the_requested_linked_pane(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-linked", &["book.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::SplitRight);
+    view.run_until_parked();
+    let pane = handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            assert_eq!(tabs[0].3.read(cx).shared(), tabs[1].3.read(cx).shared());
+            tabs[1].1.clone()
+        })
+        .unwrap();
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised\n").unwrap();
+    present_path(
+        &path,
+        Some(crate::application::OpenTarget {
+            window: handle,
+            pane: pane.clone(),
+        }),
+        &mut view,
+    );
+    assert_eq!(front_document(handle, &mut view).0, pane);
+    handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            assert_eq!(tabs[0].3.read(cx).shared(), tabs[1].3.read(cx).shared());
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("open-rewritten-dirty");
+    let (handle, mut view) = unsaved_tabs(&root, cx);
+    let path = root.join("a.pdf");
+    let owner = handle
+        .update(&mut view, |w, _, cx| {
+            w.agent_tabs().1[1].3.read(cx).shared().unwrap().clone()
+        })
+        .unwrap();
+    std::fs::write(&path, b"%PDF-1.4\n% another revision\n").unwrap();
+    gpui::TestAppContext::update(&view, |cx| {
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path, vec![page; 2]);
+        present(opened, false, cx);
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            let v = viewer.read(cx);
+            assert_eq!(w.agent_tabs().1.len(), 4);
+            assert_eq!(v.shared(), Some(&owner));
+            assert!(!owner.read(cx).save_failed());
+            assert!(v.unsaved(cx));
+            assert_eq!(v.page_count(), 1);
+            assert!(
+                v.collect_toasts("active", viewer, cx)
+                    .iter()
+                    .flat_map(|t| &t.actions)
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        })
+        .unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -9421,6 +9708,51 @@ fn front_document(
             (tab.1.clone(), tab.3.read(cx).shared().unwrap().clone())
         })
         .unwrap()
+}
+
+#[gpui::test]
+fn reopen_proof_uses_the_published_bytes_after_save(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("reopen-published");
+    let (handle, saved) = saved_as(&root, cx);
+    let path = root.join("b.pdf");
+    cx.update(|cx| {
+        saved.update(cx, |doc, _| {
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "Added after Save".into();
+            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            assert!(doc.dirty());
+        })
+    });
+    // Force the same ambiguous comparison as an immediate Open on a coarse clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    present_path(&path, None, cx);
+    assert_eq!(front_document(handle, cx).1, saved);
+    handle
+        .update(cx, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            assert!(saved.read(cx).edits.as_ref().unwrap().can_undo());
+            assert!(
+                !viewer
+                    .read(cx)
+                    .collect_toasts("active", viewer, cx)
+                    .iter()
+                    .flat_map(|t| &t.actions)
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]

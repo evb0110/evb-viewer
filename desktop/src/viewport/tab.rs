@@ -1026,6 +1026,10 @@ impl Viewer {
 
     /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
     pub fn resume_if_cold(&mut self, cx: &mut Context<Self>) -> bool {
+        self.resume_with(None, cx)
+    }
+
+    pub(crate) fn resume_with(&mut self, opened: Option<Opened>, cx: &mut Context<Self>) -> bool {
         let Some(cold) = self.tab.cold.take() else {
             return false;
         };
@@ -1040,8 +1044,37 @@ impl Viewer {
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
-        self.start_open(cold.path, cx);
+        if let Some(opened) = opened {
+            self.next_document += 1;
+            self.opened(self.next_document, Ok(opened), cx);
+        } else {
+            self.start_open(cold.path, cx);
+        }
         true
+    }
+
+    // Same bytes, new engine fence. Do not detach the editor or reset the view.
+    pub(crate) fn refresh_reader(&mut self, opened: &Opened, cx: &mut Context<Self>) {
+        if let Some(cold) = &mut self.tab.cold {
+            cold.revision = Some(opened.revision.as_str().into());
+        }
+        let Some(doc) = &self.document else { return };
+        if !doc.grant.same_document(opened.grant()) {
+            return;
+        }
+        let Ok((client, pump)) = self.pump(doc.id, &opened.reader, cx) else {
+            self.editor.feedback_key("errors.file.changedWhileOpening");
+            return;
+        };
+        let doc = self.document.as_mut().unwrap();
+        doc.grant = opened.grant().clone();
+        doc.revision = opened.revision.as_str().into();
+        doc.reader = opened.reader.clone();
+        doc.session = client;
+        doc._pump = pump;
+        doc.search = None;
+        self.restart("file timestamp changed");
+        cx.notify();
     }
 
     pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
@@ -1745,7 +1778,9 @@ impl Viewer {
         };
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
-        let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let changed = |s: &Entity<SharedDocument>| s.read(cx).changed_on_disk(&document.grant);
+        let replaced = slept_at
+            .is_some_and(|rev| rev != document.revision || self.shared().is_some_and(changed));
         let mut replaced_all_key = None;
         if replaced {
             let old_key = self.doc_key(cx);
@@ -1783,16 +1818,11 @@ impl Viewer {
                 .shared
                 .clone()
                 .or_else(|| {
-                    // A linked view can still show the old version.
-                    if replaced {
-                        return None;
-                    }
-                    group
-                        .as_ref()
-                        .and_then(|group| group.owner.borrow().as_ref()?.upgrade())
-                        .filter(|doc| doc.read(cx).shows(&grant))
-                        .or_else(|| document::find(&grant, from_disk, cx))
+                    let owner = group.as_ref()?.owner.borrow().as_ref()?.upgrade()?;
+                    let doc = owner.read(cx);
+                    (doc.shows(&grant) && !doc.changed_on_disk(&grant)).then_some(owner)
                 })
+                .or_else(|| document::find(&grant, from_disk, cx))
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();

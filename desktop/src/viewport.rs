@@ -493,6 +493,20 @@ impl Document {
 }
 
 impl Opened {
+    /// Linked views use one prepared reader and one editing handle.
+    pub(crate) fn for_view(&mut self) -> Self {
+        Self {
+            grant: self.grant.clone(),
+            lease: self.lease.clone(),
+            path: self.path.clone(),
+            revision: self.revision.clone(),
+            pages: self.pages.clone(),
+            reader: self.reader.clone(),
+            source: self.source.clone(),
+            file: self.file.take(),
+        }
+    }
+
     pub fn grant(&self) -> &Grant {
         &self.grant
     }
@@ -539,7 +553,10 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+        let found = readers.find(&grant, &revision);
+        #[cfg(test)]
+        let found = found.or_else(|| readers.open_fixture(&grant, &revision));
+        let (reader, lease) = if let Some(reader) = found {
             let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
             (reader, lease)
         } else {
@@ -592,7 +609,7 @@ impl Opened {
                 };
                 (None, pages, viewport_pages, catalog, session)
             };
-            grant.recheck()?;
+            grant.accept_reader()?;
             let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
@@ -605,12 +622,12 @@ impl Opened {
             )?;
             (reader, lease)
         };
-        grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         let file = matches!(source, Source::Pdf(_))
             .then(|| OpenedFile::open(&path))
             .flatten();
+        grant.accept_reader()?;
         Ok(Self {
             grant,
             lease,
@@ -1775,13 +1792,7 @@ impl Viewer {
             return;
         }
         let opened = opened.and_then(|opened| {
-            let (session, replies) = opened.reader.subscribe();
-            // An inert reader has no engine thread or replies to pump.
-            #[cfg(test)]
-            if session.process_id() == reader::INERT_PID {
-                return Ok((opened, session, Task::ready(())));
-            }
-            let pump = self.pump(id, replies, cx)?;
+            let (session, pump) = self.pump(id, &opened.reader, cx)?;
             Ok((opened, session, pump))
         });
         let (
@@ -1987,9 +1998,15 @@ impl Viewer {
     fn pump(
         &self,
         id: u64,
-        replies: std::sync::mpsc::Receiver<reader::Message>,
+        reader: &Arc<reader::Reader>,
         cx: &mut Context<Self>,
-    ) -> Result<Task<()>, Error> {
+    ) -> Result<(reader::Client, Task<()>), Error> {
+        let (session, replies) = reader.subscribe();
+        // An inert reader has no engine thread or replies to pump.
+        #[cfg(test)]
+        if session.process_id() == reader::INERT_PID {
+            return Ok((session, Task::ready(())));
+        }
         let (sender, mut receiver) = channel::unbounded();
         thread::Builder::new()
             .name("evb-view-pump".into())
@@ -2029,7 +2046,7 @@ impl Viewer {
                 }
             })
             .map_err(|error| Error::new("spawn", error))?;
-        Ok(cx.spawn(async move |this, cx| {
+        let pump = cx.spawn(async move |this, cx| {
             while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
                     .update(cx, |viewer, cx| {
@@ -2040,7 +2057,8 @@ impl Viewer {
                     break;
                 }
             }
-        }))
+        });
+        Ok((session, pump))
     }
 
     fn reply(

@@ -180,6 +180,7 @@ pub fn read_page_sizes_cancellable(
 
 /// The PDF catalog is optional. Failure to resolve an opening destination
 /// must not make an otherwise readable document fail to open.
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfCatalog {
