@@ -2757,16 +2757,20 @@ impl Viewer {
                     .shared()
                     .is_some_and(|d| d.read(cx).scan_verification_failed())
                 {
-                    "scanCleanup.detectAll.failed"
+                    Some("scanCleanup.detectAll.failed")
                 } else {
-                    "scanCleanup.runDisabled.loadingChoices"
+                    self.scan_choices_loading
+                        .is_shown()
+                        .then_some("scanCleanup.runDisabled.loadingChoices")
                 };
-                let notice = strings.text(reason).to_owned();
                 div()
-                    .debug_selector(|| "scan-review-wait".into())
-                    .message(Voice::Status, notice.clone())
                     .text_color(theme.muted)
-                    .child(notice)
+                    .when_some(reason, |el, key| {
+                        let notice = strings.text(key).to_owned();
+                        el.debug_selector(|| "scan-review-wait".into())
+                            .message(Voice::Status, notice.clone())
+                            .child(notice)
+                    })
                     .into_any_element()
             }
             SettingsTab::Document => {
@@ -6184,7 +6188,16 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1280.), px(900.)));
         cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
         cx.run_until_parked();
-        for state in [LoadState::Loading, LoadState::Failed, LoadState::Loaded] {
+        crate::viewport::NO_LOADING_INDICATORS.set(true);
+        for (step, state) in [
+            LoadState::Loading,
+            LoadState::Failed,
+            LoadState::Failed,
+            LoadState::Loaded,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let ready = state == LoadState::Loaded;
             cx.update(|window, cx| {
                 view.update(cx, |v, cx| {
@@ -6198,6 +6211,19 @@ mod tests {
             });
             cx.run_until_parked();
             assert!(cx.debug_bounds("scan-row-label-1").is_some());
+            if state == LoadState::Loading {
+                assert!(cx.debug_bounds("scan-review-wait").is_none());
+                crate::viewport::NO_LOADING_INDICATORS.set(false);
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer
+                            .scan_choices_loading
+                            .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+            }
             assert_eq!(cx.debug_bounds("scan-review-wait").is_some(), !ready);
             for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
                 assert_eq!(
@@ -6205,6 +6231,44 @@ mod tests {
                     ready,
                     "{state:?} {control}"
                 );
+            }
+            if state == LoadState::Failed {
+                let revision = |cx: &mut gpui::VisualTestContext| {
+                    cx.read(|cx| {
+                        view.read(cx)
+                            .shared()
+                            .unwrap()
+                            .read(cx)
+                            .scan
+                            .state_revision()
+                    })
+                };
+                let before = revision(cx);
+                let retry = cx.debug_bounds("scan-retry").unwrap();
+                if step == 1 {
+                    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+                } else {
+                    cx.update(|window, cx| {
+                        let handle = view
+                            .read(cx)
+                            .scan
+                            .toolbar_focus
+                            .as_ref()
+                            .unwrap()
+                            .inline_retry
+                            .clone();
+                        window.focus(&handle, cx);
+                    });
+                    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                    cx.simulate_event(gpui::KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    });
+                    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                }
+                cx.run_until_parked();
+                assert_ne!(revision(cx), before);
             }
         }
         for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
