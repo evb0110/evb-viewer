@@ -934,7 +934,18 @@ pub(crate) mod drills {
         );
     }
 
+    static LOOKS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+    pub(crate) fn count_looks(file: &Path, save: impl FnOnce()) -> usize {
+        LOOKS.lock().unwrap().insert(file.to_owned(), 0);
+        save();
+        LOOKS.lock().unwrap().remove(file).unwrap()
+    }
+
     pub(super) fn wait(file: &Path) {
+        if let Some(count) = LOOKS.lock().unwrap().get_mut(file) {
+            *count += 1;
+        }
         wait_for(Step::Look, file);
     }
 

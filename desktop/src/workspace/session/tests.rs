@@ -19812,7 +19812,13 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
     assert!(file.exists());
     fs::write(
         dir.join(WAITING),
-        br#"{"id":"finished-retry","kind":"scan-convert","name":"ready.pdf"}"#,
+        json!({"id":"finished-retry","kind":"scan-convert","name":"ready.pdf","partial":true,
+            "content":crate::store::witness::content_of_path(&file,file.metadata().unwrap().len()).unwrap(),
+            "summary":crate::scan::job::Summary { input_pages: 2, output_pages: 1,
+                accessibility_tags_removed: Some(true),
+                annotations_outside_crop: Some(crate::scan::job::Omission { count: 1, pages: vec![2] }),
+                ..Default::default()
+            }}).to_string(),
     )
     .unwrap();
     handle
@@ -19846,6 +19852,18 @@ fn stopped_scan_retries_damaged_receipt_and_opens_after_parent_flush_failure(
                 .as_deref(),
             Some("finished-retry")
         );
+        let viewer = workspace.active_viewer().unwrap();
+        let summary = viewer
+            .read(cx)
+            .collect_toasts("scan", viewer, cx)
+            .into_iter()
+            .find(|item| item.title.as_ref() == "Selected pages cleaned")
+            .unwrap();
+        assert_eq!(summary.tone, ui::ToastTone::Warning);
+        assert_eq!(summary.lifetime, ui::ToastLifetime::Persistent);
+        let text = summary.description.as_deref().unwrap();
+        assert!(text.contains("Accessibility tags were removed"), "{text}");
+        assert!(text.contains("outside the cropped output: 2"), "{text}");
     });
     fs::remove_dir_all(root).unwrap();
 }

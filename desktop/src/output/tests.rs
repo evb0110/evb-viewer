@@ -666,9 +666,9 @@ fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
     let stop = Stop::default();
     stop.stop();
     let result = ConversionReport {
-        signature_warning: false,
         text_lost: vec![19],
         dpi_clamped: Some((600, 300, 1)),
+        ..Default::default()
     }
     .published(
         Err(publication::Failure::Kept(

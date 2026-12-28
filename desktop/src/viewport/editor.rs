@@ -539,14 +539,16 @@ impl Editor {
         self.cards.iter().map(|d| d.snapshot(cx))
     }
 
-    /// A transferred tab restores the last field as the keyboard target.
-    pub(super) fn transfer_notes(&self, cx: &gpui::App) -> Vec<NoteDraft> {
+    /// Transfer and recovery both focus the last field restored.
+    fn restore_order(&self) -> impl Iterator<Item = &Draft> {
         self.cards
             .iter()
             .filter(|d| Some(d.id()) != self.active)
             .chain(self.active())
-            .map(|d| d.snapshot(cx))
-            .collect()
+    }
+
+    pub(super) fn transfer_notes(&self, cx: &gpui::App) -> Vec<NoteDraft> {
+        self.restore_order().map(|d| d.snapshot(cx)).collect()
     }
 
     fn foreground(&mut self, draft: Draft) {
@@ -1505,8 +1507,7 @@ impl Viewer {
             let view = cx.entity_id();
             let notes = self
                 .editor
-                .cards
-                .iter()
+                .restore_order()
                 .map(|d| (d.snapshot(cx), d.field.read(cx).is_composing()))
                 .collect();
             shared.update(cx, |shared, cx| {
@@ -2142,8 +2143,11 @@ impl Viewer {
 
     /// The reader types: the open note's field has the text, and the document hears of it.
     #[cfg(test)]
-    pub(crate) fn type_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
-        self.editor.restore_note(note, cx);
+    pub(crate) fn type_note_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        // Restoring a fresh draft would add a sibling and leave focus on the old field.
+        let card = self.editor.active().expect("an open note");
+        card.field
+            .update(cx, |field, cx| field.restore_draft_text(text, cx));
         self.sync_note(cx);
     }
 

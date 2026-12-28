@@ -6209,11 +6209,10 @@ fn a_step_refuses_a_file_changed_under_the_same_metadata() {
 }
 
 /// Where the disk shares no blocks, the Save makes the copy of the opened version Undo needs. When the
-/// file changed unseen before that, the version is gone: Undo says so and never shows the other bytes.
+/// file changed unseen before that, Save refuses, keeps the other version and the reader's own changes.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
-    use crate::history::ledger::Direction;
     for ocr in [false, true] {
         for changed in [false, true] {
             crate::store::fsio::NO_CLONE.set(true);
@@ -6239,19 +6238,21 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             }
             reread(&mut check);
             if changed {
-                change_unseen(&check.source);
+                // The bytes tell the other version under the same numbers, so Save leaves it alone.
+                let foreign = change_unseen(&check.source);
+                let pages = boxes(&check);
+                let error = check.edits.save(None, &check.revision, &pages).unwrap_err();
+                crate::store::fsio::NO_CLONE.set(false);
+                assert_eq!(error.code, "conflict", "{case}");
+                assert_eq!(fs::read(&check.source).unwrap(), foreign, "{case}");
+                assert!(check.edits.dirty(), "{case}");
+                assert_eq!(numbers(&current(&check)), ["1", "2"], "{case}");
+                continue;
             }
             save(&mut check);
             crate::store::fsio::NO_CLONE.set(false);
-            if changed {
-                let error = check.edits.step(Direction::Undo, false).unwrap_err();
-                assert_eq!(error.code, "history-revision", "{case}");
-                assert!(check.edits.can_undo(), "{case}");
-                assert_eq!(numbers(&current(&check)), ["1", "2"], "{case}");
-            } else {
-                undo(&mut check);
-                assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
-            }
+            undo(&mut check);
+            assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
         }
     }
 }
@@ -7238,8 +7239,13 @@ fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
 fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_rewrite() {
     use super::recovery;
     use crate::store::directory::DocumentDirectory;
-    for (delete, rewrite_again) in [(false, false), (true, false), (false, true)] {
-        let case = format!("swapped-notes-{delete}-{rewrite_again}");
+    for (delete, change) in [
+        (false, "none"),
+        (true, "none"),
+        (false, "rewrite"),
+        (false, "remove"),
+    ] {
+        let case = format!("swapped-notes-{delete}-{change}");
         let mut doc = check_pdf(&case, |path| write_note_pair(path, false, true));
         let pages = boxes(&doc);
         let original = doc.edits.get("A").unwrap();
@@ -7279,15 +7285,10 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
         )
         .unwrap();
         assert!(recovered.changed_since_crash());
-        let revision = engine::file_revision(&source).unwrap();
-        let read = PilotEdit::read_annotations(&source).unwrap();
-        let notice = recovered
-            .import_with_pages(read, &revision, &pages)
-            .unwrap();
-        if rewrite_again {
-            // Restore the pre-crash bytes under the recovered file's size, time and id.
-            // They match the manifest but no longer match the notes we just imported.
-            let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        let input = recovered.working().unwrap();
+        let revision = engine::file_revision(&input.path).unwrap();
+        if change == "rewrite" {
+            let modified = source.metadata().unwrap().modified().unwrap();
             write_note_pair(&source, false, true);
             fs::File::options()
                 .write(true)
@@ -7296,21 +7297,25 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
                 .set_modified(modified)
                 .unwrap();
             assert_eq!(engine::file_revision(&source).unwrap(), revision);
-            let copy = source.with_extension("copy.pdf");
-            let error = recovered.save(Some(&copy), &revision, &pages).unwrap_err();
-            assert_eq!(error.code, "revision");
-            assert!(recovered.dirty() && !copy.exists());
-            continue;
+        } else if change == "remove" {
+            fs::remove_file(&source).unwrap();
         }
-        let output = match recovered.save(None, &revision, &pages) {
-            Ok(_) => source.clone(),
-            Err(error) => {
-                assert_eq!(error.code, "conflict", "{error}");
-                let copy = source.with_extension("copy.pdf");
-                recovered.save(Some(&copy), &revision, &pages).unwrap();
-                copy
-            }
-        };
+        let foreign = fs::read(&source).ok();
+        let read = PilotEdit::read_annotations(&input.path).unwrap();
+        let notice = recovered
+            .import_with_pages(read, &revision, &pages)
+            .unwrap();
+        if change == "none" {
+            assert_eq!(
+                recovered.save(None, &revision, &pages).unwrap_err().code,
+                "conflict"
+            );
+        }
+        let folder = source.with_extension("elsewhere");
+        fs::create_dir(&folder).unwrap();
+        let output = folder.join("copy.pdf");
+        recovered.save(Some(&output), &revision, &pages).unwrap();
+        assert_eq!(fs::read(&source).ok(), foreign);
         let saved = PilotEdit::read_annotations(&output).unwrap();
         assert!(
             saved

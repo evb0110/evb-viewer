@@ -1516,9 +1516,22 @@ impl Viewer {
         let index = self.review.active?;
         let doc = self.document.as_ref()?;
         let target = base_draft.paragraphs.get(index)?;
-        let preceding: Vec<&str> = base_draft.paragraphs[..index]
-            .iter()
-            .map(|p| p.source.as_str())
+        let map = page.word_map.as_ref();
+        let order = review::stored_order(map, &base_draft.paragraphs)?;
+        if let Some(map) = map
+            && order
+                .iter()
+                .any(|&(i, p)| p.source == target.source && map[i].iter().all(Option::is_none))
+            && order
+                .iter()
+                .any(|&(i, p)| i != index && p.source == target.source)
+        {
+            return None;
+        }
+        let preceding: Vec<&str> = order
+            .into_iter()
+            .take_while(|(i, _)| *i != index)
+            .map(|(_, p)| p.source.as_str())
             .collect();
         let quads = doc
             .text
@@ -2520,6 +2533,7 @@ impl Viewer {
         let field_focus = field.focus_handle(cx);
         div()
             .id(("review-paragraph", id))
+            .debug_selector(move || format!("review-paragraph-{id}"))
             .rounded(px(tokens::RADIUS_MD))
             .border_1()
             .border_color(if active {
@@ -4379,6 +4393,70 @@ pub(super) mod tests {
             window.draw(cx).clear(cx);
         });
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn review_highlight_follows_apply_on_an_old_left_first_layer(cx: &mut TestAppContext) {
+        check_ledger_highlights(false, cx);
+    }
+
+    #[gpui::test]
+    fn review_highlight_follows_apply_on_a_right_first_layer(cx: &mut TestAppContext) {
+        check_ledger_highlights(true, cx);
+    }
+
+    fn check_ledger_highlights(right_first: bool, cx: &mut TestAppContext) {
+        use crate::selection::{Inventory, layer::PageData};
+        let (dir, view, cx) = tab::tests::editable_tab("review-ledger", cx);
+        let page = review::tests::ledger(right_first, "10");
+        let xs = if right_first {
+            [300., 100.]
+        } else {
+            [100., 300.]
+        };
+        let items = xs.map(|x| {
+            serde_json::json!({
+                "str":"12", "dir":"ltr", "transform":[20.,0.,0.,20.,x,700.],
+                "width":40., "height":20., "fontName":"f1", "hasEOL":true
+            })
+        });
+        let inventory = Inventory::from_data(serde_json::json!({
+            "kind":"text", "content":{"items":items, "styles":{}}
+        }))
+        .unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                assert!(text.request(viewer.generation, 1).is_some());
+                assert_eq!(
+                    text.receive(viewer.generation, Some(PageData::Text(inventory))),
+                    Some(1)
+                );
+                ready_review_page(viewer, page.clone(), window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        for (id, selector) in ["review-paragraph-0", "review-paragraph-1"]
+            .into_iter()
+            .enumerate()
+        {
+            let cell = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(cell.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.review.active, Some(id));
+                let mut draft = viewer.review_draft(&page, cx);
+                draft.edit(id, "14".into(), Choice::Auto);
+                let change = review::correction(&page, &draft.paragraphs).unwrap();
+                let word = change["words"][0]["index"].as_u64().unwrap() as usize;
+                let (_, boxes) = viewer.review_highlight(window, cx).unwrap();
+                assert_eq!(boxes.len(), 1);
+                assert_eq!(boxes[0][0], xs[word]);
+            });
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -308,7 +308,7 @@ impl SharedDocument {
             let progress = tx.clone();
             let id = format!("finished-{}", crate::store::fsio::random_uuid());
             let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
-                "generation":generation,"copyOf":basis.copy_of});
+                "generation":generation,"copyOf":basis.copy_of,"partial":partial});
             let cleaned = job::convert(
                 &supervisor,
                 owner,
@@ -327,13 +327,14 @@ impl SharedDocument {
             );
             drop(lease);
             let result = match cleaned {
-                Ok(cleaned) => {
+                Ok(mut cleaned) => {
                     if let Err(error) = cleaned.output.validated(json!(cleaned.summary)) {
                         crate::app_log::error(&format!("scan result receipt: {error}"));
                     }
                     edits.adopt_scan(name.clone(), &cleaned.output, id).map(|made| {
                         (made, cleaned.summary, name)
                     }).map_err(|error| {
+                        cleaned.output.release_waiting();
                         crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));
                         RunEnd::Failed(store_failure_key(&error), None)
                     })
@@ -532,25 +533,28 @@ impl SharedDocument {
             let from_text = source
                 .upgrade()
                 .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
-            // The text of a source page that was cut may all be on one of its parts.
-            let offers_ocr = !from_text
-                || kept_half
-                || summary.spreads_split > 0
-                || summary.offcuts_discarded > 0
-                || summary
-                    .source_text_omission
-                    .as_ref()
-                    .is_some_and(|omission| omission.count > 0);
-            document.update(cx, |document, _| {
-                document.scan.made = Some(summary);
-                document.scan.made_partial = partial;
-                document.scan.ocr_offer = offers_ocr.then(|| {
-                    OcrOffer::new(document.edits.as_ref().map_or(1, PilotEdit::file_revision))
-                });
+            document.update(cx, |doc, _| {
+                doc.scan_result(summary, partial, !from_text || kept_half);
             });
             self.scan.output = Some(PendingOutput { source, document });
         }
         cx.notify();
+    }
+
+    // A recovery receipt knows about omitted text and split pages even
+    // when the original viewer is gone.
+    pub(crate) fn scan_result(&mut self, summary: job::Summary, partial: bool, offer_ocr: bool) {
+        let offers_ocr = offer_ocr
+            || summary.spreads_split > 0
+            || summary.offcuts_discarded > 0
+            || summary
+                .source_text_omission
+                .as_ref()
+                .is_some_and(|o| o.count > 0);
+        self.scan.made = Some(summary);
+        self.scan.made_partial = partial;
+        self.scan.ocr_offer = offers_ocr
+            .then(|| OcrOffer::new(self.edits.as_ref().map_or(1, PilotEdit::file_revision)));
     }
 
     pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
