@@ -971,10 +971,22 @@ impl SharedDocument {
             });
             drop(lease);
             let (own, found) = found.unzip();
-            let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
-            if verifying && !matches!(hashed, Some((_, Some(_)))) {
-                return Err(std::io::Error::other("could not verify scan review source"));
+            let found = found.flatten();
+            if verifying && found.is_none() {
+                // A readable replacement releases this review, but never becomes the
+                // identity of the bytes the current view still has open.
+                let now = FileId::of(&file);
+                if now.is_none() || on_disk.as_ref().map(|disk| &disk.file) == now.as_ref() {
+                    return Err(std::io::Error::other("could not verify scan review source"));
+                }
+                crate::preview_cache::hash_file(&file)?;
+                if FileId::of(&file) != now {
+                    return Err(std::io::Error::other(
+                        "scan source changed during verification",
+                    ));
+                }
             }
+            let hashed = on_disk.map(|known| (known.file.revision, found));
             let general = saved.map(|saved| saved.preferences);
             Ok::<_, std::io::Error>((general, own.flatten(), hashed))
         };
