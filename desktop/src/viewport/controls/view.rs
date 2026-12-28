@@ -3240,14 +3240,10 @@ impl Viewer {
                     Some(description),
                     Some(details),
                 );
-                if let Some(command) = retry {
-                    if command == update::Command::Install
-                        && let Some(expected) = version
-                        && update::offer_frame(cx)
-                            != Some(update::StateSummary::Ready { version: expected })
-                    {
-                        return None;
-                    }
+                if let Some(command) = retry
+                    && (command != update::Command::Install
+                        || matches!(update::offer_frame(cx), Some(update::StateSummary::Ready { version: ready }) if Some(ready) == version))
+                {
                     let label = match command {
                         update::Command::DownloadPage => command.label(cx),
                         _ => "common.retry",
@@ -6387,6 +6383,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_update_image_opener_still_reports_the_error_when_idle(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use update::{Origin, StateSummary, test_support};
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            test_support::set_way(evb_desktop::updates::Way::Administrator, cx);
+            test_support::simulate_event(
+                evb_desktop::updates::Event::InstallBlocked(
+                    evb_updater::Problem::NotOpened,
+                    "cannot launch opener".into(),
+                ),
+                StateSummary::Idle,
+                Origin::Manual,
+                false,
+                true,
+                false,
+                cx,
+            );
+            let error =
+                Viewer::update_toast(false, cx).expect("the reader needs the failure reason");
+            assert_eq!(error.tone, ToastTone::Error);
+            assert_eq!(error.lifetime, ToastLifetime::Persistent);
+            assert!(
+                error
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty())
+            );
+            assert!(error.actions.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn a_failed_update_preference_retry_is_bound_to_the_original_ready_version(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -6417,7 +6453,7 @@ mod tests {
                 cx,
             );
             (retry.actions[0].on_click)(window, cx);
-            assert!(Viewer::update_toast(false, cx).is_none());
+            assert!(Viewer::update_toast(false, cx).unwrap().actions.is_empty());
         });
         cx.run_until_parked();
         cx.read(|cx| {
