@@ -2247,7 +2247,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 && split.decision_basis != crate::split::LayoutDecisionBasis::AbstentionFallback
             {
                 if let Some((gx, prob)) = perception_spread_gutter() {
-                    split = crate::split::perception_spread_at(
+                    split = crate::split::observed_spread_at(
                         rotated.width(),
                         rotated.height(),
                         gx,
@@ -2353,6 +2353,8 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             color: analysis_rgb.as_ref(),
             layout_plane,
             threshold: analysis_threshold,
+            raw_color: color_source
+                .filter(|im| im.width() == source.width() && im.height() == source.height()),
             raw_source: canonical_routing_source.as_deref().unwrap_or(&rotated),
             prepare_quality_raster,
             effective_dpi,

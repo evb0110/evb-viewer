@@ -18,7 +18,7 @@ use crate::OrthogonalRotation;
 use serde::{Deserialize, Serialize};
 
 pub const SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION: u32 = 1;
-pub const MAX_OWNERSHIP_RIBBONS: usize = 8;
+pub const MAX_OWNERSHIP_RIBBONS: usize = 32;
 pub const MAX_RIBBON_KNOTS: usize = 32;
 /// The serialized record's cap, ribbons and leaf boundaries included.
 pub const MAX_SOURCE_CLEANUP_GEOMETRY_BYTES: usize = 4096;
@@ -460,11 +460,13 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_record_fits_the_byte_cap() {
+    fn the_largest_emitted_record_fits_the_byte_cap() {
         let knots: Vec<Knot> = (0..MAX_RIBBON_KNOTS as u16)
             .map(|index| knot(index * 2000 + 1, u16::MAX - 1, u16::MAX))
             .collect();
         let mut geometry = record(vec![encode_ribbon(&knots); MAX_OWNERSHIP_RIBBONS]);
+        assert!(geometry.validate(OrthogonalRotation::None, None).is_err());
+        geometry.vertical_ownership[8..].fill(encode_ribbon(&knots[..6]));
         geometry.leaf_boundaries = Some(CertifiedLeafBoundaries {
             left_end_x_normalized: 0.123_456_789_012_345_67,
             right_start_x_normalized: 0.723_456_789_012_345_6,
