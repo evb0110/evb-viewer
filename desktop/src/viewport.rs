@@ -1788,6 +1788,46 @@ impl Viewer {
     }
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
+        use crate::workspace::session;
+        let candidate = match opened {
+            Ok(candidate)
+                if id == self.next_document
+                    && self.implicit_open()
+                    && candidate.lease.is_none()
+                    && !candidate.grant.is_djvu()
+                    && session::needs_comparison(candidate.grant(), cx) =>
+            {
+                candidate
+            }
+            other => return self.finish_opened(id, other, None, cx),
+        };
+        let source = candidate.source.clone();
+        let check = session::compare_opening(candidate, cx);
+        cx.spawn(async move |this, cx| {
+            let result = check.await;
+            let _ = this.update(cx, |viewer, cx| match result {
+                Some((mut opened, proof)) => {
+                    opened.source = source;
+                    viewer.finish_opened(id, Ok(opened), Some(&proof), cx)
+                }
+                None => viewer.finish_opened(
+                    id,
+                    Err(Error::new("revision", "The file changed while opening")),
+                    None,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn finish_opened(
+        &mut self,
+        id: u64,
+        opened: Result<Opened, Error>,
+        digests: Option<&crate::workspace::session::Digests>,
+        cx: &mut Context<Self>,
+    ) {
         if id != self.next_document {
             return;
         }
@@ -1985,7 +2025,7 @@ impl Viewer {
         self.clear_page_turn_hold();
         self.rested = false;
         self.last_input = Instant::now();
-        self.attach(cx);
+        self.attach(digests, cx);
         self.observe_attachment();
         crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
