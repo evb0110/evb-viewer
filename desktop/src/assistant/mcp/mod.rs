@@ -1374,7 +1374,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
             let target = target_id.as_deref().and_then(|id| view.tab(id));
             let mut result = json!({"activeTabId": view.active_tab,
                 "targetTabId": target.map(|t| t.tab_id.clone()),
-                "example": action_example(id, target.map(|t| t.tab_id.as_str())),
+                "example": action_example(id, target_id.as_deref(), window),
                 "capability": descriptor(template, target, true)});
             if id.starts_with("bookmarks.") {
                 result["exampleNote"] = "Example revisions and paths are invented. Use the latest bookmarks.read result.".into();
@@ -1416,7 +1416,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
     Ok(tool_result(data))
 }
 
-fn action_example(id: &str, tab: Option<&str>) -> Value {
+fn action_example(id: &str, tab: Option<&str>, window: Option<u64>) -> Value {
     let input = match id {
         "view.activate_tab" => json!({"tabId":tab.unwrap_or("<tabId>")}),
         "annotation.create_note_at_point" => json!({"pageX":0.5,"pageY":0.5}),
@@ -1456,7 +1456,14 @@ fn action_example(id: &str, tab: Option<&str>) -> Value {
         "page_ops.remove_crop" => json!({"pages": [1]}),
         _ => json!({}),
     };
-    json!({"id": id, "input": input})
+    let mut example = json!({"id": id, "input": input});
+    if let Some(tab) = tab {
+        example["tabId"] = tab.into();
+    }
+    if let Some(window) = window {
+        example["windowId"] = window.into();
+    }
+    example
 }
 
 // Only argument refusals need a corrected call. A runtime failure may have
@@ -1469,7 +1476,7 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     let Some(cap) = template(id) else {
         return format!(
             "{error}\nUse evb_list_capabilities to choose an id. Example: {}",
-            action_example("workspace.snapshot", None)
+            action_example("workspace.snapshot", None, window_of(arguments))
         );
     };
     if name == "evb_read_action" && cap["risk"] != "read" {
@@ -1483,7 +1490,13 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     format!(
         "{error}\n{}{note}\nExample: {}",
         advertise::line(cap),
-        action_example(id, tab_of(arguments).as_deref())
+        action_example(
+            id,
+            tab_of(arguments)
+                .or_else(|| tab_of(&arguments["input"]))
+                .as_deref(),
+            window_of(arguments).or_else(|| window_of(&arguments["input"])),
+        )
     )
 }
 
