@@ -296,7 +296,10 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         progress_events: RefCell::new(Vec::new()),
     };
     let error = detect(&full, &opts).err().unwrap();
-    assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::StorageFull
+    );
     assert!(!path.exists());
     assert!(!dir.join("output").exists());
     assert_eq!(fs::read(dir.join("record-0"))?, record0_before);
@@ -872,7 +875,10 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     let bad = pdf.get_pages()[&2];
     let damaged = pdf.get_object_mut(bad)?.as_dict_mut()?;
     damaged.set("Annots", 42);
-    damaged.set("CropBox", vec![10.into(), 20.into(), 130.into(), 200.into()]);
+    damaged.set(
+        "CropBox",
+        vec![10.into(), 20.into(), 130.into(), 200.into()],
+    );
     pdf.save(&host.src)?;
     let settings =
         serde_json::json!({"layoutMode":"auto","outputMode":"color","matchPageSize":false});
@@ -895,9 +901,15 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
     assert_eq!(failed["pageNumber"], 2);
     let view = &failed["sourcePageMetadata"];
     assert_eq!(view["renderBox"], "cropbox");
-    assert_eq!((view["xPoints"].as_f64(), view["yPoints"].as_f64(),
-        view["widthPoints"].as_f64(), view["heightPoints"].as_f64()),
-        (Some(10.), Some(20.), Some(120.), Some(180.)));
+    assert_eq!(
+        (
+            view["xPoints"].as_f64(),
+            view["yPoints"].as_f64(),
+            view["widthPoints"].as_f64(),
+            view["heightPoints"].as_f64()
+        ),
+        (Some(10.), Some(20.), Some(120.), Some(180.))
+    );
     assert!(record(0)?["inspectionError"].is_null());
     assert!(record(2)?["inspectionError"].is_null());
     let reason = failed["inspectionError"].as_str().unwrap();
@@ -938,7 +950,8 @@ fn inspection_failure_stays_with_its_page() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
-fn optional_wide_analysis_io_failure_aborts_and_is_retried() -> Result<(), Box<dyn std::error::Error>> {
+fn optional_wide_analysis_io_failure_aborts_and_is_retried(
+) -> Result<(), Box<dyn std::error::Error>> {
     use evb_scan_cleanup::{
         engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
         job::{analyze, Page},
@@ -947,7 +960,10 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried() -> Result<(), Box<d
     let dir = std::env::temp_dir().join(format!("scan-wide-io-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
-    let host = Files { dir: dir.clone(), src: dir.join("unused") };
+    let host = Files {
+        dir: dir.clone(),
+        src: dir.join("unused"),
+    };
     let mut options = serde_json::to_value(CleanupOptions::default())?;
     options["dpi"] = 72.into();
     options["sourceDpi"] = 72.into();
@@ -958,12 +974,20 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried() -> Result<(), Box<d
     let page = Page {
         index: 0,
         geometry: PdfPageGeometry {
-            x_points: 0., y_points: 0., width_points: 160., height_points: 240.,
-            rotation: 0, source_dpi: 72., user_unit: None,
+            x_points: 0.,
+            y_points: 0.,
+            width_points: 160.,
+            height_points: 240.,
+            rotation: 0,
+            source_dpi: 72.,
+            user_unit: None,
         },
         alternate: Some(AlternateView {
-            primary_width_points: 160., primary_height_points: 240.,
-            width_points: 400., height_points: 240., options: options.clone(),
+            primary_width_points: 160.,
+            primary_height_points: 240.,
+            width_points: 400.,
+            height_points: 240.,
+            options: options.clone(),
         }),
         options,
         document_prior: None,
@@ -975,15 +999,18 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried() -> Result<(), Box<d
         bytes.resize(start + w * 240, 255);
         for y in [50, 70, 90, 110, 130, 150, 170] {
             for x in (35..120).step_by(8) {
-                for row in y..y+7 {
-                    bytes[start + row*w+x..start+row*w+x+5].fill(20);
+                for row in y..y + 7 {
+                    bytes[start + row * w + x..start + row * w + x + 5].fill(20);
                 }
             }
         }
         bytes
     };
     for worker_failure in [false, true] {
-        let error = analyze(&host, std::slice::from_ref(&page), None,
+        let error = analyze(
+            &host,
+            std::slice::from_ref(&page),
+            None,
             |_, wide| {
                 if wide && !worker_failure {
                     return Err(io::ErrorKind::PermissionDenied.into());
@@ -995,15 +1022,25 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried() -> Result<(), Box<d
                     return Err(io::ErrorKind::StorageFull.into());
                 }
                 Ok(pixels)
-            }, |_| Ok(())).err().expect("wide-view I/O failure must stop the job");
+            },
+            |_| Ok(()),
+        )
+        .err()
+        .expect("wide-view I/O failure must stop the job");
         assert!(evb_native_support::job::is_io_failure(error.as_ref()));
     }
     let mut attempted_wide = false;
-    let result = analyze(&host, std::slice::from_ref(&page), None,
+    let result = analyze(
+        &host,
+        std::slice::from_ref(&page),
+        None,
         |_, wide| {
             attempted_wide |= wide;
             Ok(make_raster(wide))
-        }, Ok, |_| Ok(()))?;
+        },
+        Ok,
+        |_| Ok(()),
+    )?;
     assert!(attempted_wide, "failed alternate was not retained");
     assert_eq!(result[0]["layoutClassification"], "single-uncut-page");
     assert_ne!(result[0]["alternateView"], true);

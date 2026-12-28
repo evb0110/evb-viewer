@@ -219,7 +219,10 @@ pub fn analyze<R: Send>(
                         let input = match pixels(work.input) {
                             Ok(input) => input,
                             Err(error) if is_io_failure(error.as_ref()) => {
-                                return Err(NativeError::new(NativeErrorCode::Io, error.to_string()));
+                                return Err(NativeError::new(
+                                    NativeErrorCode::Io,
+                                    error.to_string(),
+                                ));
                             }
                             Err(_) if work.alternate => {
                                 return Ok(WorkedItem {

@@ -9,13 +9,23 @@ use std::{
 /// them. Preserve the typed cause through wrappers, never inspect error text.
 pub fn is_io_failure(mut error: &(dyn std::error::Error + 'static)) -> bool {
     loop {
-        if error.is::<io::Error>()
-            || error.downcast_ref::<crate::NativeError>()
-                .is_some_and(|e| e.code == crate::NativeErrorCode::Io)
+        // A decoder reports damaged or cut page data with these kinds too.
+        if error.downcast_ref::<io::Error>().is_some_and(|e| {
+            !matches!(
+                e.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::InvalidData
+                    | io::ErrorKind::InvalidInput
+            )
+        }) || error
+            .downcast_ref::<crate::NativeError>()
+            .is_some_and(|e| e.code == crate::NativeErrorCode::Io)
         {
             return true;
         }
-        let Some(cause) = error.source() else { return false };
+        let Some(cause) = error.source() else {
+            return false;
+        };
         error = cause;
     }
 }
@@ -150,4 +160,12 @@ impl<H: Host> io::Seek for Input<'_, H> {
         .ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.offset)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn damaged_page_data_is_no_file_failure() {
+    let of = |kind| is_io_failure(&io::Error::from(kind));
+    assert!(of(io::ErrorKind::StorageFull) && of(io::ErrorKind::PermissionDenied));
+    assert!(!of(io::ErrorKind::UnexpectedEof) && !of(io::ErrorKind::InvalidData));
 }
