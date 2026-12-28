@@ -2,9 +2,16 @@ import unittest
 import cv2 as cv
 import numpy as np
 from scan_unseen import judge, judge_sheets
+from scan_unseen_report import classify
 
 
 class PlantedFaults(unittest.TestCase):
+    def test_refusals_and_unknowns(self):
+        self.assertEqual(classify(['refused']), {'refused', 'serious', 'any'})
+        self.assertEqual(classify(['unknown', 'dirt']), {'unknown', 'dirt', 'uncertain', 'any'})
+        self.assertEqual(classify(['size']), {'size', 'cosmetic', 'any'})
+        self.assertEqual(classify([]), set())
+
     def test_faults(self):
         rng = np.random.default_rng(20261228)
         page = np.full((1000, 750), 255, np.uint8)
@@ -28,6 +35,10 @@ class PlantedFaults(unittest.TestCase):
         self.assertEqual(judge_sheets([spread], [page, other], {'1': .5})[0], [set()])
         self.assertIn('leaves', judge_sheets([spread], [page], {'1': .5})[0][0])
         self.assertIn('order', judge(original, [other, page, page])[0])
+        self.assertIn('blank', judge(original, [np.full_like(page, 255), other, page])[0])
+        debris = page.copy()
+        debris[970:982, 52:68] = 0
+        self.assertIn('dirt', judge(original, [debris, other, page])[0])
         self.assertIn('unknown', judge(original, [page*0, other, page])[0])
         self.assertIn('placement', judge(original, [np.roll(page, 90, axis=1), other, page])[0])
         small = cv.resize(page, (375, 500))

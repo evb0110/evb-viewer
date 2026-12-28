@@ -70,7 +70,7 @@ batch alternates engine order. Use the same CPU allowance for both.
 
 Run `python3 scripts/diagnostics/scan_unseen_report.py "$root" 60` after
 the audits. Each cell counts affected source pages / distinct affected
-books. A failed conversion contributes unknown for its entire sample.
+books. A failed conversion contributes refused for its entire sample.
 Times divide successful wall time by successful source pages. Multiple
 categories on one page count once in the union. The report excludes
 unfinished jobs by stopping with an error. Only the OPEN manifest is
@@ -84,3 +84,28 @@ missing leaves. These are screening signals. Sparse, repetitive or
 unregisterable images can be inconclusive, small marks can be missed and
 grayscale cannot detect a purely chromatic change. Inspect OPEN pairs
 before interpreting a category as a confirmed defect.
+
+## Visual review and severity
+
+The first visual check drew 40 flagged and 20 passing OPEN sheets from
+the first six available successful main/default books and shuffled them
+before reading the labels. On those 60 pairs the original screen had
+16 visibly clean pairs among the 40 flagged and five visible faults among
+the 20 passing. The revised screen produced the same totals on different
+sheets. Freeze it as a way to select pages for inspection. Its totals
+are not release criteria. Review fresh random source/output pairs before
+reading labels. Keep targeted checks separate from random estimates.
+
+The summary uses one highest severity per sheet. Serious includes refusal,
+lost print, blank output, wrong leaves, picture damage or order. Uncertain
+means an unmeasured check without a serious flag. Cosmetic covers the
+remaining dirt, size and placement flags. Individual kinds overlap. A
+refusal is counted as serious for every affected sheet, separately from
+unknown. A rendered comparison is impossible for a refused job.
+
+A supplemental [Jepson field book](https://archive.org/download/cabeujh_000052/cabeujh_000052_access.pdf)
+(SHA256 04212bb65a4e17d2aa4e0ce01a2b18474bc40c92b20f43ffe913e5aa7e2129a6)
+has 100 source sheets. All 40 sampled sheets show facing leaves. With
+sample sheet 6 as the remembered choice, use x = 0.50 and offsets 0.01,
+0.03 and 0.05 in separate runs. Count output pages independently of
+split diagnostics. This volume is outside the locked 60.
