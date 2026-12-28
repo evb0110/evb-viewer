@@ -361,6 +361,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         }
     };
     let outgoing = Outgoing {
+        leave_unsaved: false,
         shown: message.clone(),
         text: message,
         images,
@@ -408,6 +409,7 @@ pub(super) fn send_preset(
         return;
     };
     let outgoing = Outgoing {
+        leave_unsaved: true,
         text: format!("{label}\n\n{}", preset_workflow(kind)),
         shown: label,
         images: Vec::new(),
@@ -440,7 +442,7 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         .as_ref()
         .and_then(|chats| chats.get(&key))
         .and_then(|chat| super::timeline::retry_message(chat, error_index))
-        .map(str::to_owned)
+        .cloned()
     else {
         return;
     };
@@ -448,8 +450,9 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         return;
     };
     let outgoing = Outgoing {
-        shown: last_user.clone(),
-        text: last_user,
+        leave_unsaved: last_user.preset_text.is_some(),
+        shown: last_user.text.clone(),
+        text: last_user.preset_text.unwrap_or(last_user.text),
         images: Vec::new(),
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };

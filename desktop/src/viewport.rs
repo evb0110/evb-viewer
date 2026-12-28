@@ -6480,6 +6480,7 @@ impl Render for Viewer {
         // exact frame the visible tiles are ready to paint, so the opening
         // indicator is never drawn on top of the painted page.
         self.commit_open_if_ready(cx);
+        self.dismiss_obsolete_ocr(window, cx);
         self.sync_loading_delays(cx);
         self.load_pictures(cx);
         self.load_label_pictures(cx);

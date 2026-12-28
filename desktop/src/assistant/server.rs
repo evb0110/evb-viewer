@@ -384,6 +384,7 @@ mod tests {
         let b = scopes.issue("chat-b").unwrap();
         let guard = fake.view.lock().unwrap().tab("tab-b").unwrap().guard();
         scopes.bind(Binding {
+            leave_unsaved: false,
             session: "chat-b".into(),
             turn: scopes.next_turn(),
             window: 1,

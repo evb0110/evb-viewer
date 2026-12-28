@@ -3192,7 +3192,14 @@ impl PilotEdit {
         &mut self,
         note: PreparedNote,
         original: &Entity,
+        turn: &crate::assistant::scope::Turn,
     ) -> Result<(), Error> {
+        if turn.over() {
+            return Err(Error::new(
+                "cancelled",
+                "The turn ended before the text box was updated.",
+            ));
+        }
         // An Assistant update cannot recreate a deleted box as a recovered draft can.
         if !Arc::ptr_eq(&self.document, &note.document)
             || self.bytes != note.byte_revision
