@@ -1123,13 +1123,26 @@ impl Viewer {
                 .children(new_pin)
                 .child(note)
                 .child(
-                    div()
-                        .absolute()
-                        .left(corner.x - px(18.))
-                        .top(corner.y - px(18.))
-                        .text_color(note_theme.text_dim)
-                        .text_sm()
-                        .child("◢"),
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let end = bounds.bottom_right() - point(px(5.), px(5.));
+                            for len in [px(6.), px(11.)] {
+                                let mut path = PathBuilder::stroke(px(1.5));
+                                path.add_polygon(
+                                    &[end - point(len, px(0.)), end - point(px(0.), len)],
+                                    false,
+                                );
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, note_theme.text_dim)
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .left(corner.x - px(18.))
+                    .top(corner.y - px(18.))
+                    .size(px(18.)),
                 )
                 .child(resize_grip)
                 .into_any_element(),
