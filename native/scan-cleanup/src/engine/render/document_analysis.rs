@@ -2389,13 +2389,23 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let size = (rotated.width(), rotated.height());
     // One acquisition and cut decision for the whole sheet, before any leaf
     // is read: the raw band, owned vertical tracks and the certified cut.
-    let provisional_manual = manual_protected_mask(
-        options,
-        &output_regions(full_width, full_height, &split, options.layout),
-        size,
-        (scale_x, scale_y),
-        (full_width, full_height),
-    );
+    let provisional = output_regions(full_width, full_height, &split, options.layout);
+    let scale = |r| scale_analysis_region(r, scale_x, scale_y, size.0, size.1);
+    let initial: Vec<_> = provisional.iter().map(|&(r, _)| scale(r)).collect();
+    let bands = (!options.ocr_mode)
+        .then(|| printed_edges(&rotated, &initial, effective_dpi))
+        .flatten();
+    let protection = |regions: &[(Rect, PageHalf)]| {
+        let manual = manual_protected_mask(
+            options,
+            regions,
+            size,
+            (scale_x, scale_y),
+            (full_width, full_height),
+        );
+        union_optional_masks(manual.map(Arc::new).as_ref(), bands.as_ref())
+    };
+    let protected = protection(&provisional);
     let source_cleanup::Output {
         fold_print,
         ownership_mask,
@@ -2417,7 +2427,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             full_height,
             options,
             document_prior: applicable_prior,
-            manual_protected: provisional_manual.as_ref(),
+            manual_protected: protected.as_deref(),
         },
         &mut split,
     );
@@ -2428,38 +2438,18 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     // leaf cannot change the other.
     let page = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
     let leaf_regions = output_regions(full_width, full_height, &split, options.layout);
-    let domain_specs: Vec<(Rect, PageHalf)> = if size.0 > 0 && size.1 > 0 {
+    let domain_specs: Vec<_> = if size.0 > 0 && size.1 > 0 {
         leaf_regions
             .iter()
-            .map(|&(region, half)| {
-                (
-                    scale_analysis_region(region, scale_x, scale_y, size.0, size.1),
-                    half,
-                )
-            })
+            .map(|&(r, half)| (scale(r), half))
             .collect()
     } else {
         vec![(page, PageHalf::Full)]
     };
-    let domains: Vec<Rect> = domain_specs.iter().map(|&(domain, _)| domain).collect();
-    let page_manual_protected = manual_protected_mask(
-        options,
-        &leaf_regions,
-        size,
-        (scale_x, scale_y),
-        (full_width, full_height),
-    );
-    let bands = (!options.ocr_mode)
-        .then(|| printed_edges(&rotated, &domains, effective_dpi))
-        .flatten();
-    let page_manual_protected =
-        union_optional_masks(page_manual_protected.map(Arc::new).as_ref(), bands.as_ref());
+    let domains: Vec<_> = domain_specs.iter().map(|&(r, _)| r).collect();
+    let page_manual_protected = protection(&leaf_regions);
     let acquisition_edge_mask = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
         .then(|| {
-            let acq_domains: Vec<Rect> = leaf_regions
-                .iter()
-                .map(|&(region, _)| scale_analysis_region(region, scale_x, scale_y, size.0, size.1))
-                .collect();
             let detect_leaf = |domain: Rect, half: PageHalf| -> Option<Arc<BinaryImage>> {
                 let crop = (domain != page).then_some(domain);
                 let leaf_rotated = domain_plane(&rotated, crop, crop_gray);
@@ -2474,23 +2464,17 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 );
                 (!verdict.is_empty()).then(|| Arc::new(verdict.mask))
             };
-            let leaf_masks: Vec<Option<Arc<BinaryImage>>> =
-                if let ([left_domain, right_domain], [(_, left_half), (_, right_half)]) =
-                    (acq_domains.as_slice(), leaf_regions.as_slice())
-                {
-                    let (left, right) = scan_primitives::parallel::join(
-                        || detect_leaf(*left_domain, *left_half),
-                        || detect_leaf(*right_domain, *right_half),
+            let leaf_masks = match domain_specs.as_slice() {
+                &[(left, lh), (right, rh)] => {
+                    let (a, b) = scan_primitives::parallel::join(
+                        || detect_leaf(left, lh),
+                        || detect_leaf(right, rh),
                     );
-                    vec![left, right]
-                } else {
-                    acq_domains
-                        .iter()
-                        .zip(&leaf_regions)
-                        .map(|(&domain, &(_, half))| detect_leaf(domain, half))
-                        .collect()
-                };
-            paste_domains(&acq_domains, size, &leaf_masks, |mask| mask.as_ref())
+                    vec![a, b]
+                }
+                specs => specs.iter().map(|&(r, h)| detect_leaf(r, h)).collect(),
+            };
+            paste_domains(&domains, size, &leaf_masks, |mask| mask.as_ref())
         })
         .flatten();
     // Owned vertical tracks join the acquisition verdict, so every consumer
@@ -2511,7 +2495,8 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     );
     // Replayed ribbons and leaf-local edge detections must respect the
     // same print, including the one-pixel expansion used by crop detection.
-    let acquisition_edge_mask = match (acquisition_edge_mask, fold_print.as_deref()) {
+    let edge_print = union_optional_masks(fold_print.as_ref(), bands.as_ref());
+    let acquisition_edge_mask = match (acquisition_edge_mask, edge_print.as_deref()) {
         (Some(mask), Some(print)) => Some(Arc::new(
             mask.subtract(&scan_primitives::morphology::dilate(print, 1, 1)),
         )),
@@ -2729,6 +2714,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let photo_preservation_alpha = paste_domains(&domains, size, &modes, |mode| {
         mode.photo_preservation_alpha.as_ref()
     });
+    let band_alpha = bands
+        .as_deref()
+        .and_then(photo_tone_preservation_alpha)
+        .map(Arc::new);
+    let with_bands =
+        union_optional_gray_fields(photo_preservation_alpha.as_ref(), band_alpha.as_ref());
     let photographic_picture_mask = mode(|mode| mode.photographic_picture_mask.as_ref());
     let coherent_photo_mask = mode(|mode| mode.coherent_photo_mask.as_ref());
     let faint_stroke_masks = [0, 1].map(|index| {
@@ -2783,9 +2774,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         } else {
             None
         };
-        let photo_alpha = (tonal_mode || color_picture)
-            .then_some(photo_preservation_alpha.as_deref())
-            .flatten();
+
         // When manual content/picture/fill zones protect pixels overlapping the
         // perceived outside mask, apply quality normalization to a source that
         // keeps those protected pixels untouched instead of paper-filled.
@@ -2806,7 +2795,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             norm_input,
             model_exclusion,
             semantic_alpha,
-            photo_alpha,
+            if tonal_mode || color_picture {
+                with_bands.as_deref()
+            } else {
+                band_alpha.as_deref()
+            },
             text_vicinity_mask.as_deref(),
             illumination_preparation.expect("illumination preparation when normalizing"),
         ))
@@ -2824,9 +2817,16 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let [printed_faint_strokes, rejected_strokes] = faint_stroke_masks;
     let kept_strokes = paste_domains(&domains, size, &modes, |mode| mode.light_writing.as_ref())
         .or(printed_faint_strokes);
-    let kept_strokes = union_optional_masks(kept_strokes.as_ref(), fold_print.as_ref());
-    let kept_strokes = union_optional_masks(kept_strokes.as_ref(), bands.as_ref());
+    let kept_strokes = union_optional_masks(kept_strokes.as_ref(), edge_print.as_ref());
     let faint_stroke_masks = [kept_strokes, rejected_strokes];
+    let photo_preservation_alpha = if resolved_output_mode == ResolvedOutputMode::Bw
+        || resolved_output_mode == ResolvedOutputMode::Color
+            && !output_mode_recommendation.is_some_and(|r| r.diagnostics.significant_picture)
+    {
+        band_alpha
+    } else {
+        with_bands
+    };
     let output_picture = mode(|mode| mode.output_picture_mask.as_ref());
     let artifact = Arc::new(AnalysisArtifact {
         normalized,
