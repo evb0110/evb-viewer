@@ -96,8 +96,9 @@ impl<'a> Cache<'a> {
             return None;
         }
         let output = supervisor.restore_output(&decoded[split + 1..]).ok()?;
-        let pages = read_records(&output.path, self.count).ok()?;
+        let (pages, book_order) = read_records(&output.path, self.count).ok()?;
         self.unchanged(basis).then(|| Records {
+            book_order,
             output,
             basis: basis.clone(),
             detection: header.detection,
@@ -186,7 +187,7 @@ mod tests {
             output_mode: job::OutputMode::Grayscale,
             ..options.clone()
         };
-        let record = br#"{"pageNumber":1,"classification":"two-page-spread","confidence":0.9}"#;
+        let record = br#"{"pageNumber":1,"classification":"two-page-spread","confidence":0.9,"bookReadingOrder":"rtl"}"#;
         let mut bytes = 16_u64.to_le_bytes().to_vec();
         bytes.extend((16 + record.len() as u64).to_le_bytes());
         bytes.extend(record);
@@ -201,7 +202,7 @@ mod tests {
                 Vec::new(),
             );
             fs::write(records.path(), &bytes).unwrap();
-            records.pages = read_records(records.path(), 1).unwrap();
+            records.pages = read_records(records.path(), 1).unwrap().0;
             records.calibration = options.calibration_signature();
             let save = |report| {
                 cache
@@ -238,6 +239,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restored.pages[0].layout, job::Layout::Spread);
+        assert_eq!(
+            restored.book_order,
+            Some(crate::scan::settings::ReadingOrder::Rtl)
+        );
         assert_eq!(fs::read(restored.path()).unwrap(), bytes);
         assert_eq!(restored.summary["test"], 1);
         assert!(restored.fits(&basis, &gray));
@@ -334,7 +339,7 @@ mod tests {
                 Vec::new(),
             );
             fs::write(records.path(), &bytes).unwrap();
-            records.pages = read_records(records.path(), 1).unwrap();
+            records.pages = read_records(records.path(), 1).unwrap().0;
             records.calibration = options.calibration_signature();
             let report = json!({"pageCount": 1, "placementAnchorSummary": {"ok": true}});
             cache
