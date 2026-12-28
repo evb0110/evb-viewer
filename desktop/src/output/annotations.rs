@@ -61,7 +61,8 @@ impl Target {
                     .replace("{extensions}", form.extension()),
             ));
         }
-        let destination = Destination::select(path, &source.protected(), source.store.root())
+        let destination = source
+            .approve(path)
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))?;
         Ok(Self {
             source,

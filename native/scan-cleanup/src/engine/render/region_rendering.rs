@@ -1464,7 +1464,10 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                         &mut rendered_gray,
                         rendered_picture_mask.as_ref(),
                         rendered_faint_writing.as_ref(),
-                        rendered_manual_picture_mask.as_ref(),
+                        [
+                            rendered_manual_picture_mask.as_ref(),
+                            rendered_manual_protected_mask.as_ref(),
+                        ],
                         rendered_acquisition_edge_mask.as_ref(),
                         calibration,
                         options.dpi,
@@ -5313,10 +5316,11 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             ));
         }
         let conservative = ink_ownership_mask.is_some().then(|| binary.clone());
+        let protected = rendered_manual_protected_mask.map(|mask| picture_mask.or(mask));
         let (binary, removed_edge_bands) = suppress_scanner_edge_bands(
             &binary,
-            &rendered_gray,
-            picture_mask,
+            &rendered_source_gray,
+            protected.as_ref().unwrap_or(picture_mask),
             rendered_text_mask.as_ref(),
             options.dpi,
         );
