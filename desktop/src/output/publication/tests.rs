@@ -2770,6 +2770,97 @@ fn publication_flush_of_the_removed_plan_protects_the_commit_on_restart() {
 }
 
 #[test]
+fn an_export_marker_that_did_not_sync_waits_before_retiring_any_original() {
+    for replace in [false, true] {
+        for case in ["normal", "failed retirement", "lost marker"] {
+            let b = Batch::new();
+            let target = b.path("out.png");
+            if replace {
+                fs::write(&target, b"old").unwrap();
+            }
+            let root = b.store.join("export-recovery");
+            let watch = root.clone();
+            testing::on("atomic-directory-sync", move || {
+                if fs::read_dir(&watch)?
+                    .any(|entry| entry.is_ok_and(|entry| entry.path().join(COMMIT).is_file()))
+                {
+                    return Err(io::Error::other(drill::Forced));
+                }
+                Ok(())
+            });
+            let result = b
+                .select("out.png")
+                .write(&b.store, &|| Ok(()), |file| file.write_all(b"new"));
+            testing::clear();
+            let failure = result.unwrap_err();
+            assert!(
+                matches!(&failure, Failure::Unconfirmed(_, paths) if paths.len() == 1 && paths[0] == target)
+            );
+            let strings = crate::shell::catalog::Strings::default();
+            assert!(
+                failure
+                    .notice(&strings)
+                    .contains(strings.text("errors.export.completionUnconfirmed"))
+            );
+
+            let folder = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+            let plan = fs::read(folder.join(PLAN)).unwrap();
+            let files: Vec<Entry> = serde_json::from_slice(&plan).unwrap();
+            let file = &files[0];
+            let mark = folder.join(COMMIT);
+            assert_eq!(fs::read(&mark).unwrap(), b"1");
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(file.backup.exists(), replace);
+            if replace {
+                assert_eq!(fs::read(&file.backup).unwrap(), b"old");
+            }
+
+            // Even a later start must not settle a visible marker until its directory syncs.
+            testing::on("export-commit-sync", || {
+                Err(io::Error::other(drill::Forced))
+            });
+            let waiting = recover([b.store.as_path()]);
+            testing::clear();
+            assert_eq!(waiting.problems.len(), 1);
+            assert!(waiting.notices(&strings).iter().any(|notice| {
+                notice.contains(strings.text("errors.export.completionUnconfirmed"))
+            }));
+            assert!(mark.is_file() && folder.join(PLAN).is_file());
+            assert_eq!(file.backup.exists(), replace);
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+
+            if case == "lost marker" {
+                // Power loss can undo the unsynced rename. The previous bytes are still available.
+                fs::remove_file(&mark).unwrap();
+            } else if case == "failed retirement" {
+                testing::on("export-plan-removed", || {
+                    Err(io::Error::other(drill::Forced))
+                });
+                let waiting = recover([b.store.as_path()]);
+                testing::clear();
+                assert_eq!(waiting.problems.len(), 1);
+                assert!(mark.is_file());
+                assert_eq!(fs::read(&target).unwrap(), b"new");
+                // A plan deletion that has not been synced can come back, but its confirmed marker stays.
+                fs::write(folder.join(PLAN), &plan).unwrap();
+            }
+            settled(&b.store);
+            assert!(!folder.exists());
+            if case == "lost marker" {
+                if replace {
+                    assert_eq!(fs::read(&target).unwrap(), b"old");
+                } else {
+                    assert!(!target.exists());
+                }
+            } else {
+                assert_eq!(fs::read(&target).unwrap(), b"new");
+            }
+            assert!(!file.backup.exists());
+        }
+    }
+}
+
+#[test]
 fn publication_flush_stalled_second_file_cannot_race_a_new_export() {
     use crate::store::reach::drills;
     use std::{sync::mpsc, thread, time::Duration};

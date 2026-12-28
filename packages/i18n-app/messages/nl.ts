@@ -3091,6 +3091,9 @@ export default {
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
             partialBatch: 'Geëxporteerd: {complete}. Ontbrekend of niet gecontroleerd: {missing}.',
             originalKept: '{file} is behouden. De vorige versie staat ernaast als {kept}.',
+            originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
+            completionUnconfirmed:
+                'De bestanden zijn geschreven, maar de voltooiing van het schrijven kon op dit station niet worden bevestigd.',
             restoredOnNextStart:
                 'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
             unfinishedFile:

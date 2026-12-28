@@ -90,6 +90,19 @@ pub(super) enum Failure {
     Failed(io::Error),
     Kept(io::Error, Vec<Kept>),
     Recovery(io::Error, Vec<PathBuf>),
+    Unconfirmed(io::Error, Vec<PathBuf>),
+}
+
+#[derive(Debug)]
+enum PromotionError {
+    Failed(io::Error),
+    Unconfirmed(io::Error),
+}
+
+impl From<io::Error> for PromotionError {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
 }
 
 impl From<io::Error> for Failure {
@@ -282,7 +295,7 @@ impl Destination {
         let mut locks = Some(targets_in_order(&targets)?);
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
-        let result = (|| -> io::Result<()> {
+        let result = (|| -> Result<(), PromotionError> {
             for target in targets {
                 check()?;
                 check_target(&target.path, store)?;
@@ -296,7 +309,10 @@ impl Destination {
             promote(&files, journal.path(), cancel_until, check)
         })();
         let result = finish(&files, journal.path(), result);
-        if matches!(result, Err(Failure::Recovery(..))) {
+        if matches!(
+            result,
+            Err(Failure::Recovery(..) | Failure::Unconfirmed(..))
+        ) {
             journal.retain();
         } else {
             close(journal);
@@ -725,7 +741,7 @@ fn promote(
     folder: &Path,
     cancel_until: CancelUntil,
     check: &dyn Fn() -> io::Result<()>,
-) -> io::Result<()> {
+) -> Result<(), PromotionError> {
     for entry in files {
         drill::point("export-promote")?;
         check()?;
@@ -737,8 +753,12 @@ fn promote(
     if matches!(cancel_until, CancelUntil::CommitRecord) {
         check()?;
     }
-    fsio::write_atomic(&folder.join(COMMIT), b"1")?;
-    drill::point("export-committed")
+    fsio::write_atomic_checked(&folder.join(COMMIT), b"1").map_err(|error| match error {
+        fsio::AtomicWriteError::BeforeReplace(error) => PromotionError::Failed(error),
+        fsio::AtomicWriteError::AfterReplace(error) => PromotionError::Unconfirmed(error),
+    })?;
+    drill::point("export-committed")?;
+    Ok(())
 }
 
 /// The volume that holds the folder of these files now.
@@ -807,7 +827,23 @@ fn committed(folder: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
+fn finish(
+    files: &[Entry],
+    folder: &Path,
+    result: Result<(), PromotionError>,
+) -> Result<Vec<PathBuf>, Failure> {
+    // A visible marker is not yet a durable one. Keep everything needed to
+    // recover if that name disappears before the next successful directory sync.
+    let result = match result {
+        Ok(()) => Ok(()),
+        Err(PromotionError::Failed(error)) => Err(error),
+        Err(PromotionError::Unconfirmed(error)) => {
+            return Err(Failure::Unconfirmed(
+                error,
+                files.iter().map(|file| file.target.clone()).collect(),
+            ));
+        }
+    };
     // Successful promotion is definitive. A lost acknowledgement needs the marker.
     let committed = result.is_ok()
         || committed(folder).map_err(|error| {
@@ -888,6 +924,8 @@ pub(crate) struct Problem {
     pub record: Option<PathBuf>,
     /// The reader knows it already, or has nothing to know: every file of the export was a new one.
     is_told: bool,
+    /// A surviving commit marker has not passed directory sync yet.
+    commit_unconfirmed: bool,
     /// The replaced files that are still under a hidden name, each with the name it had.
     pub hidden: Vec<(PathBuf, PathBuf)>,
 }
@@ -923,6 +961,7 @@ impl From<io::Error> for Problem {
             error,
             record: None,
             is_told: false,
+            commit_unconfirmed: false,
             hidden: Vec::new(),
         }
     }
@@ -999,6 +1038,17 @@ impl Recovered {
             .iter()
             .filter_map(|it| it.notice(strings))
             .for_each(&mut plain);
+        if self
+            .problems
+            .iter()
+            .any(|problem| problem.commit_unconfirmed)
+        {
+            plain(
+                strings
+                    .text("errors.export.completionUnconfirmed")
+                    .to_owned(),
+            );
+        }
         let is_new = |problem: &Problem| !problem.is_told && problem.hidden.is_empty();
         if self.problems.iter().any(is_new) {
             plain(strings.text("errors.export.restoredOnNextStart").to_owned());
@@ -1326,6 +1376,16 @@ fn settle_record(
         hidden: files.iter().filter_map(Entry::hidden_original).collect(),
         ..error.into()
     };
+    // A surviving marker must be durable before settlement can remove originals.
+    if committed {
+        drill::point("export-commit-sync")
+            .and_then(|()| fsio::sync_dir(folder))
+            .map_err(|error| Problem {
+                is_told: false,
+                commit_unconfirmed: true,
+                ..waits(error)
+            })?;
+    }
     let absent = || {
         let target = files[0].target.display();
         let error = format!("no file of the export to {target} is there");
