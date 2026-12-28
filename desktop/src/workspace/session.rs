@@ -87,9 +87,16 @@ enum Job {
         window: String,
         /// The window its last tab went to.
         transfer: Option<(String, &'static str)>,
+        done: oneshot::Sender<()>,
     },
-    /// Answers once every job queued before it is done: true when every open window's last write succeeded.
+    /// True when all open windows are written and no removal is outstanding.
     Barrier(oneshot::Sender<bool>),
+}
+
+#[derive(Clone)]
+enum Retirement {
+    Queued,
+    Retry(Option<String>),
 }
 
 /// The checkpoint files and what is known of them, shared by the writing thread and the window that closes.
@@ -100,9 +107,8 @@ struct Ledger {
     closed: Arc<Mutex<HashSet<String>>>,
     /// Windows whose last write failed, so what they hold is not on disk yet.
     failed: Arc<Mutex<HashMap<String, Error>>>,
-    /// Closed windows whose file could not be deleted yet, each with the window its tabs went to.
-    /// Every later job tries again.
-    left: Arc<Mutex<BTreeMap<String, Option<String>>>>,
+    /// Only failed removals may be retried ahead of the next job.
+    left: Arc<Mutex<BTreeMap<String, Retirement>>>,
 }
 
 impl Ledger {
@@ -118,7 +124,7 @@ impl Ledger {
     /// Deletes the file of a window that closed. `heir` is the window its last tab went to.
     /// True once it is gone.
     fn remove(&self, window: &str, heir: Option<&String>) -> bool {
-        let mut closed = self.closed.lock().unwrap();
+        let mut closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
         closed.insert(window.to_owned());
         self.failed.lock().unwrap().remove(window);
         let removed = match heir {
@@ -134,7 +140,8 @@ impl Ledger {
             }
             // Said once. A tab that moved away belongs to the window that took it.
             Err(error) => {
-                if left.insert(window.to_owned(), heir.cloned()).is_none() {
+                let old = left.insert(window.to_owned(), Retirement::Retry(heir.cloned()));
+                if !matches!(old, Some(Retirement::Retry(_))) {
                     stderr_line!(
                         "evb-viewer-next: cannot remove a workspace checkpoint yet: {error}"
                     );
@@ -146,8 +153,10 @@ impl Ledger {
 
     fn remove_left(&self) {
         let left = self.left.lock().unwrap().clone();
-        for (window, heir) in left {
-            self.remove(&window, heir.as_ref());
+        for (window, state) in left {
+            if let Retirement::Retry(heir) = state {
+                self.remove(&window, heir.as_ref());
+            }
         }
     }
 
@@ -180,16 +189,20 @@ impl Ledger {
                 tag.filter(|_| is_written)
             }
             Job::Barrier(done) => {
-                let _ = done.send(self.failed.lock().unwrap().is_empty());
+                let clean =
+                    self.failed.lock().unwrap().is_empty() && self.left.lock().unwrap().is_empty();
+                let _ = done.send(clean);
                 None
             }
-            Job::Remove { window, transfer } => match transfer {
-                Some((heir, tag)) => self.remove(&window, Some(&heir)).then_some(tag),
-                None => {
-                    self.remove(&window, None);
-                    None
-                }
-            },
+            Job::Remove {
+                window,
+                transfer,
+                done,
+            } => {
+                let removed = self.remove(&window, transfer.as_ref().map(|t| &t.0));
+                let _ = done.send(());
+                transfer.filter(|_| removed).map(|(_, tag)| tag)
+            }
         };
         // Crash drills (BGK only): end the process the moment this write is durable.
         if let Some(tag) = tag {
@@ -807,37 +820,44 @@ fn unprotected_reason(cx: &App) -> Option<Error> {
     })
 }
 
-/// The writer retires the window in order and rejects later writes for it.
-fn queue_removal(writer: &Writer, window: &str, transfer: Option<(String, &'static str)>) {
-    if writer
-        .sender
-        .send(Job::Remove {
-            window: window.to_owned(),
-            transfer,
-        })
-        .is_err()
-    {
-        stderr_line!("evb-viewer-next: checkpoint writer stopped before workspace removal");
+/// A lost receipt means the writer stopped before or after accepting the job.
+fn retire(window: &str, transfer: Option<(String, &'static str)>, cx: &App) {
+    let Some(writer) = &cx.global::<Session>().writer else {
+        return;
+    };
+    let ledger = writer.ledger.clone();
+    if transfer.is_none() && (quit_ended(cx) || ends_app(Scope::Window, cx)) {
+        ledger.remove_left();
+        ledger.remove(window, None);
+        return;
     }
+    let window = window.to_owned();
+    ledger
+        .left
+        .lock()
+        .unwrap()
+        .insert(window.clone(), Retirement::Queued);
+    let (done, receipt) = oneshot::channel();
+    let _ = writer.sender.send(Job::Remove {
+        window: window.clone(),
+        transfer: transfer.clone(),
+        done,
+    });
+    cx.background_executor()
+        .spawn(async move {
+            if receipt.await.is_err() {
+                ledger.remove(&window, transfer.as_ref().map(|t| &t.0));
+            }
+        })
+        .detach();
 }
 
 pub fn retire_checkpoint(window: &str, cx: &App) {
-    if let Some(writer) = &cx.global::<Session>().writer {
-        if quit_ended(cx) || ends_app(Scope::Window, cx) {
-            // At shutdown the process must not exit ahead of the final removal.
-            writer.ledger.remove_left();
-            writer.ledger.remove(window, None);
-        } else {
-            queue_removal(writer, window, None);
-        }
-    }
+    retire(window, None, cx);
 }
 
-/// The last tab moved to `heir`. Mark the move durable only after the handover succeeds.
 pub fn retire_checkpoint_tagged(window: &str, heir: String, tag: &'static str, cx: &App) {
-    if let Some(writer) = &cx.global::<Session>().writer {
-        queue_removal(writer, window, Some((heir, tag)));
-    }
+    retire(window, Some((heir, tag)), cx);
 }
 
 /// Resolves once every checkpoint queued so far is on disk: false when one of them failed.
