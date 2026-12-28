@@ -243,6 +243,63 @@ impl<H: FileRequestIo> ByteSource for HostSource<H> {
     }
 }
 
+/// Page dictionaries often sit next to each other. After two overlapping probes,
+/// read a window in the direction of the walk. Isolated pages between large
+/// streams still cost just the requested bytes. Never share across file requests.
+#[derive(Default)]
+struct OpeningWindow {
+    last: Option<u64>,
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+struct OpeningSource<S> {
+    source: S,
+    len: u64,
+    window: std::cell::RefCell<OpeningWindow>,
+}
+
+impl<S: ByteSource> ByteSource for OpeningSource<S> {
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        const PROBE: u64 = evb_pdf_reader::pdf_source::FIRST_WINDOW_BYTES as u64;
+        const WINDOW: u64 = 8 * PROBE;
+        if out.len() as u64 != PROBE || offset.checked_add(PROBE).is_none_or(|end| end > self.len) {
+            return self.source.read_at(offset, out);
+        }
+        let end = offset + PROBE;
+        let mut window = self.window.borrow_mut();
+        let previous = window.last.replace(offset);
+        if offset < window.start || end > window.start + window.bytes.len() as u64 {
+            let Some(last) = previous.filter(|&at| at != offset && at.abs_diff(offset) < PROBE)
+            else {
+                return self.source.read_at(offset, out);
+            };
+            let (start, stop) = if offset < last {
+                (end.saturating_sub(WINDOW), end)
+            } else {
+                (offset, offset.saturating_add(WINDOW).min(self.len))
+            };
+            if stop - start == PROBE {
+                return self.source.read_at(offset, out);
+            }
+            window.start = start;
+            window.bytes.resize((stop - start) as usize, 0);
+            if self.source.read_at(start, &mut window.bytes).is_err() {
+                // A bad sector outside the requested range must not prevent opening.
+                window.bytes.clear();
+                return self.source.read_at(offset, out);
+            }
+        }
+        let at = (offset - window.start) as usize;
+        out.copy_from_slice(&window.bytes[at..at + out.len()]);
+        Ok(())
+    }
+
+    fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()> {
+        self.source.copy_range(offset, len, output)
+    }
+}
+
 struct HostSink<'a, H> {
     host: &'a H,
     len: &'a Cell<u64>,
@@ -739,6 +796,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             return Err("A read takes one source and no other input".into());
         }
         let len = self.source_len(0)?;
+        let opening_source = || OpeningSource {
+            source: self.source(0),
+            len,
+            window: Default::default(),
+        };
         match operation {
             ReadViewerSlice => {
                 let mut session = ViewerSourceSession::request(self.source(0), len)?;
@@ -768,11 +830,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             GetPageGeometry => FileReport::json(serde_json::to_vec(
                 &get_page_geometry_from_source(self.source(0), len, pages[0])?,
             )?),
-            ReadPageSizes => FileReport::json(read_page_geometry_table(
-                self.source(0),
-                len,
-                after_page != 0,
-            )?),
+            ReadPageSizes if after_page == 0 => {
+                FileReport::json(read_page_geometry_table(opening_source(), len, false)?)
+            }
+            ReadPageSizes => FileReport::json(read_page_geometry_table(self.source(0), len, true)?),
             AppendAdmission => {
                 let admission = if after_page == 0 {
                     append_admission_of_source(self.source(0), len)?
@@ -783,9 +844,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             ReadCatalog | ReadOpeningCatalog => {
                 let include_bookmarks = operation == ReadCatalog;
-                let source =
-                    &SourcePdf::open_catalog_projection(self.source(0), len, include_bookmarks)?
-                        .document;
+                let source = &if include_bookmarks {
+                    SourcePdf::open_catalog_projection(self.source(0), len, true)?.document
+                } else {
+                    SourcePdf::open_catalog_projection(opening_source(), len, false)?.document
+                };
                 let catalog = if tail.is_empty() {
                     let mut catalog = read_pdf_document_catalog_with_opening_page(source);
                     if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
