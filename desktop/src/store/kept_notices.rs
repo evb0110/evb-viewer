@@ -25,7 +25,7 @@
 use super::{drill, fsio, reach, witness};
 use crate::shell::catalog::Strings;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -635,11 +635,7 @@ fn read_map(file: &Path) -> io::Result<Notices> {
 }
 
 fn write_map(file: &Path, notices: &Notices) -> io::Result<()> {
-    let object: Map<String, Value> = notices
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
-    let mut bytes = serde_json::to_vec_pretty(&Value::Object(object))?;
+    let mut bytes = serde_json::to_vec_pretty(notices)?;
     bytes.push(b'\n');
     fsio::write_atomic(file, &bytes)
 }
@@ -1834,7 +1830,7 @@ mod tests {
         let name = Path::new(kept.as_str().unwrap()).file_name().unwrap();
         let (original, kept) = (dir.join("first.pdf"), dir.join(name));
         fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
-        let mut stored = Map::new();
+        let mut stored = serde_json::Map::new();
         stored.insert(normalize_key(&original), kept.to_str().unwrap().into());
         stored.insert("/odd.pdf".into(), Value::Null);
         fs::write(path(&dir), Value::Object(stored).to_string()).unwrap();

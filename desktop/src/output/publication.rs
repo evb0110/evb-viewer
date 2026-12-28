@@ -568,16 +568,11 @@ impl Entry {
             fsio::sync_install(&self.target)?;
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
-        if !is_moved(
-            &self.target,
-            self.staged.as_deref(),
-            self.exported.as_deref(),
-        )? || (witness::path_fact(&self.backup)?.is_some()
-            && !is_moved(
-                &self.backup,
-                self.before.as_deref(),
-                self.approved.as_deref(),
-            )?)
+        let staged = self.staged.as_deref();
+        let before = self.before.as_deref();
+        if !is_moved(&self.target, staged, self.exported.as_deref())?
+            || (witness::path_fact(&self.backup)?.is_some()
+                && !is_moved(&self.backup, before, self.approved.as_deref())?)
         {
             return Err(replace::changed());
         }
@@ -592,18 +587,15 @@ impl Entry {
         // Only a staged export stays out of the notice. A file that nothing proves to be ours may be the
         // reader's, also when it was changed since. Naming it removes nothing, so size and time are enough for
         // a record without contents, whatever number its drive has now.
-        let is_ours = |path: &Path| {
-            if self.exported.is_some() {
-                self.is_export(path)
-            } else {
-                is_moved(path, self.staged.as_deref(), None)
-            }
+        let staged = || match &self.exported {
+            Some(_) => self.is_export(&self.temp),
+            None => is_moved(&self.temp, self.staged.as_deref(), None),
         };
         let (before, approved) = (self.before.as_deref(), self.approved.as_deref());
         let hidden = if there(&self.backup) {
             &self.backup
         } else if there(&self.temp)
-            && !is_ours(&self.temp).unwrap_or(false)
+            && !staged().unwrap_or(false)
             && !is_moved(&self.target, before, approved).unwrap_or(false)
         {
             &self.temp
@@ -782,9 +774,7 @@ fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
     Ok(None)
 }
 
-/// Removes the record of a settled export, the plan first. A plan without its commit mark would make the next
-/// start undo the export, so while another program holds the plan, or its removal is not on the disk yet, the
-/// rest of the record waits for that start.
+/// Retire the plan durably before removing its commit mark and the rest of the journal.
 fn close(journal: OwnedScratch) {
     match retire_plan(journal.path()) {
         Ok(()) => drop(journal),
@@ -954,8 +944,7 @@ impl Recovered {
             }
         }
         // The reader's own file is out of sight, so this one comes at every start.
-        let hidden = self.problems.iter().filter_map(|it| it.notice(strings));
-        notices.extend(hidden);
+        notices.extend(self.problems.iter().filter_map(|it| it.notice(strings)));
         let is_new = |problem: &Problem| !problem.is_told && problem.hidden.is_empty();
         if self.problems.iter().any(is_new) {
             notices.push(strings.text("errors.export.restoredOnNextStart").to_owned());
@@ -1118,9 +1107,8 @@ fn recover_one(
             remove_record(folder)?;
         }
         for copy in copies {
-            recovered
-                .kept
-                .push(Kept::from_notice(copy, Some(folder), false));
+            let kept = Kept::from_notice(copy, Some(folder), false);
+            recovered.kept.push(kept);
         }
         return Ok(());
     }
@@ -1220,10 +1208,8 @@ fn settle_record(
         ..error.into()
     };
     let absent = || {
-        let error = format!(
-            "no file of the export to {} is there",
-            files[0].target.display()
-        );
+        let target = files[0].target.display();
+        let error = format!("no file of the export to {target} is there");
         waits(io::Error::new(io::ErrorKind::NotFound, error))
     };
     // An exclusive move can finish after the receiver has gone. Only a kept
@@ -1254,9 +1240,8 @@ fn settle_record(
                 found = volume(files)?;
             }
             let exported = committed && file.is_export(&file.target)?;
-            previous
-                .kept
-                .push(Kept::from_notice(notice, Some(folder), exported));
+            let kept = Kept::from_notice(notice, Some(folder), exported);
+            previous.kept.push(kept);
         }
     }
     let mut retained = !previous.kept.is_empty();

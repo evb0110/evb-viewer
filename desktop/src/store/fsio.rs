@@ -643,13 +643,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
         super::reach::still_wanted()?;
         fs::rename(source, target)
     };
-    move_by(
-        source,
-        target,
-        keep_source_on_error,
-        &|| Ok(()),
-        Some(fallback),
-    )
+    let last: Option<Fallback> = Some(fallback);
+    move_by(source, target, keep_source_on_error, &|| Ok(()), last)
 }
 
 pub(crate) fn linked(source: &Path, target: &Path) -> io::Result<bool> {
