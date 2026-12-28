@@ -690,6 +690,14 @@ pub trait Session: Send {
     fn process_id(&self) -> Option<u32>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Completed,
+    Failed,
+    Interrupted,
+    Unconfirmed,
+}
+
 /// What a provider reports. Each event belongs to the conversation that
 /// owns the channel; the chat drops it once that conversation is gone.
 #[derive(Clone, Debug, PartialEq)]
@@ -714,11 +722,14 @@ pub enum Event {
     Tool {
         call: Option<String>,
         name: String,
+        action: Option<String>,
+        target: Option<String>,
+        dry_run: bool,
     },
     /// A tool call returned: the turn goes on without it.
     ToolDone {
         call: Option<String>,
-        failed: Option<bool>,
+        outcome: ToolOutcome,
     },
     /// The provider waits to repeat a request; `None` once the request goes through.
     Retrying(Option<Retry>),
@@ -793,6 +804,109 @@ pub fn role_prompt() -> &'static str {
 /// `cmd.exe` drops the rest of the command after a line break.
 fn role_argument() -> String {
     role_prompt().replace('\n', " ")
+}
+
+/// Document/tab target for an allowlisted whole-artifact write. Returns `None`
+/// for non-allowlisted actions, non-object arguments, or conflicting tab IDs.
+pub(crate) fn action_target(action: &str, args: &serde_json::Value) -> Option<String> {
+    if !crate::assistant::mcp::can_settle_write(action) {
+        return None;
+    }
+    let map = args.as_object()?;
+    let outer_tab = map.get("tabId").and_then(|v| v.as_str()).map(str::trim);
+    let inner_tab = map
+        .get("input")
+        .and_then(|i| i.get("tabId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    if let (Some(a), Some(b)) = (outer_tab, inner_tab)
+        && a != b
+    {
+        return None;
+    }
+    let window = map
+        .get("windowId")
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| (n as u64).to_string())
+        .unwrap_or_default();
+    let tab = outer_tab.or(inner_tab).unwrap_or_default();
+    Some(format!("{window}|{tab}"))
+}
+
+pub(crate) fn tool_event(call: Option<&str>, raw: &str, args: &serde_json::Value) -> Event {
+    let name = raw.rsplit("__").next().unwrap_or(raw).to_owned();
+    let dry_run = name == "evb_run_action" && args["dryRun"] == true;
+    let action = (name == "evb_run_action" && !dry_run)
+        .then(|| args["id"].as_str().and_then(super::mcp::capability_info))
+        .flatten()
+        .map(|(id, _)| id.to_owned());
+    let target = action.as_deref().and_then(|id| action_target(id, args));
+    Event::Tool {
+        call: call.map(str::to_owned),
+        name,
+        action,
+        target,
+        dry_run,
+    }
+}
+
+fn result_payload(value: &serde_json::Value) -> Option<serde_json::Value> {
+    if value["structuredContent"].is_object() {
+        return Some(value["structuredContent"].clone());
+    }
+    let parse = |s: &str| {
+        serde_json::from_str::<serde_json::Value>(s)
+            .ok()
+            .filter(serde_json::Value::is_object)
+    };
+    if let Some(text) = value.as_str().or_else(|| value["content"].as_str()) {
+        return parse(text);
+    }
+    value
+        .as_array()
+        .or_else(|| value["content"].as_array())?
+        .iter()
+        .filter_map(|b| b["text"].as_str())
+        .find_map(parse)
+}
+
+pub(crate) fn tool_done_event(
+    call: Option<&str>,
+    is_error: Option<bool>,
+    status: Option<&str>,
+    result: &serde_json::Value,
+) -> Event {
+    let payload = result_payload(result);
+    let p = payload.as_ref();
+    let outcome = if matches!(
+        status,
+        Some("cancelled" | "canceled" | "interrupted" | "aborted")
+    ) || p.is_some_and(|d| {
+        d["ocr"]["outcome"] == "cancelled" || d["cancelled"] == true || d["stopped"] == true
+    }) {
+        ToolOutcome::Interrupted
+    } else if is_error == Some(true)
+        || matches!(status, Some("failed" | "error"))
+        || p.is_some_and(|d| d["ok"] == false || d["blocked"] == true)
+    {
+        ToolOutcome::Failed
+    } else if p.is_some_and(|d| {
+        d["recoveredChangesNotWritten"] == true
+            || d["pendingChangesAfterSave"] == true
+            || d["partial"] == true
+            || d["unconfirmed"] == true
+    }) {
+        ToolOutcome::Unconfirmed
+    } else if is_error == Some(false) || status == Some("completed") {
+        ToolOutcome::Completed
+    } else {
+        ToolOutcome::Unconfirmed
+    };
+    Event::ToolDone {
+        call: call.map(str::to_owned),
+        outcome,
+    }
 }
 
 #[cfg(all(test, unix))]
