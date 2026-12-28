@@ -1221,9 +1221,6 @@ pub fn convert(
     if read.page_count != summary.output_pages || summary.output_pages == 0 {
         return Err(protocol("page count"));
     }
-    if stop.stopped() {
-        return Err(None);
-    }
     Ok(Cleaned { output, summary })
 }
 

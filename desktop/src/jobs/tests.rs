@@ -1480,7 +1480,11 @@ fn damaged_adoption_does_not_consume_the_sound_result() {
     cleanup_done();
     fs::write(revision, b"pages 2").unwrap();
     for _ in 0..2 {
-        assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
+        let (dir, receipt) = Output::recover(&f.root, &store).pop().unwrap();
+        assert!(
+            checkpoint::waiting::act::<()>(&store, &dir, receipt.unwrap(), false, |_| panic!())
+                .is_err()
+        );
         assert_eq!(fs::read(&path).unwrap(), b"pages 1");
     }
 }
@@ -1516,4 +1520,65 @@ fn unavailable_results_are_distinct_from_an_empty_list() {
     assert!(Output::recover(&f.root, &store).is_empty());
     fs::write(f.root.join("finished-v1"), b"blocked").unwrap();
     assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
+}
+
+#[test]
+fn only_the_listed_result_can_be_opened_or_discarded() {
+    use checkpoint::waiting::act;
+    let f = Fixture::new("selected-result");
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    let out = finished_run(&f, &f.root);
+    out.validated(json!({})).unwrap();
+    let (dir, r) = Output::recover(&f.root, &store).pop().unwrap();
+    let r = r.unwrap();
+    let discard = |r| act::<()>(&store, &dir, r, true, |_| panic!("discard opened a PDF"));
+    assert!(discard(r.clone()).is_err(), "still owned by conversion");
+    let path = out.path.clone();
+    drop(out);
+    cleanup_done();
+    fs::write(&path, b"pages 2").unwrap();
+    assert!(act::<()>(&store, &dir, r.clone(), false, |_| panic!("bad content")).is_err());
+    fs::write(&path, b"pages 1").unwrap();
+    assert!(
+        act::<()>(&store, &dir, r.clone(), false, |_| Err(
+            io::ErrorKind::StorageFull.into()
+        ))
+        .is_err()
+    );
+    assert_eq!(
+        act(&store, &dir, r.clone(), false, |p| fs::read(p))
+            .unwrap()
+            .unwrap(),
+        b"pages 1"
+    );
+    assert!(Output::recover(&f.root, &store).is_empty());
+    drop(finished_run(&f, &f.root));
+    cleanup_done();
+    let (second, value) = Output::recover(&f.root, &store).pop().unwrap();
+    assert_eq!(dir, second);
+    assert!(discard(r).is_err());
+    discard(value.unwrap()).unwrap();
+    assert!(Output::recover(&f.root, &store).is_empty());
+}
+
+#[test]
+fn quit_after_engine_exit_keeps_the_unopened_report() {
+    let f = Fixture::new("quit-finished");
+    let supervisor = f.supervisor(1);
+    let (tx, rx) = mpsc::channel();
+    let mut job = spec(1, json!({"output":true}), true);
+    job.storage = Storage::Result(f.root.clone(), json!({"id":"finished-quit"}));
+    supervisor.submit(job, tx).unwrap();
+    let finished = ending(&rx);
+    assert!(supervisor.stop_all(true, Instant::now()));
+    drop(finished);
+    cleanup_done();
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    let mut results = Output::recover(&f.root, &store);
+    assert_eq!(results.len(), 1);
+    let (dir, r) = results.pop().unwrap();
+    assert_eq!(
+        fs::read(dir.join(r.unwrap()["file"].as_str().unwrap())).unwrap(),
+        b"pages 1"
+    );
 }

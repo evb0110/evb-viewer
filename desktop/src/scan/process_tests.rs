@@ -1559,7 +1559,7 @@ fn finished_scan_restarts_once() {
             assert_eq!(store.document_ids().unwrap().len(), 1);
         }
         if case == "parent" {
-            assert!(results.pop().unwrap().1.is_err());
+            assert_eq!(results.pop().unwrap().1.unwrap()["verify"], true);
         }
         let expected = usize::from(case == "full");
         if results.len() != expected {
@@ -1579,19 +1579,23 @@ fn finished_scan_restarts_once() {
                 fs::read(&path).unwrap(),
                 fs::read(root.join("expected")).unwrap()
             );
-            let made = PilotEdit::generated_as(
-                &store,
-                root.join("cleaned.pdf"),
-                &path,
-                Some(receipt["id"].as_str().unwrap().into()),
-            )
-            .unwrap();
+            let made =
+                jobs::checkpoint::waiting::act(&store, &dir, receipt.clone(), false, |path| {
+                    assert_eq!(crate::engine::read_page_sizes(path).unwrap().page_count, 1);
+                    PilotEdit::generated_as(
+                        &store,
+                        root.join("cleaned.pdf"),
+                        path,
+                        Some(receipt["id"].as_str().unwrap().into()),
+                    )
+                    .map_err(|e| io::Error::other(e.to_string()))
+                })
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 fs::read(made.working().unwrap().path.clone()).unwrap(),
                 fs::read(root.join("expected")).unwrap()
             );
-            jobs::checkpoint::waiting::consume(&dir, &store, receipt["id"].as_str().unwrap())
-                .unwrap();
             assert!(Output::recover(&profile, &store).is_empty());
             assert_eq!(store.document_ids().unwrap().len(), 1);
         }

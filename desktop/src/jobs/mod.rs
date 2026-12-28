@@ -1173,16 +1173,21 @@ impl Shared {
         }
     }
 
-    /// Ends an attempt. A stop asked for before the worker ended wins over
-    /// whatever the engine did meanwhile: its output is dropped.
+    /// A completed retained result wins over a late stop.
     fn end(self: &Arc<Self>, id: JobId, attempt: AttemptId, ending: Ending) {
         let mut state = self.lock();
         state.running -= 1;
         if let Some(job) = state.jobs.get_mut(&id).filter(|job| job.attempt == attempt) {
-            let report = match (job.phase, ending) {
-                (Phase::Stopping, _) | (_, Ending::Stopped) => Report::Cancelled,
-                (_, Ending::Completed { output, report }) => Report::Completed { output, report },
-                (_, Ending::Failed { error, retryable }) => Report::Failed { error, retryable },
+            let stopped = job.phase == Phase::Stopping;
+            let retained = matches!(job.spec.storage, Storage::Result(..));
+            let report = match ending {
+                Ending::Completed { output, report } if !stopped || retained => {
+                    Report::Completed { output, report }
+                }
+                Ending::Failed { error, retryable } if !stopped => {
+                    Report::Failed { error, retryable }
+                }
+                _ => Report::Cancelled,
             };
             job.phase = Phase::Ended;
             job.granted_mb = 0;

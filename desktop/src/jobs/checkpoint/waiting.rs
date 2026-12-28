@@ -89,6 +89,7 @@ fn read(dir: &Path) -> io::Result<Value> {
     if !id.starts_with("finished-") || !manifest::is_store_id(id) {
         return Err(fsio::invalid("bad result id"));
     }
+    receipt.as_object_mut().unwrap().remove("verify");
     receipt["file"] = payload(dir)?.to_string_lossy().as_ref().into();
     Ok(receipt)
 }
@@ -130,7 +131,7 @@ impl Output {
                     continue;
                 }
             };
-            let result = read(&entry).and_then(|r| {
+            let result = read(&entry).and_then(|mut r| {
                 let id = r["id"].as_str().unwrap();
                 let marker = store.root().join(format!(".{id}"));
                 if marker.try_exists()? {
@@ -142,14 +143,13 @@ impl Output {
                     fsio::remove_on_drive(&marker)?;
                     return Ok(None);
                 }
-                if store.leaves_alone(id)
-                    || store
-                        .root()
-                        .join(manifest::DOCUMENTS_DIR)
-                        .join(id)
-                        .try_exists()?
-                {
-                    return Err(fsio::invalid("existing adoption needs verification"));
+                let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
+                if store.leaves_alone(id) {
+                    return Err(fsio::invalid("adoption refused"));
+                }
+                if doc.try_exists()? {
+                    crate::store::meanwhile::read_manifest(&doc)?;
+                    r["verify"] = true.into();
                 }
                 Ok(Some(r))
             });
@@ -190,4 +190,53 @@ fn retire(dir: &Path) -> io::Result<()> {
         fsio::sync_dir(dir)?;
     }
     Ok(())
+}
+
+/// Only the worker holding this receipt may check, adopt or discard it.
+pub fn act<T>(
+    store: &Store,
+    dir: &Path,
+    mut r: Value,
+    discard: bool,
+    adopt: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let existing = r.as_object_mut().unwrap().remove("verify").is_some();
+    let owner = claim(dir, &r)?;
+    let id = r["id"].as_str().unwrap();
+    let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
+    let changed = || fsio::invalid("scan result changed or damaged");
+    if store.leaves_alone(id)
+        || store.root().join(format!(".{id}")).try_exists()?
+        || doc.try_exists()? != existing
+    {
+        return Err(changed());
+    }
+    let mut made = None;
+    if discard {
+        retire(dir)?;
+    } else {
+        let file = dir.join(r["file"].as_str().unwrap());
+        let hash = witness::content_of_path(&file, file.metadata()?.len())?;
+        if r.get("content").is_some_and(|v| v != &hash) {
+            return Err(changed());
+        }
+        if existing {
+            let m = crate::store::meanwhile::read_manifest(&doc)?;
+            let rev = m
+                .current
+                .filter(|v| v.id == 1 && m.next == 2 && m.destination.is_none())
+                .ok_or_else(changed)?;
+            if !witness::holds(&doc.join(rev.file), &hash)? {
+                return Err(changed());
+            }
+            fsio::sync_dir(doc.parent().unwrap())?;
+        } else {
+            made = Some(adopt(&file)?);
+        }
+        consume(dir, store, id)?;
+    }
+    if !Slot::waiting(dir) {
+        let _ = DirCheckpoints::discard(dir, owner);
+    }
+    Ok(made)
 }

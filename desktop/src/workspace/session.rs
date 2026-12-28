@@ -343,8 +343,10 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
+pub(super) mod finished;
+
 pub struct Session {
-    finished: Vec<crate::jobs::checkpoint::waiting::Entry>,
+    finished: finished::Results,
     writer: Option<Writer>,
     pub store: Option<Store>,
     profile: Option<PathBuf>,
@@ -466,7 +468,7 @@ pub fn install(
     let install_about_close_hook = !cx.has_global::<Session>();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
-        finished: Vec::new(),
+        finished: Default::default(),
         writer,
         store,
         recent,
@@ -3325,16 +3327,6 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    if let (Some(profile), Some(store)) = (profile_dir.clone(), store.clone()) {
-        let results = cx
-            .background_executor()
-            .spawn(async move { crate::jobs::Output::recover(&profile, &store) });
-        cx.spawn(async move |cx| {
-            let entries = results.await;
-            cx.update(|cx| cx.global_mut::<Session>().finished.extend(entries));
-        })
-        .detach();
-    }
     let mut recovery = match profile_dir.clone() {
         Some(profile) => {
             cx.background_executor()
@@ -3693,6 +3685,7 @@ pub async fn start(
     }
     finish_stable_import(cx);
     cx.update(finish_next_import);
+    cx.update(finished::refresh);
     empty_start
 }
 
