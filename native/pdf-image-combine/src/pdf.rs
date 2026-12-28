@@ -67,8 +67,8 @@ pub(crate) enum ImagePayload {
 pub(crate) struct ImagePage {
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) dpi_x: u32,
-    pub(crate) dpi_y: u32,
+    pub(crate) dpi_x: f64,
+    pub(crate) dpi_y: f64,
     pub(crate) color_space: &'static str,
     pub(crate) icc_profile: Option<Vec<u8>>,
     pub(crate) payload: ImagePayload,
@@ -1411,8 +1411,9 @@ impl<W: IoWrite> IoWrite for PdfWriter<W> {
     }
 }
 
-fn points(pixels: u32, dpi: u32) -> f64 {
-    pixels as f64 / dpi.max(1) as f64 * 72.0
+fn points(pixels: u32, dpi: f64) -> f64 {
+    let dpi = if dpi > 0.0 { dpi } else { 1.0 };
+    f64::from(pixels) / dpi * 72.0
 }
 
 fn validate_page_size(size: &PdfPageSize) -> Result<()> {
@@ -1761,8 +1762,8 @@ mod tests {
 
     #[test]
     fn computes_points_from_dpi() {
-        assert_eq!(points(300, 300), 72.0);
-        assert_eq!(points(144, 72), 144.0);
+        assert_eq!(points(300, 300.0), 72.0);
+        assert_eq!(points(144, 72.0), 144.0);
     }
 
     #[test]
@@ -1770,8 +1771,8 @@ mod tests {
         let page = ImagePage {
             width: 2,
             height: 2,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -1812,8 +1813,8 @@ mod tests {
         let page = ImagePage {
             width: 2,
             height: 2,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -2159,8 +2160,8 @@ mod tests {
         let page = ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -3042,8 +3043,8 @@ mod tests {
         let page = ImagePage {
             width: 2,
             height: 2,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -3324,8 +3325,8 @@ if (budgetExceededError) {
         let make_page = |color_space: &'static str, icc_profile: Vec<u8>| ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space,
             icc_profile: Some(icc_profile),
             payload: ImagePayload::Jpeg {
@@ -3365,8 +3366,8 @@ if (budgetExceededError) {
         let jpeg_page = ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::Jpeg {
@@ -3376,8 +3377,8 @@ if (budgetExceededError) {
         let flate_page = ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -3389,8 +3390,8 @@ if (budgetExceededError) {
         let jpx_page = ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::Jpx {
@@ -3413,8 +3414,8 @@ if (budgetExceededError) {
             ImagePage {
                 width: 1,
                 height: 1,
-                dpi_x: 72,
-                dpi_y: 72,
+                dpi_x: 72.0,
+                dpi_y: 72.0,
                 color_space: "DeviceGray",
                 icc_profile: None,
                 payload: ImagePayload::Jpeg {
@@ -3424,8 +3425,8 @@ if (budgetExceededError) {
             ImagePage {
                 width: 1,
                 height: 1,
-                dpi_x: 72,
-                dpi_y: 72,
+                dpi_x: 72.0,
+                dpi_y: 72.0,
                 color_space: "DeviceGray",
                 icc_profile: None,
                 payload: ImagePayload::Jpx {
@@ -3816,8 +3817,8 @@ if (budgetExceededError) {
         let plain = ImagePage {
             width: 2,
             height: 2,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::Jpeg {
@@ -3928,8 +3929,8 @@ if (budgetExceededError) {
         let make_1x1_page = |marker: u8| ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::Jpeg {
@@ -4259,8 +4260,8 @@ if (budgetExceededError) {
         let page = ImagePage {
             width: 1,
             height: 1,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::Jpeg {
@@ -4285,8 +4286,8 @@ if (budgetExceededError) {
         let page = ImagePage {
             width: 2,
             height: 2,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::Jpeg {
@@ -4448,8 +4449,8 @@ if (budgetExceededError) {
         let implicit_page = ImagePage {
             width: 200,
             height: 100,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -4555,8 +4556,8 @@ if (budgetExceededError) {
         let nonsquare_page = ImagePage {
             width: 600,
             height: 300,
-            dpi_x: 300,
-            dpi_y: 75,
+            dpi_x: 300.0,
+            dpi_y: 75.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
@@ -4606,8 +4607,8 @@ if (budgetExceededError) {
         let page = ImagePage {
             width: 2,
             height: 2,
-            dpi_x: 72,
-            dpi_y: 72,
+            dpi_x: 72.0,
+            dpi_y: 72.0,
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
