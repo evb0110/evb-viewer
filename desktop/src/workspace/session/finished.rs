@@ -99,13 +99,9 @@ fn run(choice: Option<(PathBuf, Value, bool)>, cx: &mut App) {
                 let name = r["name"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("missing name"))?;
-                PilotEdit::generated_as(
-                    &store,
-                    name.into(),
-                    file,
-                    Some(r["id"].as_str().unwrap().into()),
-                )
-                .map_err(|e| io::Error::other(e.to_string()))
+                let id = r["id"].as_str().unwrap().to_owned();
+                PilotEdit::generated_as(&store, name.into(), file, Some(id))
+                    .map_err(|e| io::Error::other(e.to_string()))
             })
         });
         (result, Output::recover(&profile, &store))

@@ -161,16 +161,20 @@ impl Output {
     }
 }
 
-fn claim(dir: &Path, expected: &Value) -> io::Result<File> {
+fn claim(dir: &Path, expected: &Value) -> io::Result<Slot> {
     let changed = || fsio::invalid("finished result changed or busy");
     if !dir.symlink_metadata()?.is_dir() {
         return Err(changed());
     }
-    let owner = DirCheckpoints::lock(dir, true)?.ok_or_else(changed)?;
+    let slot = Slot {
+        dir: dir.to_owned(),
+        owner: Some(DirCheckpoints::lock(dir, true)?.ok_or_else(changed)?),
+        resumed: false,
+    };
     if read(dir)? != *expected {
         return Err(changed());
     }
-    Ok(owner)
+    Ok(slot)
 }
 
 // Called with the result claim, only after the document and its parent are durable.
@@ -201,7 +205,7 @@ pub fn act<T>(
     adopt: impl FnOnce(&Path) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
     let existing = r.as_object_mut().unwrap().remove("verify").is_some();
-    let owner = claim(dir, &r)?;
+    let mut slot = claim(dir, &r)?;
     let id = r["id"].as_str().unwrap();
     let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
     let changed = || fsio::invalid("scan result changed or damaged");
@@ -236,7 +240,10 @@ pub fn act<T>(
         consume(dir, store, id)?;
     }
     if !Slot::waiting(dir) {
-        let _ = DirCheckpoints::discard(dir, owner);
+        let _ = DirCheckpoints::discard(dir, slot.owner.take().unwrap());
     }
     Ok(made)
 }
+
+#[cfg(all(test, unix))]
+mod tests;
