@@ -941,14 +941,14 @@ impl Viewer {
             .change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete)))
         {
             Ok(true) => {
-                let generation = edits.generation();
+                let content = edits.content();
                 let can_undo = edits.can_undo();
                 if !self.commit_edits(edits, cx) {
                     return false;
                 }
                 self.editor.select(None);
                 if can_undo {
-                    self.record_annotation_removed(generation);
+                    self.record_undo_notice(content, None);
                 }
                 self.record(json!({"event":"annotation-deleted"}));
                 true
@@ -1059,14 +1059,14 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.focus_link(key);
         }
-        self.release_annotation_for_link(cx);
+        self.release_annotation_focus(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Delete and the arrow keys act on the selected annotation, so none stays selected once a link
-    /// has the keyboard.
-    pub(super) fn release_annotation_for_link(&mut self, cx: &mut Context<Self>) {
+    /// Delete and the arrow keys act on the selected annotation, so none stays selected when focus
+    /// moves to a link or a passage.
+    pub(super) fn release_annotation_focus(&mut self, cx: &mut Context<Self>) {
         self.link_tip_leave(cx);
         crate::ui::arm_tooltips(cx);
         self.editor.note_tooltip.clear_keyboard();

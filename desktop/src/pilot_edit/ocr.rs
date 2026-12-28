@@ -210,12 +210,29 @@ impl PilotEdit {
                 _ => error,
             },
         )?;
-        let before = slot.as_ref().unwrap().state();
+        let check_destination = |document: &mut store::directory::DocumentDirectory| {
+            if let Some(read) = &basis.file_revision {
+                let destination = document
+                    .state()
+                    .destination
+                    .map_or_else(|| self.source.clone(), PathBuf::from);
+                if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
+                    || witness::path_fact(&destination).ok().flatten().as_ref() != proof.as_ref()
+                    || self.document.destination(document)?.is_none()
+                {
+                    return Err(file_changed());
+                }
+                self.document.describe_opened(document, None)?;
+            }
+            Ok(())
+        };
+        let document = slot.as_mut().ok_or_else(changed)?;
         // The run can have read the destination before its private copy became revision 1.
-        let expected = before.current.as_ref().map(|current| current.id);
-        if expected.unwrap_or(1) != basis.revision() {
+        if super::history_revision(document) != basis.revision() {
             return Err(changed());
         }
+        check_destination(document)?;
+        let before = document.state();
         if stopped() {
             return Err(Error::new("cancelled", "OCR stopped before adoption"));
         }
@@ -252,17 +269,8 @@ impl PilotEdit {
             }
             #[cfg(test)]
             store::drill::point("ocr-before-source-check")?;
-            if let Some(fact) = proof {
-                let destination = state
-                    .destination
-                    .map_or_else(|| self.source.clone(), PathBuf::from);
-                if witness::path_fact(&destination).ok().flatten() != Some(fact)
-                    || self.document.destination(document)?.is_none()
-                {
-                    return Err(file_changed());
-                }
-                self.document.describe_opened(document)?;
-            }
+            // The destination can change independently of the working revision.
+            check_destination(document)?;
             store::drill::delay_at("ocr-adoption");
             let (drafts, _, snapshot) = during.settle(during_save::Change::Ocr(review), next)?;
             if during.write() != Some(true) {
