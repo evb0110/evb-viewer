@@ -25,8 +25,9 @@ use crate::{
     ui::{IconButton, Popover, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    Role as A11y, SharedString, Window, deferred, div, prelude::*, px, rgba, svg,
+    AnyElement, App, ClickEvent, Entity, EntityInputHandler as _, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, Role as A11y, SharedString, Window, deferred, div, prelude::*, px,
+    rgba, svg,
 };
 use std::rc::Rc;
 
@@ -609,6 +610,476 @@ pub(super) fn stop(target: &Target, cx: &mut App) {
     cx.refresh_windows();
 }
 
+fn attachment_to_pasted(attachment: attachments::Attachment) -> Pasted {
+    let format = match attachment.mime.as_str() {
+        "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
+        "image/webp" => gpui::ImageFormat::Webp,
+        "image/gif" => gpui::ImageFormat::Gif,
+        "image/bmp" => gpui::ImageFormat::Bmp,
+        "image/tiff" => gpui::ImageFormat::Tiff,
+        "image/svg+xml" => gpui::ImageFormat::Svg,
+        _ => gpui::ImageFormat::Png,
+    };
+    let thumb = std::sync::Arc::new(gpui::Image::from_bytes(format, (*attachment.bytes).clone()));
+    Pasted { attachment, thumb }
+}
+
+/// Restores `outgoing` into the composer without overwriting newer typing:
+/// fills an empty composer directly, or appends text and images up to the limit
+/// (returning any excess images so nothing is lost).
+fn apply_outgoing_to_composer(
+    owner: &DocumentTab,
+    mut outgoing: Outgoing,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Outgoing> {
+    let (field, existing_text, existing_images) =
+        cx.global::<Assistant>().panels.get(owner).map(|p| {
+            (
+                p.field.clone(),
+                p.field.read(cx).text().to_owned(),
+                p.images.len(),
+            )
+        })?;
+    let merged_text = match (
+        existing_text.trim().is_empty(),
+        outgoing.shown.trim().is_empty(),
+    ) {
+        (true, _) => outgoing.shown.clone(),
+        (false, true) => existing_text,
+        (false, false) => format!("{existing_text}\n\n{}", outgoing.shown),
+    };
+    let current_len = field.read(cx).text().len();
+    field.update(cx, |field, cx| {
+        field.replace_text_in_range(Some(0..current_len), &merged_text, window, cx);
+    });
+    let room = attachments::MAX_IMAGES.saturating_sub(existing_images);
+    let excess: Vec<_> = outgoing
+        .images
+        .drain(room.min(outgoing.images.len())..)
+        .collect();
+    let to_add: Vec<_> = outgoing
+        .images
+        .into_iter()
+        .map(attachment_to_pasted)
+        .collect();
+    let strings = cx.global::<Settings>().active.strings.clone();
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.images.extend(to_add);
+        panel.error = (!excess.is_empty()).then(|| attachments::Refused::Limit.render(&strings));
+    }
+    focus_composer(owner, window, cx);
+    (!excess.is_empty()).then(|| Outgoing {
+        images: excess,
+        settings: outgoing.settings,
+        ..Outgoing::default()
+    })
+}
+
+/// Cancels one waiting message: returns text and images directly to an empty
+/// composer, or parks them in `panel.stashed_drafts` without a confirmation
+/// dialog so newer typing is preserved and nothing is lost.
+pub(super) fn cancel_waiting(
+    target: &Target,
+    queue_index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((key, _)) = key_of(target, cx) else {
+        return;
+    };
+    let (outgoing, remaining) = {
+        let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut() else {
+            return;
+        };
+        let Some(outgoing) = chats.cancel_queued(&key, queue_index) else {
+            return;
+        };
+        (
+            outgoing,
+            chats.get(&key).map_or(0, |c| c.queued_entries().len()),
+        )
+    };
+    let empty = cx
+        .global::<Assistant>()
+        .panels
+        .get(&target.owner)
+        .is_some_and(|p| empty_message(p.field.read(cx)) && p.images.is_empty());
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
+        && remaining <= 1
+    {
+        panel.waiting_expanded = false;
+    }
+    let stash = if empty {
+        apply_outgoing_to_composer(&target.owner, outgoing, window, cx)
+    } else {
+        Some(outgoing)
+    };
+    if let Some(draft) = stash
+        && let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
+    {
+        panel.stashed_drafts.push(draft);
+    }
+    runtime::trace(cx);
+    cx.refresh_windows();
+}
+
+pub(super) fn restore_stashed(
+    owner: &DocumentTab,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(outgoing) = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .and_then(|p| (index < p.stashed_drafts.len()).then(|| p.stashed_drafts.remove(index)))
+    else {
+        return;
+    };
+    if let Some(leftover) = apply_outgoing_to_composer(owner, outgoing, window, cx)
+        && let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
+    {
+        panel
+            .stashed_drafts
+            .insert(index.min(panel.stashed_drafts.len()), leftover);
+    }
+    runtime::trace(cx);
+    cx.refresh_windows();
+}
+
+pub(super) fn dismiss_stashed(owner: &DocumentTab, index: usize, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
+        && index < panel.stashed_drafts.len()
+    {
+        panel.stashed_drafts.remove(index);
+    }
+    cx.refresh_windows();
+}
+
+fn preview_line(shown: &str, image_count: usize, cx: &App) -> String {
+    let trimmed = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    match (trimmed.is_empty(), image_count) {
+        (true, 0) => String::new(),
+        (true, n) => format!("{} ({n})", text(cx, "assistant.imageAttachments")),
+        (false, 0) => trimmed,
+        (false, n) => format!("{trimmed} · {n}"),
+    }
+}
+
+fn strip_button(
+    id: impl Into<gpui::ElementId>,
+    selector: String,
+    label: String,
+    theme: Theme,
+    on_activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let act = Rc::new(on_activate);
+    let key_act = act.clone();
+    div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .role(A11y::Button)
+        .aria_label(SharedString::from(label))
+        .keyboard_control(theme)
+        .flex_none()
+        .rounded(px(tokens::RADIUS_SM))
+        .flex()
+        .items_center()
+        .justify_center()
+        .control_states(theme.raised, false)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && !event.keystroke.modifiers.modified()
+            {
+                key_act(window, cx);
+                cx.stop_propagation();
+            }
+        })
+}
+
+fn strip_card(id: &'static str, bg: gpui::Hsla, theme: Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex_none()
+        .min_w_0()
+        .mx(px(tokens::SPACE_9XL))
+        .mt(px(tokens::SPACE_3XL))
+        .rounded(px(tokens::RADIUS_2XL))
+        .border_1()
+        .border_color(theme.border)
+        .bg(bg)
+}
+
+fn render_waiting_strip(
+    owner: &DocumentTab,
+    target: Rc<Target>,
+    queued_items: Vec<(usize, String, usize)>,
+    expanded: bool,
+    theme: Theme,
+    bg: gpui::Hsla,
+    cx: &App,
+) -> Option<AnyElement> {
+    if queued_items.is_empty() {
+        return None;
+    }
+    let cancel_label = text(cx, "assistant.cancelWaiting");
+    let count = queued_items.len();
+    let mut strip = strip_card("assistant-waiting-strip", bg, theme)
+        .flex()
+        .flex_col();
+
+    let row_item = |row_idx: usize, queue_index: usize, shown: String, images: usize| {
+        let cancel_target = target.clone();
+        let label = cancel_label.clone();
+        div()
+            .id(("assistant-waiting-row", row_idx))
+            .debug_selector(move || format!("assistant-waiting-row-{row_idx}"))
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_LG))
+            .px(px(tokens::SPACE_7XL))
+            .py(px(tokens::SPACE_MD))
+            .when(row_idx > 0 || count > 1, |el| {
+                el.border_t_1().border_color(theme.border)
+            })
+            .when(count == 1, |el| {
+                el.child(
+                    svg()
+                        .path("ph:clock")
+                        .size(px(tokens::ICON_SIZE_XS))
+                        .flex_none()
+                        .text_color(theme.muted),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_color(theme.muted)
+                    .child(preview_line(&shown, images, cx)),
+            )
+            .child(
+                strip_button(
+                    ("assistant-waiting-cancel", row_idx),
+                    format!("assistant-waiting-cancel-{row_idx}"),
+                    label.clone(),
+                    theme,
+                    move |window, cx| cancel_waiting(&cancel_target, queue_index, window, cx),
+                )
+                .size(px(20.0))
+                .child(svg().path("ph:x").size(px(12.0)).text_color(theme.muted))
+                .app_tooltip(SharedString::from(label), ""),
+            )
+    };
+
+    if count == 1 {
+        let (queue_index, shown, images) = queued_items.into_iter().next().unwrap();
+        strip = strip.child(row_item(0, queue_index, shown, images));
+    } else {
+        let count_text = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .count("assistant.waitingCount", count);
+        let toggle_owner = owner.clone();
+        strip = strip.child(
+            strip_button(
+                "assistant-waiting-toggle",
+                "assistant-waiting-toggle".to_owned(),
+                count_text.clone(),
+                theme,
+                move |_, cx| {
+                    if let Some(p) = cx.global_mut::<Assistant>().panels.get_mut(&toggle_owner) {
+                        p.waiting_expanded = !p.waiting_expanded;
+                    }
+                    cx.refresh_windows();
+                },
+            )
+            .aria_expanded(expanded)
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_LG))
+            .px(px(tokens::SPACE_7XL))
+            .py(px(tokens::SPACE_MD))
+            .text_size(px(tokens::TEXT_SIZE_KICKER))
+            .text_color(theme.muted)
+            .child(
+                svg()
+                    .path("ph:clock")
+                    .size(px(tokens::ICON_SIZE_XS))
+                    .flex_none()
+                    .text_color(theme.muted),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(count_text))
+            .child(crate::ui::motion::caret(
+                svg()
+                    .size(px(tokens::ICON_SIZE_XS))
+                    .flex_none()
+                    .text_color(theme.dimmed),
+                expanded,
+            )),
+        );
+        if expanded {
+            for (row_idx, (queue_index, shown, images)) in queued_items.into_iter().enumerate() {
+                strip = strip.child(row_item(row_idx, queue_index, shown, images));
+            }
+        }
+    }
+    Some(strip.into_any_element())
+}
+
+fn render_stashed_strip(
+    owner: &DocumentTab,
+    stashed_previews: Vec<(String, usize)>,
+    theme: Theme,
+    bg: gpui::Hsla,
+    cx: &App,
+) -> Option<AnyElement> {
+    if stashed_previews.is_empty() {
+        return None;
+    }
+    let count = stashed_previews.len();
+    let last_idx = count - 1;
+    let summary = if count == 1 {
+        let p = preview_line(&stashed_previews[0].0, stashed_previews[0].1, cx);
+        if p.is_empty() {
+            cx.global::<Settings>()
+                .active
+                .strings
+                .count("assistant.keptDrafts", 1)
+        } else {
+            p
+        }
+    } else {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .count("assistant.keptDrafts", count)
+    };
+    let restore_label = text(cx, "assistant.restoreDraft");
+    let dismiss_label = text(cx, "assistant.dismissKeptDraft");
+    let restore_owner = owner.clone();
+    let dismiss_owner = owner.clone();
+
+    Some(
+        strip_card("assistant-stashed-strip", bg, theme)
+            .px(px(tokens::SPACE_7XL))
+            .py(px(tokens::SPACE_MD))
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_LG))
+            .child(
+                svg()
+                    .path("ph:arrow-counter-clockwise")
+                    .size(px(tokens::ICON_SIZE_XS))
+                    .flex_none()
+                    .text_color(theme.muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_color(theme.muted)
+                    .child(summary),
+            )
+            .child(
+                strip_button(
+                    "assistant-stashed-restore",
+                    "assistant-stashed-restore".to_owned(),
+                    restore_label.clone(),
+                    theme,
+                    move |window, cx| restore_stashed(&restore_owner, last_idx, window, cx),
+                )
+                .px(px(tokens::SPACE_LG))
+                .py(px(tokens::SPACE_XS))
+                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                .text_color(theme.text)
+                .child(restore_label),
+            )
+            .child(
+                strip_button(
+                    "assistant-stashed-dismiss",
+                    "assistant-stashed-dismiss".to_owned(),
+                    dismiss_label.clone(),
+                    theme,
+                    move |_, cx| dismiss_stashed(&dismiss_owner, last_idx, cx),
+                )
+                .size(px(20.0))
+                .child(svg().path("ph:x").size(px(12.0)).text_color(theme.muted))
+                .app_tooltip(SharedString::from(dismiss_label), ""),
+            )
+            .into_any_element(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composer_round_button(
+    id: &'static str,
+    icon: &'static str,
+    label: String,
+    disabled: bool,
+    focus: FocusHandle,
+    bg: gpui::Hsla,
+    border: Option<gpui::Hsla>,
+    fg: gpui::Hsla,
+    theme: Theme,
+    on_activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let act = Rc::new(on_activate);
+    let key_act = act.clone();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(A11y::Button)
+        .aria_label(SharedString::from(label.clone()))
+        .flex_none()
+        .size(px(tokens::CONTROL_HEIGHT_SM))
+        .rounded(px(tokens::RADIUS_FULL))
+        .bg(bg)
+        .when_some(border, |el, color| el.border_1().border_color(color))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(disabled, |el| {
+            el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                .cursor_default()
+        })
+        .when(!disabled, |el| {
+            el.track_focus(&focus.tab_stop(true))
+                .keyboard_control(theme)
+                .hover(|s| s.opacity(0.9))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        key_act(window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+        })
+        .child(
+            svg()
+                .path(icon)
+                .size(px(tokens::ICON_SIZE_MD))
+                .text_color(fg),
+        )
+        .app_tooltip(SharedString::from(label), "")
+}
+
 /// Renders compact outline preset chips (`Add bookmarks`, `Number pages`, `Do both`),
 /// wrapping cleanly onto a second row when narrow.
 pub(super) fn render_presets(
@@ -730,8 +1201,12 @@ pub(super) fn render_composer(
     field: Entity<Field>,
     popover_entity: Entity<Popover>,
     paste_image_focus: FocusHandle,
-    action_focus: FocusHandle,
+    send_focus: FocusHandle,
+    stop_focus: FocusHandle,
     pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)>,
+    queued_items: Vec<(usize, String, usize)>,
+    waiting_expanded: bool,
+    stashed_previews: Vec<(String, usize)>,
     composer_error: Option<String>,
     provider_notice: Option<AnyElement>,
     theme: Theme,
@@ -741,6 +1216,7 @@ pub(super) fn render_composer(
     let dark = cx.global::<Settings>().active.dark;
     let palette = crate::ui::contrast::palette(dark);
     let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
+    let strip_bg: gpui::Hsla = rgba(palette.bg_muted).into();
 
     let busy = status
         .is_some_and(|s| matches!(s, Status::Starting | Status::Streaming | Status::Stopping));
@@ -752,10 +1228,6 @@ pub(super) fn render_composer(
     let field_empty = field_read.text().is_empty() && !field_read.is_composing();
     let footer_padding = tokens::SPACE_3XL;
     let footer_gap = tokens::SPACE_3XL;
-    let picker_width = (field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
-        - 2.0 * tokens::CONTROL_HEIGHT_SM
-        - 2.0 * footer_gap)
-        .max(1.0);
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
@@ -784,101 +1256,56 @@ pub(super) fn render_composer(
                 .then(|| text(cx, "assistant.emptyDraft"))
         });
 
-    // While a turn runs, an empty composer stops it and a draft steers it.
-    let show_stop = busy && draft_empty && pasted.is_empty();
-    let action_disabled = if show_stop {
-        stopping
-    } else {
-        send_disabled_reason.is_some()
-    };
-    if action_disabled && action_focus.is_focused(window) {
+    // Send and Stop keep fixed side-by-side slots during a turn so typing the
+    // first letter never shifts Stop under the pointer.
+    let send_disabled = send_disabled_reason.is_some();
+    let stop_disabled = !busy || stopping;
+    if (send_disabled && send_focus.is_focused(window))
+        || (stop_disabled && stop_focus.is_focused(window))
+    {
         window.focus(&field_focus_handle, cx);
     }
     let field_focused = field_focus_handle.is_focused(window);
-    let action_icon = if show_stop { "ph:stop" } else { "ph:arrow-up" };
-    let action_label = if show_stop {
-        text(cx, "assistant.stop")
-    } else {
-        send_disabled_reason.clone().unwrap_or_else(|| {
-            text(
-                cx,
-                if busy {
-                    "assistant.sendSteer"
-                } else {
-                    "assistant.send"
-                },
-            )
-        })
-    };
-    let action_bg = if show_stop {
-        theme.error
-    } else {
-        theme.primary
-    };
-
-    let act_target = target.clone();
-    let key_target = target.clone();
-    let action_button = div()
-        .id(if show_stop {
-            "assistant-stop"
-        } else {
-            "assistant-send"
-        })
-        .debug_selector(move || {
-            if show_stop {
-                "assistant-stop".to_owned()
+    let send_label = send_disabled_reason.clone().unwrap_or_else(|| {
+        text(
+            cx,
+            if busy {
+                "assistant.sendSteer"
             } else {
-                "assistant-send".to_owned()
-            }
-        })
-        .role(A11y::Button)
-        .aria_label(SharedString::from(action_label.clone()))
-        .flex_none()
-        .size(px(tokens::CONTROL_HEIGHT_SM))
-        .rounded(px(tokens::RADIUS_FULL))
-        .bg(action_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(action_disabled, |el| {
-            el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                .cursor_default()
-        })
-        .when(!action_disabled, |el| {
-            el.track_focus(&action_focus.tab_stop(true))
-                .keyboard_control(theme)
-                .hover(|s| s.opacity(0.9))
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.prevent_default();
-                })
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    if show_stop {
-                        stop(&act_target, cx);
-                    } else {
-                        send(&act_target, window, cx);
-                    }
-                })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        if show_stop {
-                            stop(&key_target, cx);
-                        } else {
-                            send(&key_target, window, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                })
-        })
-        .child(
-            svg()
-                .path(action_icon)
-                .size(px(tokens::ICON_SIZE_MD))
-                .text_color(primary_fg),
+                "assistant.send"
+            },
         )
-        .app_tooltip(SharedString::from(action_label), "");
+    });
+    let stop_label = text(cx, "assistant.stop");
+
+    let send_target = target.clone();
+    let send_button = composer_round_button(
+        "assistant-send",
+        "ph:arrow-up",
+        send_label,
+        send_disabled,
+        send_focus,
+        theme.primary,
+        None,
+        primary_fg,
+        theme,
+        move |window, cx| send(&send_target, window, cx),
+    );
+    let stop_target = target.clone();
+    let stop_button = busy.then(|| {
+        composer_round_button(
+            "assistant-stop",
+            "ph:stop",
+            stop_label,
+            stopping,
+            stop_focus,
+            theme.elevated,
+            Some(theme.strong_border),
+            theme.text,
+            theme,
+            move |_, cx| stop(&stop_target, cx),
+        )
+    });
 
     let placeholder = if has_document {
         text(cx, "assistant.documentPlaceholder")
@@ -977,8 +1404,7 @@ pub(super) fn render_composer(
         );
     }
 
-    let picker_control =
-        picker::render_picker_control(owner, &popover_entity, px(picker_width), theme, window, cx);
+    let picker_control = picker::render_picker_control(owner, &popover_entity, theme, window, cx);
     let paste_button_owner = owner.clone();
     let paste_image_button = IconButton::new(
         "assistant-paste-image",
@@ -1090,33 +1516,58 @@ pub(super) fn render_composer(
                 .gap(px(footer_gap))
                 .px(px(footer_padding))
                 .pb(px(footer_padding))
-                .child(picker_control)
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .child(picker_control),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "assistant-composer-actions".to_owned())
                         .flex_none()
                         .flex()
                         .items_center()
                         .gap(px(footer_gap))
                         .child(paste_image_button)
-                        .child(action_button),
+                        .when_some(stop_button, |row, btn| row.child(btn))
+                        .child(send_button),
                 ),
         );
 
-    if let Some(notice) = provider_notice {
+    let waiting_strip = render_waiting_strip(
+        owner,
+        target,
+        queued_items,
+        waiting_expanded,
+        theme,
+        strip_bg,
+        cx,
+    );
+    let stashed_strip = render_stashed_strip(owner, stashed_previews, theme, strip_bg, cx);
+
+    if provider_notice.is_some() || waiting_strip.is_some() || stashed_strip.is_some() {
         div()
             .min_h_0()
             .flex_shrink(1.)
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("assistant-provider-notice-scroll")
-                    .min_h_0()
-                    .flex_shrink(1.)
-                    .max_h(px(f32::from(window.viewport_size().height) * 0.25))
-                    .overflow_y_scroll()
-                    .child(notice),
-            )
+            .when_some(provider_notice, |col, notice| {
+                col.child(
+                    div()
+                        .id("assistant-provider-notice-scroll")
+                        .min_h_0()
+                        .flex_shrink(1.)
+                        .max_h(px(f32::from(window.viewport_size().height) * 0.25))
+                        .overflow_y_scroll()
+                        .child(notice),
+                )
+            })
+            .when_some(waiting_strip, |col, strip| col.child(strip))
+            .when_some(stashed_strip, |col, strip| col.child(strip))
             .child(composer_card)
             .into_any_element()
     } else {

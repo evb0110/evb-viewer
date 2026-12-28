@@ -133,7 +133,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         open: inherited_open,
         field,
         scroll: ScrollHandle::new(),
-        buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+        buttons: (0..5).map(|_| cx.focus_handle().tab_stop(true)).collect(),
         chooser_focus: std::collections::HashMap::new(),
         focus_chooser: false,
         _field_watch: field_watch,
@@ -149,6 +149,8 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         copied: None,
         pending_send: None,
         checking_requested: false,
+        waiting_expanded: false,
+        stashed_drafts: Vec::new(),
     };
     cx.global_mut::<Assistant>()
         .panels
@@ -161,6 +163,7 @@ pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> bool {
         .is_some_and(|p| {
             p.pending_send.is_some()
                 || !p.images.is_empty()
+                || !p.stashed_drafts.is_empty()
                 || !composer::empty_message(p.field.read(cx))
         })
 }
@@ -543,6 +546,20 @@ fn mount_with_state(
         !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
     });
     let conversation_status = conversation.map(|c| c.status.clone());
+    let queued_items: Vec<(usize, String, usize)> = conversation
+        .map(|c| {
+            c.queued_entries()
+                .into_iter()
+                .map(|(index, text, images)| (index, text.to_owned(), images))
+                .collect()
+        })
+        .unwrap_or_default();
+    let waiting_expanded = panel.waiting_expanded && queued_items.len() > 1;
+    let stashed_previews: Vec<(String, usize)> = panel
+        .stashed_drafts
+        .iter()
+        .map(|d| (d.shown.clone(), d.images.len()))
+        .collect();
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
         .get(&instance_id)
@@ -625,7 +642,11 @@ fn mount_with_state(
         popover_entity,
         buttons[0].clone(),
         buttons[2].clone(),
+        buttons[4].clone(),
         pasted,
+        queued_items,
+        waiting_expanded,
+        stashed_previews,
         composer_error,
         banner_el,
         theme,

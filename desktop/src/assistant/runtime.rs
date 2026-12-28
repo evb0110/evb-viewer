@@ -95,6 +95,10 @@ pub struct Panel {
     pub pending_send: Option<PendingSend>,
     /// True while an explicit "Try again" check is running for this panel.
     pub checking_requested: bool,
+    /// Whether the multi-message waiting strip above the composer is expanded.
+    pub waiting_expanded: bool,
+    /// Cancelled waiting messages kept reachable when the composer already held a draft.
+    pub stashed_drafts: Vec<super::chat::Outgoing>,
 }
 
 /// An instance's reported models: read once, when the user first opens its

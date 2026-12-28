@@ -290,6 +290,8 @@ impl RenderOnce for PopoverElement {
         let mut wrapper = div()
             .id(self.id.clone())
             .relative()
+            .min_w_0()
+            .max_w_full()
             .child(self.trigger)
             .child(
                 canvas(

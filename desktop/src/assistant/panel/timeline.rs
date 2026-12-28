@@ -242,6 +242,8 @@ struct CachedPageBlock {
     linked: SharedString,
 }
 
+const PHASE_HOLD: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 struct TimelineState {
     open_work_groups: HashSet<u64>,
@@ -251,6 +253,39 @@ struct TimelineState {
     page_link_cache: HashMap<(usize, usize), CachedPageBlock>,
     busy: bool,
     timer_task: Option<Task<()>>,
+    /// Throttled active-turn phase `(turn, label_key, shown_since)` so rapid tool
+    /// transitions never flash faster than ~1 s and model waits keep the last phase.
+    active_phase: Option<(u64, &'static str, std::time::Instant)>,
+}
+
+impl TimelineState {
+    fn sync_active_phase(
+        &mut self,
+        turn: Option<u64>,
+        latest: Option<&'static str>,
+        now: std::time::Instant,
+    ) -> Option<&'static str> {
+        let Some(turn) = turn else {
+            self.active_phase = None;
+            return None;
+        };
+        if self.active_phase.is_some_and(|(t, _, _)| t != turn) {
+            self.active_phase = None;
+        }
+        let Some(next) = latest else {
+            return self.active_phase.map(|(_, key, _)| key);
+        };
+        match self.active_phase {
+            Some((_, current, _)) if current == next => Some(current),
+            Some((_, current, since)) if now.saturating_duration_since(since) < PHASE_HOLD => {
+                Some(current)
+            }
+            _ => {
+                self.active_phase = Some((turn, next, now));
+                Some(next)
+            }
+        }
+    }
 }
 
 fn resolve_page_links(target: Option<&Rc<Target>>, cx: &App) -> Option<crate::ui::PageLinks> {
@@ -571,43 +606,26 @@ fn render_assistant_message(
     stack.into_any_element()
 }
 
-fn render_working_status(
+fn active_turn_status_parts(
     status: &Status,
     elapsed_secs: u64,
     retry: Option<&Retry>,
+    phase_key: Option<&'static str>,
     strings: &Strings,
-    theme: Theme,
-    mono: &'static str,
-) -> AnyElement {
-    let retry = retry.filter(|_| !matches!(status, Status::Stopping));
-    let spoken = retry.map_or_else(
-        || working_status_text(status, elapsed_secs, strings),
-        |retry| retry_text(retry, strings),
-    );
-    let mut row = div()
-        .id("assistant-status")
-        .debug_selector(|| "assistant-status".to_owned())
-        .role(A11y::Status)
-        .aria_label(SharedString::from(spoken.clone()))
-        .flex()
-        .items_center()
-        .py(px(tokens::SPACE_LG))
-        .text_size(px(tokens::TEXT_SIZE_KICKER))
-        .text_color(theme.muted);
-    if retry.is_some() || matches!(status, Status::Stopping) {
-        row = row.child(spoken);
-    } else {
-        let template = strings.text("assistant.workingFor");
-        if let Some((before, after)) = template.split_once("{seconds}") {
-            row = row
-                .when(!before.is_empty(), |r| r.child(before.to_owned()))
-                .child(div().font_family(mono).child(elapsed_secs.to_string()))
-                .when(!after.is_empty(), |r| r.child(after.to_owned()));
-        } else {
-            row = row.font_family(mono).child(spoken);
-        }
+) -> (String, Option<String>) {
+    if let Some(retry) = retry.filter(|_| !matches!(status, Status::Stopping)) {
+        return (retry_text(retry, strings), None);
     }
-    row.into_any_element()
+    if matches!(status, Status::Stopping) {
+        return (strings.text("assistant.stopping").to_owned(), None);
+    }
+    if let Some(phase) = phase_key {
+        return (
+            strings.text(phase).to_owned(),
+            Some(format!("{elapsed_secs}s")),
+        );
+    }
+    (working_status_text(status, elapsed_secs, strings), None)
 }
 
 fn sync_timeline_timer(timeline_state: &Entity<TimelineState>, busy: bool, cx: &mut App) {
@@ -705,6 +723,18 @@ pub(super) fn render_timeline(
             conversation,
             page_links.as_ref().map(|links| &links.target),
         );
+        let active_turn = conversation
+            .filter(|c| c.busy())
+            .and_then(Conversation::active_turn);
+        let latest_phase = active_turn.and_then(|turn| {
+            let items: Vec<&WorkItem> = conversation?
+                .work_items
+                .iter()
+                .filter(|item| item.turn == turn)
+                .collect();
+            work::active_phase_key(&items)
+        });
+        state.sync_active_phase(active_turn, latest_phase, std::time::Instant::now());
         let answer = conversation.and_then(|c| c.completed_answer);
         if state.scroll_follow.last_session_key != session_key || !window.is_a11y_active() {
             state.announcement = None;
@@ -776,7 +806,6 @@ fn render_timeline_contents(
     let dark = cx
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
-    let mono = crate::ui::mono_font(cx);
     let palette = crate::ui::contrast::palette(dark);
     let user_bg: Hsla = rgba(palette.bg_muted).into();
     let waiting_on_check = cx
@@ -786,6 +815,7 @@ fn render_timeline_contents(
         .is_some_and(|p| p.pending_send.is_some());
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
+    let active_phase_key = timeline_state.read(cx).active_phase.map(|(_, key, _)| key);
 
     let scrollbar_gutter = tokens::SPACE_15XL;
     let mut content = div()
@@ -858,34 +888,74 @@ fn render_timeline_contents(
                 .when_some(presets, |el, presets| el.child(presets)),
         );
     } else if let Some(conversation) = conversation {
-        let rows = build_timeline_rows(conversation);
-        let active_turn_first_row = conversation
+        let active_turn = conversation
             .busy()
-            .then(|| {
-                let active_turn = conversation.active_turn()?;
-                rows.iter().position(|row| match row {
-                    TimelineRow::Work { turn, .. } => *turn == active_turn,
-                    TimelineRow::Message { message, .. } => {
-                        message.role != Role::User && message.turn == Some(active_turn)
-                    }
-                })
-            })
+            .then(|| conversation.active_turn())
             .flatten();
+        let active_items: Vec<&WorkItem> = active_turn
+            .map(|turn| {
+                conversation
+                    .work_items
+                    .iter()
+                    .filter(|item| item.turn == turn)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let phase_key = active_phase_key.or_else(|| work::active_phase_key(&active_items));
+        let rows = build_timeline_rows(conversation);
+        let active_turn_first_row = active_turn.and_then(|turn| {
+            rows.iter().position(|row| match row {
+                TimelineRow::Work { turn: t, .. } => *t == turn,
+                TimelineRow::Message { message, .. } => {
+                    message.role != Role::User && message.turn == Some(turn)
+                }
+            })
+        });
+        let render_active_busy = |cx: &App| {
+            let group_id = active_items.first().map_or(0, |item| item.id);
+            let is_open = !active_items.is_empty() && open_work_groups.contains(&group_id);
+            let toggle_state = timeline_state.clone();
+            let (label, elapsed) = active_turn_status_parts(
+                &conversation.status,
+                conversation.elapsed_turn_seconds(),
+                conversation.retry.as_ref(),
+                phase_key,
+                strings,
+            );
+            work::render_active_turn_work(
+                owner,
+                group_id,
+                label,
+                elapsed,
+                &active_items,
+                is_open,
+                move |next, _, cx| {
+                    toggle_state.update(cx, |state, cx| {
+                        if next {
+                            state.open_work_groups.insert(group_id);
+                        } else {
+                            state.open_work_groups.remove(&group_id);
+                        }
+                        cx.notify();
+                    });
+                },
+                panel_copied,
+                strings,
+                theme,
+                cx,
+            )
+        };
 
         let settlements = work::write_settlements(&conversation.work_items);
         for (row_index, row) in rows.iter().enumerate() {
             if conversation.busy() && active_turn_first_row == Some(row_index) {
-                content = content.child(render_working_status(
-                    &conversation.status,
-                    conversation.elapsed_turn_seconds(),
-                    conversation.retry.as_ref(),
-                    strings,
-                    theme,
-                    mono,
-                ));
+                content = content.child(render_active_busy(cx));
             }
             match row {
                 TimelineRow::Work { id, turn, items } => {
+                    if active_turn == Some(*turn) {
+                        continue;
+                    }
                     let group_id = *id;
                     let is_open = open_work_groups.contains(&group_id);
                     let toggle_state = timeline_state.clone();
@@ -1238,58 +1308,8 @@ fn render_timeline_contents(
             }
         }
 
-        // A steer waits, shown, until the interrupted turn settles.
-        for (index, queued) in conversation.queued().into_iter().enumerate() {
-            let role_label = strings.text("assistant.roleUser");
-            let sending = strings.text("assistant.sending");
-            let spoken = format!("{role_label} · {sending}: {queued}");
-            content = content.child(
-                div()
-                    .id(("assistant-queued", index))
-                    .role(A11y::ListItem)
-                    .aria_label(SharedString::from(spoken))
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .pb(px(tokens::SPACE_12XL))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .px(px(tokens::SPACE_9XL))
-                            .py(px(tokens::SPACE_3XL))
-                            .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(user_bg)
-                            .text_color(theme.muted)
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
-                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                            .whitespace_normal()
-                            .child(queued.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .pt(px(tokens::SPACE_SM))
-                            .text_size(px(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .child(sending.to_owned()),
-                    ),
-            );
-        }
-
         if conversation.busy() && active_turn_first_row.is_none() {
-            content = content.child(render_working_status(
-                &conversation.status,
-                conversation.elapsed_turn_seconds(),
-                conversation.retry.as_ref(),
-                strings,
-                theme,
-                mono,
-            ));
+            content = content.child(render_active_busy(cx));
         }
     }
 
@@ -2792,5 +2812,195 @@ mod tests {
         });
         assert!(cx.debug_bounds("assistant-error-1").is_none());
         assert!(cx.debug_bounds("assistant-notice-1").is_some());
+    }
+
+    #[gpui::test]
+    fn scripted_long_run_with_fast_tools_and_pauses_never_shows_completion_before_turn_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // 1. All 9 locales have every new phase and waiting/kept-draft string.
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for key in [
+                "assistant.work.phaseReadingPages",
+                "assistant.work.phaseCheckingPageNumbers",
+                "assistant.work.phaseMatchingContents",
+                "assistant.work.phaseAddingBookmarks",
+                "assistant.work.phaseSaving",
+                "assistant.cancelWaiting",
+                "assistant.restoreDraft",
+                "assistant.dismissKeptDraft",
+            ] {
+                assert_ne!(strings.text(key), key, "{code} missing {key}");
+            }
+            for count in [1usize, 2, 5] {
+                assert_ne!(
+                    strings.count("assistant.waitingCount", count),
+                    "assistant.waitingCount",
+                    "{code} missing waitingCount"
+                );
+                assert_ne!(
+                    strings.count("assistant.keptDrafts", count),
+                    "assistant.keptDrafts",
+                    "{code} missing keptDrafts"
+                );
+            }
+        }
+
+        // 2. Phase rate-limiting: rapid 0.2s tool changes never flash; pauses keep the last phase.
+        let mut state = TimelineState::default();
+        let t0 = std::time::Instant::now();
+        let make_item =
+            |id: u64, tool: &str, action: Option<&str>, status: WorkItemStatus| WorkItem {
+                id,
+                turn: 7,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status,
+                tool_name: Some(tool.into()),
+                action: action.map(str::to_owned),
+                target: None,
+                dry_run: false,
+                call: None,
+                detail: None,
+                text: String::new(),
+            };
+        let read_done = make_item(
+            1,
+            "evb_read_document_pages",
+            None,
+            WorkItemStatus::Completed,
+        );
+        let nums_done = make_item(
+            2,
+            "evb_read_action",
+            Some("page_labels.read"),
+            WorkItemStatus::Completed,
+        );
+        let toc_done = make_item(
+            3,
+            "evb_read_action",
+            Some("toc.read"),
+            WorkItemStatus::Completed,
+        );
+        let bm_running = make_item(
+            4,
+            "evb_run_action",
+            Some("bookmarks.apply_plan"),
+            WorkItemStatus::Streaming,
+        );
+        let mut thinking = make_item(5, "", None, WorkItemStatus::Streaming);
+        thinking.kind = WorkItemKind::Reasoning;
+
+        assert_eq!(
+            state.sync_active_phase(Some(7), work::active_phase_key(&[&read_done]), t0),
+            Some("assistant.work.phaseReadingPages")
+        );
+        // 0.2 s later a fast second tool finishes -> phase holds (no 0.2s flicker).
+        assert_eq!(
+            state.sync_active_phase(
+                Some(7),
+                work::active_phase_key(&[&read_done, &nums_done]),
+                t0 + Duration::from_millis(200),
+            ),
+            Some("assistant.work.phaseReadingPages")
+        );
+        // After 1.0 s the phase advances to the latest action and holds during a model pause + reasoning.
+        assert_eq!(
+            state.sync_active_phase(
+                Some(7),
+                work::active_phase_key(&[&read_done, &nums_done, &toc_done, &thinking]),
+                t0 + Duration::from_millis(1050),
+            ),
+            Some("assistant.work.phaseMatchingContents")
+        );
+        // Another second later, bookmarks write updates cleanly.
+        assert_eq!(
+            state.sync_active_phase(
+                Some(7),
+                work::active_phase_key(&[&read_done, &nums_done, &toc_done, &bm_running]),
+                t0 + Duration::from_millis(2100),
+            ),
+            Some("assistant.work.phaseAddingBookmarks")
+        );
+        // Turn end clears active phase.
+        assert_eq!(
+            state.sync_active_phase(None, None, t0 + Duration::from_millis(2500)),
+            None
+        );
+
+        // 3. Visual GPUI check: between completed tool calls while the turn is still Streaming,
+        //    only ONE stable busy row (`assistant-status`) renders — NEVER a finished work group.
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::assistant::runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let owner = DocumentTab {
+            tab: "busy-phase".into(),
+            document: Some(7),
+        };
+        let (key, _chat_dir) = cx.update(|cx| {
+            super::super::ensure(&owner, cx);
+            let mut prompt = test_message(Role::User, "Add bookmarks for this book.", None);
+            prompt.turn = Some(7);
+            install_test_chat(
+                &owner,
+                vec![prompt],
+                vec![read_done.clone(), nums_done.clone()],
+                cx,
+            )
+        });
+        cx.update(|cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            chat.set_active_turn_for_test(Some(7));
+            chat.turn_started_at = Some(std::time::Instant::now());
+        });
+        let handle = cx.open_window(size(px(320.), px(420.)), |_, _| TimelineHarness {
+            owner: owner.clone(),
+            key: key.clone(),
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("assistant-status").is_some(),
+            "busy turn must always show the single busy status row"
+        );
+        assert!(
+            visual.debug_bounds("assistant-work-group-1").is_none(),
+            "active turn must never show a completed work group while still running"
+        );
+        // Expanding the busy row reveals the single actions in history while still running.
+        let trigger = visual
+            .debug_bounds("assistant-work-disclosure-1-trigger")
+            .expect("busy row with actions must be expandable");
+        visual.simulate_click(trigger.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("assistant-work-entry-1-0").is_some());
+        assert!(visual.debug_bounds("assistant-work-entry-1-1").is_some());
+
+        // Only once the turn actually ends does the finished work group appear.
+        visual.update(|window, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Idle;
+            chat.turn_outcomes.insert(7, WorkItemStatus::Completed);
+            window.draw(cx).clear(cx);
+        });
+        assert!(visual.debug_bounds("assistant-status").is_none());
+        assert!(visual.debug_bounds("assistant-work-group-1").is_some());
     }
 }

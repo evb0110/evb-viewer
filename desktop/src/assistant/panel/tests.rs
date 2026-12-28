@@ -2872,7 +2872,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
         conversation.status = Status::Streaming;
-        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[4].clone();
         window.draw(cx).clear(cx);
         window.focus(&action_focus, cx);
         window.draw(cx).clear(cx);
@@ -2902,7 +2902,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
         let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
         conversation.status = Status::Streaming;
-        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[4].clone();
         window.draw(cx).clear(cx);
         window.focus(&action_focus, cx);
         window.draw(cx).clear(cx);
@@ -4179,5 +4179,178 @@ fn probe_blocked_uses_localized_notice_and_secret_paste_failure_reports_error(
             !error.contains("sk-super-secret-value-never-echo"),
             "panel.error must never leak secret text: {error}"
         );
+    });
+}
+
+#[gpui::test]
+fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts_and_images(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_tmp, owner, key, _host, visual) = setup_send_harness(cx, "composer-pr2");
+    visual.simulate_resize(gpui::size(gpui::px(960.), gpui::px(600.)));
+    visual.update(|window, cx| {
+        crate::shell::settings::Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AssistantWidth(320.0),
+            cx,
+        );
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+        window.draw(cx).clear(cx);
+    });
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+
+    // 1. Fixed side-by-side Send and Stop during a busy turn: typing the first letter
+    //    never moves Stop (or Send) by even 1 px, and all footer controls fit at 320 px.
+    let stop_before = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop must be visible while busy");
+    let send_before = visual
+        .debug_bounds("assistant-send")
+        .expect("Send must stay at its fixed slot beside Stop while busy");
+    let picker_before = visual
+        .debug_bounds("assistant-model-picker-trigger")
+        .expect("model picker trigger");
+    let actions_before = visual
+        .debug_bounds("assistant-composer-actions")
+        .expect("composer footer action cluster");
+    assert!(
+        stop_before.right() <= send_before.left() + gpui::px(0.5),
+        "Stop must sit to the left of Send: stop={stop_before:?} send={send_before:?}"
+    );
+    assert!(
+        picker_before.right() < actions_before.left(),
+        "model picker must truncate before the footer actions at 320 px: picker={picker_before:?} actions={actions_before:?}"
+    );
+
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "First follow-up", window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let stop_after = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop must remain visible while typing during a turn");
+    let send_after = visual
+        .debug_bounds("assistant-send")
+        .expect("Send must remain visible while typing during a turn");
+    assert_eq!(
+        stop_after, stop_before,
+        "Stop must never move under the pointer when the first letter is typed"
+    );
+    assert_eq!(
+        send_after, send_before,
+        "Send must stay at its fixed slot when typing"
+    );
+
+    // 2. Attach an image, queue two waiting follow-ups, expand the multi-message strip,
+    //    cancel the first into an empty composer (restoring BOTH text and image), then
+    //    type new text and cancel the second (keeping newer typing untouched + stashed Restore).
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([20, 90, 160, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    visual.update(|window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+        assert!(composer::paste_image_explicit(&owner, cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_click(send_after.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "Second follow-up", window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_click(send_after.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+
+    // Multiple waiting messages collapse to one toggle row with count; clicking opens the list.
+    let toggle = visual
+        .debug_bounds("assistant-waiting-toggle")
+        .expect("2 waiting messages must collapse into one expandable strip");
+    assert!(visual.debug_bounds("assistant-waiting-row-0").is_none());
+    visual.simulate_click(toggle.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("assistant-waiting-row-0").is_some());
+    assert!(visual.debug_bounds("assistant-waiting-row-1").is_some());
+
+    // Cancel first waiting message while composer is empty -> text AND image return directly.
+    let cancel0 = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("cancel button on waiting row 0");
+    visual.simulate_click(cancel0.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "First follow-up");
+        assert_eq!(
+            panel.images.len(),
+            1,
+            "attached image must return to composer"
+        );
+        let queued = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap()
+            .queued();
+        assert_eq!(queued, vec!["Second follow-up"]);
+    });
+
+    // Now the composer is non-empty ("First follow-up"): cancelling the second waiting message
+    // asks nothing, preserves newer typing untouched, and keeps the second draft reachable.
+    let cancel_second = visual
+        .debug_bounds("assistant-waiting-cancel-0")
+        .expect("single waiting row cancel button");
+    visual.simulate_click(cancel_second.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "First follow-up");
+        assert_eq!(panel.stashed_drafts.len(), 1);
+        assert!(
+            cx.global::<Assistant>()
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued()
+                .is_empty()
+        );
+    });
+    let restore = visual
+        .debug_bounds("assistant-stashed-restore")
+        .expect("kept draft Restore button must be reachable above the composer");
+    visual.simulate_click(restore.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        let text = panel.field.read(cx).text();
+        assert!(
+            text.contains("First follow-up"),
+            "newer typing kept: {text}"
+        );
+        assert!(
+            text.contains("Second follow-up"),
+            "kept draft restored: {text}"
+        );
+        assert!(panel.stashed_drafts.is_empty());
     });
 }

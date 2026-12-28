@@ -703,7 +703,6 @@ fn ensure_focus_handles(owner: &DocumentTab, snapshot: &PickerSnapshot, cx: &mut
 pub(super) fn render_picker_control(
     owner: &DocumentTab,
     popover_entity: &Entity<Popover>,
-    max_width: gpui::Pixels,
     theme: Theme,
     window: &mut Window,
     cx: &mut App,
@@ -803,7 +802,7 @@ pub(super) fn render_picker_control(
         .flex()
         .items_center()
         .min_w_0()
-        .max_w(max_width)
+        .max_w_full()
         .gap(px(tokens::SPACE_LG))
         .px(px(tokens::SPACE_3XL))
         .py(px(tokens::SPACE_SM))

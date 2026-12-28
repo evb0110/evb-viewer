@@ -332,10 +332,6 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
             instance: runtime::selected_for(&owner, cx).unwrap(),
             owner: owner.clone(),
         };
-        runtime::chats(cx)
-            .unwrap()
-            .open_for_test(&key, Driver::Codex)
-            .status = Status::Streaming;
         field.update(cx, |f, cx| {
             f.replace_text_in_range(None, "Keep this", window, cx)
         });
@@ -354,25 +350,33 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
             assistant
                 .chats
                 .as_ref()
-                .unwrap()
-                .get(&key)
-                .unwrap()
-                .queued()
-                .is_empty()
+                .and_then(|c| c.get(&key))
+                .is_none_or(|c| c.queued().is_empty())
         );
         assert_eq!(field.read(cx).text(), "Keep this");
         assert_eq!(assistant.panels[&owner].images.len(), 1);
     };
+    let preset_at = visual
+        .debug_bounds("add-bookmarks")
+        .expect("missing add-bookmarks")
+        .center();
+    visual.simulate_click(preset_at, gpui::Modifiers::none());
+    visual.read(untouched);
+    visual.update(|window, cx| {
+        runtime::chats(cx)
+            .unwrap()
+            .open_for_test(&key, Driver::Codex)
+            .status = Status::Streaming;
+        window.draw(cx).clear(cx);
+    });
     visual.simulate_keystrokes("enter");
     visual.read(untouched);
-    for id in ["assistant-send", "add-bookmarks"] {
-        let at = visual
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("missing {id}"))
-            .center();
-        visual.simulate_click(at, gpui::Modifiers::none());
-        visual.read(untouched);
-    }
+    let send_at = visual
+        .debug_bounds("assistant-send")
+        .expect("missing assistant-send")
+        .center();
+    visual.simulate_click(send_at, gpui::Modifiers::none());
+    visual.read(untouched);
     visual.update(|window, cx| {
         let label = cx
             .global::<Settings>()
