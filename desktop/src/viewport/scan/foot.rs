@@ -1233,7 +1233,9 @@ impl Viewer {
         let scope = scope_summary.scope;
         let state = self.scan_top_bar_state(&summary, &strings, cx);
         let loading = self.scan_loading(cx);
-        let check_error = self.shared().map_or("scanCleanup.detectAll.failed", |doc| doc.read(cx).scan_check_error());
+        let check_error = self.shared().map_or("scanCleanup.detectAll.failed", |doc| {
+            doc.read(cx).scan_check_error()
+        });
         let has_error = matches!(state, TopBarState::Failed(..) | TopBarState::CheckFailed);
 
         // Measure exact localized widths once per (language, scale, DPI, font, scope) so repeated
@@ -2234,7 +2236,8 @@ impl Viewer {
         } else {
             let ready = scope.pages > 0
                 && !loading
-                && (summary.has_current_records || self.shared().is_some_and(|d| d.read(cx).scan_base_ready()))
+                && (summary.has_current_records
+                    || self.shared().is_some_and(|d| d.read(cx).scan_base_ready()))
                 && !self
                     .shared()
                     .is_some_and(|d| d.read(cx).scan_verification_failed());

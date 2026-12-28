@@ -1041,7 +1041,9 @@ impl SharedDocument {
             self.drafts.copy = None;
             self.scan.stop_all();
             self.scan.retire_base();
-            if let Some(edits) = &self.edits { edits.release_scan_base(); }
+            if let Some(edits) = &self.edits {
+                edits.release_scan_base();
+            }
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
@@ -1093,7 +1095,9 @@ impl SharedDocument {
         self.ocr.cancel();
         self.scan.stop_all();
         self.scan.retire_base();
-        if let Some(edits) = &self.edits { edits.release_scan_base(); }
+        if let Some(edits) = &self.edits {
+            edits.release_scan_base();
+        }
         self.drafts.reset();
         self.settle_flushes();
         self.notes = NoteDrafts::new();
@@ -1117,7 +1121,9 @@ impl SharedDocument {
         self.drafts.reset();
         self.generation += 1;
         self.scan.retire_base();
-        if let Some(edits) = &self.edits { edits.release_scan_base(); }
+        if let Some(edits) = &self.edits {
+            edits.release_scan_base();
+        }
         self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
@@ -1163,8 +1169,12 @@ impl SharedDocument {
             .is_none_or(|old| !edits.shares_store(old));
         let replaced_store = changed_store && self.edits.is_some();
         if changed_store {
-            if let Some(old) = &self.edits { old.release_scan_base(); }
-            if !changed_bytes { self.drafts.reset(); }
+            if let Some(old) = &self.edits {
+                old.release_scan_base();
+            }
+            if !changed_bytes {
+                self.drafts.reset();
+            }
         }
         let mut switched_working = false;
         if changed_bytes || changed_store {
@@ -1845,7 +1855,9 @@ impl SharedDocument {
             // changed): every view must reopen it without discarding this settled draft receipt.
             self.generation += 1;
             self.scan.retire_base();
-            if let Some(edits) = &self.edits { edits.release_scan_base(); }
+            if let Some(edits) = &self.edits {
+                edits.release_scan_base();
+            }
             self.ocr.revised();
             self.scan.expire_queued_run(self.generation);
         }

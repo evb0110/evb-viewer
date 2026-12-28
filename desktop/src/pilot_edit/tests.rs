@@ -4641,7 +4641,12 @@ fn scan_read_leases_one_proven_base_across_requests_and_replacement() {
     let mut replacement = ORIGINAL.to_vec();
     replacement[10] ^= 1;
     std::fs::write(&source, replacement).unwrap();
-    File::options().write(true).open(&source).unwrap().set_modified(date).unwrap();
+    File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(date)
+        .unwrap();
 
     // A second view/request of the same generation reads the proved original,
     // not the same-sized replacement now present at the source name.
@@ -4653,7 +4658,7 @@ fn scan_read_leases_one_proven_base_across_requests_and_replacement() {
     drop((first, next, base));
     assert!(path.exists(), "a late reader still holds the private base");
     drop(again);
-    jobs::cleanup_done();
+    crate::jobs::cleanup_done();
     assert!(!path.exists(), "the last reader released the copy");
     assert!(edits.scan_read(1).pin(|| true).is_err());
 }
@@ -4684,7 +4689,10 @@ fn scan_read_never_falls_back_to_a_live_file_when_cancelled_or_full() {
     assert!(cancelled.is_err());
     assert!(calls.get() >= 3);
     assert!(!edits.scan_base_ready(0));
-    assert_eq!(std::fs::read(read.pin(|| true).unwrap().path()).unwrap(), ORIGINAL);
+    assert_eq!(
+        std::fs::read(read.pin(|| true).unwrap().path()).unwrap(),
+        ORIGINAL
+    );
 }
 
 #[test]

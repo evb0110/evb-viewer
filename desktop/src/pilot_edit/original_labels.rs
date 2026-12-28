@@ -36,8 +36,11 @@ impl PilotEdit {
             })
             .collect::<HashMap<_, _>>();
         if !labels.is_empty() {
-            self.document.originals.get_or_init(Originals::default)
-                .labels.get_or_init(|| LabelOriginals {
+            self.document
+                .originals
+                .get_or_init(Originals::default)
+                .labels
+                .get_or_init(|| LabelOriginals {
                     labels,
                     working: self.working(),
                 });

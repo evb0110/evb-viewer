@@ -5,7 +5,7 @@ use super::{SharedDocument, session};
 use crate::workspace::checkpoint::ScanCheckpoint;
 use crate::{
     jobs::{self, files},
-    pilot_edit::{ScanRead, OpenedContent, PilotEdit, Receipt},
+    pilot_edit::{OpenedContent, PilotEdit, Receipt, ScanRead},
     scan::{
         job::{self, Basis},
         output,
@@ -601,8 +601,10 @@ impl SharedDocument {
                 input: read.input.clone(),
                 file_revision: read.file_revision.clone(),
                 generation: self.generation,
-                copy_of: (read.lease.is_some() && read.expected == Some(1) && !self.revision.is_empty())
-                    .then(|| self.revision.clone()),
+                copy_of: (read.lease.is_some()
+                    && read.expected == Some(1)
+                    && !self.revision.is_empty())
+                .then(|| self.revision.clone()),
             },
             read,
         ))
@@ -644,9 +646,9 @@ impl SharedDocument {
             crate::store::drill::delay_at("scan-detection");
             let progress = tx.clone();
             let result = (|| {
-                let base = lease.pin(|| !stop.stopped()).map_err(|error| {
-                    (!stop.stopped()).then_some(error)
-                })?;
+                let base = lease
+                    .pin(|| !stop.stopped())
+                    .map_err(|error| (!stop.stopped()).then_some(error))?;
                 // The base is available to both previews before detection reads
                 // the rest of the book.
                 let _ = progress.unbounded_send(Event::BaseReady);
@@ -687,7 +689,12 @@ impl SharedDocument {
                     for event in events {
                         match event {
                             Event::BaseReady => {
-                                if document.scan.detecting.as_ref().is_some_and(|d| d.serial == serial) {
+                                if document
+                                    .scan
+                                    .detecting
+                                    .as_ref()
+                                    .is_some_and(|d| d.serial == serial)
+                                {
                                     cx.notify();
                                 }
                             }
@@ -1797,7 +1804,9 @@ impl SharedDocument {
     }
 
     pub fn scan_base_ready(&self) -> bool {
-        self.edits.as_ref().is_some_and(|edits| edits.scan_base_ready(self.generation))
+        self.edits
+            .as_ref()
+            .is_some_and(|edits| edits.scan_base_ready(self.generation))
     }
 
     pub fn scan_check_error(&self) -> &'static str {
@@ -3574,7 +3583,10 @@ mod tests {
         });
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
         let (_, read) = cx.read(|cx| document.read(cx).scan_basis().unwrap());
-        assert!(read.pin(|| true).is_err(), "the worker must refuse before detection");
+        assert!(
+            read.pin(|| true).is_err(),
+            "the worker must refuse before detection"
+        );
         assert!(!cx.read(|cx| document.read(cx).scan_base_ready()));
     }
 
@@ -3621,8 +3633,10 @@ mod tests {
             crate::store::ROOM.set(None);
 
             let (copy, read) = doc.scan_basis().unwrap();
-            assert!(std::sync::Arc::ptr_eq(&base, &read.pin(|| true).unwrap()),
-                "the first note must not replace the scan base");
+            assert!(
+                std::sync::Arc::ptr_eq(&base, &read.pin(|| true).unwrap()),
+                "the first note must not replace the scan base"
+            );
             assert!(detected.fits(&copy, &options));
             // The run that was asked for before the note fits what is detected after it.
             assert!(records(copy.clone()).fits(&opened, &options));
@@ -4613,11 +4627,7 @@ mod tests {
     fn queued_run_releases_lease_on_stop_or_generation_change_and_refuses_replaced_source(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{
-            history::pages::PageMap,
-            layout::PageBox,
-            scan::job::{Layout, PageRecord, Records},
-        };
+        use crate::{history::pages::PageMap, layout::PageBox};
 
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
@@ -4750,7 +4760,15 @@ mod tests {
                 assert!(doc.scan.has_queued_run());
                 // Replace the file on disk while detection is held.
                 fs::write(&replaceable, crate::whiteboard::build_blank_pdf(2)).unwrap();
-                let fault = doc.scan.queued_run.as_ref().unwrap().lease.pin(|| true).err().unwrap();
+                let fault = doc
+                    .scan
+                    .queued_run
+                    .as_ref()
+                    .unwrap()
+                    .lease
+                    .pin(|| true)
+                    .err()
+                    .unwrap();
                 let code = fault.code;
                 assert!(matches!(code.as_str(), "file-changed" | "revision"));
                 assert!(doc.finish_scan_detection(serial, Err(Ended::Failed(code)), cx));

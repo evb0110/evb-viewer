@@ -1527,7 +1527,10 @@ impl Viewer {
         // Detection prepares the base on the file lane. While it is being
         // copied, the original already held by the view remains available.
         let doc = shared.read(cx);
-        if doc.edits.is_some() && !doc.scan_base_ready() && doc.scan.current(doc.generation).is_none() {
+        if doc.edits.is_some()
+            && !doc.scan_base_ready()
+            && doc.scan.current(doc.generation).is_none()
+        {
             self.scan.retire_pending();
             return;
         }
@@ -1599,11 +1602,11 @@ impl Viewer {
             cx,
             |viewer| Some(&mut viewer.scan.preview),
             move |viewer, (key, _), cx| {
-                let Some((basis, lease)) =
-                    shared_prepare.update(cx, |document, _| {
-                        (document.generation == key.generation).then(|| document.scan_basis()).flatten()
-                    })
-                else {
+                let Some((basis, lease)) = shared_prepare.update(cx, |document, _| {
+                    (document.generation == key.generation)
+                        .then(|| document.scan_basis())
+                        .flatten()
+                }) else {
                     viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
                         "code": "missing-source"}));
                     return crate::ui::kept::Stage::Ready(ScanPreview {
@@ -1629,9 +1632,9 @@ impl Viewer {
             move |(basis, lease, raw_key, cached_raw, mut cached_turned, page, finished)| {
                 let mut reused_raw = cached_raw.is_some() || !cached_turned.is_empty();
                 let res = (|| {
-                    let base = lease.pin(|| !run.stopped()).map_err(|error| {
-                        (!run.stopped()).then_some(error)
-                    })?;
+                    let base = lease
+                        .pin(|| !run.stopped())
+                        .map_err(|error| (!run.stopped()).then_some(error))?;
                     let basis = basis.on_base(base.path());
                     let supervisor = jobs::app().map_err(|error| {
                         Some(crate::engine::Error::new("start", error.to_string()))
@@ -3314,14 +3317,9 @@ impl Viewer {
                             .child(
                                 div()
                                     .id("scan-preview-refresh-error-text")
-                                    .message(
-                                        Voice::Alert,
-                                        strings.text(failure_key).to_owned(),
-                                    )
+                                    .message(Voice::Alert, strings.text(failure_key).to_owned())
                                     .text_color(theme.error)
-                                    .child(
-                                        strings.text(failure_key).to_owned(),
-                                    ),
+                                    .child(strings.text(failure_key).to_owned()),
                             )
                             .child(
                                 div()
@@ -3461,10 +3459,7 @@ impl Viewer {
                         .child(
                             div()
                                 .id("scan-preview-error-text")
-                                .message(
-                                    Voice::Alert,
-                                    strings.text(failure_key).to_owned(),
-                                )
+                                .message(Voice::Alert, strings.text(failure_key).to_owned())
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.error)

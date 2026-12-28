@@ -255,7 +255,11 @@ impl ScanRead {
             // Share OCR's opening proof, but Scan Cleanup cannot reopen live
             // bytes between detection, preview and export, even on full disk.
             read.pin_with(&wanted, false).map_err(|error| {
-                if error.code == "revision" { changed() } else { error }
+                if error.code == "revision" {
+                    changed()
+                } else {
+                    error
+                }
             })?;
             match read.lease {
                 Some(lease) => ScanBytes::Working(Some(lease)),
@@ -313,27 +317,47 @@ fn basis_for(opened: &Arc<super::Slot>, source: &Path) -> Result<OcrBasis, Error
 impl PilotEdit {
     pub fn scan_read(&self, generation: u64) -> ScanRead {
         let shown = self.document.shown();
-        let expected = shown.token.split(':').next()
-            .and_then(|id| id.parse::<u64>().ok()).filter(|id| *id != 0);
+        let expected = shown
+            .token
+            .split(':')
+            .next()
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| *id != 0);
         let lease = shown.working;
-        let input = lease.as_ref().map(|l| l.path.clone())
-            .or(shown.destination).unwrap_or_else(|| self.source.clone());
+        let input = lease
+            .as_ref()
+            .map(|l| l.path.clone())
+            .or(shown.destination)
+            .unwrap_or_else(|| self.source.clone());
         let file_revision = if lease.is_none() {
             shown.version.as_deref().and_then(engine::witness_revision)
-        } else { None };
+        } else {
+            None
+        };
         let originals = self.document.originals.get_or_init(Default::default);
         let mut owner = originals.scan.lock().unwrap();
         if owner.as_ref().is_none_or(|(g, _)| *g != generation) {
             *owner = Some((generation, Default::default()));
         }
-        ScanRead { opened: self.document.clone(), source: self.source.clone(),
-            revision: self.history.revision(), cache: owner.as_ref().unwrap().1.clone(),
-            input, expected, file_revision, lease }
+        ScanRead {
+            opened: self.document.clone(),
+            source: self.source.clone(),
+            revision: self.history.revision(),
+            cache: owner.as_ref().unwrap().1.clone(),
+            input,
+            expected,
+            file_revision,
+            lease,
+        }
     }
 
     pub fn scan_base_ready(&self, generation: u64) -> bool {
         self.document.originals.get().is_some_and(|originals| {
-            originals.scan.lock().unwrap().as_ref()
+            originals
+                .scan
+                .lock()
+                .unwrap()
+                .as_ref()
                 .filter(|(g, _)| *g == generation)
                 .is_some_and(|(_, cache)| cache.try_lock().is_ok_and(|base| base.is_some()))
         })
