@@ -5,6 +5,7 @@ repo=evb0110/evb-viewer
 workflow=.github/workflows/release.yml
 [[ "$GITHUB_REPOSITORY" == "$repo" && "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]]
 [[ "$EVB_RELEASE_TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$EVB_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$EVB_MACOS_DEVELOPER_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]
 cd "$RUNNER_TEMP"
 case "$1" in
   seal)
@@ -26,28 +27,39 @@ esac
 [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
 
 # Reconstruct the same statement from immutable artifact metadata on both runs.
-# A partial rerun cannot adopt an aggregate from a different attempt.
+# The run-scoped listing supplies IDs. Only this attempt's exact leg names qualify.
+trap 'echo "::error::Incomplete or mismatched Stable evidence. Re-run all jobs in the paired rehearsal." >&2' ERR
 gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" | jq -ceS \
   --arg sha "$EVB_RELEASE_TARGET_SHA" --arg version "$EVB_RELEASE_VERSION" \
+  --arg team "$EVB_MACOS_DEVELOPER_TEAM_ID" --arg publisher "$EVB_WINDOWS_UPDATER_PUBLISHER" \
   --arg run "$run" --arg attempt "$attempt" '
-  def package($v):
-    [.artifacts[] | select(.name == ("native-release-"+$v+"-"+$attempt))]
+  def artifact($name):
+    [.artifacts[] | select(.name == $name)]
     | if length == 1 then .[0] else error("missing or duplicate package") end
     | select(.expired == false and (.id|type) == "number" and (.id|tostring|test("^[1-9][0-9]*$"))
       and (.digest|test("^sha256:[0-9a-f]{64}$")))
-    | {id:(.id|tostring),digest,version:$v};
+    | {id:(.id|tostring),digest};
+  def package($v;$prefix):
+    . as $listing
+    | artifact("native-release-"+$v+"-"+$attempt) + {version:$v,
+        legs: ["mac-arm64","win-x64","win-arm64","linux-x64","linux-arm64"]
+          | map(. as $leg | $listing | artifact("stable-"+$leg+"-"+$prefix+$attempt).id)};
   select(.total_count == (.artifacts|length))
-  | {run:$run,attempt:$attempt,commit:$sha,outgoing:package("0.1.999"),incoming:package($version)}
-  | select(.incoming.id != .outgoing.id)' > paired-stable.json
+  | {run:$run,attempt:$attempt,commit:$sha,appleTeam:$team,windowsPublisher:$publisher,
+     outgoing:package("0.1.999";"low_"),incoming:package($version;"")}
+  | select(([.incoming.id,.outgoing.id,.incoming.legs[],.outgoing.legs[]] | unique | length) == 12)' > paired-stable.json
 
 if [[ "$1" == seal ]]; then
   jq -e --arg low "$OUTGOING_ID" --arg high "$INCOMING_ID" \
+    --arg lowLegs "$OUTGOING_LEGS" --arg highLegs "$INCOMING_LEGS" \
     --arg lowHash "sha256:${OUTGOING_DIGEST#sha256:}" --arg highHash "sha256:${INCOMING_DIGEST#sha256:}" \
     '.outgoing.id == $low and .incoming.id == $high and
+     .outgoing.legs == ($lowLegs|split(",")) and .incoming.legs == ($highLegs|split(",")) and
      .outgoing.digest == $lowHash and .incoming.digest == $highHash' paired-stable.json
   exit 0
 fi
 
+trap - ERR
 gh attestation verify paired-stable.json --repo "$repo" --signer-workflow "$repo/$workflow" \
   --source-ref refs/heads/main --source-digest "$EVB_RELEASE_TARGET_SHA" --deny-self-hosted-runners --format json |
   jq -e --arg uri "https://github.com/$repo/actions/runs/$run/attempts/$attempt" \

@@ -35,6 +35,11 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
         expired: false,
         digest,
     }));
+    for (const [index, prefix] of ['low_', ''].entries()) {
+        for (const [i, leg] of ['mac-arm64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'].entries()) {
+            packages.push({ name: 'stable-' + leg + '-' + prefix + '1', id: 20 + 10 * index + i, expired: false, digest });
+        }
+    }
     writeFileSync(
         join(root, 'gh'),
         `#!/bin/bash
@@ -81,12 +86,31 @@ esac
                 OUTGOING_ID: '10',
                 INCOMING_ID: '11',
                 PAIRED_RUN: '123',
+                EVB_MACOS_DEVELOPER_TEAM_ID: 'TEAM012345',
+                EVB_WINDOWS_UPDATER_PUBLISHER: 'Publisher A',
+                OUTGOING_LEGS: '20,21,22,23,24',
+                INCOMING_LEGS: '30,31,32,33,34',
                 ...options.env,
             },
         });
     }
     expect(check('seal', { env: { INCOMING_ID: '10' } }).status).toBe(1);
     expect(check('seal', { env: { OUTGOING_DIGEST: 'wrong' } }).status).toBe(1);
+    // Both aggregates and their digests are current, but a selected leg survived from attempt one.
+    const retry = packages.map((asset) => ({ ...asset, name: asset.name.replace(/1$/u, '2'), id: asset.id + 100 }));
+    const second = {
+        GITHUB_RUN_ATTEMPT: '2',
+        OUTGOING_ID: '110',
+        INCOMING_ID: '111',
+        OUTGOING_LEGS: '120,121,122,123,124',
+        INCOMING_LEGS: '130,131,132,133,134',
+    };
+    expect(check('seal', { packages: [...packages, ...retry], env: second }).status).toBe(0);
+    for (const stale of [{ OUTGOING_LEGS: '120,121,22,123,124' }, { INCOMING_LEGS: '30,131,132,133,134' }]) {
+        const refused = check('seal', { packages: [...packages, ...retry], env: { ...second, ...stale } });
+        expect(refused.status).not.toBe(0);
+        expect(refused.stderr).toContain('Re-run all jobs');
+    }
     const sealed = check('seal');
     expect(sealed.status, sealed.stderr).toBe(0);
     copyFileSync(join(root, 'paired-stable.json'), join(root, 'sealed.json'));
@@ -106,6 +130,8 @@ esac
             0,
         );
     }
+    expect(check('promote', { env: { EVB_MACOS_DEVELOPER_TEAM_ID: 'TEAM987654' } }).status).not.toBe(0);
+    expect(check('promote', { env: { EVB_WINDOWS_UPDATER_PUBLISHER: '' } }).status).not.toBe(0);
     expect(check('promote', { attempt: 2 }).status).not.toBe(0);
     expect(check('promote', { packages: packages.slice(1) }).status).not.toBe(0);
     const result = check('promote');
