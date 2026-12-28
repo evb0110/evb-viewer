@@ -6039,10 +6039,15 @@ fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let path = root.path().join(OsStr::from_bytes(b"bad\xff.png"));
-    std::fs::write(&path, b"original").unwrap();
+    // macOS can reject the name at creation. The grant must still reject it before lookup.
+    let version = match std::fs::write(&path, b"original") {
+        Ok(()) => crate::store::witness::path_fact(&path).unwrap(),
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => None,
+        Err(error) => panic!("{error}"),
+    };
     let original = crate::workspace::document::Original {
         protected_pdf: false,
-        version: crate::store::witness::path_fact(&path).unwrap(),
+        version,
         path,
     };
     assert!(serde_json::to_value(&original).is_err());
