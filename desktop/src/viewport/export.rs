@@ -1420,7 +1420,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
         prepare: impl FnOnce(
-            &output::Source,
+            output::Source,
             Vec<u32>,
             &Stop,
             &mut dyn FnMut(u32, u32),
@@ -1447,19 +1447,8 @@ impl Viewer {
             source.grant.path.clone(),
             cx.background_executor(),
             move || {
-                use crate::store::reach;
-                let path = source.grant.path.clone();
-                let progress = tx.clone();
-                let result =
-                    reach::while_it_delivers(&path, reach::patience_for(&path), move || {
-                        prepare(&source, pages, &worker_stop, &mut |done, total| {
-                            let _ = progress.unbounded_send((done, total));
-                        })
-                    });
-                // A late read can retain its sender. The view must not wait for it.
-                tx.close_channel();
-                result.unwrap_or_else(|| {
-                    Err(Error::new("timeout", "Print source stopped responding"))
+                prepare(source, pages, &worker_stop, &mut |done, total| {
+                    let _ = tx.unbounded_send((done, total));
                 })
             },
         )
@@ -2345,9 +2334,13 @@ mod tests {
                     window,
                     cx,
                     move |source, _, stop, _| {
-                        stop.stop();
-                        crate::store::reach::drills::copy(&source.grant.path);
-                        done.send(()).unwrap();
+                        let stop = stop.clone();
+                        source.read_for_print(move |source| {
+                            stop.stop();
+                            crate::store::reach::drills::copy(&source.grant.path);
+                            done.send(()).unwrap();
+                            Ok(())
+                        })?;
                         Ok(output::Prepared::for_test(0, vec![]))
                     },
                 );
