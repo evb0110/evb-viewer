@@ -1395,10 +1395,8 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
 }
 
 fn export_list(folder: &Path) -> bool {
-    folder
-        .parent()
-        .unwrap_or(folder)
-        .ends_with("export-recovery")
+    let parent = folder.parent().unwrap_or(folder);
+    parent.ends_with("export-recovery")
 }
 
 /// The export owner lock protects this list. Acknowledge only the presented receipt.
