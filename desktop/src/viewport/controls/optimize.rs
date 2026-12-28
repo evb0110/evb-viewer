@@ -1402,7 +1402,7 @@ impl Viewer {
                 let event = json!({"event": "optimize-ready", "original": candidate.original,
                     "optimized": candidate.optimized, "pages": candidate.pages,
                     "minimal": candidate.minimal_savings(), "changed": candidate.changed_pages});
-                (State::Ready(Arc::new(candidate), generation), event)
+                (State::Ready(Arc::from(candidate), generation), event)
             }
             Ok(
                 outcome @ Optimized::NotSmaller {
@@ -3971,7 +3971,9 @@ mod tests {
                 viewer.dismiss(window, cx);
                 let candidate = test_candidate(copy, Choice::Preset(0), 1);
                 viewer.optimize_ran(
-                    Ok(Optimized::Ready(Arc::try_unwrap(candidate).ok().unwrap())),
+                    Ok(Optimized::Ready(Box::new(
+                        Arc::try_unwrap(candidate).ok().unwrap(),
+                    ))),
                     Choice::Preset(0),
                     generation,
                     cx,
@@ -5005,7 +5007,7 @@ mod tests {
             let generation = viewer.shared().unwrap().read(cx).generation;
             let choice = Choice::Preset(preset);
             let made = Arc::into_inner(test_candidate(copy.clone(), choice.clone(), 3)).unwrap();
-            viewer.optimize_ran(Ok(Optimized::Ready(made)), choice, generation, cx);
+            viewer.optimize_ran(Ok(Optimized::Ready(Box::new(made))), choice, generation, cx);
         };
         let selectors = [
             "optimize-preview-image-before",
