@@ -5293,6 +5293,47 @@ mod tests {
     }
 
     #[test]
+    fn associated_files_are_resolved_before_protecting_a_blank_page() {
+        for (value, expected) in [
+            (Some(Object::Array(vec![])), false),
+            (Some(Object::Null), false),
+            (
+                Some(Object::Array(vec![Object::Dictionary(dictionary! {
+                    "Type" => "Filespec",
+                    "F" => Object::string_literal("attachment.txt"),
+                })])),
+                true,
+            ),
+            (None, true),
+            (Some(Object::Integer(7)), true),
+        ] {
+            let mut document = create_test_document_with_pages(1);
+            let page_id = document.get_pages()[&1];
+            let af_id = match value {
+                Some(value) => document.add_object(value),
+                None => (9999, 0),
+            };
+            document
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("AF", Object::Reference(af_id));
+            let mut bytes = Vec::new();
+            document.save_to(&mut bytes).unwrap();
+
+            let inspected: serde_json::Value = serde_json::from_slice(
+                &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[1])
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                inspected["pages"][0]["hasAssociatedFiles"].as_bool().unwrap_or(false),
+                expected,
+                "AF object: {af_id:?}",
+            );
+        }
+    }
+
+    #[test]
     fn inspects_the_pages_a_browser_asks_for_as_the_sidecar_records_them() {
         let mut document = create_test_document_with_pages(3);
         // The browser record is the sidecar record plus the facts desktop
