@@ -2716,8 +2716,18 @@ impl PilotEdit {
     pub(crate) fn accept_agent_note(
         &mut self,
         note: PreparedNote,
-        _original: &Entity,
+        original: &Entity,
     ) -> Result<(), Error> {
+        // An Assistant update cannot recreate a deleted box as a recovered draft can.
+        if !Arc::ptr_eq(&self.document, &note.document)
+            || self.bytes != note.byte_revision
+            || self.get(&original.identity.id) != Some(original)
+        {
+            return Err(Error::new(
+                "changed",
+                "The text box changed. Read it again before editing.",
+            ));
+        }
         self.accept_note(note)
     }
 

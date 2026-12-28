@@ -3838,10 +3838,10 @@ fn delayed_agent_label(delete: bool) {
     let original = edits.get(&id).unwrap().clone();
     let mut proposal = original.clone();
     proposal.fields["text"] = "Assistant".into();
-    let held = PreparedNote {
+    let prepare = || PreparedNote {
         document: edits.document.clone(),
         byte_revision: edits.bytes,
-        entity: proposal,
+        entity: proposal.clone(),
         style: Default::default(),
         rect_before: None,
         appearance: Arc::new(Appearance {
@@ -3850,6 +3850,10 @@ fn delayed_agent_label(delete: bool) {
         }),
         bytes: vec![],
     };
+    let mut live = edits.clone();
+    live.accept_agent_note(prepare(), &original).unwrap();
+    assert_eq!(live.get(&id).unwrap().fields["text"], "Assistant");
+    let held = prepare();
     if delete {
         edits.remove(&id).unwrap();
     } else {

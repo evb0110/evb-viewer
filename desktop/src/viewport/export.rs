@@ -173,6 +173,13 @@ impl Viewer {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
 
+    #[cfg(test)]
+    pub(super) fn start_docx_for_test(&mut self) -> Stop {
+        let stop = Stop::default();
+        self.export.running = Some((Running::Docx(stop.clone()), 1, 5));
+        stop
+    }
+
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
     }
@@ -1821,27 +1828,6 @@ mod tests {
             assert!(!toast.show_status_icon);
             assert_eq!(toast.lifetime.duration(), Some(Duration::from_secs(8)));
         });
-    }
-
-    #[gpui::test]
-    fn assistant_docx_start_does_not_cancel_the_readers_export(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("agent-docx-running", cx);
-        let stop = Stop::default();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.export.running = Some((Running::Docx(stop.clone()), 1, 5));
-                let result =
-                    viewer.agent_action("export.docx", &serde_json::Map::new(), false, window, cx);
-                assert!(
-                    !stop.stopped(),
-                    "the Assistant cancelled the reader's export"
-                );
-                assert!(result.is_err());
-                assert!(viewer.exporting_docx());
-                assert_eq!(viewer.dialog_kind(), None);
-            });
-        });
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
