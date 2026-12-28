@@ -3087,3 +3087,71 @@ fn retry_drive_click(cx: &mut TestAppContext, linked: bool) {
     files.iter().for_each(|file| drills::next_start(file));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn an_acknowledged_socket_open_reaches_the_logout_checkpoint(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("forwarded.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| window::open(disk.options.clone(), vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let launch = cx.update(|cx| crate::application::socket_for_test(root.path(), cx));
+    assert!(launch(&path));
+    let kept = cx.update(crate::application::preserve_for_end);
+    assert!(!launch(&path));
+    disk.settle(cx);
+    assert_eq!(futures::FutureExt::now_or_never(kept), Some(true));
+    end(cx);
+    disk.restore(cx);
+    let tabs = reopened(cx).0;
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].0, "forwarded.pdf");
+    assert!(tabs[0].2);
+}
+
+#[gpui::test]
+fn update_restart_respects_an_open_already_on_the_socket(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    cx.update(|cx| {
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(disk.options.clone(), vec![Seed::blank()], None, cx)
+    });
+    cx.run_until_parked();
+    let launch = cx.update(|cx| crate::application::socket_for_test(root.path(), cx));
+    let file = root.path().join("pending.pdf");
+    assert!(cx.read(can_restart));
+    assert!(launch(&file));
+    let (send, answer) = mpsc::channel();
+    cx.update(|cx| begin_update_restart(move |result, _| send.send(result).unwrap(), cx));
+    assert!(answer.try_recv().unwrap().is_err());
+    assert!(launch(&file));
+}
+
+#[gpui::test]
+fn external_picture_blocks_quit_until_conversion_ends(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let _disk = Disk::open(root.path(), cx);
+    let launch = cx.update(|cx| crate::application::socket_for_test(root.path(), cx));
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    cx.update(|cx| {
+        follow_image(
+            root.path().join("large.tif"),
+            None,
+            true,
+            Stop::default(),
+            events,
+            cx,
+        );
+        quit(cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(is_quitting));
+    reporter.done(Err(None));
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| crate::application::seal_activations(crate::application::Fence::Quit, cx))
+    );
+    assert!(!launch(&root.path().join("later.pdf")));
+}

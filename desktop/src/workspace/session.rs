@@ -1978,6 +1978,9 @@ fn follow_image(
 ) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = format!("open-image-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    if external {
+        crate::application::converting(&path, true, cx);
+    }
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         let mut events = events.fuse();
@@ -2033,6 +2036,9 @@ fn follow_image(
             }
         };
         cx.update(|cx| {
+            if external {
+                crate::application::converting(&path, false, cx);
+            }
             if let Some(toasts) = shown.and_then(|window| toasts_of(window, cx)) {
                 toasts.update(cx, |host, cx| host.remove(&id, cx));
             }
@@ -2559,7 +2565,7 @@ fn continue_quit(cx: &mut App) {
             }
         }
     }
-    if !crate::application::seal_activations(cx) {
+    if !crate::application::seal_activations(crate::application::Fence::Quit, cx) {
         quit_stopped(cx);
         return;
     }
@@ -2886,7 +2892,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
 }
 
 fn quit_stopped(cx: &mut App) {
-    crate::application::resume_activations(cx);
+    crate::application::resume_activations(crate::application::Fence::Quit, cx);
     attention::cancel_reason(attention::Reason::Quit, cx);
     crate::application::shutdown::quit_cancelled();
     end_called_off(cx);
@@ -2936,6 +2942,7 @@ pub fn confirm_update_restart(changes: &Changes, cx: &mut App) {
 }
 
 fn fail_restarting(mut restarting: Restarting, unwritten: bool, cx: &mut App) {
+    crate::application::resume_activations(crate::application::Fence::Restart, cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             workspace.dismiss_update_restart_prompt(window, cx);
@@ -3051,6 +3058,10 @@ fn continue_update_restart(cx: &mut App) {
         }
         crate::viewport::RestartState::Ready => {}
     }
+    if !crate::application::seal_activations(crate::application::Fence::Restart, cx) {
+        fail_restarting(restarting, false, cx);
+        return;
+    }
     // A value still in a field becomes an edit now, so the drafts hold it.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -3133,6 +3144,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
 /// event interrupted the install). Dismisses any open update-restart prompt
 /// and leaves every document's unsaved edits untouched.
 pub fn cancel_update_restart(cx: &mut App) {
+    crate::application::resume_activations(crate::application::Fence::Restart, cx);
     attention::cancel_reason(attention::Reason::UpdateRestart, cx);
     if cx.global_mut::<Session>().restarting.take().is_none() {
         return;
@@ -3174,6 +3186,7 @@ pub(crate) fn seal_for_update_restart(cx: &mut App) {
 /// (used after a recheck failure or refusal once the updater has left
 /// `Preserving`).
 pub fn clear_update_restart(cx: &mut App) {
+    crate::application::resume_activations(crate::application::Fence::Restart, cx);
     attention::cancel_reason(attention::Reason::UpdateRestart, cx);
     if !cx.has_global::<Session>() || cx.global_mut::<Session>().restarting.take().is_none() {
         return;

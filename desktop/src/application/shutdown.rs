@@ -690,7 +690,7 @@ pub fn install(cx: &mut App) {
         while let Some(request) = receiver.next().await {
             cx.update(|cx| match request {
                 Request::Preserve(done) => {
-                    let preserved = session::preserve(cx);
+                    let preserved = super::preserve_for_end(cx);
                     cx.spawn(async move |cx| {
                         let written = preserved.await;
                         cx.update(|cx| {
@@ -734,7 +734,10 @@ pub fn install(cx: &mut App) {
                     });
                     let _ = done.send(reason);
                 }
-                Request::EndCalledOff => session::end_called_off(cx),
+                Request::EndCalledOff => {
+                    super::resume_activations(super::Fence::System, cx);
+                    session::end_called_off(cx);
+                }
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
                 Request::Exit { finish_quit, until } => {

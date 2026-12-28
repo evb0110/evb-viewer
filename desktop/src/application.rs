@@ -15,7 +15,9 @@ pub(crate) mod online;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod update;
-pub(crate) use instance::Instance;
+#[cfg(test)]
+pub(crate) use instance::socket_for_test;
+pub(crate) use instance::{Fence, Instance};
 
 use crate::{
     engine::Error,
@@ -84,6 +86,8 @@ pub(crate) enum Activation {
     },
     #[serde(skip)]
     Reopen,
+    #[serde(skip)]
+    Drain(oneshot::Sender<()>),
     #[serde(skip)]
     Handoff(instance::handoff::Request),
 }
@@ -167,6 +171,7 @@ struct Queue<G, T> {
     long: Vec<u64>,
     /// Those of `active` on a disk of this computer.
     local: Vec<u64>,
+    converting: Vec<PathBuf>,
     items: VecDeque<Request<G, T>>,
 }
 
@@ -179,6 +184,7 @@ impl<G, T> Default for Queue<G, T> {
             active: 0,
             long: Vec::new(),
             local: Vec::new(),
+            converting: Vec::new(),
             items: VecDeque::new(),
         }
     }
@@ -556,17 +562,53 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
     });
 }
 
-pub(crate) fn seal_activations(cx: &App) -> bool {
+pub(crate) fn converting(path: &Path, active: bool, cx: &mut App) {
+    let images = &mut cx.global_mut::<Workspace>().queue.converting;
+    if active {
+        images.push(path.to_owned());
+    } else if let Some(i) = images.iter().position(|p| p == path) {
+        images.swap_remove(i);
+    }
+}
+
+/// Every earlier socket send must reach the foreground queue before the checkpoint.
+pub(crate) fn preserve_for_end(cx: &mut App) -> gpui::Task<bool> {
+    let Some(gate) = cx.try_global::<instance::Admission>() else {
+        return session::preserve(cx);
+    };
+    let wait = gate.drain();
+    cx.spawn(async move |cx| {
+        let mut drained = match wait {
+            Some(done) => done.await.is_ok(),
+            None => true,
+        };
+        if cx.update(|cx| session::front(cx).is_none() && !unpresented(cx).is_empty()) {
+            let (send, opened) = oneshot::channel();
+            cx.update(|cx| {
+                session::with_front_window(cx, move |_| {
+                    let _ = send.send(());
+                })
+            });
+            drained &= opened.await.is_ok();
+        }
+        cx.update(session::preserve).await && drained
+    })
+}
+
+pub(crate) fn seal_activations(reason: Fence, cx: &App) -> bool {
     let Some(gate) = cx.try_global::<instance::Admission>() else {
         return true;
     };
     let workspace = cx.global::<Workspace>();
-    !workspace.presenting && !workspace.queue.items.iter().any(|item| item.external) && gate.seal()
+    !workspace.presenting
+        && workspace.queue.converting.is_empty()
+        && !workspace.queue.items.iter().any(|item| item.external)
+        && gate.seal(reason)
 }
 
-pub(crate) fn resume_activations(cx: &App) {
+pub(crate) fn resume_activations(reason: Fence, cx: &App) {
     if let Some(gate) = cx.try_global::<instance::Admission>() {
-        gate.reopen();
+        gate.reopen(reason);
     }
 }
 
@@ -579,8 +621,8 @@ pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
 }
 
 /// The files still being read for their first view, which no tab names yet: each with its target and
-/// whether it takes a tab of its own. An image is left out, since it opens as a new document, and a path
-/// that is not Unicode, since no file opens by one.
+/// whether it takes a tab of its own. Keep a forwarded picture through conversion. A local picture
+/// is a new document and has no checkpoint until it opens.
 pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> {
     let Some(workspace) = cx.try_global::<Workspace>() else {
         return Vec::new();
@@ -588,9 +630,18 @@ pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> 
     let items = workspace.queue.items.iter();
     items
         .filter(|item| {
-            item.path.to_str().is_some() && !crate::pilot_edit::combine::is_image(&item.path)
+            item.path.to_str().is_some()
+                && (item.external || !crate::pilot_edit::combine::is_image(&item.path))
         })
         .map(|item| (item.path.clone(), item.target.clone(), item.new_tab))
+        .chain(
+            workspace
+                .queue
+                .converting
+                .iter()
+                .cloned()
+                .map(|path| (path, None, false)),
+        )
         .collect()
 }
 
@@ -1152,6 +1203,10 @@ pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
             return true;
         }
         Activation::Reopen => Vec::new(),
+        Activation::Drain(done) => {
+            let _ = done.send(());
+            return false;
+        }
         Activation::Handoff(request) => return request.admit(cx).is_ok(),
     };
     let requested = !paths.is_empty();
@@ -1377,7 +1432,7 @@ pub fn run(
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {
                 if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx))
-                    && seal_activations(cx)
+                    && seal_activations(Fence::Quit, cx)
                 {
                     shutdown::quit(cx);
                 } else {
