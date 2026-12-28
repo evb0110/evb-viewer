@@ -3389,6 +3389,7 @@ pub async fn start(
                 cx.update(|cx| {
                     let session = cx.global_mut::<Session>();
                     if restored != expected {
+                        session_restore_issue = true;
                         session.inspection = None;
                     } else if let Some(inspection) = &mut session.inspection {
                         inspection.windows_ready = true;
