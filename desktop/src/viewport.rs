@@ -12585,7 +12585,8 @@ mod tests {
                 doc.preview_cached_jpeg_bytes = disk_jpeg.len();
                 doc.preview_cached_jpegs.insert(1, Arc::clone(&disk_jpeg));
             }
-            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+            // Size the single-column rail so its target bucket matches the 128 px disk preview.
+            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(160.), px(400.)));
             viewer.prepare_rail(rail_bounds, 1.0, cx);
             let thumb_key = viewer.thumbnail_key_for(0, 128).expect("128px thumb key");
             assert_eq!(thumb_key.raster, (128, 192));
