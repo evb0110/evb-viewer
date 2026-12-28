@@ -1170,8 +1170,13 @@ impl Viewer {
         shared: Option<Entity<SharedDocument>>,
         cx: &mut Context<Self>,
     ) {
-        if self.tab.silent.take().is_none() {
+        let Some(mut silent) = self.tab.silent.take() else {
             return;
+        };
+        if self.shared().is_some() {
+            // Keep the waiting view and its page observer until the new reader is proved.
+            silent.asking = true;
+            self.tab.silent = Some(silent);
         }
         let shared = shared.or_else(|| self.owner().cloned());
         let path = match &shared {
@@ -1189,6 +1194,50 @@ impl Viewer {
         if let Some(path) = path {
             self.start_open(path, cx);
         }
+    }
+
+    /// Check a linked retry before installing a reader, its geometry or its editor.
+    pub(super) fn accept_drive_retry(
+        &mut self,
+        result: &Result<Opened, Error>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(mut silent) = self.tab.silent else {
+            return true;
+        };
+        let Some(owner) = self.shared() else {
+            return true;
+        };
+        let doc = owner.read(cx);
+        let valid = result.as_ref().is_ok_and(|opened| {
+            self.tab.joins_at == Some(doc.generation)
+                && match doc.lease() {
+                    Some(lease) => opened
+                        .lease
+                        .as_ref()
+                        .is_some_and(|held| std::sync::Arc::ptr_eq(held, &lease)),
+                    None => doc.shows(opened.grant()) && !doc.changed_on_disk(opened.grant()),
+                }
+        });
+        if valid {
+            self.tab.silent = None;
+            return true;
+        }
+        silent.asking = false;
+        silent.arrives = false;
+        self.tab.silent = Some(silent);
+        self.tab.joins_at = None;
+        self.status = Status::Empty;
+        self.sync_loading_delays(cx);
+        if let Err(error) = result
+            && error.code != "revision"
+        {
+            let key = crate::application::open_error_key(&error.code, self.options.file.as_deref());
+            self.open_error(key, self.options.file.clone(), cx);
+        } else {
+            self.disk_conflict(cx);
+        }
+        false
     }
 
     /// The document the next open joins: the working copy an open prepared (M18).

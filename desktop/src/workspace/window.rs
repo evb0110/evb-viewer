@@ -770,18 +770,32 @@ impl RestoreLinks {
                     .map(|t| (t.tab_id.as_str(), t))
             })
             .collect();
+        let present: HashSet<_> = windows
+            .iter()
+            .flat_map(|w| w.workspace.tabs.iter().map(|t| t.tab_id.as_str()))
+            .collect();
         let mut links = Self::default();
+        let mut missing = BTreeMap::new();
         for tab in sources.values() {
-            if let Some(first) = tab
-                .linked_to_tab_id
-                .as_deref()
-                .and_then(|id| sources.get(id))
-                && first.linked_to_tab_id.is_none()
-                && first.source_ref == tab.source_ref
-            {
-                let group = links.0.entry(first.tab_id.clone()).or_default().clone();
-                links.0.insert(tab.tab_id.clone(), group);
-            }
+            let Some(root) = tab.linked_to_tab_id.as_deref().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let group = if let Some(first) = sources.get(root) {
+                if first.linked_to_tab_id.is_some() || first.source_ref != tab.source_ref {
+                    continue;
+                }
+                links.0.entry(first.tab_id.clone()).or_default()
+            } else if !present.contains(root) {
+                // Another window may have been left out of the claim. A present but
+                // excluded root (a recovery or picture) cannot authorize this link.
+                missing
+                    .entry((root, tab.source_ref.as_deref()))
+                    .or_default()
+            } else {
+                continue;
+            };
+            let group = group.clone();
+            links.0.insert(tab.tab_id.clone(), group);
         }
         links
     }

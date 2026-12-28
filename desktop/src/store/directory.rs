@@ -775,6 +775,16 @@ impl DocumentDirectory {
             })
     }
 
+    /// A reader returning from an unavailable drive must still have this working revision.
+    pub(crate) fn holds_current_lease(&self, lease: &ReadLease) -> bool {
+        self.manifest.current.as_ref().is_some_and(|current| {
+            self.path(&current.file) == lease.path
+                && current.length == lease.length
+                && fs::metadata(&lease.path).is_ok_and(|m| m.len() == lease.length)
+                && self.holds_revision(current).unwrap_or(false)
+        })
+    }
+
     /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
     /// changed is not read. One that was touched proves itself by its content, where the store noted that.
     /// The next start opens the name, so another file may not have taken it meanwhile.

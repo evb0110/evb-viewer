@@ -1758,6 +1758,11 @@ impl Viewer {
         let lease = self
             .owner()
             .and_then(|owner| owner.read(cx).lease_for(&path));
+        let retry = self.silent().is_some();
+        let working_edits = self
+            .shared()
+            .filter(|_| retry && lease.is_some())
+            .and_then(|owner| owner.read(cx).edits.clone());
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
@@ -1767,9 +1772,22 @@ impl Viewer {
                     .format
                     .is_some_and(crate::pilot_edit::combine::image_format)
             {
+                if retry {
+                    return Err(Error::new("revision", "The linked document changed"));
+                }
                 return Ok(None);
             }
-            Opened::from_grant(grant, edits, readers, lease).map(Some)
+            let opened = Opened::from_grant(grant, edits, readers, lease)?;
+            if retry && let Some(lease) = &opened.lease {
+                if !working_edits
+                    .as_ref()
+                    .is_some_and(|edits| edits.holds_current_lease(lease))
+                {
+                    return Err(Error::new("revision", "The working revision changed"));
+                }
+                opened.grant.accept_reader()?;
+            }
+            Ok(Some(opened))
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1789,6 +1807,9 @@ impl Viewer {
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
         if id != self.next_document {
+            return;
+        }
+        if !self.accept_drive_retry(&opened, cx) {
             return;
         }
         let opened = opened.and_then(|opened| {

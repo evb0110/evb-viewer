@@ -225,10 +225,16 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             assert!(peer.silent().is_some());
             let owner = w.tabs[front].read(cx).shared().unwrap().clone();
             assert_eq!(peer.shared(), Some(&owner));
-            owner.update(cx, |doc, _| doc.set_test_destination(renamed.clone()));
-            cx.global::<session::Session>()
+            let reader = cx
+                .global::<session::Session>()
                 .readers
-                .inert_pdf_pages(renamed.clone(), vec![PAGE; 4])
+                .inert_pdf_pages(renamed.clone(), vec![PAGE; 4]);
+            owner.update(cx, |doc, _| {
+                doc.set_test_destination(renamed.clone());
+                doc.saved_for_test();
+                doc.adopt_grant(reader.grant());
+            });
+            reader
         })
     });
     if !silent {
@@ -335,6 +341,7 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
                         .any(|item| item.fields["contents"] == "Keep this")
                 );
                 assert_eq!(sibling.page_count(), 4);
+                assert_eq!(owner.page_count_for_test(), 4);
                 if replacement.is_some() {
                     assert!(!peer.has_document_or_cold());
                     assert!(peer.has_editor_feedback_for_test());

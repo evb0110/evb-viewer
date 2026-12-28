@@ -545,6 +545,11 @@ impl SharedDocument {
         self.total_pages = pages;
     }
 
+    #[cfg(test)]
+    pub(crate) fn page_count_for_test(&self) -> usize {
+        self.pages.len()
+    }
+
     /// Supplies the opened document's page boxes for PDF-rounding reconciliation at file borders.
     pub fn set_pages(&mut self, pages: std::sync::Arc<[crate::layout::PageBox]>) {
         self.total_pages = pages.len();

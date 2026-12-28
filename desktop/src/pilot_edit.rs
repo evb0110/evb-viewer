@@ -2621,6 +2621,14 @@ impl PilotEdit {
         self.kept += 1;
     }
 
+    /// On the file worker, verify a returning view against the current store revision.
+    pub(crate) fn holds_current_lease(&self, lease: &store::lease::ReadLease) -> bool {
+        self.document
+            .hold()
+            .as_ref()
+            .is_some_and(|dir| dir.holds_current_lease(lease))
+    }
+
     /// The working revision, leased for a view, while its destination does not hold those bytes: after a
     /// refused publication, or when another program replaced the file. The view then shows what the next
     /// Save would publish.
