@@ -170,10 +170,11 @@ pub fn seeds(
             let path = tab.source_ref.clone().map(PathBuf::from);
             let key = directory.and_then(|directory| notices.get(directory).copied());
             let unsaved = key == Some(session::DRIVE_SILENT);
+            let restoring = path.as_deref().is_some_and(crate::store::lease::restoring);
             let is_silent = document.is_none()
                 && path
                     .as_deref()
-                    .is_some_and(|path| unsaved || reach::is_known_silent(path));
+                    .is_some_and(|path| unsaved || restoring || reach::is_known_silent(path));
             Seed {
                 tab: TabSeed {
                     tab_id: Some(tab.tab_id.clone()),
@@ -194,10 +195,11 @@ pub fn seeds(
                     silent: is_silent.then(|| Silent {
                         unsaved,
                         asking: false,
-                        arrives: tab
-                            .source_ref
-                            .as_deref()
-                            .is_some_and(|path| reach::is_arriving(path.as_ref())),
+                        arrives: restoring
+                            || tab
+                                .source_ref
+                                .as_deref()
+                                .is_some_and(|path| reach::is_arriving(path.as_ref())),
                     }),
                     ..TabSeed::default()
                 },

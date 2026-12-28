@@ -1069,7 +1069,12 @@ impl Viewer {
                         return true;
                     };
                     let file = shown.silent_file();
-                    if !silent.arrives || file.is_some_and(crate::store::reach::is_waited_for) {
+                    if !silent.arrives
+                        || file.is_some_and(|path| {
+                            crate::store::lease::restoring(path)
+                                || crate::store::reach::is_waited_for(path)
+                        })
+                    {
                         return !silent.arrives;
                     }
                     session::ask_drive_again(&viewer, cx);

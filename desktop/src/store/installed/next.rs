@@ -10,7 +10,6 @@ use crate::{
     assistant::secrets,
     jobs::scratch,
     ocr::registry,
-    output::{Recovered, recover},
     preview_cache, stable_import,
     store::{
         drill, fsio, kept_notices, lease,
@@ -595,8 +594,8 @@ impl Import {
 
 /// Runs under this profile's instance claim, before anything reads its settings or store. Also
 /// answers what became of the exports that Next did not finish.
-pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Recovered) {
-    let mut exports = Recovered::default();
+pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Exports) {
+    let mut exports = Exports::default();
     let moved = next_profile()
         .and_then(|next| run_in(&next, profile, chosen, space::available, &mut exports));
     let import = moved.unwrap_or_else(|error| {
@@ -609,16 +608,18 @@ pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Recovered) {
     (import, exports)
 }
 
-/// Settles the exports that these profiles of Next did not finish, all in one go so that they share
-/// the time a silent drive costs. `exports` outlives a failure of
-/// the import, because the record of a kept original is gone then. A record that cannot be settled
-/// yet stays, goes with the profile when that is set aside, and gets another try at every start.
-fn settle_exports<'a>(profiles: impl IntoIterator<Item = &'a Path>, exports: &mut Recovered) {
-    let roots: Vec<_> = profiles
-        .into_iter()
-        .flat_map(|next| [next.join("document-store"), next.to_owned()])
-        .collect();
-    exports.extend(recover(roots.iter().map(PathBuf::as_path)));
+/// Only the final locations are scanned, after takeover. A failed preparation
+/// must keep its claim while the start still needs Next's live folder.
+#[derive(Default)]
+pub(crate) struct Exports {
+    pub roots: Vec<PathBuf>,
+    _claim: Option<ProfileLock>,
+}
+
+impl Exports {
+    fn add(&mut self, profile: PathBuf) {
+        self.roots.extend([profile.join("document-store"), profile]);
+    }
 }
 
 /// Whether this store or profile may still record an export that is not settled.
@@ -636,7 +637,7 @@ pub(super) fn run_in(
     profile: &Path,
     chosen: &mut Chosen,
     free: fn(&Path) -> io::Result<u64>,
-    exports: &mut Recovered,
+    exports: &mut Exports,
 ) -> io::Result<Import> {
     #[cfg(target_os = "macos")]
     if let Some(aside) = previous_removal(profile) {
@@ -654,11 +655,9 @@ pub(super) fn run_in(
             }
         }
     }
-    let asides: Vec<_> = existing
-        .iter()
-        .map(|receipt| aside(next, &receipt.id))
-        .collect();
-    settle_exports(asides.iter().map(PathBuf::as_path), exports);
+    for receipt in &existing {
+        exports.add(aside(next, &receipt.id));
+    }
     let absent = |found: &[Receipt]| {
         let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         untold(
@@ -731,12 +730,19 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Import::postponed(Notice::Shared(path)));
     }
-    settle_exports([next], exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
-        .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
-        .inspect_err(|_| discard(next, profile, &staging, &id))?;
-    exports.follow(next, &aside(next, &id));
+        .inspect_err(|_| discard(next, profile, &staging, &id));
+    let receipt = match receipt {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            exports.add(next.to_owned());
+            exports._claim = Some(lock);
+            return Err(error);
+        }
+    };
+    commit(next, &id, lock).inspect_err(|_| discard(next, profile, &staging, &id))?;
+    exports.add(aside(next, &id));
     drill::point("next-committed")?;
     if !finish(receipt, profile, &staging, &root)? {
         return Ok(Import::postponed(Notice::Unfinished(aside(next, &id))));

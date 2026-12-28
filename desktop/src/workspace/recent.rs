@@ -728,7 +728,9 @@ impl Recent {
 /// A stale availability hint is never a reason to forget a document.
 /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
 pub(super) fn is_missing(path: &Path) -> bool {
-    fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
+    !crate::store::lease::restoring(path)
+        && fs::metadata(path).is_err_and(|error| fsio::is_missing(&error))
+        && volume_mounted(path)
 }
 
 pub(super) fn availability(path: &Path) -> Availability {

@@ -28,7 +28,7 @@ use super::{
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
-use crate::store::installed::next::Notice as NextNotice;
+use crate::store::installed::next::{Exports, Notice as NextNotice};
 use crate::{
     application::{PictureSelection, grant::Grant},
     assistant::providers::store::UnreadSecrets,
@@ -424,8 +424,8 @@ pub struct Session {
     /// A window can go away without the reader dismissing its notices.
     next_notices: HashMap<&'static str, (NextNotice, Option<WindowId>)>,
     next_folders_read: Option<oneshot::Sender<()>>,
-    /// What the start did with the exports that Next did not finish.
-    next_exports: crate::output::Recovered,
+    /// Locations of Next journals after its profile moved.
+    next_exports: Exports,
     memory: memory::MemoryReleaser,
     pub options: Options,
     pub size: Option<(f32, f32)>,
@@ -637,7 +637,7 @@ pub(super) fn dismiss_next(id: &str, cx: &mut App) {
         .detach();
 }
 
-pub fn set_next_exports(exports: crate::output::Recovered, cx: &mut App) {
+pub fn set_next_exports(exports: Exports, cx: &mut App) {
     cx.global_mut::<Session>().next_exports = exports;
 }
 
@@ -3467,20 +3467,19 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    let mut recovery = match profile_dir.clone() {
-        Some(profile) => {
-            cx.background_executor()
-                .spawn(async move {
-                    // A log saved without the store leaves its record in the profile.
-                    let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
-                    crate::output::recover(roots.into_iter().flatten())
-                })
-                .await
-        }
-        None => Default::default(),
-    };
-    let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
-    recovery.extend(from_next);
+    let mut exports = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
+    if let Some(profile) = profile_dir.clone() {
+        exports
+            .roots
+            .extend(store.map(|store| store.root().to_owned()));
+        exports.roots.push(profile);
+    }
+    let exports = Arc::new(exports);
+    let roots = exports.clone();
+    let (recovery, groups) = cx
+        .background_executor()
+        .spawn(async move { crate::output::pending(roots.roots.iter().map(PathBuf::as_path)) })
+        .await;
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
@@ -3752,26 +3751,6 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    // At every start, so that the reader finds the files also after the notice was shown.
-    for problem in &recovery.problems {
-        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
-        stderr_line!(
-            "evb-viewer-next: export recovery waits, record {}: {}",
-            record.display(),
-            problem.error
-        );
-        for (file, hidden) in &problem.hidden {
-            stderr_line!(
-                "evb-viewer-next: the earlier version of {} is {}",
-                file.display(),
-                hidden.display()
-            );
-        }
-    }
-    startup_notices.extend(cx.update(|cx| {
-        let settings = cx.global::<crate::shell::settings::Settings>();
-        recovery.notices(&settings.active.strings)
-    }));
     if !startup_notices.is_empty()
         || !kept_originals.is_empty()
         || !copies.is_empty()
@@ -3809,11 +3788,6 @@ pub async fn start(
                     .is_ok()
             })
         });
-        if shown {
-            cx.background_executor()
-                .spawn(async move { recovery.told() })
-                .await;
-        }
         if shown && let Some(unread) = unread_secrets {
             // On this thread, as every other change of that file.
             cx.update(|_| unread.told());
@@ -3835,7 +3809,54 @@ pub async fn start(
     finish_stable_import(cx);
     cx.update(finish_next_import);
     cx.update(|cx| finished::run(pending, cx));
+    tell_exports(recovery, cx);
+    for (folder, records) in groups {
+        let exports = exports.clone();
+        cx.spawn(async move |cx| {
+            let answer = files::run(folder.join("export"), cx.background_executor(), move || {
+                let _owner = exports;
+                crate::output::settle(records)
+            });
+            tell_exports(answer.await, cx);
+        })
+        .detach();
+    }
     empty_start
+}
+
+fn tell_exports(recovery: crate::output::Recovered, cx: &mut AsyncApp) {
+    // At every start, so that the reader finds the files also after the notice was shown.
+    for problem in &recovery.problems {
+        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
+        stderr_line!(
+            "evb-viewer-next: export recovery waits, record {}: {}",
+            record.display(),
+            problem.error
+        );
+        for (file, hidden) in &problem.hidden {
+            stderr_line!(
+                "evb-viewer-next: the earlier version of {} is {}",
+                file.display(),
+                hidden.display()
+            );
+        }
+    }
+    let shown = cx.update(|cx| {
+        let Some(handle) = front(cx) else {
+            return false;
+        };
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let notices = recovery.notices(&settings.active.strings);
+        !notices.is_empty()
+            && handle
+                .update(cx, |w, _, cx| w.add_persistent_notices(notices, cx))
+                .is_ok()
+    });
+    if shown {
+        cx.background_executor()
+            .spawn(async move { recovery.told() })
+            .detach();
+    }
 }
 
 /// Recovery copies that existed at start but could not be checked yet are checked again
@@ -4074,7 +4095,7 @@ fn ask_drive_reading(
     let Some(path) = shown.silent_file().map(Path::to_owned) else {
         return;
     };
-    if shown.silent().is_none_or(|silent| silent.asking) {
+    if crate::store::lease::restoring(&path) || shown.silent().is_none_or(|silent| silent.asking) {
         return;
     }
     let work = shown.silent_work().map(str::to_owned);

@@ -141,7 +141,7 @@ impl Destination {
         check_target(&path, store)?;
         // The one who asked for an earlier write may have stopped waiting for it, but it can still change
         // the file until it lets go.
-        if lease::is_held(&path) {
+        if lease::restoring(&path) || lease::is_held(&path) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "This app is still writing the file",
@@ -305,13 +305,13 @@ impl Destination {
     }
 }
 
-// Lock in lookup-key order across windows, including case-insensitive volumes.
+// lease::lock_destinations orders the name slots across processes.
 fn targets_in_order(targets: &[Destination]) -> io::Result<lease::DestinationLock> {
-    let targets = targets
-        .iter()
-        .map(|target| (lease::lookup_key(&target.path), &target.path))
-        .collect::<BTreeMap<_, _>>();
-    lease::lock_destinations(targets.values().map(|path| path.as_path()))
+    let paths = targets.iter().map(|target| target.path.as_path());
+    if paths.clone().any(lease::restoring) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    lease::lock_destinations(paths)
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -979,40 +979,33 @@ impl Recovered {
         self.problems.extend(other.problems);
         self.is_wait_over |= other.is_wait_over;
     }
-
-    /// The folder that holds these records has another name now.
-    pub fn follow(&mut self, from: &Path, to: &Path) {
-        let problems = self.problems.iter_mut().filter_map(|p| p.record.as_mut());
-        let kept = self.kept.iter_mut().filter_map(|k| k.receipt.as_mut());
-        for record in problems
-            .chain(kept.map(|(folder, _)| folder))
-            .chain(self.partial.iter_mut().map(|(dir, _)| dir))
-        {
-            if let Ok(inner) = record.strip_prefix(from) {
-                *record = to.join(inner);
-            }
-        }
-    }
 }
 
-/// Settles the records under every root. A problem under one does not hold up the others.
-pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
-    let mut recovered = Recovered::default();
-    let mut silent = BTreeSet::new();
+pub(crate) struct Pending {
+    store: PathBuf,
+    folder: PathBuf,
+    plan: (File, Vec<Entry>),
+    _reserved: std::sync::Arc<BTreeSet<String>>,
+}
+
+/// Read only the journals before restoring tabs. Nothing here resolves a destination.
+pub(crate) fn pending<'a>(
+    roots: impl IntoIterator<Item = &'a Path>,
+) -> (Recovered, BTreeMap<PathBuf, Vec<Pending>>) {
+    let mut found = Recovered::default();
+    let mut groups = BTreeMap::new();
     for root in roots {
-        if let Err(error) = recover_root(root, &mut recovered, &mut silent) {
-            recovered.problems.push(error.into());
+        if let Err(error) = recover_root(root, &mut found, &mut groups) {
+            found.problems.push(error.into());
         }
     }
-    recovered
+    (found, groups)
 }
 
-/// Only a dead owner's plan can be settled. Do not let the ordinary job sweep remove the only
-/// record of a displaced file. An unavailable volume or a sharing violation can wait for restart.
 fn recover_root(
     store: &Path,
     recovered: &mut Recovered,
-    silent: &mut BTreeSet<PathBuf>,
+    groups: &mut BTreeMap<PathBuf, Vec<Pending>>,
 ) -> io::Result<()> {
     let root = store.join("export-recovery");
     fsio::assert_no_symlink(&root)?;
@@ -1031,26 +1024,66 @@ fn recover_root(
             continue;
         }
         let folder = entry.path();
-        let told = fs::read(folder.join(TOLD)).ok();
-        let kept = recovered.kept.len();
-        let unfinished = recovered.unfinished.len();
-        match recover_one(store, &folder, recovered, silent) {
-            // A kept original has a notice of its own.
-            Ok(()) => {
-                recovered.is_wait_over |= told.is_some()
-                    && !folder.try_exists()?
-                    && recovered.kept.len() == kept
-                    && recovered.unfinished.len() == unfinished;
+        match read_plan(&folder) {
+            Ok(Some((lock, files))) => {
+                let _reserved = lease::reserve_restores(
+                    files
+                        .iter()
+                        .filter(|f| f.before.is_some() && f.staged.is_some())
+                        .map(|f| f.target.as_path()),
+                );
+                let path = files
+                    .first()
+                    .map_or_else(|| folder.clone(), |f| f.target.clone());
+                groups
+                    .entry(path.parent().unwrap_or(&path).to_owned())
+                    .or_default()
+                    .push(Pending {
+                        store: store.to_owned(),
+                        folder,
+                        plan: (lock, files),
+                        _reserved,
+                    });
             }
-            Err(problem) => recovered.problems.push(Problem {
-                is_told: problem.is_told
-                    || told.is_some_and(|told| told == problem.error.to_string().as_bytes()),
-                record: Some(folder),
-                ..problem
-            }),
+            Ok(None) => {}
+            Err(error) => report(&mut recovered.problems, folder, error.into()),
         }
     }
     Ok(())
+}
+
+fn report(problems: &mut Vec<Problem>, folder: PathBuf, mut problem: Problem) {
+    problem.is_told |=
+        fs::read(folder.join(TOLD)).is_ok_and(|told| told == problem.error.to_string().as_bytes());
+    problem.record = Some(folder);
+    problems.push(problem);
+}
+
+pub(crate) fn settle(records: Vec<Pending>) -> Recovered {
+    let mut recovered = Recovered::default();
+    let mut silent = false;
+    for record in records {
+        let folder = record.folder;
+        let told = folder.join(TOLD).is_file();
+        let kept = recovered.kept.len();
+        let unfinished = recovered.unfinished.len();
+        match recover_one(
+            record.store,
+            &folder,
+            record.plan,
+            &mut recovered,
+            &mut silent,
+        ) {
+            Ok(()) => {
+                recovered.is_wait_over |= told
+                    && matches!(folder.try_exists(), Ok(false))
+                    && recovered.kept.len() == kept
+                    && recovered.unfinished.len() == unfinished
+            }
+            Err(problem) => report(&mut recovered.problems, folder, problem),
+        }
+    }
+    recovered
 }
 
 fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<()> {
@@ -1071,12 +1104,7 @@ fn remove_record(folder: &Path) -> io::Result<()> {
     fs::remove_dir(folder)
 }
 
-fn recover_one(
-    store: &Path,
-    folder: &Path,
-    recovered: &mut Recovered,
-    silent: &mut BTreeSet<PathBuf>,
-) -> Result<(), Problem> {
+fn read_plan(folder: &Path) -> io::Result<Option<(File, Vec<Entry>)>> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
     let receipts = kept_notices::path(folder);
@@ -1085,12 +1113,35 @@ fn recover_one(
     }
     if !owner.is_file() {
         let _ = fs::remove_dir(folder);
-        return Ok(());
+        return Ok(None);
     }
     let Some(lock) = scratch::lock_owner(folder)? else {
-        return Ok(());
+        return Ok(None);
     };
     if !plan.try_exists()? {
+        return Ok(Some((lock, Vec::new())));
+    }
+    let input = File::open(plan)?;
+    if input.metadata()?.len() > MAX_PLAN_BYTES {
+        return Err(fsio::invalid("Export recovery record is too large"));
+    }
+    let files: Vec<Entry> = serde_json::from_reader(io::BufReader::new(input.take(MAX_PLAN_BYTES)))
+        .map_err(io::Error::from)?;
+    if files.is_empty() || files.len() > 100_000 {
+        return Err(fsio::invalid("Invalid export file count"));
+    }
+    Ok(Some((lock, files)))
+}
+
+fn recover_one(
+    store: PathBuf,
+    folder: &Path,
+    (lock, files): (File, Vec<Entry>),
+    recovered: &mut Recovered,
+    silent: &mut bool,
+) -> Result<(), Problem> {
+    let receipts = kept_notices::path(folder);
+    if files.is_empty() {
         fsio::sync_dir(folder)?;
         fsio::remove_on_drive(&folder.join(COMMIT))?;
         fsio::remove_on_drive(&folder.join(TOLD))?;
@@ -1106,24 +1157,15 @@ fn recover_one(
         }
         return Ok(());
     }
-    let input = File::open(plan)?;
-    if input.metadata()?.len() > MAX_PLAN_BYTES {
-        return Err(fsio::invalid("Export recovery record is too large").into());
-    }
-    let files: Vec<Entry> = serde_json::from_reader(io::BufReader::new(input.take(MAX_PLAN_BYTES)))
-        .map_err(io::Error::from)?;
-    if files.is_empty() || files.len() > 100_000 {
-        return Err(fsio::invalid("Invalid export file count").into());
-    }
     let drive = files[0]
         .target
         .parent()
         .ok_or_else(|| fsio::invalid("Invalid export folder"))?
         .to_owned();
-    if silent.contains(&drive) {
+    if *silent {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     }
-    let (store, record) = (store.to_owned(), folder.to_owned());
+    let record = folder.to_owned();
     // Send notices as each file settles. A later file may never answer.
     let (send, notices) = std::sync::mpsc::channel();
     let result = reach::while_progressing(&drive, move || {
@@ -1135,7 +1177,7 @@ fn recover_one(
         recovered.extend(notice);
     }
     let Some(settled) = result else {
-        silent.insert(drive);
+        *silent = true;
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     };
     settled?;

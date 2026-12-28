@@ -66,6 +66,14 @@ impl Drop for Batch {
     }
 }
 
+pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
+    let (mut found, groups) = pending(roots);
+    for records in groups.into_values() {
+        found.extend(settle(records));
+    }
+    found
+}
+
 /// The originals kept while every record under `store` was settled.
 fn settled(store: &Path) -> Vec<Kept> {
     let recovered = recover([store]);

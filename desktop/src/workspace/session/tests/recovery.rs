@@ -480,6 +480,80 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
     }
 }
 
+#[gpui::test]
+fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut TestAppContext) {
+    let export = crate::output::Interrupted::new();
+    let path = &export.target;
+    std::fs::remove_file(path).unwrap();
+    let (found, groups) = crate::output::pending([export.root.as_path()]);
+    assert!(found.problems.is_empty());
+    assert!(!recent::is_missing(path));
+    assert!(crate::store::lease::lock_destination(path).is_err());
+    let stored = Stored {
+        directories: BTreeMap::new(),
+        workspace: checkpoint::Workspace {
+            version: 1,
+            captured_at: 1,
+            active_pane_id: None,
+            active_tab_id: None,
+            layout: None,
+            panes: vec![],
+            native_placement: None,
+            not_reopened: None,
+            restoring: false,
+            tabs: vec![TabState {
+                tab_id: "waiting".to_owned(),
+                source_ref: Some(path.display().to_string()),
+                current_page: Some(3),
+                ..Default::default()
+            }],
+        },
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds = window::seeds(
+            &stored,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &export.root,
+            cx,
+        );
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let tab = cx.read(|cx| {
+        workspaces(cx)[0].read(cx).unwrap().agent_tabs().1[0]
+            .3
+            .clone()
+    });
+    assert_eq!(
+        cx.read(|cx| tab.read(cx).silent_file().map(Path::to_owned)),
+        Some(path.clone())
+    );
+    for records in groups.into_values() {
+        assert!(crate::output::settle(records).problems.is_empty());
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"old one.png");
+    crate::store::lease::lock_destination(path).unwrap();
+    let _reader = cx.update(|cx| {
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE; 5])
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = tab.read(cx);
+        assert!(viewer.opened_ok());
+        assert_eq!(
+            viewer.checkpoint_tab("waiting", "pane", cx).current_page,
+            Some(3)
+        );
+    });
+    std::fs::remove_file(path).unwrap();
+    assert!(recent::is_missing(path));
+}
+
 /// Three tabs of one window on drives that do not answer. The unsaved work that is whole in the store shows
 /// at once. The other two tabs wait, and nothing asks their drives before the reader does.
 #[gpui::test]

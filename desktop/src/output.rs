@@ -13,8 +13,8 @@ mod publication;
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
 #[cfg(test)]
-pub(crate) use publication::tests::{Cut, Interrupted};
-pub(crate) use publication::{Recovered, recover};
+pub(crate) use publication::tests::{Cut, Interrupted, recover};
+pub(crate) use publication::{Recovered, pending, settle};
 
 use publication::{Destination, Part};
 use std::{

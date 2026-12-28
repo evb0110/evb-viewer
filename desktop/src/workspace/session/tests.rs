@@ -655,6 +655,37 @@ fn recovered_export_is_named_until_its_notice_is_dismissed(cx: &mut gpui::TestAp
     );
 }
 
+/// The drive answers as soon as the reader sees the window. The original must
+/// then come back in this session, without asking the reader to restart.
+#[gpui::test]
+fn an_export_drive_that_answers_after_the_window_opens_recovers_in_this_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::reach::drills;
+    let export = crate::output::Interrupted::new();
+    std::fs::remove_file(&export.target).unwrap();
+    let drive = drills::Dead::in_reads(&export.target);
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        use_profile(Some(export.root.clone()), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| {
+        start(options, None, &mut cx).await;
+        assert_eq!(cx.update(|cx| workspaces(cx).len()), 1);
+        drive.answer();
+    })
+    .detach();
+    cx.run_until_parked();
+    drills::next_start(&export.target);
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(
+        std::fs::read(&export.target).ok(),
+        Some(b"old one.png".to_vec()),
+        "{notices:?}"
+    );
+}
+
 /// A diagnostic run can have the store of the real profile, but does not own it. The records of
 /// interrupted exports wait for the app that does.
 #[gpui::test]
@@ -10911,10 +10942,10 @@ fn next_removal_advice_omits_default_hint_when_status_unknown(cx: &mut gpui::Tes
 /// The same words as for an export of this app.
 #[gpui::test]
 fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {
-    let mut exports = crate::output::Recovered::default();
-    exports
-        .problems
-        .push(std::io::Error::other("no drive").into());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("export-recovery"), b"not a directory").unwrap();
+    let mut exports = Exports::default();
+    exports.roots.push(dir.path().to_owned());
     let options = cx.update(|cx| {
         let options = test_session(cx);
         set_next_exports(exports, cx);

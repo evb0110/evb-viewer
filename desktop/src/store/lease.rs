@@ -98,6 +98,29 @@ pub struct DestinationLock {
     names: Arc<name_locks::Held>,
 }
 
+// A startup record can restore only names it displaced. Index its recorded spellings
+// without asking a drive. The worker takes the normal cross-process locks before any move.
+type Restoring = BTreeSet<String>;
+static RESTORING: Mutex<Vec<Weak<Restoring>>> = Mutex::new(Vec::new());
+
+pub(crate) fn reserve_restores<'a>(files: impl Iterator<Item = &'a Path>) -> Arc<Restoring> {
+    let names = Arc::new(files.map(folded).collect());
+    let mut pending = RESTORING.lock().unwrap_or_else(PoisonError::into_inner);
+    pending.retain(|p| p.strong_count() != 0);
+    pending.push(Arc::downgrade(&names));
+    names
+}
+
+pub(crate) fn restoring(path: &Path) -> bool {
+    let key = folded(path);
+    RESTORING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .any(|names| names.contains(&key))
+}
+
 /// The work of this thread on a file has got on. Whoever waits for a lock that this thread holds waits on: a large
 /// file takes its time, and only a drive that shows no progress may be silent. Costs nothing in between.
 pub(super) fn beat() {
@@ -140,6 +163,9 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
 /// one that stayed behind holds it, and when another neither lets go of it nor gets on with its work in time: its
 /// drive may not answer. The file can be another one by then, so the caller looks at it only now.
 pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
+    if restoring(destination) {
+        return Err(name_locks::still_waits());
+    }
     lock_destinations([destination])
 }
 

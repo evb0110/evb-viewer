@@ -129,7 +129,10 @@ impl Pair {
         exports: &mut Recovered,
     ) -> io::Result<Option<Notice>> {
         let mut chosen = Chosen::find_in(&self.profile, None, &self.state)?;
-        run_in(&self.next, &self.profile, &mut chosen, free, exports).map(|import| import.notice)
+        let mut handover = Exports::default();
+        let result = run_in(&self.next, &self.profile, &mut chosen, free, &mut handover);
+        *exports = crate::output::recover(handover.roots.iter().map(PathBuf::as_path));
+        result.map(|import| import.notice)
     }
 
     /// The documents that do not simply open: the start leaves them out, or their file is another version.
@@ -390,7 +393,7 @@ fn run_reports_newest_placed_takeover_receipt() {
         &empty.profile,
         &mut chosen,
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     assert_eq!(none.takeover_receipt, None);
@@ -402,7 +405,7 @@ fn run_reports_newest_placed_takeover_receipt() {
         &pair.profile,
         &mut chosen,
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     let id = pair.records()[0]["id"].as_str().unwrap().to_owned();
@@ -415,7 +418,7 @@ fn run_reports_newest_placed_takeover_receipt() {
         &pair.profile,
         &mut chosen,
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     assert_eq!(later.takeover_receipt.as_deref(), Some(id.as_str()));
@@ -1318,18 +1321,34 @@ fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
             } else {
                 "document-store/export-recovery"
             };
-            let expected = [left];
-            pair.assert_moved_with_left(
-                &before,
-                if at.starts_with("export-installed") {
-                    &expected
-                } else {
-                    &[]
-                },
-            );
+            pair.assert_moved_with_left(&before, &[left]);
             assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
         }
     }
+}
+
+#[test]
+fn importing_next_does_not_wait_out_a_silent_export_drive() {
+    use crate::store::reach::drills;
+    let pair = Pair::filled();
+    let out = pair.base.join("out");
+    Cut::new(
+        out.clone(),
+        &pair.next.join("document-store"),
+        "export-installed",
+    );
+    let target = out.canonicalize().unwrap().join("old.tif");
+    let drive = drills::Dead::in_reads(&target);
+    let mut exports = Exports::default();
+    let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let import = run_in(&pair.next, &pair.profile, &mut chosen, plenty, &mut exports).unwrap();
+    drive.answer();
+    drills::next_start(&target);
+    assert!(matches!(import.notice, Some(Notice::Moved(_))));
+    let recovered = crate::output::recover(exports.roots.iter().map(PathBuf::as_path));
+    assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
+    assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
+    assert_eq!(fs::read(target).unwrap(), b"first");
 }
 
 /// The last versions of Next write records without the contents of the files.
@@ -1349,19 +1368,15 @@ fn a_cut_export_of_an_older_next_is_settled_too() {
             let aside = pair.asides()[0].clone();
             assert!(exports.problems.is_empty(), "{at} in {place:?}");
             assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
-            let mut left = Vec::new();
+            let left = [if place.is_empty() {
+                "export-recovery"
+            } else {
+                "document-store/export-recovery"
+            }];
+            assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
             if at == "s4-displaced" {
                 assert!(exports.kept.is_empty());
-                assert_eq!(notice, Some(Notice::Moved(vec![])));
             } else {
-                // Until the window shows the new name, only the receipt and its owner
-                // accompany the original profile. The import records that location.
-                assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
-                left.push(if place.is_empty() {
-                    "export-recovery"
-                } else {
-                    "document-store/export-recovery"
-                });
                 let mut pending = files(&aside);
                 assert_eq!(
                     pending.remove(&journal.join(crate::jobs::scratch::OWNER_FILE)),
@@ -1995,7 +2010,7 @@ fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
         &pair.profile,
         &mut Chosen::find_in(&pair.profile, None, &pair.state).unwrap(),
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     assert!(
@@ -2956,7 +2971,7 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         let before = files(&pair.next);
         let mut chosen =
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
-        let mut exports = Recovered::default();
+        let mut exports = Exports::default();
         let free = plenty;
         let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports)
             .unwrap()
