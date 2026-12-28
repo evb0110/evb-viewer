@@ -2298,7 +2298,12 @@ fn disk_retry_mid_copy_capacity_loss_keeps_the_note_and_its_pages_after_a_crash(
     touch(&source);
     let (restored, _) = PilotEdit::recover(source, &store, directory, "tab", pages).unwrap();
     assert!(restored.dirty());
-    assert_eq!(restored.late.len(), 1);
+    let plan = restored.history.pending_plan();
+    assert_eq!(plan.expected.len(), 1);
+    assert_eq!(
+        plan.expected[0].fields.get("contents"),
+        Some(&json!("Mine"))
+    );
     assert!(!restored.changed_since_crash());
 }
 
