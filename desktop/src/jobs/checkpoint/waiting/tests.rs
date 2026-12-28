@@ -2,6 +2,33 @@ use super::*;
 
 #[cfg(unix)]
 #[test]
+fn a_fork_during_sweep_cannot_hide_a_finished_scan_from_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path();
+    let store = Store::open(&profile.join("store")).unwrap();
+    let dir = DirCheckpoints::new(&profile.join(RESULTS))
+        .root
+        .join("a".repeat(64));
+    fs::create_dir_all(dir.join("job")).unwrap();
+    fs::write(dir.join("job/output"), b"pages").unwrap();
+    fs::write(dir.join(WAITING), br#"{"id":"finished-sweep"}"#).unwrap();
+
+    let owner = lock_owner(&dir).unwrap().unwrap();
+    // A child forked during the sweep shares this open file until exec.
+    let inherited = owner.try_clone().unwrap();
+    assert!(
+        DirCheckpoints::checked_owner(&dir, false, owner)
+            .unwrap()
+            .is_none()
+    );
+    let mut entries = Output::recover(profile, &store);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.pop().unwrap().1.unwrap()["id"], "finished-sweep");
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_forked_handle_cannot_keep_a_rejected_result_busy() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
