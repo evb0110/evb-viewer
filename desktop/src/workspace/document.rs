@@ -776,6 +776,18 @@ impl SharedDocument {
         }
     }
 
+    // Save retires the old grant and installs the published version instead.
+    pub(crate) fn changed_on_disk(&self, grant: &Grant) -> bool {
+        self.grant.as_ref().map_or_else(
+            || {
+                self.version().is_some_and(|v| {
+                    !crate::store::witness::same_version(Some(v), Some(grant.version()))
+                })
+            },
+            |own| own.fact() != grant.fact(),
+        )
+    }
+
     /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
     /// the replaced file under the same name.
     fn joins(&self, grant: &Grant) -> bool {
@@ -1856,10 +1868,17 @@ impl SharedDocument {
 
 /// A disk view skips recovered edits but can still join another clean view
 /// of the same file, even when the edited copy registered first.
-pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
+pub fn find(
+    grant: &Grant,
+    from_disk: bool,
+    replaced: bool,
+    cx: &App,
+) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
-        (!from_disk || !document.dirty()) && document.shows(grant)
+        (!from_disk || !document.dirty())
+            && document.shows(grant)
+            && (!replaced || !document.changed_on_disk(grant))
     })
 }
 

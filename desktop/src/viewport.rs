@@ -493,6 +493,20 @@ impl Document {
 }
 
 impl Opened {
+    /// Linked views use one prepared reader and one editing handle.
+    pub(crate) fn for_view(&mut self) -> Self {
+        Self {
+            grant: self.grant.clone(),
+            lease: self.lease.clone(),
+            path: self.path.clone(),
+            revision: self.revision.clone(),
+            pages: self.pages.clone(),
+            reader: self.reader.clone(),
+            source: self.source.clone(),
+            file: self.file.take(),
+        }
+    }
+
     pub fn grant(&self) -> &Grant {
         &self.grant
     }

@@ -885,6 +885,10 @@ impl Viewer {
 
     /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
     pub fn resume_if_cold(&mut self, cx: &mut Context<Self>) -> bool {
+        self.resume_with(None, cx)
+    }
+
+    pub(crate) fn resume_with(&mut self, opened: Option<Opened>, cx: &mut Context<Self>) -> bool {
         let Some(cold) = self.tab.cold.take() else {
             return false;
         };
@@ -899,7 +903,12 @@ impl Viewer {
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
-        self.start_open(cold.path, cx);
+        if let Some(opened) = opened {
+            self.next_document += 1;
+            self.opened(self.next_document, Ok(opened), cx);
+        } else {
+            self.start_open(cold.path, cx);
+        }
         true
     }
 
@@ -1604,12 +1613,7 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| {
-                    // A linked view can still show the old version.
-                    (!replaced)
-                        .then(|| document::find(&grant, from_disk, cx))
-                        .flatten()
-                })
+                .or_else(|| document::find(&grant, from_disk, replaced, cx))
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();

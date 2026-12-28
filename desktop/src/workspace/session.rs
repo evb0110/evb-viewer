@@ -1835,6 +1835,53 @@ pub(crate) fn present_in(
             })
             .unwrap_or(false)
     });
+    // Check the whole linked document before a dirty split can request a
+    // separate disk view. A draft in any pane keeps all its views together.
+    let mut changed = Vec::new();
+    for window in workspaces(cx) {
+        let Ok(workspace) = window.read(cx) else {
+            continue;
+        };
+        for (tab, _, _, viewer) in workspace.agent_tabs().1 {
+            if let Some(owner) = viewer.read(cx).shared() {
+                let doc = owner.read(cx);
+                if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
+                    changed.push((window, tab.clone(), viewer.clone()));
+                }
+            }
+        }
+    }
+    if !changed.is_empty() {
+        let blocked = changed.iter().position(|(_, _, viewer)| {
+            let v = viewer.read(cx);
+            v.is_eviction_protected(cx)
+                || v.shows_unsaved(cx)
+                || v.shared().is_some_and(|doc| doc.read(cx).unsaved())
+        });
+        let (window, tab, viewer) = &changed[blocked.unwrap_or(0)];
+        if blocked.is_some() {
+            viewer.update(cx, |v, cx| {
+                v.save_refused(
+                    crate::engine::Error::new("conflict", "File changed on disk"),
+                    cx,
+                );
+                cx.notify();
+            });
+        } else {
+            let mut ready = opened;
+            for (_, _, view) in &changed {
+                view.update(cx, |v, cx| {
+                    v.release_cold(cx);
+                    v.resume_with(Some(ready.for_view()), cx);
+                });
+            }
+        }
+        let _ = window.update(cx, |w, window, cx| {
+            w.activate(tab, window, cx);
+            window.activate_window();
+        });
+        return;
+    }
     if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
         let shown = handle
             .update(cx, |workspace, window, cx| {

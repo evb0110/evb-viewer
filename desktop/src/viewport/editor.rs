@@ -2077,8 +2077,7 @@ impl Viewer {
         }
     }
 
-    #[cfg(test)]
-    fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
+    pub(crate) fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
         self.save_refused_intent(error, SaveKind::Save, cx);
     }
 
