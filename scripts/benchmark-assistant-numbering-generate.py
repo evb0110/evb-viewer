@@ -176,7 +176,8 @@ def image_bytes(lines):
     width, height = WIDTH * SCALE, HEIGHT * SCALE
     pixels = bytearray(b"\xff") * (width * height)
     for x, top, size, text in lines:
-        cell = size * SCALE // 5
+        # Six cells per letter equal Courier's 0.6 em advance, so both books have the same line ends.
+        cell = size * SCALE // 10
         for index, letter in enumerate(text):
             rows = GLYPHS[letter]
             left = x * SCALE + index * 6 * cell
