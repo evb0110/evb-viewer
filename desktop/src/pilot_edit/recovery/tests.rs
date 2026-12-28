@@ -2690,3 +2690,51 @@ fn deleted_hosts_without_pending_tombstones_are_editor_only() {
         );
     }
 }
+
+#[test]
+fn editor_only_recovery_never_overwrites_another_sticky_note() {
+    let original = read_of_the_same_bytes().remove(0);
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(vec![original.clone()], "2").unwrap();
+    let mut draft = NoteDraft::editing(&original).unwrap();
+    draft.text = "typed".into();
+    let notes = NoteDrafts::from([("tab".into(), draft)]);
+    let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
+    for matched in [true, false] {
+        let mut file = original.clone();
+        if !matched {
+            file.identity.pdf_ref = Some("7 0 R".into());
+        }
+        let mut read = decode(&record, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        let mut restored = PilotEdit::new("unused.pdf".into(), None);
+        restored.baseline = crate::pilot_edit::Baseline::Recovering;
+        Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
+        restored
+            .import_with_pages(vec![file], "2", &[square_page()])
+            .unwrap();
+        restored.reconcile_recovered_notes(&mut read.notes, &[square_page()]);
+        restored
+            .accept_sticky(read.notes.remove("tab").unwrap())
+            .unwrap();
+        assert_eq!(restored.live().count(), if matched { 1 } else { 2 });
+        let typed = restored
+            .live()
+            .find(|e| e.fields["contents"] == "typed")
+            .unwrap();
+        assert_eq!(
+            typed.identity.pdf_ref.as_deref(),
+            matched.then_some("5 0 R")
+        );
+        if !matched {
+            assert!(
+                restored
+                    .live()
+                    .any(|e| e.identity.pdf_ref.as_deref() == Some("7 0 R")
+                        && e.fields["contents"] == "hello note")
+            );
+        }
+    }
+}

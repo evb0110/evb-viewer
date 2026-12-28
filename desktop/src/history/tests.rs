@@ -1533,3 +1533,43 @@ fn recovery_withdraws_only_the_locked_deletion_once() {
         }
     }
 }
+
+#[test]
+fn recovery_never_sends_an_unmatched_note_deletion_to_the_writer() {
+    let original = note(
+        &json!({"id":"A","contents":"edited","pdfRef":"5 0 R"}),
+        true,
+    );
+    for unpublished in [false, true] {
+        for edited in [false, true] {
+            let mut history = DocumentHistory::default();
+            let mut deletion = original.clone();
+            deletion.deleted = true;
+            deletion.revision += 1;
+            let mut changes = BTreeSet::from(["deleted".to_owned()]);
+            if edited {
+                changes.insert("contents".into());
+            }
+            history.recover(vec![deletion], HashMap::from([("A".into(), changes)]));
+            let mut other = original.clone();
+            other.page_index += 1;
+            other.identity.id = "B".into();
+            other.fields["contents"] = "survivor".into();
+            let notice = history
+                .read(vec![other], unpublished, None, &[], true)
+                .unwrap();
+            assert_ne!(notice, Default::default());
+            assert_eq!(
+                history.annotations().get("B").unwrap().fields["contents"],
+                "survivor"
+            );
+            let save = history.begin_save(None);
+            assert_eq!(save.plan.expected.len(), usize::from(edited));
+            if edited {
+                let note = &save.plan.expected[0];
+                assert!(!note.deleted && note.identity.pdf_ref.is_none());
+                assert_eq!(note.fields["contents"], "edited");
+            }
+        }
+    }
+}
