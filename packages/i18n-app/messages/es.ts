@@ -2682,6 +2682,7 @@ export default {
         channel: 'Canal de actualizaciones',
         stable: 'Estable',
         nightly: 'Nightly',
+        getNightly: 'Recibir versiones Nightly',
         channelHelp: 'Las versiones Nightly incluyen los últimos cambios, pero pueden ser menos fiables.',
         androidChannelHelp: 'Cambiar de canal conserva tus archivos y ajustes. Nightly incluye cambios que aún se están probando.',
         waitForStable: 'Seguirás usando la versión {version} hasta que haya una versión estable más reciente.',
