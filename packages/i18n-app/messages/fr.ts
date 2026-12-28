@@ -2463,6 +2463,7 @@ export default {
         rotateCcw: 'Pivoter dans le sens antihoraire',
         insertBefore: 'Insérer des pages avant',
         insertAfter: 'Insérer des pages après',
+        insertBlankPage: 'Insérer une page vierge',
         setOpeningPage: 'Définir comme page d’ouverture',
         resetOpeningPage: 'Réinitialiser la page d’ouverture',
         selectAll: 'Tout sélectionner',
@@ -2489,6 +2490,7 @@ export default {
         exportPages: 'Exporter les pages',
         extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
         extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        omittedAnswers: 'Impossible de supprimer ou d’extraire ces pages. Le PDF pourrait conserver les réponses des pages exclues.',
         extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
         extractIncludesBoth:
             'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
@@ -2498,6 +2500,18 @@ export default {
         extractOmitAttachments: 'Exclure les pièces jointes du document',
         extractOmitMetadata: 'Exclure les métadonnées du document',
         extractAction: 'Extraire…',
+        deletedDone: plural({
+            one: '{count} page supprimée',
+            other: '{count} pages supprimées',
+        }),
+        movedDone: plural({
+            one: '{count} page déplacée',
+            other: '{count} pages déplacées',
+        }),
+        rotatedDone: plural({
+            one: '{count} page pivotée',
+            other: '{count} pages pivotées',
+        }),
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -3360,6 +3374,9 @@ export default {
         scopeSelectedPage: 'Page sélectionnée ({page})',
         apply: 'Appliquer le recadrage',
         removeCrop: 'Supprimer le recadrage',
+        mirrorMargins: 'Inverser les marges gauche et droite sur les pages paires et impaires',
+        previewEven: 'Paires',
+        previewOdd: 'Impaires',
     },
     equalizeSizes: {
         dialogTitle: 'Uniformiser la taille des pages',

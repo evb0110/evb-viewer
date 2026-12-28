@@ -3641,7 +3641,7 @@ mod tests {
                 "stale Undo restored the other pane's note"
             );
             assert_eq!(edits.generation(), generation);
-            assert!(a.read(cx).controls.annotation_removed.is_none());
+            assert!(a.read(cx).controls.undo_notice.is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

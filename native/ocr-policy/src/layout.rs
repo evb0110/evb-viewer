@@ -222,23 +222,24 @@ impl<'a> Layout<'a> {
             } else {
                 block.role.as_deref().unwrap_or("body")
             };
+            let mut vote = 0;
             let target = match role {
                 "header" => &mut headers,
                 "note" => &mut notes,
                 "footer" => &mut footers,
                 _ => {
                     let count = chars(&block).filter(|&c| letter(c)).count() as isize;
-                    balance +=
-                        if strong(&block).unwrap_or(block.lines[0].direction) == Direction::Rtl {
-                            count
-                        } else {
-                            -count
-                        };
+                    vote = if strong(&block).unwrap_or(block.lines[0].direction) == Direction::Rtl {
+                        count
+                    } else {
+                        -count
+                    };
+                    balance += vote;
                     &mut main
                 }
             };
             block.role = Some(role.into());
-            target.push((bbox, block));
+            target.push((bbox, block, vote));
         }
         for list in [&mut headers, &mut notes, &mut footers] {
             list.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]))
@@ -250,7 +251,7 @@ impl<'a> Layout<'a> {
                 end += 1
             }
             let row = &mut headers[i..end];
-            let rtl = row.iter().find_map(|(_, b)| strong(b)) == Some(Direction::Rtl);
+            let rtl = row.iter().find_map(|(_, b, _)| strong(b)) == Some(Direction::Rtl);
             row.sort_by(|a, b| {
                 if rtl {
                     b.0[0].total_cmp(&a.0[0])
@@ -280,8 +281,8 @@ impl<'a> Layout<'a> {
             let mut bottom = g.y_bottom as f64 * self.height;
             let mut apart: Vec<_> = main
                 .iter()
-                .filter(|(b, _)| side(*b).is_some())
-                .map(|(b, block)| {
+                .filter(|(b, ..)| side(*b).is_some())
+                .map(|(b, block, _)| {
                     // A short block can be a form field: it must follow directly.
                     let lines = if block.lines.len() > 2 { 2. } else { 0.5 };
                     let line = median(block.lines.iter().map(height).collect());
@@ -302,13 +303,15 @@ impl<'a> Layout<'a> {
                     break;
                 }
             }
-            let (above, rest): (Vec<_>, Vec<_>) = main.into_iter().partition(|(b, _)| b[3] <= top);
+            let (above, rest): (Vec<_>, Vec<_>) = main.into_iter().partition(|(b, ..)| b[3] <= top);
             let (below, mut columns): (Vec<_>, Vec<_>) =
-                rest.into_iter().partition(|(b, _)| b[1] >= bottom);
+                rest.into_iter().partition(|(b, ..)| b[1] >= bottom);
             columns.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
             // Spanning blocks interrupt the two columns. Stable partition each band.
-            for band in columns.split_mut(|(b, _)| side(*b).is_none()) {
-                band.sort_by_key(|(b, _)| side(*b) != Some(balance > 0))
+            for band in columns.split_mut(|(b, ..)| side(*b).is_none()) {
+                let local: isize = band.iter().map(|entry| entry.2).sum();
+                let rtl = local > 0 || local == 0 && balance > 0;
+                band.sort_by_key(|(b, ..)| side(*b) != Some(rtl))
             }
             main = above;
             main.append(&mut columns);
@@ -319,7 +322,7 @@ impl<'a> Layout<'a> {
             .chain(main)
             .chain(notes)
             .chain(footers)
-            .map(|(_, b)| b)
+            .map(|(_, b, _)| b)
             .collect();
         layer.reindex();
     }

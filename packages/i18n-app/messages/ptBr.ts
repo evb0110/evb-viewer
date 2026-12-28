@@ -2447,6 +2447,7 @@ export default {
         rotateCcw: 'Girar no sentido anti-horário',
         insertBefore: 'Inserir páginas antes',
         insertAfter: 'Inserir páginas depois',
+        insertBlankPage: 'Inserir página em branco',
         setOpeningPage: 'Definir como página inicial',
         resetOpeningPage: 'Redefinir página inicial',
         selectAll: 'Selecionar tudo',
@@ -2473,6 +2474,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
         extractPageItems: 'Os itens exclusivos de cada página são mantidos.',
+        omittedAnswers: 'Não é possível excluir ou extrair estas páginas. O PDF pode manter respostas das páginas omitidas.',
         extractShared: 'Uma página ou outro item usa os dados a omitir. Nenhum PDF foi criado.',
         extractIncludesBoth:
             'Os anexos de todo o documento e os metadados do documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
@@ -2482,6 +2484,18 @@ export default {
         extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
         extractOmitMetadata: 'Deixar de fora os metadados do documento',
         extractAction: 'Extrair…',
+        deletedDone: plural({
+            one: '{count} página excluída',
+            other: '{count} páginas excluídas',
+        }),
+        movedDone: plural({
+            one: '{count} página movida',
+            other: '{count} páginas movidas',
+        }),
+        rotatedDone: plural({
+            one: '{count} página girada',
+            other: '{count} páginas giradas',
+        }),
     },
     activity: {
         regionLabel: 'Tarefas em andamento',
@@ -3324,6 +3338,9 @@ export default {
         scopeSelectedPage: 'Página selecionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Remover recorte',
+        mirrorMargins: 'Espelhar as margens esquerda e direita nas páginas pares e ímpares',
+        previewEven: 'Pares',
+        previewOdd: 'Ímpares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar o tamanho das páginas',

@@ -4636,9 +4636,8 @@ pub(crate) fn single_page(width: usize, height: usize) -> SplitResult {
     result
 }
 
-/// Construct a certified two-page spread split from neural perception's 1D gutter
-/// heatmap peak (already refined in a narrow minimum-ink column band).
-pub(crate) fn perception_spread_at(
+/// Propose a spread from a measured gutter. Source cleanup certifies the cut.
+pub(crate) fn observed_spread_at(
     width: usize,
     height: usize,
     x: f64,

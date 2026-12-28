@@ -2424,6 +2424,7 @@ export default {
         rotateCcw: 'Rotate Counterclockwise',
         insertBefore: 'Insert Pages Before',
         insertAfter: 'Insert Pages After',
+        insertBlankPage: 'Insert Blank Page',
         setOpeningPage: 'Set as Opening Page',
         resetOpeningPage: 'Reset Opening Page',
         selectAll: 'Select All',
@@ -2450,6 +2451,7 @@ export default {
         exportPages: 'Export Pages',
         extractUnknown: 'We could not check for attachments or metadata. Choose what to leave out.',
         extractPageItems: 'Items attached only to individual pages stay with them.',
+        omittedAnswers: 'You can’t delete or extract these pages. The PDF could keep answers from pages left out.',
         extractShared: 'A selected page or another item still uses the data you chose to leave out. No PDF was created.',
         extractIncludesBoth: 'Document-wide attachments and document metadata stay in the new PDF unless you leave them out.',
         extractIncludesAttachments: 'Document-wide attachments stay in the new PDF unless you leave them out.',
@@ -2457,6 +2459,18 @@ export default {
         extractOmitAttachments: 'Leave out document-wide attachments',
         extractOmitMetadata: 'Leave out document metadata',
         extractAction: 'Extract…',
+        deletedDone: plural({
+            one: 'Deleted {count} page',
+            other: 'Deleted {count} pages',
+        }),
+        movedDone: plural({
+            one: 'Moved {count} page',
+            other: 'Moved {count} pages',
+        }),
+        rotatedDone: plural({
+            one: 'Rotated {count} page',
+            other: 'Rotated {count} pages',
+        }),
     },
     activity: {
         regionLabel: 'Running tasks',
@@ -3272,6 +3286,9 @@ export default {
         scopeSelectedPage: 'Selected page ({page})',
         apply: 'Apply Crop',
         removeCrop: 'Remove Crop',
+        mirrorMargins: 'Mirror left and right margins on odd and even pages',
+        previewEven: 'Even',
+        previewOdd: 'Odd',
     },
     equalizeSizes: {
         dialogTitle: 'Make Pages the Same Size',

@@ -1393,6 +1393,7 @@ fn move_insert_and_crop_reopen_as_predicted() {
         PageOp::Crop {
             pages: vec![0, 5],
             margins,
+            mirror_from: None,
         },
     )
     .unwrap();
@@ -3607,7 +3608,7 @@ fn qpdf_check_strict(pdf: &Path) {
     );
 }
 
-fn qpdf_page0_annot_count(pdf: &Path) -> usize {
+fn qpdf_pages_and_objects(pdf: &Path) -> serde_json::Value {
     let out = Command::new("qpdf")
         .args(["--json=1", "--json-key=pages", "--json-key=objects"])
         .arg(pdf)
@@ -3618,7 +3619,11 @@ fn qpdf_page0_annot_count(pdf: &Path) -> usize {
         "qpdf --json failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn qpdf_page0_annot_count(pdf: &Path) -> usize {
+    let parsed = qpdf_pages_and_objects(pdf);
     let page_key = parsed["pages"][0]["object"].as_str().unwrap();
     let page_dict = &parsed["objects"][page_key];
     match page_dict.get("/Annots") {
@@ -4650,6 +4655,13 @@ fn page_changes_undo_and_redo_across_a_save() {
             PageOp::Rotate {
                 pages: vec![0],
                 angle: 90,
+            },
+        ),
+        (
+            "blank",
+            PageOp::Blank {
+                after: 1,
+                whiteboard: false,
             },
         ),
         ("delete", PageOp::Delete { pages: vec![1] }),
@@ -6422,6 +6434,147 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
             ("extract", Some(uncertain))
         );
         assert!(error.message.contains(named), "{}", error.message);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn mirrored_crop_writes_visual_gutters_and_undo_restores_the_sheets() {
+    let mut check = check("crop-mixed-turns", 4);
+    for i in 1..4 {
+        run(
+            &mut check,
+            PageOp::Rotate {
+                pages: vec![i],
+                angle: (i * 90) as u16,
+            },
+        )
+        .unwrap();
+        reread(&mut check);
+    }
+    let before = boxes(&check);
+    run(
+        &mut check,
+        PageOp::Crop {
+            pages: vec![0, 1, 2, 3],
+            margins: Margins {
+                top: 15.,
+                right: 10.,
+                bottom: 25.,
+                left: 60.,
+            },
+            mirror_from: Some(0),
+        },
+    )
+    .unwrap();
+    reread(&mut check);
+    let cropped = boxes(&check);
+    // Left, bottom, right, top in PDF space. The displayed gutter alternates sides.
+    assert_eq!(cropped[0].view_box, [60., 25., 290., 185.]);
+    assert_eq!(cropped[1].view_box, [15., 10., 275., 140.]);
+    assert_eq!(cropped[2].view_box, [10., 15., 240., 175.]);
+    assert_eq!(cropped[3].view_box, [25., 60., 285., 190.]);
+    undo(&mut check);
+    assert_eq!(boxes(&check), before);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn page_changes_keep_the_note_highlight_bookmark_and_link_on_the_same_sheet() {
+    for (name, op, target) in [
+        (
+            "blank",
+            PageOp::Blank {
+                after: 1,
+                whiteboard: false,
+            },
+            3,
+        ),
+        ("delete", PageOp::Delete { pages: vec![1] }, 1),
+        (
+            "move",
+            PageOp::Move {
+                pages: vec![2],
+                insert_at: 1,
+            },
+            1,
+        ),
+        (
+            "rotate",
+            PageOp::Rotate {
+                pages: vec![2],
+                angle: 90,
+            },
+            2,
+        ),
+        (
+            "crop",
+            PageOp::Crop {
+                pages: vec![0, 1, 2],
+                margins: Margins {
+                    top: 5.,
+                    bottom: 10.,
+                    left: 20.,
+                    right: 5.,
+                },
+                mirror_from: Some(0),
+            },
+            2,
+        ),
+    ] {
+        let mut check = check_pdf(&format!("identity-{name}"), linked_book);
+        reread(&mut check);
+        let mut note =
+            super::NoteDraft::sticky(2, boxes(&check)[2], [100., 130.], "#ffd400").unwrap();
+        note.text = "Third sheet".into();
+        check.edits.accept_sticky(note).unwrap();
+        highlight(&mut check, 2);
+        run(&mut check, op).unwrap();
+        let path = current(&check);
+        assert_eq!(numbers(&path)[target], "3", "{name}");
+        let read = catalog(&path);
+        assert_eq!(read["bookmarks"][0]["pageIndex"], target, "{name}");
+        assert_eq!(read["openingPageIndex"], target, "{name}");
+        assert_eq!(highlighted(&path), [target as u32], "{name}");
+        let marks = PilotEdit::read_annotations(&path).unwrap();
+        let notes: Vec<_> = marks
+            .iter()
+            .filter(|mark| {
+                mark.fields
+                    .get("contents")
+                    .is_some_and(|text| text == "Third sheet")
+            })
+            .map(|mark| mark.page_index)
+            .collect();
+        assert_eq!(notes, [target as u32], "{name}");
+        let parsed = qpdf_pages_and_objects(&path);
+        let objects = &parsed["objects"];
+        let resolve = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .map_or_else(|| value.clone(), |key| objects[key].clone())
+        };
+        let first = resolve(&parsed["pages"][0]["object"]);
+        let link = resolve(&resolve(&first["/Annots"])[0]);
+        assert_eq!(link["/Subtype"], "/Link", "{name}");
+        assert_eq!(
+            resolve(&link["/Dest"])[0],
+            parsed["pages"][target]["object"],
+            "{name}"
+        );
+        assert!(check.edits.undo());
+        assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{name}");
+        let pending: Vec<_> = check.edits.overlays().map(|mark| mark.page_index).collect();
+        assert_eq!(pending, [2, 2], "{name}");
+        assert!(check.edits.live().any(|mark| {
+            mark.fields
+                .get("contents")
+                .is_some_and(|text| text == "Third sheet")
+        }));
+        assert_eq!(
+            check.edits.metadata().bookmarks.as_ref().unwrap()[0]["pageIndex"],
+            2
+        );
     }
 }
 

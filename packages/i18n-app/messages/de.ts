@@ -2470,6 +2470,7 @@ export default {
         rotateCcw: 'Gegen den Uhrzeigersinn drehen',
         insertBefore: 'Seiten davor einfügen',
         insertAfter: 'Seiten danach einfügen',
+        insertBlankPage: 'Leere Seite einfügen',
         setOpeningPage: 'Als Startseite festlegen',
         resetOpeningPage: 'Startseite zurücksetzen',
         selectAll: 'Alle auswählen',
@@ -2496,6 +2497,8 @@ export default {
         exportPages: 'Seiten exportieren',
         extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
         extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        omittedAnswers:
+            'Diese Seiten lassen sich nicht löschen oder extrahieren. Die PDF könnte Antworten von ausgelassenen Seiten behalten.',
         extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
         extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
         extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
@@ -2504,6 +2507,18 @@ export default {
         extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
         extractOmitMetadata: 'Dokument-Metadaten weglassen',
         extractAction: 'Extrahieren…',
+        deletedDone: plural({
+            one: '{count} Seite gelöscht',
+            other: '{count} Seiten gelöscht',
+        }),
+        movedDone: plural({
+            one: '{count} Seite verschoben',
+            other: '{count} Seiten verschoben',
+        }),
+        rotatedDone: plural({
+            one: '{count} Seite gedreht',
+            other: '{count} Seiten gedreht',
+        }),
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -3384,6 +3399,9 @@ export default {
         scopeSelectedPage: 'Ausgewählte Seite ({page})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
+        mirrorMargins: 'Linken und rechten Rand auf ungeraden und geraden Seiten spiegeln',
+        previewEven: 'Gerade',
+        previewOdd: 'Ungerade',
     },
     equalizeSizes: {
         dialogTitle: 'Seiten auf gleiche Größe bringen',
