@@ -117,6 +117,14 @@ static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLo
     send
 });
 
+/// Wait for the cleanup worker to finish all previously released outputs.
+#[cfg(all(test, unix))]
+pub(crate) fn cleanup_done() {
+    let (tx, rx) = mpsc::sync_channel(0);
+    CLEANUP.send(Workspace::Barrier(tx)).unwrap();
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+}
+
 impl Drop for Output {
     fn drop(&mut self) {
         if let Some(workspace) = self.holder.take()
