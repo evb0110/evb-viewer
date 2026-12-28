@@ -450,7 +450,7 @@ pub(crate) fn split_pages_incremental(
 ) -> Result<()> {
     incremental.preserve_trailer_id = matches!(instructions.catalog, SplitCatalog::Assembly);
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
-    crate::split_output::build_split_output(
+    let (origins, fields) = crate::split_output::build_split_output(
         &incremental.previous_document,
         Some(&incremental.base_reals),
         &mut incremental.new_document,
@@ -458,8 +458,22 @@ pub(crate) fn split_pages_incremental(
         instructions,
         structural,
         Some(&incremental.unavailable_base_streams),
-    )
-    .map(|_| ())
+    )?;
+    // An append retains the original bytes. It cannot prune omitted fields.
+    let source = &incremental.previous_document;
+    if matches!(instructions.catalog, SplitCatalog::Source)
+        && origins.values().collect::<HashSet<_>>().len() < source.get_pages().len()
+    {
+        fields.original_answers(source)?;
+        if fields
+            .original
+            .iter()
+            .any(|id| !fields.kept.contains_key(id))
+        {
+            return Err("Cannot omit form answers in an incremental split".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) use crate::types::PdfMatrix;

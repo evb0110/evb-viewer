@@ -950,28 +950,10 @@ fn page_subset<S: ByteSource>(
         if let Some(form) = form {
             catalog.set("AcroForm", form);
             if page_sequence.len() < source_page_lists[0].len() {
-                let form = catalog.get(b"AcroForm")?.as_dict()?;
-                if form.has(b"XFA")
-                    && !matches!(form.get_deref(b"XFA", &clone_context.target)?, Object::Null)
-                {
-                    return Err("Cannot omit form answers from XFA".into());
-                }
-                let nodes = fields.original;
-                let original = answer_objects(source, nodes.iter().copied())?;
-                // Check ancestors before clearing any child overrides.
-                for (id, radio) in fields.affected.into_iter().rev() {
-                    reconcile_answers(&mut clone_context.target, id, radio)?;
-                }
-                let fields = fields.kept;
-                let retained = answer_objects(&clone_context.target, fields.values().copied())?;
-                omitted.extend(
-                    nodes
-                        .into_iter()
-                        .filter(|id| !fields.contains_key(id))
-                        .chain(original)
-                        .filter_map(|id| identities.get(&(0, id)).copied())
-                        .filter(|id| !retained.contains(id)),
-                );
+                let original = fields.original_answers(source)?;
+                omitted = fields.omitted_answers(&mut clone_context.target, original, |id| {
+                    identities.get(&(0, id)).copied()
+                })?;
                 if !omitted.is_empty() {
                     disabled_actions = form_actions::scope_actions(
                         &mut clone_context,
@@ -1108,12 +1090,7 @@ fn page_subset<S: ByteSource>(
         },
     );
     clone_context.target.prune_objects();
-    if omitted
-        .iter()
-        .any(|id| clone_context.target.objects.contains_key(id))
-    {
-        return Err("Cannot omit form answers linked elsewhere".into());
-    }
+    verify_omitted_answers(&clone_context.target, &omitted)?;
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
         // annotation or another catalog entry owns the same stream. Check
@@ -2271,6 +2248,45 @@ pub(crate) fn rewrite_da_font_names<'a>(
     }
     out.extend_from_slice(&bytes[cursor..]);
     Some(out)
+}
+
+impl crate::split_catalog::split_forms::FieldWalk {
+    pub(crate) fn original_answers(&self, source: &Document) -> Result<HashSet<ObjectId>> {
+        if let Some(form) = action_dictionary(source, source.catalog()?, b"AcroForm") {
+            if form.has(b"XFA") && !matches!(form.get_deref(b"XFA", source)?, Object::Null) {
+                return Err("Cannot omit form answers from XFA".into());
+            }
+        }
+        answer_objects(source, self.original.iter().copied())
+    }
+
+    pub(crate) fn omitted_answers(
+        self,
+        target: &mut Document,
+        original: HashSet<ObjectId>,
+        copy: impl FnMut(ObjectId) -> Option<ObjectId>,
+    ) -> Result<HashSet<ObjectId>> {
+        // Check ancestors before clearing any child overrides.
+        for (id, radio) in self.affected.into_iter().rev() {
+            reconcile_answers(target, id, radio)?;
+        }
+        let retained = answer_objects(target, self.kept.values().copied())?;
+        Ok(self
+            .original
+            .into_iter()
+            .filter(|id| !self.kept.contains_key(id))
+            .chain(original)
+            .filter_map(copy)
+            .filter(|id| !retained.contains(id))
+            .collect())
+    }
+}
+
+pub(crate) fn verify_omitted_answers(target: &Document, omitted: &HashSet<ObjectId>) -> Result<()> {
+    if omitted.iter().any(|id| target.objects.contains_key(id)) {
+        return Err("Cannot omit form answers linked elsewhere".into());
+    }
+    Ok(())
 }
 
 fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()> {

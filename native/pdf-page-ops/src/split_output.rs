@@ -134,7 +134,7 @@ pub(crate) fn build_split_output(
     instructions: &SplitPagesFile,
     structural: Option<StructuralSource<'_>>,
     unavailable_base_streams: Option<&HashSet<ObjectId>>,
-) -> Result<HashMap<ObjectId, ObjectId>> {
+) -> Result<(HashMap<ObjectId, ObjectId>, split_forms::FieldWalk)> {
     let source_view = DocumentWithSpellings::new(source, source_reals);
     let source_pages = source.get_pages();
     let page_index = page_index_by_id(&source_pages);
@@ -255,7 +255,7 @@ pub(crate) fn build_split_output(
     );
 
     let catalog_id = source.trailer.get(b"Root")?.as_reference()?;
-    let catalog = split_catalog(
+    let (catalog, fields) = split_catalog(
         source,
         target,
         catalog_id,
@@ -279,7 +279,7 @@ pub(crate) fn build_split_output(
         }
     }
     stamp_split_info(source, target, instructions)?;
-    Ok(page_origins)
+    Ok((page_origins, fields))
 }
 
 /// Full-rewrite `split-pages` through the shared indexed writer, preserving
@@ -346,7 +346,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             .filter(|(number, _)| !kept_pages.contains(number))
             .map(|(_, id)| *id),
     );
-    let page_origins = build_split_output(
+    let (page_origins, fields) = build_split_output(
         &source_doc,
         Some(source.reals()),
         &mut target,
@@ -355,11 +355,21 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         Some(&source as StructuralSource),
         Some(&unread),
     )?;
+    let subset = matches!(instructions.catalog, SplitCatalog::Source)
+        && kept_pages.len() < source_pages.len();
+    let original = subset
+        .then(|| fields.original_answers(&source_doc))
+        .transpose()?;
     for (id, object) in source_doc.objects {
         if !matches!(object, Object::Null) {
             target.objects.entry(id).or_insert(object);
         }
     }
+    // References in a full Split keep source ids, including shared answer streams.
+    let omitted = match original {
+        Some(original) => fields.omitted_answers(&mut target, original, Some)?,
+        None => HashSet::new(),
+    };
     let output_pages = target.get_pages().into_values().collect::<Vec<_>>();
     prune_removed_page_resources(&mut target, &output_pages, &removed, |id, stream| {
         source
@@ -368,6 +378,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             .map(std::borrow::Cow::into_owned)
     });
     target.prune_objects();
+    verify_omitted_answers(&target, &omitted)?;
     let accessibility_tags_removed = source_tagged && !has_tags(&target);
     let pages = u32::try_from(target.get_pages().len())?;
     if matches!(instructions.catalog, SplitCatalog::Source) {
