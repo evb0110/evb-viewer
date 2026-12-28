@@ -556,6 +556,20 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
     });
 }
 
+pub(crate) fn seal_activations(cx: &App) -> bool {
+    let Some(gate) = cx.try_global::<instance::Admission>() else {
+        return true;
+    };
+    let workspace = cx.global::<Workspace>();
+    !workspace.presenting && !workspace.queue.items.iter().any(|item| item.external) && gate.seal()
+}
+
+pub(crate) fn resume_activations(cx: &App) {
+    if let Some(gate) = cx.try_global::<instance::Admission>() {
+        gate.reopen();
+    }
+}
+
 pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
 }
@@ -1185,6 +1199,7 @@ pub fn run(
     }
     // Before anything reads this profile, so that the first window shows what moved here.
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
+    let admission = owner.as_ref().map(|instance| instance.admission.clone());
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
     if let Some(profile) = &profile {
@@ -1255,6 +1270,9 @@ pub fn run(
         let _ = reopen.unbounded_send(Activation::Reopen);
     });
     app.run(move |cx| {
+        if let Some(admission) = admission {
+            cx.set_global(admission);
+        }
         #[cfg(target_os = "macos")]
         dock::refresh();
         if crate::version::is_packaged() {
@@ -1358,7 +1376,9 @@ pub fn run(
         });
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {
-                if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
+                if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx))
+                    && seal_activations(cx)
+                {
                     shutdown::quit(cx);
                 } else {
                     crate::shell::menus(cx);

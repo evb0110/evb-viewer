@@ -2559,6 +2559,10 @@ fn continue_quit(cx: &mut App) {
             }
         }
     }
+    if !crate::application::seal_activations(cx) {
+        quit_stopped(cx);
+        return;
+    }
     if windows.is_empty() {
         if !cx.global::<Session>().extracting.is_empty() {
             let waited = std::mem::replace(&mut quitting.windowless, true);
@@ -2882,6 +2886,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
 }
 
 fn quit_stopped(cx: &mut App) {
+    crate::application::resume_activations(cx);
     attention::cancel_reason(attention::Reason::Quit, cx);
     crate::application::shutdown::quit_cancelled();
     end_called_off(cx);

@@ -35,7 +35,41 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 /// Explorer starts a process for every selected picture at once, and one of them has to start the app.
 const COMBINE_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
+pub(super) struct Admission {
+    sender: UnboundedSender<Activation>,
+    closed: Arc<Mutex<bool>>,
+}
+
+impl gpui::Global for Admission {}
+
+impl Admission {
+    fn new(sender: UnboundedSender<Activation>) -> Self {
+        Self {
+            sender,
+            closed: Arc::default(),
+        }
+    }
+
+    fn send(&self, event: Activation) -> bool {
+        let closed = self.closed.lock().unwrap();
+        !*closed && self.sender.unbounded_send(event).is_ok()
+    }
+
+    // The foreground drains the channel. A queued request wins over Quit.
+    pub(super) fn seal(&self) -> bool {
+        let mut closed = self.closed.lock().unwrap();
+        *closed |= self.sender.is_empty();
+        *closed
+    }
+
+    pub(super) fn reopen(&self) {
+        *self.closed.lock().unwrap() = false;
+    }
+}
+
 pub struct Instance {
+    pub(super) admission: Admission,
     predecessor: Mutex<Option<predecessor::Claim>>,
     is_released: AtomicBool,
     lock: File,
@@ -97,7 +131,7 @@ fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
 
 fn receive(
     mut stream: UnixStream,
-    sender: &UnboundedSender<Activation>,
+    gate: &Admission,
     server: Option<&Arc<handoff::Server>>,
 ) -> io::Result<()> {
     deadline(&stream, TIMEOUT)?;
@@ -105,12 +139,12 @@ fn receive(
     stream.read_exact(&mut len)?;
     #[cfg(unix)]
     if &len == b"STAR" {
-        return predecessor::receive(stream, sender);
+        return predecessor::receive(stream, gate);
     }
     if &len == b"EVB1" {
         return server
             .ok_or_else(|| fsio::invalid("not Stable"))?
-            .receive(stream, sender);
+            .receive(stream, &gate.sender);
     }
     if &len == b"EVB2" {
         stream.write_all(b"EVB2")?;
@@ -129,13 +163,10 @@ fn receive(
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
     }
-    sender
-        .unbounded_send(activation)
-        .map_err(io::Error::other)?;
-    stream.write_all(b"ok")
+    stream.write_all(if gate.send(activation) { b"ok" } else { b"no" })
 }
 
-fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
+fn forward(ready: &Path, paths: &[PathBuf], combine: bool, timeout: Duration) -> io::Result<bool> {
     let activation = if paths.len() > MAX_FILES {
         Activation::OverLimit {
             attempted: u32::try_from(paths.len()).map_err(io::Error::other)?,
@@ -153,25 +184,25 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
         }
     };
     let mut bytes = serde_json::to_vec(&activation)?;
-    let timeout = if combine { COMBINE_TIMEOUT } else { TIMEOUT };
     let start = Instant::now();
-    let (mut stream, endpoint) = loop {
-        // The first process can still be creating its socket. Once connected,
-        // never retry a submission, even if the acknowledgement is lost.
-        let opened = fs::read_to_string(ready).and_then(|id| {
-            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(io::Error::other("invalid instance identity"));
-            }
-            let endpoint = activation_path(&id);
-            connect(&endpoint, timeout.saturating_sub(start.elapsed())).map(|s| (s, endpoint))
-        });
-        match opened {
-            Ok(stream) => break stream,
-            Err(error) if start.elapsed() >= timeout => return Err(error),
-            Err(_) => thread::sleep(Duration::from_millis(25)),
-        }
+    let remaining = || {
+        timeout
+            .checked_sub(start.elapsed())
+            .filter(|t| !t.is_zero())
+            .ok_or(io::ErrorKind::TimedOut)
     };
-    deadline(&stream, timeout)?;
+    // Before sending anything the other process may still be starting or releasing its lock.
+    let Ok(id) = fs::read_to_string(ready) else {
+        return Ok(false);
+    };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::other("invalid instance identity"));
+    }
+    let endpoint = activation_path(&id);
+    let Ok(mut stream) = connect(&endpoint, remaining()?) else {
+        return Ok(false);
+    };
+    deadline(&stream, remaining()?)?;
     // Old readers close on an oversized length. Only this capability probe
     // can reconnect, to the very same owner, before sending any files.
     if let Activation::Open(files) | Activation::Combine { combine: files } = &activation
@@ -189,8 +220,11 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
                 ) =>
             {
                 bytes = files::for_old_owner(files, combine)?;
-                stream = connect(&endpoint, timeout.saturating_sub(start.elapsed()))?;
-                deadline(&stream, timeout)?;
+                let Ok(legacy) = connect(&endpoint, remaining()?) else {
+                    return Ok(false);
+                };
+                stream = legacy;
+                deadline(&stream, remaining()?)?;
             }
             Err(e) => return Err(e),
         }
@@ -201,11 +235,14 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
     stream.write_all(&bytes)?;
     let mut ack = [0; 2];
+    deadline(&stream, remaining()?)?;
     stream.read_exact(&mut ack)?;
-    if &ack != b"ok" {
-        return Err(io::Error::other("activation refused"));
+    // Once a payload has gone out, only an explicit refusal permits another attempt.
+    match &ack {
+        b"ok" => Ok(true),
+        b"no" => Ok(false),
+        _ => Err(io::Error::other("unknown activation reply")),
     }
-    Ok(())
 }
 
 pub(super) struct Startup {
@@ -315,22 +352,32 @@ impl Instance {
             .create(true)
             .truncate(false)
             .open(lock_path)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                return forward(&ready, paths, combine)
-                    .map(|()| None)
-                    .map_err(|error| {
-                        stderr_line!("evb-viewer-next: the open app does not answer: {error}");
-                        predecessor::busy()
-                    });
+        let until = Instant::now() + if combine { COMBINE_TIMEOUT } else { TIMEOUT };
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(error)) => return Err(error),
             }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return Err(predecessor::busy());
+            };
+            match forward(&ready, paths, combine, left) {
+                Ok(true) => return Ok(None),
+                Ok(false) => thread::sleep(
+                    Duration::from_millis(25).min(until.saturating_duration_since(Instant::now())),
+                ),
+                Err(error) => {
+                    stderr_line!("evb-viewer-next: the open app does not answer: {error}");
+                    return Err(predecessor::busy());
+                }
+            }
         }
         let id = fsio::random_hex(16);
         let endpoint = activation_path(&id);
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
+            admission: Admission::new(sender),
             predecessor: Mutex::default(),
             is_released: AtomicBool::new(false),
             lock,
@@ -379,11 +426,12 @@ impl Instance {
             }));
         }
         let server = owner.server.clone();
+        let gate = owner.admission.clone();
         thread::Builder::new()
             .name("evb-activation".into())
             .spawn(move || {
                 for stream in listener.incoming() {
-                    if stopping.load(Ordering::Acquire) || sender.is_closed() {
+                    if stopping.load(Ordering::Acquire) || gate.sender.is_closed() {
                         break;
                     }
                     // Windows reports a process that gave up while it waited here.
@@ -391,7 +439,7 @@ impl Instance {
                         thread::sleep(Duration::from_millis(25));
                         continue;
                     };
-                    let _ = receive(stream, &sender, server.as_ref());
+                    let _ = receive(stream, &gate, server.as_ref());
                 }
             })?;
         Ok(Some(owner))
@@ -408,6 +456,108 @@ impl Drop for Instance {
 mod tests {
     use super::*;
     use futures::{StreamExt, channel::mpsc, executor::block_on};
+
+    #[gpui::test]
+    fn admitted_files_win_before_the_last_snapshot(cx: &mut gpui::TestAppContext) {
+        use crate::{application, workspace::session};
+        let profile = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let owner = Instance::claim(profile.path(), &[], false, tx)
+            .unwrap()
+            .unwrap();
+        cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.set_global(owner.admission.clone());
+            application::present_for_test(cx);
+        });
+        let file = profile.path().join("first.pdf");
+        let send = || forward(&owner.ready, std::slice::from_ref(&file), false, TIMEOUT).unwrap();
+        assert!(send());
+        cx.update(session::quit);
+        cx.run_until_parked();
+        assert!(!cx.read(session::is_quitting));
+        let Activation::Open(paths) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(paths, std::slice::from_ref(&file));
+    }
+
+    #[gpui::test]
+    fn a_late_open_is_refused_until_the_reader_cancels_quit(cx: &mut gpui::TestAppContext) {
+        use crate::{application, workspace::session};
+        let profile = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let owner = Instance::claim(profile.path(), &[], false, tx)
+            .unwrap()
+            .unwrap();
+        cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.set_global(owner.admission.clone());
+            application::present_for_test(cx);
+        });
+        let file = profile.path().join("after.pdf");
+        let send = || forward(&owner.ready, std::slice::from_ref(&file), false, TIMEOUT).unwrap();
+        assert!(cx.read(application::seal_activations));
+        assert!(!send());
+        assert!(rx.try_recv().is_err());
+        cx.update(session::cancel_quit);
+        assert!(send());
+        assert!(matches!(rx.try_recv(), Ok(Activation::Open(paths)) if paths == [file]));
+    }
+
+    #[test]
+    fn two_refused_starts_reclaim_or_forward_once_after_the_snapshot() {
+        let profile = tempfile::tempdir().unwrap();
+        let root = profile.path();
+        let lock = File::create(root.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let id = fsio::random_hex(16);
+        let endpoint = activation_path(&id);
+        let listener = listen(&endpoint).unwrap();
+        fs::write(root.join("native-instance"), id).unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let (old, mut stale) = mpsc::unbounded();
+        let gate = Admission::new(old);
+        assert!(gate.seal());
+        let files = [root.join("one.pdf"), root.join("two.pdf")];
+        let barrier = std::sync::Barrier::new(2);
+        let starts = thread::scope(|scope| {
+            let starts = files.each_ref().map(|path| {
+                let sender = tx.clone();
+                let together = &barrier;
+                scope.spawn(move || {
+                    together.wait();
+                    Instance::claim_as(
+                        root,
+                        std::slice::from_ref(path),
+                        false,
+                        sender,
+                        false,
+                        &|_| false,
+                    )
+                    .unwrap()
+                })
+            });
+            // Both clients connect to the same owner before either gets an answer.
+            let streams = [listener.accept().unwrap().0, listener.accept().unwrap().0];
+            for stream in streams {
+                receive(stream, &gate, None).unwrap();
+            }
+            assert!(stale.try_recv().is_err());
+            fs::remove_file(root.join("native-instance")).unwrap();
+            drop(listener);
+            lock.unlock().unwrap();
+            starts.map(|t| t.join().unwrap())
+        });
+        let winner = starts.iter().position(Option::is_some).unwrap();
+        assert!(starts[1 - winner].is_none());
+        let Activation::Open(paths) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(paths, std::slice::from_ref(&files[1 - winner]));
+        assert!(rx.try_recv().is_err());
+        fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn q85_activation_socket_uses_the_old_name_until_it_exceeds_the_byte_limit() {
@@ -504,7 +654,15 @@ mod tests {
             )),
             unpaired,
         ];
-        forward(&profile.path().join("native-instance"), &names, true).unwrap();
+        assert!(
+            forward(
+                &profile.path().join("native-instance"),
+                &names,
+                true,
+                COMBINE_TIMEOUT
+            )
+            .unwrap()
+        );
         let Activation::Combine { combine } = rx.try_recv().unwrap() else {
             panic!("missing Combine")
         };
@@ -549,7 +707,7 @@ mod tests {
             }
         });
         for combine in [false, true] {
-            forward(&ready, std::slice::from_ref(&path), combine).unwrap();
+            assert!(forward(&ready, std::slice::from_ref(&path), combine, TIMEOUT).unwrap());
         }
         owner.join().unwrap();
         fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
@@ -636,6 +794,7 @@ mod tests {
         let endpoint = activation_path(&fsio::random_hex(16));
         let hung = full_queue(&endpoint);
         let owner = Instance {
+            admission: Admission::new(mpsc::unbounded().0),
             predecessor: Mutex::default(),
             is_released: AtomicBool::new(false),
             lock: File::create(profile.join("native-instance.lock")).unwrap(),

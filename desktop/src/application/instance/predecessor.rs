@@ -123,12 +123,12 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
 
 #[cfg(unix)]
 mod posix {
+    use super::super::Admission;
     use super::*;
     use crate::application::{
         Activation, MAX_FILES, argument,
         instance::{TIMEOUT, connect},
     };
-    use futures::channel::mpsc::UnboundedSender;
     use std::{
         ffi::OsStr,
         fs,
@@ -439,10 +439,7 @@ mod posix {
         Some(files)
     }
 
-    pub(in super::super) fn receive(
-        mut stream: UnixStream,
-        sender: &UnboundedSender<Activation>,
-    ) -> io::Result<()> {
+    pub(in super::super) fn receive(mut stream: UnixStream, gate: &Admission) -> io::Result<()> {
         let mut bytes = Vec::new();
         (&mut stream)
             .take(super::super::LIMIT as u64 + 1)
@@ -450,7 +447,7 @@ mod posix {
         if bytes.len() <= super::super::LIMIT
             && let Some(files) = paths(&bytes)
         {
-            let _ = sender.unbounded_send(Activation::Open(files));
+            gate.send(Activation::Open(files));
         }
         // ACK always means that the profile is occupied. An unsupported payload
         // cannot authorize a second writer.
@@ -599,7 +596,7 @@ mod posix {
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             client.write_all("START\0/book shelf\x004\0EVB Viewer\0--no-sandbox\0a #1.pdf\0ܫܠܡܐ.djvu\x004\0x\0yz".as_bytes()).unwrap();
             client.shutdown(Shutdown::Write).unwrap();
-            instance::receive(stream, &tx, None).unwrap();
+            instance::receive(stream, &Admission::new(tx), None).unwrap();
             let mut reply = Vec::new();
             client.read_to_end(&mut reply).unwrap();
             assert_eq!(reply, b"ACK");
