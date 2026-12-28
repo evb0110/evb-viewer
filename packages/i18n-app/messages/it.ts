@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Usa output misto',
             delete: 'Elimina la zona selezionata',
             resizeHandle: 'Ridimensiona la zona ({direction})',
+            added: 'Zona aggiunta. Usa le frecce per spostarla.',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'angolo superiore sinistro',
@@ -922,6 +923,7 @@ export default {
         copyMessageCopied: 'Copiato',
         working: 'In corso',
         toolPhaseFailed: 'Non riuscito',
+        toolPhaseUnconfirmed: 'Non confermato',
         turnRetry: 'Riprova',
         changeModel: 'Cambia modello',
         work: {
@@ -2415,6 +2417,7 @@ export default {
             other: 'Elimina {count} segnalibri selezionati',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Segnalibri spostati',
         removed: 'Segnalibro rimosso',
         removedMany: plural({
             one: '{count} segnalibro rimosso',

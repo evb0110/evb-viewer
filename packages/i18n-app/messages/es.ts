@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Usar salida mixta',
             delete: 'Eliminar la zona seleccionada',
             resizeHandle: 'Cambiar el tamaño de la zona ({direction})',
+            added: 'Zona añadida. Usa las flechas para moverla.',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'esquina superior izquierda',
@@ -919,6 +920,7 @@ export default {
         copyMessageCopied: 'Copiado',
         working: 'Trabajando',
         toolPhaseFailed: 'Fallido',
+        toolPhaseUnconfirmed: 'Sin confirmar',
         turnRetry: 'Reintentar',
         changeModel: 'Cambiar modelo',
         work: {
@@ -2407,6 +2409,7 @@ export default {
             other: 'Eliminar {count} marcadores seleccionados',
         }),
         defaultPageTitle: 'Página {page}',
+        moved: 'Marcadores movidos',
         removed: 'Marcador eliminado',
         removedMany: plural({
             one: '{count} marcador eliminado',

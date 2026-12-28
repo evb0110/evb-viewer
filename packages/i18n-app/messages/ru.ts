@@ -286,6 +286,7 @@ export default {
         copyMessageCopied: 'Скопировано',
         working: 'Работает',
         toolPhaseFailed: 'Ошибка',
+        toolPhaseUnconfirmed: 'Не подтверждено',
         turnRetry: 'Повторить',
         changeModel: 'Сменить модель',
         work: {
@@ -1062,6 +1063,7 @@ export default {
             useMixedOutput: 'Включить смешанный режим',
             delete: 'Удалить выбранную зону',
             resizeHandle: 'Изменить размер зоны за {direction}',
+            added: 'Зона добавлена. Перемещайте её клавишами со стрелками.',
             zoneLabel: 'Зона {number}: {kind}',
             corners: {
                 nw: 'левый верхний угол',
@@ -2485,6 +2487,7 @@ export default {
             other: 'Удалить {count} выбранные закладки',
         }),
         defaultPageTitle: 'Страница {page}',
+        moved: 'Закладки перемещены',
         removed: 'Закладка удалена',
         removedMany: plural({
             one: '{count} закладка удалена',

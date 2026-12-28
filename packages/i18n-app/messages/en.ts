@@ -280,6 +280,7 @@ export default {
         copyMessageCopied: 'Copied',
         working: 'Working',
         toolPhaseFailed: 'Failed',
+        toolPhaseUnconfirmed: 'Unconfirmed',
         turnRetry: 'Retry',
         changeModel: 'Change model',
         work: {
@@ -1039,6 +1040,7 @@ export default {
             useMixedOutput: 'Use mixed output',
             delete: 'Delete selected zone',
             resizeHandle: 'Resize zone from the {direction}',
+            added: 'Zone added. Use the arrow keys to move it.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'top-left corner',
@@ -2384,6 +2386,7 @@ export default {
             other: 'Delete {count} selected bookmarks',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Bookmarks moved',
         removed: 'Bookmark removed',
         removedMany: plural({
             one: '{count} bookmark removed',

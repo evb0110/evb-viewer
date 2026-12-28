@@ -63,6 +63,9 @@ pub(super) fn scan_rail_caption_color(theme: &Theme) -> gpui::Hsla {
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
 #[derive(Default)]
 pub(in crate::viewport) struct ScanRail {
+    // A Space selection survives navigation even when only one page is checked.
+    pub(super) checked_revision: Option<u64>,
+    pub(super) focus: Option<gpui::FocusHandle>,
     pub(super) scroll: f32,
     pub(super) followed_page: u32,
     pub(super) needs_review_only: bool,
@@ -595,6 +598,45 @@ impl Viewer {
         self.send_requests(cx);
     }
 
+    fn scan_list_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        use super::super::pages::{RailKey::*, rail_key};
+        let Some(key) = rail_key(&event.keystroke.key, event.keystroke.modifiers) else {
+            return;
+        };
+        cx.stop_propagation();
+        let (pages, _) = self.scan_rail_displayed(cx);
+        let page = self.scan.page;
+        let Some(i) = pages.iter().position(|&p| p == page) else {
+            return;
+        };
+        let at = |delta| pages[i.saturating_add_signed(delta).min(pages.len() - 1)];
+        let next = match key {
+            Move(delta) => at(delta),
+            First => pages[0],
+            Last => pages[pages.len() - 1],
+            Toggle => page,
+            Extend(forward) => {
+                let end = at(if forward { 1 } else { -1 });
+                return self.scan_select_page(end, event.keystroke.modifiers, cx);
+            }
+        };
+        self.scan_consume_auto_switch();
+        self.scan_commit_active_numbers(cx);
+        if self.scan.selected.len() == 1
+            && self.scan.rail.checked_revision != Some(self.scan.selected.revision())
+        {
+            self.scan.selected.clear();
+        }
+        if let Toggle = key {
+            if !self.scan.selected.remove(&page) {
+                self.scan.selected.insert(page);
+            }
+            self.scan.rail.checked_revision = Some(self.scan.selected.revision());
+        }
+        self.scan.anchor = Some(next);
+        self.scan_finish_selection(next, cx);
+    }
+
     pub(super) fn scan_select_page(
         &mut self,
         page: u32,
@@ -605,6 +647,7 @@ impl Viewer {
         self.scan_commit_active_numbers(cx);
         let total = self.scan_page_count();
         let mut page = page.clamp(1, total);
+        self.scan.rail.checked_revision = None;
         let toggle = modifiers.control || modifiers.platform;
         if modifiers.shift {
             let (displayed, _) = self.scan_rail_displayed(cx);
@@ -630,12 +673,6 @@ impl Viewer {
                 self.scan.selected.insert(page);
                 self.scan.anchor = Some(page);
             }
-            if self.scan.selected.len() >= 2 {
-                self.scan.scope = EditScope::Selected;
-                self.scan.settings_tab = SettingsTab::Page;
-            } else if self.scan.scope == EditScope::Selected {
-                self.scan.scope = EditScope::Page;
-            }
         } else if toggle {
             if self.scan.selected.is_empty() {
                 self.scan.selected.insert(self.scan.page.clamp(1, total));
@@ -650,19 +687,20 @@ impl Viewer {
                 self.scan.selected.insert(page);
             }
             self.scan.anchor = Some(page);
-            if self.scan.selected.len() >= 2 {
-                self.scan.scope = EditScope::Selected;
-                self.scan.settings_tab = SettingsTab::Page;
-            } else if self.scan.scope == EditScope::Selected {
-                self.scan.scope = EditScope::Page;
-            }
         } else {
             self.scan.selected.clear();
             self.scan.selected.insert(page);
             self.scan.anchor = Some(page);
-            if self.scan.scope == EditScope::Selected {
-                self.scan.scope = EditScope::Page;
-            }
+        }
+        self.scan_finish_selection(page, cx);
+    }
+
+    fn scan_finish_selection(&mut self, page: u32, cx: &mut Context<Self>) {
+        if self.scan.selected.len() >= 2 {
+            self.scan.scope = EditScope::Selected;
+            self.scan.settings_tab = SettingsTab::Page;
+        } else if self.scan.scope == EditScope::Selected {
+            self.scan.scope = EditScope::Page;
         }
         if page != self.scan.page {
             self.scan.page = page;
@@ -875,7 +913,7 @@ impl Viewer {
                     let page_findings = findings::page_findings(record, own, size_review);
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
-                    let is_selected = is_leader || viewer.scan.selected.contains(&page);
+                    let is_selected = viewer.scan.selected.contains(&page);
                     let summary = scan_rail_row_summary(
                         options, own, record, run_state, customized, &strings,
                     );
@@ -1227,8 +1265,21 @@ impl Viewer {
                 .collect()
         };
 
+        let focus = self
+            .scan
+            .rail
+            .focus
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
         let list = div()
             .id("scan-pages")
+            .track_focus(&focus)
+            .focus_visible(move |s| s.border_2().border_color(theme_copy.primary))
+            .on_key_down(cx.listener(move |viewer, event, window, cx| {
+                if focus.is_focused(window) {
+                    viewer.scan_list_key(event, cx);
+                }
+            }))
             .role(Role::List)
             .aria_label(SharedString::from(title))
             .aria_size_of_set(displayed_len)
@@ -1326,8 +1377,7 @@ impl Viewer {
                                         continue;
                                     }
                                     let is_leader = item.page == viewer.scan.page;
-                                    let is_selected =
-                                        is_leader || viewer.scan.selected.contains(&item.page);
+                                    let is_selected = viewer.scan.selected.contains(&item.page);
                                     let hovered = viewer.scan.rail.hovered == Some(item.page);
                                     let card = Bounds::new(
                                         item.bounds.origin - point(px(6.0), px(6.0)),
