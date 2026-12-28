@@ -600,11 +600,14 @@ pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool>
     let mut loader = TargetedLoader::new(&reader, &index);
     let root = loader.document.trailer.get(b"Root")?.clone();
     let catalog = loader.ensure_resolved_object(root)?;
-    let Ok(form) = catalog.as_dict()?.get(b"AcroForm") else {
-        return Ok(false);
-    };
-    let form = loader.ensure_resolved_object(form.clone())?;
-    let mut pending = vec![form.as_dict()?.get(b"Fields")?.clone()];
+    let catalog = catalog.as_dict()?;
+    let mut pending = Vec::new();
+    if let Ok(form) = catalog.get(b"AcroForm") {
+        let form = loader.ensure_resolved_object(form.clone())?;
+        if !matches!(form, Object::Null) {
+            pending.extend(form.as_dict()?.get(b"Fields").cloned());
+        }
+    }
     let mut remaining = MAX_ACROFORM_FIELD_NODES;
     while let Some(array) = pending.pop() {
         let fields = loader.ensure_resolved_object(array)?;
@@ -628,6 +631,13 @@ pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool>
             if !empty && dictionary_is_signature(&loader.document, &sig) {
                 return Ok(true);
             }
+        }
+    }
+    // Usage rights alone do not block Save. A missing certification field is inconclusive.
+    if let Ok(perms) = catalog.get(b"Perms") {
+        let perms = loader.ensure_resolved_object(perms.clone())?;
+        if perms.as_dict()?.has(b"DocMDP") {
+            return Err("Certification signature outside the field tree".into());
         }
     }
     Ok(false)

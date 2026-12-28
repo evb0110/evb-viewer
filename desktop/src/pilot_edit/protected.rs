@@ -83,10 +83,10 @@ impl Drop for Secret {
 }
 
 /// The engine resolves compressed objects and indirect signature fields.
-pub(super) fn signed(path: &Path) -> Option<bool> {
+pub(super) fn signed(path: &Path, prepared: bool) -> Option<bool> {
     let scratch = Scratch::create().ok()?;
-    let job =
-        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 8}});
+    let flags = if prepared { 0 } else { 8 };
+    let job = json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": flags}});
     engine::run(&[path], &scratch, job)
         .ok()
         .and_then(|result| result.report["data"]["isSigned"].as_bool())
@@ -201,7 +201,7 @@ impl PilotEdit {
                 // may lack, needs Save As.
                 let protected = if matches!(kind, PreparedOpen::Incomplete) {
                     directory.protect_incomplete_original(source)
-                } else if signed(prepared) != Some(false) {
+                } else if signed(prepared, true) != Some(false) {
                     directory.protect_signed_original(source)
                 } else {
                     Ok(())

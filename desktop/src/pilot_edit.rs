@@ -4034,7 +4034,7 @@ fn signature_for_save(
     if checked == history_revision(document) {
         return Some(false);
     }
-    let working = protected::signed(input);
+    let working = protected::signed(input, false);
     let original = save_as.unwrap_or(destination);
     let current = state.current.as_ref().and_then(|r| r.witness.as_deref());
     if working == Some(true)
@@ -4046,7 +4046,7 @@ fn signature_for_save(
     {
         return working;
     }
-    match protected::signed(original) {
+    match protected::signed(original, false) {
         Some(false) => working,
         other => other,
     }
