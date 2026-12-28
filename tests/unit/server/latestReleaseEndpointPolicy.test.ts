@@ -419,37 +419,29 @@ describe('latest release endpoint policy', () => {
         }
     });
 
-    it('keeps the common Stable answer and isolates known build targets without caching arbitrary input', async () => {
+    it('serves the same Stable catalog and cohort for old and target-aware requests', async () => {
         const fetchGithub = vi.fn().mockResolvedValue([release]);
+        const cohort = '12345678-1234-4321-8321-123456789abc';
+        const setCookie = vi.fn();
         vi.stubGlobal('$fetch', fetchGithub);
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
-        vi.stubGlobal('getCookie', () => '12345678-1234-4321-8321-123456789abc');
-        const setCookie = vi.fn();
+        vi.stubGlobal('getCookie', () => cohort);
         vi.stubGlobal('setCookie', setCookie);
         const handler = await channelHandler();
         const common = await handler(eventStub);
-        const mac = { os: 'macos', arch: 'arm64' };
         for (const query of [
-            mac,
-            { os: 'windows', arch: 'arm64' },
-            { os: 'macos', arch: 'x64' },
-            mac,
-            { os: 'unknown', arch: 'arm64' },
+            { os: 'macos', arch: 'arm64' },
+            { os: 'unknown', arch: 'unknown' },
             { os: 'linux' },
-            { os: ['linux'], arch: 'x64' },
+            { os: ['linux', 'windows'], arch: ['arm64', 'x64'] },
             {},
         ]) {
             vi.stubGlobal('getQuery', () => query);
+            setCookie.mockClear();
             expect(await handler(eventStub)).toEqual(common);
+            expect(setCookie).toHaveBeenCalledWith({}, 'evb_release_cohort', cohort, expect.objectContaining({ path: '/' }));
         }
-        expect(fetchGithub).toHaveBeenCalledTimes(4);
-        expect(setCookie).toHaveBeenLastCalledWith({}, 'evb_release_cohort', '', expect.objectContaining({ maxAge: 0 }));
-        expect(setCookie).toHaveBeenCalledWith(
-            {},
-            'evb_release_cohort',
-            '12345678-1234-4321-8321-123456789abc',
-            expect.objectContaining({ path: '/' }),
-        );
+        expect(fetchGithub).toHaveBeenCalledTimes(1);
     });
 
     it('uses a small cached prefix for automatic rollout and refreshes the newest release', async () => {

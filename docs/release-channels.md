@@ -33,8 +33,8 @@ Never uninstall, clear data or bypass a platform downgrade check to change track
 Native Stable checks include the installed build's OS (`macos`, `windows` or
 `linux`) and architecture (`x64` or `arm64`) as `os` and `arch` on
 `/api/releases/latest`. These describe the binary, including under emulation.
-Missing or unknown pairs use the common catalog. All targets currently receive
-the same Stable release policy. Nightly endpoints are unchanged.
+The website ignores these fields and serves one shared Stable catalog, including
+for older clients that omit them. Nightly endpoints are unchanged.
 
 ## First release gates
 
