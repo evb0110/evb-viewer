@@ -262,6 +262,11 @@ pub struct OcrOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub select_only: Option<bool>,
+    /// Writes only the pages an earlier attempt left in this scratch and recognizes none.
+    /// Missing pages remain untouched.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub finished_only: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +331,10 @@ pub struct OcrReport {
     pub page_count: u32,
     pub requested_pages: u32,
     pub recognized_pages: u32,
+    /// One outcome per requested page in page order, independent of diagnostic limits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<(u32, String)>>", optional))]
+    pub page_outcomes: Vec<(u32, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub no_text_pages: Option<u32>,
@@ -373,12 +382,17 @@ pub struct OcrCheckpoint {
     pub diagnostics: Vec<OcrDiagnostic>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct PageOutcomes {
-    kept_pages: u32,
-    skipped_unreadable_pages: u32,
-    no_text_pages: u32,
-    failed_pages: u32,
+type PageOutcomes = BTreeMap<u32, &'static str>;
+
+fn page_records(outcomes: &PageOutcomes) -> Vec<(u32, String)> {
+    outcomes
+        .iter()
+        .map(|(&page, &state)| (page, state.into()))
+        .collect()
+}
+
+fn count(outcomes: &PageOutcomes, state: &str) -> u32 {
+    outcomes.values().filter(|&&value| value == state).count() as u32
 }
 
 struct MessageCollector<T> {
@@ -469,8 +483,9 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             recognized_pages: 0,
+            page_outcomes: page_records(&outcomes),
             no_text_pages: None,
-            kept_pages: nonzero(outcomes.kept_pages),
+            kept_pages: nonzero(count(&outcomes, "kept")),
             needed_models,
             optional_models,
             errors: warnings.items,
@@ -492,17 +507,31 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         if let Some(restored) = restore_checkpoint(host, page.page_number)? {
             diagnostics.extend(restored.diagnostics);
             if restored.layer.is_some() {
+                outcomes.insert(page.page_number, "added");
                 accepted_pages.push(page.page_number);
             } else {
-                outcomes.no_text_pages = outcomes.no_text_pages.saturating_add(1);
+                outcomes.insert(page.page_number, "empty");
             }
             completed = completed.saturating_add(1);
-            host.progress(completed, requested_pages)?;
+            host.progress_detail(
+                completed,
+                requested_pages,
+                (outcomes.get(&page.page_number) == Some(&"added")).then_some("ocr-words"),
+                Some(page.page_number),
+            )?;
         } else {
             pages_to_recognize.push(page);
         }
     }
 
+    if options.finished_only == Some(true) {
+        // Keep is offered only after the reader has published a text layer.
+        // An empty success would make the supervisor discard a broken slot.
+        if accepted_pages.is_empty() {
+            return Err("No readable OCR layers in this checkpoint".into());
+        }
+        pages_to_recognize.clear();
+    }
     if !pages_to_recognize.is_empty() {
         let quality = options.quality_profile.unwrap_or_default();
         let policy_options = PolicyRecognitionOptions {
@@ -606,9 +635,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                             page_diags.insert(ord_idx, checkpoint.diagnostics);
                         }
                         if checkpoint.layer.is_some() {
+                            outcomes.insert(page.page_number, "added");
                             accepted_pages.push(page.page_number);
                         } else {
-                            outcomes.no_text_pages = outcomes.no_text_pages.saturating_add(1);
+                            outcomes.insert(page.page_number, "empty");
                         }
                         break;
                     }
@@ -640,14 +670,20 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         });
                     }
                     Err(err) => {
-                        outcomes.failed_pages = outcomes.failed_pages.saturating_add(1);
+                        outcomes.insert(page.page_number, "unreadable");
+
                         page_errors.insert(ord_idx, format!("Page {}: {err}", page.page_number));
                         break;
                     }
                 }
             }
             *completed = completed.saturating_add(1);
-            host.progress(*completed, requested_pages)?;
+            host.progress_detail(
+                *completed,
+                requested_pages,
+                (outcomes.get(&page.page_number) == Some(&"added")).then_some("ocr-words"),
+                Some(page.page_number),
+            )?;
             Ok(())
         };
 
@@ -959,8 +995,9 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         page_count: written_page_count,
         requested_pages,
         recognized_pages,
-        no_text_pages: nonzero(outcomes.no_text_pages),
-        kept_pages: nonzero(outcomes.kept_pages),
+        page_outcomes: page_records(&outcomes),
+        no_text_pages: nonzero(count(&outcomes, "empty")),
+        kept_pages: nonzero(count(&outcomes, "kept")),
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: completion_messages,
@@ -1262,13 +1299,20 @@ fn run_existing_text_selection(
         );
     }
 
-    let mut outcomes = PageOutcomes::default();
+    let mut outcomes: PageOutcomes = selection_result
+        .pages
+        .iter()
+        .map(|p| (p.page_number, "untouched"))
+        .collect();
     for d in &selection_result.diagnostics {
-        if d.severity == "info" {
-            outcomes.kept_pages = outcomes.kept_pages.saturating_add(1);
-        } else {
-            outcomes.skipped_unreadable_pages = outcomes.skipped_unreadable_pages.saturating_add(1);
-        }
+        outcomes.insert(
+            d.page_number,
+            if d.severity == "info" {
+                "kept"
+            } else {
+                "unreadable"
+            },
+        );
     }
 
     warnings.extend(selection_result.warnings);
@@ -1507,16 +1551,14 @@ fn build_empty_report(
     let no_warnings = warnings.items.is_empty() && warnings.omitted == 0;
     let no_errors = errors.items.is_empty() && errors.omitted == 0;
     let all_known_kept = !had_target_pages
-        && outcomes.kept_pages == requested_pages
-        && outcomes.skipped_unreadable_pages == 0
-        && outcomes.no_text_pages == 0
-        && outcomes.failed_pages == 0
+        && count(&outcomes, "kept") == requested_pages
+        && count(&outcomes, "unreadable") == 0
+        && count(&outcomes, "empty") == 0
         && no_warnings
         && no_errors;
-    let no_page_errors =
-        outcomes.failed_pages == 0 && outcomes.skipped_unreadable_pages == 0 && no_errors;
-    let all_accounted_no_text = outcomes.no_text_pages > 0
-        && outcomes.kept_pages.saturating_add(outcomes.no_text_pages) == requested_pages;
+    let no_page_errors = count(&outcomes, "unreadable") == 0 && no_errors;
+    let all_accounted_no_text = count(&outcomes, "empty") > 0
+        && count(&outcomes, "kept").saturating_add(count(&outcomes, "empty")) == requested_pages;
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
 
@@ -1526,8 +1568,9 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            page_outcomes: page_records(&outcomes),
             no_text_pages: None,
-            kept_pages: nonzero(outcomes.kept_pages),
+            kept_pages: nonzero(count(&outcomes, "kept")),
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
@@ -1543,8 +1586,9 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
-            no_text_pages: nonzero(outcomes.no_text_pages),
-            kept_pages: nonzero(outcomes.kept_pages),
+            page_outcomes: page_records(&outcomes),
+            no_text_pages: nonzero(count(&outcomes, "empty")),
+            kept_pages: nonzero(count(&outcomes, "kept")),
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
@@ -1559,8 +1603,9 @@ fn build_empty_report(
         page_count,
         requested_pages,
         recognized_pages: 0,
-        no_text_pages: nonzero(outcomes.no_text_pages),
-        kept_pages: nonzero(outcomes.kept_pages),
+        page_outcomes: page_records(&outcomes),
+        no_text_pages: nonzero(count(&outcomes, "empty")),
+        kept_pages: nonzero(count(&outcomes, "kept")),
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: if completion_messages.is_empty() {
@@ -1598,12 +1643,18 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
             });
         }
         let errors = MessageCollector::default();
-        let outcomes = PageOutcomes {
-            kept_pages: if last_is_unreadable { pages - 1 } else { pages },
-            skipped_unreadable_pages: u32::from(last_is_unreadable),
-            no_text_pages: 0,
-            failed_pages: 0,
-        };
+        let outcomes = (1..=pages)
+            .map(|n| {
+                (
+                    n,
+                    if n == pages && last_is_unreadable {
+                        "unreadable"
+                    } else {
+                        "kept"
+                    },
+                )
+            })
+            .collect();
         let report =
             build_empty_report(pages, pages, false, outcomes, warnings, errors, diagnostics);
         assert_eq!(report.omitted_count, 1);
@@ -1647,12 +1698,10 @@ fn empty_report_tracks_page_outcomes_beyond_the_diagnostic_cap() {
         kept + 1,
         kept + 1,
         true,
-        PageOutcomes {
-            kept_pages: kept,
-            skipped_unreadable_pages: 0,
-            no_text_pages: 1,
-            failed_pages: 0,
-        },
+        (1..=kept)
+            .map(|n| (n, "kept"))
+            .chain([(kept + 1, "empty")])
+            .collect(),
         MessageCollector::default(),
         MessageCollector::default(),
         diagnostics,
@@ -1667,12 +1716,7 @@ fn empty_report_tracks_page_outcomes_beyond_the_diagnostic_cap() {
         2,
         2,
         false,
-        PageOutcomes {
-            kept_pages: 1,
-            skipped_unreadable_pages: 0,
-            no_text_pages: 0,
-            failed_pages: 0,
-        },
+        PageOutcomes::from([(1, "kept")]),
         MessageCollector::default(),
         MessageCollector::default(),
         MessageCollector::default(),
@@ -1684,12 +1728,7 @@ fn empty_report_tracks_page_outcomes_beyond_the_diagnostic_cap() {
         2,
         2,
         true,
-        PageOutcomes {
-            kept_pages: 0,
-            skipped_unreadable_pages: 1,
-            no_text_pages: 1,
-            failed_pages: 0,
-        },
+        PageOutcomes::from([(1, "unreadable"), (2, "empty")]),
         MessageCollector::default(),
         MessageCollector::default(),
         MessageCollector::default(),
