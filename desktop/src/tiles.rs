@@ -1829,9 +1829,7 @@ impl<I> Tiles<I> {
     }
 
     pub fn refused(&self, key: &TileKey) -> bool {
-        self.refusals
-            .get(&key.page)
-            .is_some_and(|keys| keys.iter().any(|(old, _)| old.same_raster(key)))
+        self.refusal(key).is_some()
     }
 
     pub fn has_refusal_for_page(&self, page: u32) -> bool {
@@ -1840,11 +1838,12 @@ impl<I> Tiles<I> {
             .is_some_and(|keys| !keys.is_empty())
     }
 
-    /// Why the reader will not draw this page.
-    pub fn refusal(&self, page: u32) -> Option<&Error> {
+    /// Why the reader will not draw this raster of the page.
+    pub fn refusal(&self, key: &TileKey) -> Option<&Error> {
         self.refusals
-            .get(&page)
-            .and_then(|keys| keys.first())
+            .get(&key.page)?
+            .iter()
+            .find(|(old, _)| old.same_raster(key))
             .map(|(_, error)| error)
     }
 
