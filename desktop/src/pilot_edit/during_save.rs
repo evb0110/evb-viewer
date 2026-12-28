@@ -114,6 +114,10 @@ impl DuringSave {
             .map(|(_, ok)| ok)
     }
 
+    pub fn waiting_for_place(&self) -> bool {
+        self.0.latest.lock().unwrap().place.is_none()
+    }
+
     /// The drafts on the disk hold the present state already.
     pub fn mark_stored(&self) {
         let mut latest = self.0.latest.lock().unwrap();

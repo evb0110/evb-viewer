@@ -2643,7 +2643,10 @@ impl Viewer {
                 .timer(crate::workspace::document::LONG_SAVE)
                 .await;
             // Its views say so from now on (`notice_toasts`).
-            let _ = slow.update(cx, |_, cx| cx.notify());
+            let _ = slow.update(cx, |document, cx| {
+                document.settle_flushes();
+                cx.notify();
+            });
         })
         .detach();
         cx.spawn(async move |this, cx| {

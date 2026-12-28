@@ -1344,7 +1344,12 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> futures::channel::oneshot::Receiver<bool> {
         let (sender, receiver) = futures::channel::oneshot::channel();
-        self.persist_drafts(cx);
+        // A refusal may be visible before its receipt reaches the window.
+        // Answer existing requests first, then retry under a new state number.
+        if self.during_save.is_some() {
+            self.settle_flushes();
+        }
+        self.write_drafts(cx, true);
         self.drafts.flushes.push(sender);
         self.settle_flushes();
         if let Some(during) = self.during_save.clone()
@@ -1377,7 +1382,7 @@ impl SharedDocument {
                 .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)))
     }
 
-    fn settle_flushes(&mut self) {
+    pub(crate) fn settle_flushes(&mut self) {
         if self.drafts.flushes.is_empty() {
             return;
         }
@@ -1393,7 +1398,10 @@ impl SharedDocument {
     /// the ordinary writer takes them back. A current refusal answers immediately.
     fn flush_result(&self) -> Option<bool> {
         if let Some(during) = &self.during_save {
-            if !during.write_result()? {
+            let Some(written) = during.write_result() else {
+                return (self.save_hangs() && during.waiting_for_place()).then_some(false);
+            };
+            if !written {
                 return Some(false);
             }
             return self
@@ -1419,11 +1427,11 @@ impl SharedDocument {
     }
 
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
-        self.write_drafts(cx);
+        self.write_drafts(cx, false);
         self.settle_flushes();
     }
 
-    fn write_drafts(&mut self, cx: &mut Context<Self>) {
+    fn write_drafts(&mut self, cx: &mut Context<Self>, flushing: bool) {
         let Some(edits) = &self.edits else {
             return;
         };
@@ -1432,7 +1440,7 @@ impl SharedDocument {
         }
         if self.during_save.is_some() {
             if !edits.recovering_drafts() {
-                self.write_during_save(cx);
+                self.write_during_save(cx, flushing);
             }
             return;
         }
@@ -1482,14 +1490,16 @@ impl SharedDocument {
 
     /// The Save's worker holds the directory: the latest state goes beside its drafts, and into the
     /// revision the Save commits.
-    fn write_during_save(&mut self, cx: &mut Context<Self>) {
+    fn write_during_save(&mut self, cx: &mut Context<Self>, flushing: bool) {
         let (Some(during), Some(edits)) = (self.during_save.clone(), &self.edits) else {
             return;
         };
         let wanted = self.drafting(edits);
         let is_queued = self.drafts.failure.is_none()
             && matches!(&self.drafts.queued, Some(queued) if queued.content == wanted);
-        if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
+        if (is_queued || self.drafts.stored.as_ref() == Some(&wanted))
+            && (!flushing || during.is_written())
+        {
             return;
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
@@ -1503,7 +1513,8 @@ impl SharedDocument {
         if dropped_stored {
             cx.notify();
         }
-        if needs_writer {
+        // A flush launches its own write outside the file lanes.
+        if needs_writer && !flushing {
             cx.background_executor()
                 .spawn(async move { during.write() })
                 .detach();
@@ -1605,7 +1616,7 @@ impl SharedDocument {
             Err(error) => self.draft_refused(error, cx),
         }
         if std::mem::take(&mut self.drafts.again) {
-            self.write_drafts(cx);
+            self.write_drafts(cx, false);
         }
         self.settle_flushes();
         // The directory may be new: the window checkpoints name it.

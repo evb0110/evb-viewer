@@ -921,12 +921,17 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
         ticket
     });
     cx.run_until_parked();
+    let mut early = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(early.try_recv().unwrap(), None);
     cx.update(|cx| {
         shared.update(cx, |shared, cx| {
             shared.age_save_for_test();
+            shared.settle_flushes();
             cx.notify();
         });
     });
+    assert_eq!(early.try_recv().unwrap(), Some(false));
 
     // Tab close and update restart stop before preservation. Quit and system
     // end ask for a flush, which must answer without an outer deadline.
