@@ -514,7 +514,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let path = root.join("book.pdf");
-        let bytes = super::super::tests::two_page_pdf("/Annots 99 0 R", "/MediaBox [0 0 100 300]");
+        // Filespec points to a missing attachment stream. Page content is intact.
+        let bytes = super::super::tests::two_page_pdf(99, "/MediaBox [0 0 100 300]");
         fs::write(&path, &bytes).unwrap();
         let source = super::super::tests::local_source(&root, path.clone());
         let strings = crate::shell::catalog::Strings::default();

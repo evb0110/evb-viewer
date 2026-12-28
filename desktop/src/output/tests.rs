@@ -472,10 +472,10 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 }
 
 pub(crate) fn pdf_with_attachments_and_metadata() -> Vec<u8> {
-    two_page_pdf("", "")
+    two_page_pdf(7, "")
 }
 
-pub(super) fn two_page_pdf(first: &str, second: &str) -> Vec<u8> {
+pub(super) fn two_page_pdf(stream: u32, second: &str) -> Vec<u8> {
     let mut pdf = String::from("%PDF-1.4\n");
     let mut offsets = Vec::new();
     let embedded = "SECRET_ATTACHMENT_DESKTOP_3578";
@@ -485,10 +485,10 @@ pub(super) fn two_page_pdf(first: &str, second: &str) -> Vec<u8> {
                 .to_owned(),
             "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n"
                 .to_owned(),
-            format!("3 0 obj\n<< /Type /Page /Parent 2 0 R {first} >>\nendobj\n"),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_owned(),
             format!("4 0 obj\n<< /Type /Page /Parent 2 0 R {second} >>\nendobj\n"),
             "5 0 obj\n<< /EmbeddedFiles << /Names [(note.txt) 6 0 R] >> >>\nendobj\n".to_owned(),
-            "6 0 obj\n<< /Type /Filespec /F (note.txt) /EF << /F 7 0 R >> >>\nendobj\n".to_owned(),
+            format!("6 0 obj\n<< /Type /Filespec /F (note.txt) /EF << /F {stream} 0 R >> >>\nendobj\n"),
             format!(
                 "7 0 obj\n<< /Type /EmbeddedFile /Length {} >>\nstream\n{embedded}\nendstream\nendobj\n",
                 embedded.len()
