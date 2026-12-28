@@ -1,10 +1,6 @@
-//! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2): only the
-//! reader's document-wide preferences, and per document, under the SHA-256 of its bytes, its pages'
-//! own choices, margins, layout and output (`documentOverrides`), as the old app did, which kept 50
-//! documents, 180 days. A write replaces only the entry of the document that changed. Any block,
-//! setting or entry this app does not know stays in the file unchanged. Without a `documentOverrides`
-//! object the old app drops the whole file, so one is always written. A file that cannot be read is
-//! moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
+//! Document settings follow the SHA-256 of the file. Pending writes of one review share
+//! their page edits only in this process. Only the workspace checkpoint carries them across starts.
+//! Leave Electron's page choices intact. Move a damaged settings file aside before starting over.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
@@ -26,7 +22,7 @@ use std::{
 };
 
 pub const FILE_NAME: &str = "scan-cleanup-settings.json";
-pub const DETECTIONS_FILE_NAME: &str = "scan-detections.json";
+pub const DETECTIONS_FILE_NAME: &str = "scan-detections-v2.json";
 pub const ORDER_FILE: &str = "scan-reading-order.json";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
@@ -36,7 +32,7 @@ const PRE_INK_SCHEMA: u64 = 1;
 const DOCUMENTS: &str = "documentOverrides";
 pub(crate) const LEGACY_DETECTION: &str = "pageDetection";
 const MAX_DETECTIONS: usize = 3;
-/// Cap on the separate `scan-detections.json` cache file (three 512 KiB entries plus overhead).
+/// Cap on the separate `scan-detections-v2.json` cache file (three 512 KiB entries plus overhead).
 const MAX_DETECTIONS_BYTES: u64 = 2 * 1024 * 1024;
 /// More than this and the old app refuses the whole file. Only this number makes an entry go, never
 /// its age: a clock that runs ahead once would make every other entry too old.
@@ -57,7 +53,14 @@ pub struct Saved {
     pending_order: Option<ReadingOrder>,
     other_settings: Unknown,
     other_blocks: Unknown,
+    reviews: Reviews,
 }
+
+// The old reader flags any additional key in a document entry as damage.
+// Keep the same limit as the file, and share the encoded payload across settings reads.
+type Reviews = BTreeMap<String, std::sync::Arc<RawValue>>;
+static REVIEWS: std::sync::Mutex<BTreeMap<PathBuf, Reviews>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// The file as written.
 #[derive(Serialize)]
@@ -236,6 +239,7 @@ fn decode(bytes: &[u8], record: Option<OrderRecord>) -> Option<Saved> {
         pending_order: None,
         other_settings,
         other_blocks,
+        reviews: Default::default(),
     })
 }
 
@@ -279,7 +283,16 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
         legacy_rtl: false,
     }));
     match decode(&bytes, record) {
-        Some(saved) => Ok(saved),
+        Some(mut saved) => {
+            if let Some(reviews) = REVIEWS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(profile)
+            {
+                saved.reviews.clone_from(reviews);
+            }
+            Ok(saved)
+        }
         None => {
             let _write = gate::write()?;
             std::fs::rename(
@@ -658,6 +671,7 @@ impl NotStored {
 /// One document's own choices to write.
 #[derive(Clone, Debug)]
 pub struct DocumentWrite {
+    pub review: String,
     pub path: PathBuf,
     pub file: FileId,
     /// The file's SHA-256, when it is known already.
@@ -744,97 +758,78 @@ fn detection_only(entry: &Value) -> bool {
 }
 
 fn last_used(entry: &RawValue) -> Option<f64> {
-    serde_json::from_str::<Value>(entry.get()).ok()?["lastUsedAtMs"].as_f64()
+    serde_json::from_str::<Value>(entry.get()).ok()?["lastUsedAtMs"]
+        .as_f64()
+        .filter(|ms| *ms >= 0.)
 }
 
-/// Strips legacy Nightly `pageDetection` fields from `documentOverrides`, dropping entries that
-/// then hold only `lastUsedAtMs` while keeping every real choice and unknown field.
-fn strip_legacy_detections(entries: &mut Unknown) -> bool {
-    let mut changed = false;
-    entries.retain(|_, raw| {
-        if !raw.get().contains(LEGACY_DETECTION) {
-            return true;
-        }
-        let Ok(mut fields) = serde_json::from_str::<Unknown>(raw.get()) else {
-            return true;
-        };
-        if fields.remove(LEGACY_DETECTION).is_none() {
-            return true;
-        }
-        changed = true;
-        if !fields.keys().any(|field| field != "lastUsedAtMs") {
-            return false;
-        }
-        if let Ok(updated) = serde_json::value::to_raw_value(&fields) {
-            *raw = updated;
-        }
-        true
-    });
-    changed
+fn readable(entry: &RawValue) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(entry.get()) else {
+        return false;
+    };
+    detection_only(&value) || Saved::decode_entry(&value, Options::default(), None).is_some()
 }
 
 impl Saved {
-    /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
-    /// none. Beyond 50 the entry written longest ago makes room. An entry that cannot be read is
-    /// never removed. A page that a later read would refuse is not written, because it would
-    /// take the whole entry with it. `false` when there is no room, and nothing has changed.
-    fn record_document(&mut self, sha256: &str, options: &Options, now_ms: f64) -> bool {
+    /// Preserve legacy pages on update. Only readable entries can be evicted at the limit.
+    fn record_document(
+        &mut self,
+        sha256: &str,
+        options: &Options,
+        now_ms: f64,
+        review: &str,
+    ) -> bool {
         let pages: BTreeMap<&u32, &PageOverride> = options
             .page_overrides
             .iter()
             .filter(|(_, page)| page_is_valid(page))
             .collect();
         let defaults = &options.page_override_defaults;
-        let mut entries: Unknown = match self.other_blocks.get(DOCUMENTS) {
-            None => Unknown::new(),
-            Some(block) => match serde_json::from_str(block.get()) {
-                Ok(entries) => entries,
-                Err(_) => return false,
-            },
+        let block = self.other_blocks.get(DOCUMENTS).map_or("{}", |b| b.get());
+        let Ok(mut entries) = serde_json::from_str::<Unknown>(block) else {
+            return false;
         };
-        strip_legacy_detections(&mut entries);
-        let mut entry = entries
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
-            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw.get()).ok())
-            .and_then(|entry| match entry {
-                Value::Object(entry) => Some(entry),
-                _ => None,
-            })
-            .unwrap_or_default();
-        entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
-        let mut own = false;
-        for (key, value) in [
-            ("overrides", (!pages.is_empty()).then(|| json!(pages))),
-            (
-                "pageOverrideDefaults",
-                (!defaults.is_default() && page_is_valid(defaults)).then(|| json!(defaults)),
-            ),
-            (
-                "marginsMm",
-                (options.margins_mm != self.preferences.margins_mm)
-                    .then(|| json!(options.margins_mm)),
-            ),
-            (
-                "layoutMode",
-                (options.layout_mode != LayoutMode::Auto).then(|| json!(options.layout_mode)),
-            ),
-            (
-                "outputMode",
-                (options.output_mode != OutputMode::Auto).then(|| json!(options.output_mode)),
-            ),
-        ] {
-            match value {
-                Some(value) => {
-                    own = true;
-                    entry.insert(key.into(), value);
-                }
-                None => {
-                    entry.remove(key);
-                }
+        let mut entry = serde_json::Map::new();
+        let key = entries
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(sha256))
+            .cloned();
+        if let Some(raw) = key.and_then(|key| entries.remove(&key)) {
+            if !readable(&raw) {
+                return false;
             }
+            entry = serde_json::from_str(raw.get()).expect("validated document entry");
         }
-        if own {
+        entry.remove("review");
+        let hash = sha256.to_ascii_lowercase();
+        self.reviews.remove(&hash);
+        if !pages.is_empty() || !defaults.is_default() {
+            let defaults = page_is_valid(defaults)
+                .then_some(defaults)
+                .cloned()
+                .unwrap_or_default();
+            self.reviews.insert(
+                hash.clone(),
+                serde_json::value::to_raw_value(
+                    &json!({"id":review, "overrides":pages, "pageOverrideDefaults":defaults}),
+                )
+                .expect("validated page choices")
+                .into(),
+            );
+        }
+        entry.remove("marginsMm");
+        entry.remove("layoutMode");
+        entry.remove("outputMode");
+        if options.margins_mm != self.preferences.margins_mm {
+            entry.insert("marginsMm".into(), json!(options.margins_mm));
+        }
+        if options.layout_mode != LayoutMode::Auto {
+            entry.insert("layoutMode".into(), json!(options.layout_mode));
+        }
+        if options.output_mode != OutputMode::Auto {
+            entry.insert("outputMode".into(), json!(options.output_mode));
+        }
+        if self.reviews.contains_key(&hash) || entry.keys().any(|key| key != "lastUsedAtMs") {
             // Later than every other entry even if the clock went back, so the times keep the order.
             let used = entries
                 .values()
@@ -847,6 +842,7 @@ impl Saved {
             while entries.len() >= MAX_DOCUMENTS {
                 let oldest = entries
                     .iter()
+                    .filter(|(_, entry)| readable(entry))
                     .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?)))
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 let Some((oldest, _)) = oldest else {
@@ -856,28 +852,12 @@ impl Saved {
             }
             entries.insert(sha256.to_ascii_lowercase(), entry);
         }
+        self.reviews.retain(|key, _| entries.contains_key(key));
         let Ok(block) = serde_json::value::to_raw_value(&entries) else {
             return false;
         };
         self.other_blocks.insert(DOCUMENTS.into(), block);
         true
-    }
-
-    fn clean_legacy_detections(&mut self) {
-        let Some(block) = self.other_blocks.get(DOCUMENTS) else {
-            return;
-        };
-        if !block.get().contains(LEGACY_DETECTION) {
-            return;
-        }
-        let Ok(mut entries) = serde_json::from_str::<Unknown>(block.get()) else {
-            return;
-        };
-        if strip_legacy_detections(&mut entries)
-            && let Ok(block) = serde_json::value::to_raw_value(&entries)
-        {
-            self.other_blocks.insert(DOCUMENTS.into(), block);
-        }
     }
 
     /// The old app's entry for the document with this SHA-256.
@@ -887,7 +867,13 @@ impl Saved {
         let (_, entry) = entries
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(sha256))?;
-        serde_json::from_str(entry.get()).ok()
+        let mut value: Value = serde_json::from_str(entry.get()).ok()?;
+        if let Some(review) = self.reviews.get(&sha256.to_ascii_lowercase()) {
+            value
+                .as_object_mut()?
+                .insert("review".into(), serde_json::from_str(review.get()).ok()?);
+        }
+        Some(value)
     }
 
     /// Whether the old app left choices for any document, so that hashing one can find something.
@@ -898,16 +884,20 @@ impl Saved {
             .is_some_and(|entries| !entries.is_empty())
     }
 
-    /// The preferences with what the old app saved for the document with this SHA-256. `None`: it
-    /// saved nothing for it, or part of the entry is damaged; the old app too drops such an entry as
-    /// a whole.
-    pub fn document_options(&self, sha256: &str) -> Option<Options> {
-        let entry = self.document_entry(sha256)?;
-        if detection_only(&entry) {
+    /// Only writes made by this open document may contribute page edits.
+    pub fn review_options(&self, sha256: &str, review: &str) -> Option<Options> {
+        Self::decode_entry(
+            &self.document_entry(sha256)?,
+            self.preferences.clone(),
+            Some(review),
+        )
+    }
+
+    fn decode_entry(entry: &Value, mut options: Options, review: Option<&str>) -> Option<Options> {
+        if detection_only(entry) {
             return None;
         }
         entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
-        let mut options = self.preferences.clone();
         if entry["marginsMm"].is_object() {
             options.margins_mm = margins(&entry["marginsMm"], Margins::default());
         }
@@ -917,6 +907,18 @@ impl Saved {
             OutputMode::Mixed => OutputMode::Auto,
             mode => mode,
         };
+        let pages = Self::pages(entry, options.clone())?;
+        if let Some(native) = entry.get("review") {
+            let id = native["id"].as_str()?;
+            let pages = Self::pages(native, options.clone())?;
+            if review.is_none_or(|wanted| wanted == id) {
+                return Some(pages);
+            }
+        }
+        Some(if review.is_none() { pages } else { options })
+    }
+
+    pub(crate) fn pages(entry: &Value, mut options: Options) -> Option<Options> {
         if let Some(defaults) = entry.get("pageOverrideDefaults") {
             let mut defaults = stored_page(defaults)?;
             if defaults.margins_mm == Some(options.margins_mm) {
@@ -940,7 +942,6 @@ impl Saved {
 
 fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteError> {
     let mut saved = saved.clone();
-    saved.clean_legacy_detections();
     let documents = saved.other_blocks.get(DOCUMENTS);
     if !documents.is_some_and(|block| block.get().starts_with('{')) {
         let empty = RawValue::from_string("{}".to_owned())
@@ -955,7 +956,15 @@ fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteEr
         },
         other: &saved.other_blocks,
     };
-    publish(profile, saved.pending_order, &file)
+    let result = publish(profile, saved.pending_order, &file);
+    // A failed directory sync still leaves the replacement visible to the next writer.
+    if !matches!(result, Err(fsio::AtomicWriteError::BeforeReplace(_))) {
+        REVIEWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(profile.to_owned(), saved.reviews);
+    }
+    result
 }
 
 /// Under WRITE, publish the legacy settings first so a failed import can retry.
@@ -1163,6 +1172,7 @@ pub enum DocumentWriteOutcome {
     reason = "reconciled write takes the file identity, lock callbacks, and timestamp directly"
 )]
 pub fn write_document_with<T>(
+    review: &str,
     profile: &Path,
     path: &Path,
     file: &FileId,
@@ -1182,7 +1192,7 @@ pub fn write_document_with<T>(
         Ok(saved) => saved,
         Err(error) => return DocumentWriteOutcome::Failed(error),
     };
-    let previous = saved.document_options(&sha256);
+    let previous = saved.review_options(&sha256, review);
     let (prepared, context) = prepare(previous.as_ref());
     let options = match (&prepared.base, &previous) {
         (Some(base), Some(stored)) => {
@@ -1196,7 +1206,7 @@ pub fn write_document_with<T>(
         settle(context, &outcome);
         return outcome;
     }
-    if !saved.record_document(&sha256, &options, now_ms) {
+    if !saved.record_document(&sha256, &options, now_ms, review) {
         let outcome = DocumentWriteOutcome::Failed(std::io::Error::other(
             "no room for the document's choices",
         ));
@@ -1227,6 +1237,7 @@ pub fn write_document(
     now_ms: f64,
 ) -> std::io::Result<Result<DocumentStored, NotStored>> {
     match write_document_with(
+        &document.review,
         profile,
         &document.path,
         &document.file,
@@ -1273,6 +1284,15 @@ mod tests {
     use super::*;
     use crate::scan::settings::{LayoutMode, OutputMode, PageLayout, Rect, Split};
 
+    impl Saved {
+        pub fn document_options(&self, sha256: &str) -> Option<Options> {
+            Self::decode_entry(
+                &self.document_entry(sha256)?,
+                self.preferences.clone(),
+                None,
+            )
+        }
+    }
     fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("evb-scan-prefs-{name}-{}", std::process::id()));
@@ -1492,7 +1512,7 @@ mod tests {
             layout_mode: LayoutMode::ForceSingle,
             ..Default::default()
         };
-        assert!(saved.record_document("old", &choices, 1.0));
+        assert!(saved.record_document("old", &choices, 1.0, "test"));
         save(profile, &saved).unwrap();
         keep_detection(profile, "old", "first".into()).unwrap();
         for name in ["one", "two", "three"] {
@@ -1776,7 +1796,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_starts_with_what_the_old_app_saved_for_its_bytes() {
+    fn a_new_review_keeps_document_settings_and_leaves_electron_pages_intact() {
         let saved = saved_with(json!({
             "lastUsedAtMs": 5,
             "marginsMm": {"leftMm": 2, "topMm": 3, "rightMm": 4, "bottomMm": 5},
@@ -1794,6 +1814,28 @@ mod tests {
             },
         }));
         assert!(saved.has_documents());
+        let legacy = saved.document_entry(BOOK).unwrap();
+        let mut fresh = saved.review_options(BOOK, "fresh").unwrap();
+        assert!(fresh.page_overrides.is_empty());
+        assert!(fresh.page_override_defaults.is_default());
+        assert_eq!(fresh.layout_mode, LayoutMode::ForceTwoPage);
+        assert_eq!(fresh.output_mode, OutputMode::Grayscale);
+        assert_eq!(fresh.margins_mm.right_mm, 4.);
+        fresh.edit_page(3, |p| p.excluded = true);
+        let mut written = saved.clone();
+        assert!(written.record_document(BOOK, &fresh, 10., "fresh"));
+        let retained = written.document_entry(BOOK).unwrap();
+        for key in ["overrides", "pageOverrideDefaults"] {
+            assert_eq!(retained[key], legacy[key]);
+        }
+        assert_eq!(written.review_options(BOOK, "fresh"), Some(fresh));
+        assert!(
+            written
+                .review_options(BOOK, "later")
+                .unwrap()
+                .page_overrides
+                .is_empty()
+        );
         let options = saved
             .document_options(&BOOK.to_uppercase())
             .expect("the entry fits");
@@ -1824,7 +1866,17 @@ mod tests {
             page
         };
         let good = page(json!({}));
-        let used = |entry: Value| saved_with(entry).document_options(BOOK).is_some();
+        let used = |entry: Value| {
+            let mut saved = saved_with(entry);
+            let before = saved.other_blocks[DOCUMENTS].get().to_owned();
+            let read = saved.review_options(BOOK, "new").is_some();
+            let wrote = saved.record_document(BOOK, &Options::default(), 10., "new");
+            assert_eq!(read, wrote);
+            if !read {
+                assert_eq!(saved.other_blocks[DOCUMENTS].get(), before);
+            }
+            read
+        };
         assert!(used(json!({"lastUsedAtMs": 5, "overrides": {"1": good}})));
         for bad in [
             json!("text"),
@@ -1873,6 +1925,7 @@ mod tests {
         };
         options.edit_page(4, |page| page.rotate_to(90));
         let mut document = DocumentWrite {
+            review: "test".into(),
             file: FileId::of(&file).unwrap(),
             path: file.clone(),
             sha256: None,
@@ -1942,7 +1995,7 @@ mod tests {
             });
         });
         let mut saved = Saved::default();
-        saved.record_document(BOOK, &options, now);
+        saved.record_document(BOOK, &options, now, "test");
         assert_eq!(read(&saved), Some(good));
 
         // As many pages as a read accepts.
@@ -1950,7 +2003,7 @@ mod tests {
         for page in 1..=DOCUMENT_MAX_PAGES as u32 {
             most.edit_page(page, |page| page.excluded = true);
         }
-        assert!(saved.record_document(BOOK, &most, now));
+        assert!(saved.record_document(BOOK, &most, now, "test"));
         assert_eq!(read(&saved), Some(most));
     }
 
@@ -2087,21 +2140,21 @@ mod tests {
         let normal = 20_000.0 * DAY_MS;
 
         let mut saved = Saved::default();
-        assert!(saved.record_document(&book(0), &options, normal));
-        assert!(saved.record_document(&book(1), &options, normal + 200.0 * DAY_MS));
+        assert!(saved.record_document(&book(0), &options, normal, "test"));
+        assert!(saved.record_document(&book(1), &options, normal + 200.0 * DAY_MS, "test"));
         assert!(has(&saved, 0), "a clock 200 days ahead");
-        assert!(saved.record_document(&book(0), &options, normal + 1.0));
+        assert!(saved.record_document(&book(0), &options, normal + 1.0, "test"));
         assert!(has(&saved, 0) && has(&saved, 1), "the clock put right");
 
         // Room is made in the order of use, whatever the clock said: book 1 is now the oldest, and
         // book 2, written while the clock stood at 1970, is not.
         for i in 2..MAX_DOCUMENTS {
             let clock = if i == 2 { 0.0 } else { normal + i as f64 };
-            assert!(saved.record_document(&book(i), &options, clock));
+            assert!(saved.record_document(&book(i), &options, clock, "test"));
         }
         for (next, oldest) in [(MAX_DOCUMENTS, 1), (MAX_DOCUMENTS + 1, 0)] {
             assert!(has(&saved, oldest) && has(&saved, 2));
-            assert!(saved.record_document(&book(next), &options, normal + next as f64));
+            assert!(saved.record_document(&book(next), &options, normal + next as f64, "test"));
             assert!(!has(&saved, oldest) && has(&saved, 2), "{next}");
         }
     }
@@ -2123,7 +2176,7 @@ mod tests {
         )
         .unwrap();
         for i in 0..60u32 {
-            saved.record_document(&format!("{i:064x}"), &options, f64::from(i));
+            saved.record_document(&format!("{i:064x}"), &options, f64::from(i), "test");
         }
         assert_eq!(count(&saved), MAX_DOCUMENTS);
         assert!(saved.document_options(&format!("{:064x}", 10)).is_none());
@@ -2248,7 +2301,7 @@ mod tests {
         let hash = |n: usize| format!("{n:064x}");
         let mut saved = Saved::default();
         for i in 1..=47 {
-            assert!(saved.record_document(&hash(i), &choices, i as f64));
+            assert!(saved.record_document(&hash(i), &choices, i as f64, "test"));
         }
         save(profile, &saved).unwrap();
         for i in 101..=103 {
@@ -2313,7 +2366,7 @@ mod tests {
         // Target has 47 real choices plus 3 detections, including one for hash(48).
         let mut target_saved = Saved::default();
         for i in 1..=47 {
-            assert!(target_saved.record_document(&hash(i), &ours_choice, i as f64));
+            assert!(target_saved.record_document(&hash(i), &ours_choice, i as f64, "test"));
         }
         save(&target, &target_saved).unwrap();
         for i in [48, 201, 202] {
@@ -2323,7 +2376,7 @@ mod tests {
         // Source has real choices for hash(48), hash(49), hash(50), plus its own detections.
         let mut from_saved = Saved::default();
         for i in 48..=50 {
-            assert!(from_saved.record_document(&hash(i), &theirs_choice, (100 + i) as f64));
+            assert!(from_saved.record_document(&hash(i), &theirs_choice, (100 + i) as f64, "test"));
         }
         save(&from, &from_saved).unwrap();
         keep_detection(&from, &hash(301), "from-det-301".into()).unwrap();
@@ -2350,7 +2403,7 @@ mod tests {
     }
 
     #[test]
-    fn nightly_file_is_cleaned_on_next_write_keeping_all_choices_and_unknown_fields() {
+    fn a_general_write_leaves_old_nightly_detections_and_choices_alone() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path();
         let cache_only = format!("{:064x}", 1u32);
@@ -2387,25 +2440,13 @@ mod tests {
         );
         assert_eq!(std::fs::read(path(profile)).unwrap(), before_bytes);
 
-        // Next write cleans legacy `pageDetection` out of `documentOverrides`.
         let patch = GeneralPatch {
             crop: Some(false),
             ..Default::default()
         };
         update_patch(profile, &patch, 600.0).unwrap();
         let after: Value = serde_json::from_slice(&std::fs::read(path(profile)).unwrap()).unwrap();
-        let overrides = after["documentOverrides"].as_object().unwrap();
-        assert!(
-            !overrides.contains_key(&cache_only),
-            "cache-only Nightly entry must disappear"
-        );
-        assert!(
-            overrides[&mixed].get("pageDetection").is_none(),
-            "pageDetection must be removed from mixed entry"
-        );
-        assert_eq!(overrides[&mixed]["layoutMode"], "force-single");
-        assert_eq!(overrides[&mixed]["futureField"], json!([1, "keep"]));
-        assert_eq!(overrides[&plain]["outputMode"], "grayscale");
+        assert_eq!(after["documentOverrides"], nightly["documentOverrides"]);
     }
 
     #[test]
@@ -2422,6 +2463,7 @@ mod tests {
             ..Default::default()
         };
         let mut doc = DocumentWrite {
+            review: "test".into(),
             file: FileId::of(&file).unwrap(),
             path: file.clone(),
             sha256: Some(sha256.clone()),

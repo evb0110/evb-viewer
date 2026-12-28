@@ -2786,8 +2786,8 @@ fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
     file.set_modified(modified).unwrap();
     drop(file);
     let handle = edits.document.opened_bytes().is_err();
-    let beside = edits.sha256_beside_save()(&revision);
-    let opened = edits.opened_sha256()(&revision);
+    let beside = edits.sha256_beside_save(false)(&revision);
+    let opened = edits.opened_sha256(false)(&revision);
     testing::clear();
     assert!(handle && beside.is_none() && opened.is_none());
 }
@@ -2803,9 +2803,9 @@ fn opening_scan_hash_and_content_check_share_one_large_read() {
     let revision = engine::file_revision(&source).unwrap();
     edits.remember_content(u64::MAX);
     testing::take_read();
-    let hash = edits.sha256_beside_save()(&revision).unwrap();
+    let hash = edits.sha256_beside_save(false)(&revision).unwrap();
     assert_eq!(testing::take_read(), length);
-    assert_eq!(edits.opened_sha256()(&revision), Some(hash));
+    assert_eq!(edits.opened_sha256(false)(&revision), Some(hash));
     assert_eq!(testing::take_read(), length);
 }
 

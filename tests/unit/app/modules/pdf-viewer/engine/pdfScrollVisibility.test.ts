@@ -19,6 +19,32 @@ function createPageElement(options: { height: number; left: number; page: number
 }
 
 describe('getViewportVisibilityFromDom', () => {
+    it('distinguishes a mounted segment end from the logical document end', () => {
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: Array.from({ length: 10 }, () => ({ width: 200, height: 100 })),
+            totalPages: 10,
+            viewMode: 'single',
+            scale: 1,
+            gap: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
+        });
+        const container = createElementShim({
+            clientHeight: 200,
+            clientWidth: 200,
+            scrollHeight: 400,
+            scrollTop: 200,
+            scrollLeft: 0,
+            querySelectorAll: () => [createPageElement({ height: 100, width: 200, top: 200, left: 0, page: 5 })],
+        });
+        expect(getViewportVisibility(container, 10, layout, 200).mostVisiblePage).toBe(5);
+        const empty = createElementShim({ ...container, querySelectorAll: () => [] });
+        expect(getViewportVisibility(empty, 10, layout, 600)).toEqual({
+            range: { start: 9, end: 10 },
+            mostVisiblePage: 10,
+        });
+    });
+
     it('uses horizontal overlap when choosing the most visible page', () => {
         const pages = [
             createPageElement({
@@ -169,6 +195,44 @@ function createPageElementStub(
 }
 
 describe('viewport visibility page layout fallback', () => {
+    it.each([
+        { name: 'landscape scans at the top', heights: [80, 83, 84], width: 180, top: 0, expected: 1 },
+        { name: 'half-gone first scan', heights: [80, 83, 84], width: 180, top: 40, expected: 2 },
+        { name: 'mixed sizes', heights: [40, 400, 50], width: 180, top: 0, expected: 1 },
+        { name: 'zoomed page covering the viewport', heights: [50, 500, 80], width: 400, top: 100, expected: 2 },
+        { name: 'whole spread', heights: [80, 83, 84], width: 90, top: 0, expected: 1 },
+    ])('uses reading order and coverage for $name in DOM and layout', ({ heights, width, top, expected }) => {
+        const facing = width === 90;
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: heights.map((height) => ({ height, width })),
+            totalPages: heights.length,
+            viewMode: facing ? 'facing' : 'single',
+            scale: 1,
+            gap: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
+        });
+        const pages = heights.map((height, index) =>
+            createPageElementStub(
+                index + 1,
+                facing ? (index === 2 ? 83 : 0) : heights.slice(0, index).reduce((sum, value) => sum + value, 0),
+                height,
+                false,
+                { left: facing && index === 1 ? width : 0, width },
+            ),
+        );
+        const container = createElementShim({
+            clientWidth: 180,
+            clientHeight: 200,
+            scrollWidth: Math.max(width, 180),
+            scrollTop: top,
+            scrollLeft: 0,
+            querySelectorAll: () => pages,
+        });
+        expect(getViewportVisibilityFromDom(container, heights.length).mostVisiblePage).toBe(expected);
+        expect(getViewportVisibility(container, heights.length, layout, 0, { preferLayout: true }).mostVisiblePage).toBe(expected);
+    });
+
     it('reports unmeasured visibility when neither DOM nor layout describes a page', () => {
         const { container } = createContainerStub();
         const scroll = createVisibilityProbe();
