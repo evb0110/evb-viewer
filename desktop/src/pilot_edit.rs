@@ -4328,6 +4328,8 @@ fn publish(
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
         let labels = Some((slot, history));
+        #[cfg(test)]
+        store::drill::point("before-engine-input").unwrap();
         match write(&input, deletes, written, metadata, pages, labels, None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
@@ -4411,6 +4413,8 @@ fn publish(
     } else {
         (None, output)
     };
+    #[cfg(test)]
+    store::drill::point("after-engine-input").unwrap();
     if let Err(error) = base.check() {
         return (Outcome::Unwritten, Err(error), Vec::new());
     }
