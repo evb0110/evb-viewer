@@ -590,8 +590,11 @@ impl Viewer {
             return;
         }
         // Keep the menu's original targets, even if the selection has changed.
-        if self.editor.label_draft().is_some()
-            || self.editor.sticky_draft().is_some_and(|n| ids == [n.id()])
+        if self
+            .editor
+            .selected_label()
+            .or_else(|| self.editor.sticky_draft())
+            .is_some_and(|n| ids == [n.id()])
         {
             self.pick_color(color, cx);
         } else {

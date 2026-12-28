@@ -153,6 +153,12 @@ impl Editor {
         self.label().map(|d| &d.note)
     }
 
+    pub(in crate::viewport) fn selected_label(&self) -> Option<&NoteDraft> {
+        self.active()
+            .filter(|d| !d.note.sticky_note())
+            .map(|d| &d.note)
+    }
+
     pub(in crate::viewport) fn editing_label(&self) -> Option<&str> {
         self.label_draft().map(NoteDraft::id)
     }
@@ -165,7 +171,12 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(draft), Some(doc)) = (self.editor.active_mut(), &self.document) else {
+        let label = self
+            .editor
+            .cards
+            .iter_mut()
+            .find(|d| !d.note.sticky_note() && d.note.id() == carry.id);
+        let (Some(draft), Some(doc)) = (label, &self.document) else {
             return;
         };
         if let Some((rect, size)) = draft.dragged_label(carry, doc, window, cx) {
@@ -187,8 +198,7 @@ impl Viewer {
     ) -> bool {
         if !self.editor_busy(cx)
             && !self.note_waits_for_pages(cx)
-            && let Some(draft) = self.editor.active_mut()
-            && !draft.note.sticky_note()
+            && let Some(draft) = self.editor.cards.iter_mut().find(|d| !d.note.sticky_note())
         {
             draft.note.restyle_label(key, value);
             self.sync_note(cx);
@@ -255,6 +265,7 @@ impl Viewer {
             .editor
             .carry
             .as_ref()
+            .filter(|carry| carry.id == draft.note.id())
             .and_then(|carry| draft.dragged_label(carry, doc, window, cx));
         let font_size = dragging
             .map(|(_, size)| size)

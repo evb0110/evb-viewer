@@ -371,7 +371,8 @@ impl DocumentHistory {
     ) -> Result<u64, Error> {
         let side = Side::new(
             self.revision,
-            self.annotations.take_pages(parsed, read_revision, pages)?,
+            self.annotations
+                .take_pages(parsed, read_revision, pages, &map)?,
             self.metadata.take_pages(metadata),
             self.inventory.take(),
         );

@@ -1190,6 +1190,38 @@ fn a_new_sticky_note_stands_around_the_clicked_place_and_stays_on_the_page() {
 }
 
 #[test]
+fn a_recovered_draft_does_not_patch_a_namesake_on_another_sheet() {
+    for mut draft in [
+        NoteDraft::sticky(0, page(), [60., 70.], "#ffd400").unwrap(),
+        NoteDraft::new(0, page(), [30., 50., 90., 80.], 12.).unwrap(),
+    ] {
+        let mut edits = PilotEdit::new("source.pdf".into(), None);
+        let mut other = draft.annotation().clone();
+        other.page_index = 1;
+        let key = if draft.sticky_note() {
+            "contents"
+        } else {
+            "text"
+        };
+        other.fields[key] = json!("Beta");
+        let id = draft.id().to_owned();
+        edits.push(other).unwrap();
+        draft.recovered = true;
+        draft.existing = true;
+        draft.text = "Alpha!".into();
+        edits.reconcile_recovered_note(&mut draft, page());
+        assert_ne!(draft.id(), id);
+        assert_eq!(draft.text, "Alpha!");
+        assert!(draft.has_local_changes());
+        if draft.sticky_note() {
+            edits.accept_sticky(draft).unwrap();
+            assert_eq!(edits.live().count(), 2);
+        }
+        assert_eq!(edits.get(&id).unwrap().fields[key], "Beta");
+    }
+}
+
+#[test]
 fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b").unwrap();

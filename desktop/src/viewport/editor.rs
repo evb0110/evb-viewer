@@ -56,6 +56,7 @@ enum FinishNote {
 struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
+    focus: Option<gpui::Subscription>,
     blur: Option<gpui::Subscription>,
     note: NoteDraft,
     window: note::Position,
@@ -385,6 +386,23 @@ impl Editor {
         self.active = self.active().map(Draft::id);
     }
 
+    pub(super) fn follow_page_targets(
+        &mut self,
+        before: &PilotEdit,
+        after: Option<&PilotEdit>,
+        map: Option<&crate::history::pages::PageMap>,
+    ) {
+        let kept = |id: &String| {
+            map.is_some()
+                && before
+                    .get(id)
+                    .zip(after.and_then(|a| a.get(id)))
+                    .is_some_and(|(old, new)| new.follows(old, map))
+        };
+        self.selected.retain(kept);
+        self.note_placements.retain(|id, _| kept(id));
+    }
+
     pub(super) fn reset_tools(&mut self) {
         if !self.busy() && !self.composing() && self.picture_lease.is_none() {
             *self = Self::default();
@@ -625,6 +643,7 @@ impl Draft {
         Self {
             field,
             note,
+            focus: None,
             blur: None,
             window: note::Position::default(),
             session_undo_key: None,
@@ -692,7 +711,7 @@ impl Viewer {
     }
 
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
-        if let Some(note) = self.editor.label_draft() {
+        if let Some(note) = self.editor.selected_label() {
             return note.label_field("color")?.as_str();
         }
         if let Some(draft) = self.editor.active()
@@ -731,7 +750,7 @@ impl Viewer {
         {
             return self.recolor_sticky_draft(color, cx);
         }
-        if self.editor.label_draft().is_some() {
+        if self.editor.selected_label().is_some() {
             return self.restyle_label("color", json!(color), cx);
         }
         if self.editor_busy(cx) {
@@ -1021,10 +1040,12 @@ impl Viewer {
                                 viewer.tab.changed_places =
                                     Some((generation, edits.stepped_places()));
                             }
-                            viewer.drop_missing(&edits);
                             viewer.rested = false;
-                            if let Some(document) = &mut viewer.document {
-                                document.set_edits(edits);
+                            if !viewer.note_waits_for_pages(cx) {
+                                viewer.drop_missing(&edits);
+                                if let Some(document) = &mut viewer.document {
+                                    document.set_edits(edits);
+                                }
                             }
                         }
                         viewer.stepped(redo, cx);
@@ -1051,7 +1072,10 @@ impl Viewer {
     }
 
     fn stepped(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.follow_note_draft(None, cx);
+        // A file step will reconcile the cards with the page map on reopen.
+        if !self.note_waits_for_pages(cx) {
+            self.follow_note_draft(None, cx);
+        }
         self.editor.feedback_key("");
         self.record(json!({"event": if redo { "redo" } else { "undo" }}));
     }
@@ -1592,7 +1616,11 @@ impl Viewer {
                 draft.session_undo_key = None;
             }
             let snapshot = draft.snapshot(cx);
-            let entity = edits.get(snapshot.id());
+            let entity = edits.get(snapshot.id()).filter(|entity| match moved {
+                Some(Err(_)) => false,
+                Some(Ok(map)) => entity.follows(snapshot.annotation(), map.as_ref()),
+                None => entity.follows(snapshot.annotation(), None),
+            });
             if snapshot.has_local_changes() || (snapshot.touched() && entity.is_some()) {
                 if let Some(Ok(Some(map))) = moved
                     && let Some(page) = map.map(snapshot.annotation().page_index)
@@ -1780,6 +1808,7 @@ impl Viewer {
             return false;
         };
         self.editor.active = Some(d.id());
+        self.editor.select(Some(d.note.id().to_owned()));
         true
     }
     pub(super) fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1886,7 +1915,9 @@ impl Viewer {
                 return;
             }
             if let Some(label) = self.editor.label() {
-                self.editor.active = Some(label.id());
+                if matches!(intent, FinishNote::Then(_)) {
+                    self.editor.active = Some(label.id());
+                }
             } else {
                 if let FinishNote::Then(run) | FinishNote::KeepOpenThen(run) = intent {
                     run(self, window, cx);
@@ -1894,31 +1925,33 @@ impl Viewer {
                 return;
             }
         }
+        // Saving a background label must not change the keyboard or inspector target.
+        let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
+        let draft = if keep_open {
+            self.editor.label()
+        } else {
+            self.editor.active()
+        };
         if matches!(intent, FinishNote::Leave | FinishNote::Share)
-            && self.editor.active().is_some_and(|d| {
+            && draft.is_some_and(|d| {
                 crate::workspace::session::discards_note(&self.tab.id, &d.snapshot(cx), cx)
             })
         {
             return;
         }
-        let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
-        if self
-            .editor
-            .active()
-            .is_none_or(|d| !d.snapshot(cx).has_local_changes())
-        {
-            if matches!(intent, FinishNote::Leave | FinishNote::Then(_)) {
-                self.cancel_note(window, cx)
-            }
+        if draft.is_none_or(|d| !d.snapshot(cx).has_local_changes()) {
             match intent {
-                FinishNote::Then(run) | FinishNote::KeepOpenThen(run) => {
+                FinishNote::Then(run) => {
+                    self.cancel_note(window, cx);
                     return run(self, window, cx);
                 }
-                FinishNote::Leave | FinishNote::Share => return,
+                FinishNote::KeepOpenThen(run) => return run(self, window, cx),
+                FinishNote::Leave => return self.cancel_note(window, cx),
+                FinishNote::Share => return,
                 FinishNote::Commit | FinishNote::DeleteComment => {}
             }
         }
-        let Some(draft) = self.editor.active() else {
+        let Some(draft) = draft else {
             return;
         };
         let Some((doc, edits)) = self
@@ -2012,8 +2045,8 @@ impl Viewer {
                         field.update(cx, |field, cx| field.finish_commit(true, cx));
                     }
                     if keep_open {
-                        if let Some(draft) = viewer.editor.active_mut()
-                            && draft.id() == field_id
+                        if let Some(draft) =
+                            viewer.editor.cards.iter_mut().find(|d| d.id() == field_id)
                         {
                             draft.session_undo_key = next_key;
                             if let Some(entity) = committed_entity.as_ref() {

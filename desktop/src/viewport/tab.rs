@@ -1937,6 +1937,13 @@ impl Viewer {
                 shared.edits.clone()
             } else {
                 self.cancel_annotation();
+                if let Some(before) = self.document.as_ref().and_then(|doc| doc.edits.as_ref()) {
+                    self.editor.follow_page_targets(
+                        before,
+                        shared.edits.as_ref(),
+                        moved.as_ref().ok().and_then(Option::as_ref),
+                    );
+                }
                 None
             };
             (edits, shared.generation, shared.view_source(), moved)

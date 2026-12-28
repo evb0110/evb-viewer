@@ -180,7 +180,7 @@ pub(super) struct Turn {
 
 impl Viewer {
     pub(super) fn style_controls(&self, cx: &gpui::App) -> Option<Controls> {
-        if let Some(note) = self.editor.label_draft() {
+        if let Some(note) = self.editor.selected_label() {
             let size = note.label_field("fontSize")?.as_f64()?;
             return Some(Controls {
                 target: Target::Selected,
@@ -425,7 +425,7 @@ impl Viewer {
 
     /// A stepper's press: the selected annotation's field, else the tool's default, one step on.
     pub(super) fn step_style(&mut self, control: &'static str, cx: &mut Context<Self>) {
-        if self.editor.busy() && self.editor.label_draft().is_none() {
+        if self.editor.busy() && self.editor.selected_label().is_none() {
             return;
         }
         let Some(controls) = self.style_controls(cx) else {
@@ -488,7 +488,7 @@ impl Viewer {
     }
 
     fn restyle(&mut self, field: &'static str, value: Value, cx: &mut Context<Self>) -> bool {
-        if self.editor.label_draft().is_some() {
+        if self.editor.selected_label().is_some() {
             return self.restyle_label(field, value, cx);
         }
         let ids = self.editor.selected.clone();

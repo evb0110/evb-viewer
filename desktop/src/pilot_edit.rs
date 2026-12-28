@@ -1481,10 +1481,7 @@ impl NoteDraft {
     /// Numeric fields on `base` matching the file within `page`'s rounding adopt the file's
     /// values, and recovered `style` entries matching the file within rounding are dropped.
     pub(crate) fn reconcile_with_file(&mut self, file: &Entity, page: PageBox) {
-        if self.base.identity.id != file.identity.id
-            || self.base.kind != file.kind
-            || self.base.page_index != file.page_index
-        {
+        if !file.follows(&self.base, None) {
             return;
         }
         let rounding = Some(crate::history::semantic::PageRounding::for_page(page));
@@ -2327,10 +2324,7 @@ impl PilotEdit {
     fn recovered_sticky(&self, base: &Entity) -> Option<&Entity> {
         self.live().find(|e| {
             e.same_note_object(base, self.document.recovery_file)
-                || (e.kind == Kind::Note
-                    && e.identity.id == base.identity.id
-                    && e.is_dirty()
-                    && e.identity.pdf_ref.is_none())
+                || (e.follows(base, None) && e.is_dirty() && e.identity.pdf_ref.is_none())
         })
     }
 
@@ -2339,10 +2333,18 @@ impl PilotEdit {
         if !draft.is_recovered() {
             return;
         }
-        if draft.base.kind == Kind::Note {
-            if let Some(own) = self.recovered_sticky(&draft.base) {
-                Arc::make_mut(&mut draft.base).identity = own.identity.clone();
-            } else if self.get(draft.id()).is_some() {
+        if draft.base.kind == Kind::Note
+            && let Some(own) = self.recovered_sticky(&draft.base)
+        {
+            Arc::make_mut(&mut draft.base).identity = own.identity.clone();
+            draft.reconcile_with_file(own, page);
+            return;
+        }
+        if let Some(current) = self.get(draft.id()) {
+            if draft.base.kind == Kind::Note
+                || (draft.base.kind == Kind::TextBox && !current.follows(&draft.base, None))
+            {
+                // Keep an orphaned draft as a new annotation, never as a patch to its namesake.
                 let base = Arc::make_mut(&mut draft.base);
                 base.identity.id = unique_name();
                 base.identity.pdf_ref = None;
@@ -2351,8 +2353,6 @@ impl PilotEdit {
                 draft.recovered = false;
                 return;
             }
-        }
-        if let Some(current) = self.get(draft.id()) {
             draft.reconcile_with_file(current, page);
         }
     }

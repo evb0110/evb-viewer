@@ -198,7 +198,7 @@ impl Viewer {
         let focus_handle = entity.focus_handle(cx);
         let field_entity = entity.read(cx).field().clone();
         let on_focus = cx.on_focus(&focus_handle, window, move |viewer, window, cx| {
-            let target = if let Some(draft) = viewer.editor.label_draft() {
+            let target = if let Some(draft) = viewer.editor.selected_label() {
                 NumberTarget::LabelDraft(draft.id().to_owned())
             } else {
                 NumberTarget::Selected(viewer.editor.selected.clone())
@@ -330,7 +330,7 @@ impl Viewer {
                     .to_owned(),
             );
         }
-        if self.editor.label_draft().is_some() {
+        if self.editor.selected_label().is_some() {
             return (
                 labels
                     .text("annotationProperties.picker.textColorTitle")

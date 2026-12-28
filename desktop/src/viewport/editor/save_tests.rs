@@ -2565,7 +2565,7 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
     let map = crate::history::pages::PageMap::delete(4, &[3]).unwrap();
     cx.update(|_, cx| {
         shared.update(cx, |doc, cx| {
-            doc.commit_pages_for_test(map, vec![], cx);
+            doc.commit_pages_for_test(map, vec![saved_sticky_entity(note_id, 0, "Other page")], cx);
         });
     });
     cx.run_until_parked();
@@ -2862,7 +2862,11 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     let delete_map = crate::history::pages::PageMap::delete(4, &[0]).unwrap();
     cx.update(|_, cx| {
         shared.update(cx, |doc, cx| {
-            doc.commit_pages_for_test(delete_map, vec![], cx);
+            doc.commit_pages_for_test(
+                delete_map,
+                vec![saved_label_entity(label_id, 0, "Other page")],
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -5504,5 +5508,108 @@ fn transfer_seed_refuses_a_marked_second_card(cx: &mut gpui::TestAppContext) {
             assert!(!seed.notes[1].text.contains("に"));
         })
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn focus_sticky_beside_label<'a>(
+    name: &str,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    std::path::PathBuf,
+    gpui::Entity<Viewer>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use crate::viewport::{Zoom, tab::Panel};
+    use gpui::{Modifiers, px, size};
+
+    let (dir, view, cx) = editable_tab(name, cx);
+    cx.simulate_resize(size(px(1400.), px(1050.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |v, cx| {
+            v.toggle_sidebar(window, cx);
+            v.show_sidebar_panel(Panel::Annotations, window, cx);
+            v.zoom_to(Zoom::Manual(1.), v.centre());
+            v.jump(1);
+            v.open_draft(Ok(sticky("Yellow")), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_draft(
+                NoteDraft::new(0, PAGE, [80., 590., 300., 630.], 22.),
+                window,
+                cx,
+            );
+        });
+    });
+    cx.simulate_input("Black");
+    cx.run_until_parked();
+    let card = cx.debug_bounds("note-window").unwrap();
+    cx.simulate_click(card.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.note_draft(cx).unwrap().text, "Yellow");
+        assert!(v.editor.label_draft().is_some());
+    });
+    (dir, view, cx)
+}
+
+#[gpui::test]
+fn dragging_an_inline_box_while_a_sticky_has_focus_keeps_the_drop(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (dir, _view, cx) = focus_sticky_beside_label("sticky-label-drop", cx);
+    let card = cx.debug_bounds("note-window").unwrap();
+    let before = cx.debug_bounds("label-editor").unwrap();
+    let from = cx.debug_bounds("label-move").unwrap().center();
+    let to = from + point(px(45.), px(30.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let preview = cx.debug_bounds("label-editor").unwrap();
+    assert!(preview.left() > before.left() + px(40.));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("label-editor").unwrap(), preview);
+    let from = preview.bottom_right();
+    let to = from + point(px(42.), px(12.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let larger = cx.debug_bounds("label-editor").unwrap();
+    assert!(larger.size.width > preview.size.width);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("label-editor").unwrap(), larger);
+    assert_eq!(cx.debug_bounds("note-window").unwrap(), card);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn properties_follow_focus_between_a_sticky_and_inline_box(cx: &mut gpui::TestAppContext) {
+    use gpui::Modifiers;
+    let (dir, view, cx) = focus_sticky_beside_label("sticky-label-style", cx);
+    let color = |cx: &gpui::App| view.read(cx).current_color(cx).unwrap().to_owned();
+    assert_eq!(cx.read(color), "#ffd400");
+    assert!(cx.debug_bounds("annotation-text-resize-hint").is_none());
+    let swatch = cx.debug_bounds("panel-swatch-sixth").unwrap();
+    cx.simulate_click(swatch.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.read(color), super::SWATCHES[5]);
+    let label = cx.debug_bounds("label-editor").unwrap();
+    cx.simulate_click(label.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.read(color), "#111827");
+    assert!(cx.debug_bounds("annotation-text-resize-hint").is_some());
+    let swatch = cx.debug_bounds("panel-swatch-sixth").unwrap();
+    cx.simulate_click(swatch.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.read(color), super::SWATCHES[5]);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).note_draft(cx).unwrap().text),
+        "Black"
+    );
     let _ = fs::remove_dir_all(dir);
 }

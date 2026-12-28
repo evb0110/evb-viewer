@@ -269,6 +269,15 @@ impl Viewer {
             container_query(move |_, window, cx| {
                 view.update(cx, |viewer, cx| {
                     let mut layer = div().absolute().inset_0();
+                    for draft in &mut viewer.editor.cards {
+                        draft.focus.get_or_insert_with(|| {
+                            cx.on_focus(&draft.field.focus_handle(cx), window, |v, window, cx| {
+                                if v.target_focused_note(window, cx) {
+                                    cx.notify();
+                                }
+                            })
+                        });
+                    }
                     layer = layer.children(viewer.inline_label(window, cx));
                     let active = viewer.editor.active;
                     for top in [false, true] {
@@ -510,18 +519,6 @@ impl Viewer {
             .filter(|_| active)
             .or(locked.then_some("errors.annotation.lockedNote"));
         let field_id = draft.id();
-        if draft.blur.is_none() {
-            let id = draft.note.id().to_owned();
-            draft.blur =
-                Some(
-                    cx.on_focus(&draft.field.focus_handle(cx), window, move |v, _, cx| {
-                        if v.editor.raise_card(&id) {
-                            v.editor.select(Some(id.clone()));
-                            cx.notify();
-                        }
-                    }),
-                );
-        }
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
         let missing = draft.note.page() > doc.pages.len();
