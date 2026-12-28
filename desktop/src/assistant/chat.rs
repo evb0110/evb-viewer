@@ -1046,7 +1046,9 @@ impl Chats {
         }
         let conversation = self.conversations.get_mut(key).expect("still open");
         conversation.status = Status::Idle;
-        conversation.retire(&self.scopes);
+        if conversation.generation != 0 {
+            conversation.retire(&self.scopes);
+        }
     }
 
     /// Retire every provider instance when its document tab goes away.
@@ -1309,24 +1311,25 @@ impl Chats {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;
             }
-            Ok(Event::Interrupted) => {
+            Ok(event @ (Event::Interrupted | Event::StopUnconfirmed(_))) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
+                let forced = matches!(event, Event::StopUnconfirmed(_));
+                if forced {
+                    // The stop deadline already elapsed. Do not wait for a graceful exit.
+                    conversation.children.end();
+                }
+                // A cancelled start may never have established a session. Pi deliberately
+                // keeps its context in the process and has no session ID.
+                let retire = forced
+                    || (conversation.driver != Driver::Pi && conversation.resumable.is_none());
+                if retire {
+                    conversation.retire(&self.scopes);
+                }
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
-            }
-            Ok(Event::StopUnconfirmed(_)) => {
-                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
-                // The stop deadline already elapsed. Do not wait for a graceful exit.
-                conversation.children.end();
-                conversation.retire(&self.scopes);
-                conversation.status = Status::Idle;
-                conversation
-                    .messages
-                    .push(Message::notice(Notice::new("assistant.interrupted", &[])));
-                // Pi keeps its context only in the process.
-                if conversation.resumable.is_none() {
+                if retire && conversation.resumable.is_none() {
                     fresh(conversation);
                 }
             }
