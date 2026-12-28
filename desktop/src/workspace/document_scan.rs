@@ -3650,6 +3650,80 @@ mod tests {
         (document, revision, page)
     }
 
+    fn excluded_checkpoint(path: &std::path::Path) -> ScanCheckpoint {
+        let mut review = review::Review::default();
+        review.options.edit_page(3, |p| p.excluded = true);
+        (
+            crate::preview_cache::hash_file(path).unwrap(),
+            review.checkpoint().unwrap(),
+        )
+    }
+
+    #[gpui::test]
+    fn unavailable_review_blocks_run_and_retry_restores_the_exclusion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
+        let checkpoint = excluded_checkpoint(&pdf);
+        let hidden = dir.path().join("absent.pdf");
+        fs::rename(&pdf, &hidden).unwrap();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint.clone()), &revision);
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                assert_eq!(d.scan_checkpoint(), Some(checkpoint));
+                assert_eq!(
+                    d.start_scan_run(None, [].into(), gpui::WeakEntity::new_invalid(), None, cx),
+                    Err("scanCleanup.runDisabled.loadingChoices")
+                );
+                assert!(!d.scan.has_queued_run());
+            })
+        });
+        fs::rename(hidden, &pdf).unwrap();
+        cx.update(|cx| doc.update(cx, |d, cx| d.open_scan(3, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(doc.read(cx).scan.options.page(3).excluded));
+    }
+
+    #[gpui::test]
+    fn save_before_opening_cleanup_carries_the_verified_checkpoint(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
+        let (document, revision, page) = annotated(&profile, &pdf, cx);
+        let checkpoint = excluded_checkpoint(&pdf);
+        cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                doc.start_scan_review(Some(checkpoint), &revision)
+            })
+        });
+        let ticket = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let save = crate::workspace::document::FailedSave::Save;
+                doc.begin_save(save, &revision, Arc::from([page]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        // Written over in place: the handle of the opened file reads the new bytes.
+        let saved = [fs::read(&pdf).unwrap().as_slice(), b"% a note"].concat();
+        fs::write(&pdf, saved).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.finish_save(ticket.run(), cx).unwrap());
+        });
+        cx.run_until_parked();
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(document.read(cx).scan.options.page(3).excluded));
+    }
+
     /// The hash of the old file is known when the Save ends, so the choices follow at once, also where
     /// nothing can read the old bytes any more.
     #[gpui::test]
