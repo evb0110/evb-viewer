@@ -1527,6 +1527,7 @@ impl Viewer {
         Some(
             column
                 .element()
+                .max_w_full()
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
