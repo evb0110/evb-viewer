@@ -1,7 +1,7 @@
 //! The parts of the Windows clipboard that need no Windows (EVB Viewer).
 
 pub(crate) fn paste_formats(
-    count: u32,
+    count: i32,
     mut next: impl FnMut(u32) -> u32,
     text: u32,
 ) -> impl Iterator<Item = u32> {
@@ -88,7 +88,7 @@ mod tests {
         for formats in [[TEXT, DIB, FILES], [DIB, FILES, TEXT]] {
             let read = || {
                 let mut available = formats.into_iter();
-                paste_formats(3, |_| available.next().unwrap(), TEXT).collect::<Vec<_>>()
+                paste_formats(3_i32, |_| available.next().unwrap(), TEXT).collect::<Vec<_>>()
             };
             assert_eq!(Wanted::Text.read(read), [TEXT]);
             assert!(Wanted::Picture.read(read).contains(&DIB));
