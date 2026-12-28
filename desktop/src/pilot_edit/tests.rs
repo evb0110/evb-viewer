@@ -5676,7 +5676,7 @@ fn deleting_a_highlight_preserves_a_foreign_stamp_with_a_shorter_name() {
         "quadPoints":[{"left":0.1,"top":0.5,"width":0.3,"height":0.05}]
     });
     let stamp = json!({
-        "kind":"foreign", "name":"review", "pageIndex":0, "objectNumber":8, "generationNumber":0
+        "kind":"foreign", "subtype":"Stamp", "name":"review", "pageIndex":0, "objectNumber":8, "generationNumber":0
     });
     for entries in [[&highlight, &stamp], [&stamp, &highlight]] {
         let mut edits = PilotEdit::new("review.pdf".into(), None);
