@@ -1680,6 +1680,99 @@ mod tests {
     use crate::scan::settings::{LayoutMode, Rect};
     use std::path::PathBuf;
 
+    #[test]
+    fn turn_restore_reset_uses_the_automatic_fold_even_when_detection_is_late() {
+        use crate::scan::{
+            job::{Layout, PageRecord},
+            settings::Split,
+        };
+        for late in [false, true] {
+            let mut review = Review::default();
+            let dir = tempfile::tempdir().unwrap();
+            let detect = |review: &mut Review, rotation, cut| {
+                let serial = review.begin(basis(1), 1).serial;
+                let record = PageRecord {
+                    page: 1,
+                    layout: Layout::Spread,
+                    confidence: 0.95,
+                    recommended: None,
+                    reason: None,
+                    rotation,
+                    content: Default::default(),
+                    cut: Some(cut),
+                    conflict: false,
+                    cohort_conflict: None,
+                    decision_basis: None,
+                    text_axis_sideways: false,
+                    suggested_keep_half: None,
+                    alternate_view: false,
+                };
+                let records = Records::for_test(
+                    dir.path(),
+                    basis(1),
+                    review.options.detection_signature(),
+                    vec![record],
+                );
+                assert!(review.settle(serial, Ok(records)));
+            };
+            detect(&mut review, 0, 0.6);
+            review.edit(|o| {
+                o.edit_page(1, |p| {
+                    p.manual_split = Some(Split {
+                        rotation_degrees: 0,
+                        x_normalized: 0.4,
+                    });
+                })
+            });
+            detect(&mut review, 0, 0.4);
+            review.edit(|o| {
+                o.edit_page(1, |p| {
+                    p.box_seam = Some(0.4);
+                    p.manual_content_boxes.left = Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.05,
+                        y_normalized: 0.1,
+                        width_normalized: 0.2,
+                        height_normalized: 0.8,
+                    });
+                })
+            });
+            review.edit(|o| o.edit_page(1, |p| p.manual_split = None));
+            if !late {
+                detect(&mut review, 0, 0.6);
+            }
+            review.edit(|o| o.edit_page(1, |p| p.rotate_to(180)));
+            if late {
+                assert!(review.options.page(1).manual_content_boxes.right.is_none());
+                detect(&mut review, 180, 0.4);
+            }
+            let crop = review.options.page(1).manual_content_boxes.right.unwrap();
+            assert!((0.4 + crop.x_normalized - 0.75).abs() < 1e-12);
+            assert!((0.4 + crop.x_normalized + crop.width_normalized - 0.95).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn turn_restore_one_damaged_axis_keeps_the_other_axis_and_active_pages() {
+        let mut review = parked_leaf();
+        review.edit(|o| o.edit_page(2, |p| p.excluded = true));
+        let mut value: serde_json::Value =
+            serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        for damaged in [
+            serde_json::json!("broken"),
+            serde_json::json!({"xNormalized":2.0,"rotationDegrees":180}),
+        ] {
+            value["overrides"]["1"]["parkedSpreads"][2]["split"] = damaged;
+            let restored = preferences::Saved::pages(&value, Options::default()).unwrap();
+            assert!(restored.page(2).excluded);
+            let mut page = restored.page(1);
+            assert_eq!(page.rotation_degrees, 90);
+            page.rotate_to(0);
+            assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);
+            assert_eq!(page.manual_content_boxes.left.unwrap().x_normalized, 0.05);
+        }
+    }
+
     fn parked_leaf() -> Review {
         use crate::scan::settings::{PageLayout, Split};
         let mut review = Review::default();
