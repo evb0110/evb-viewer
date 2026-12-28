@@ -9911,18 +9911,22 @@ mod tests {
 #[derive(Clone, Copy)]
 enum ScanInput<'a> {
     Bytes(&'a [u8]),
-    Snapshot(&'a dyn evb_native_support::job::Host, Option<&'a evb_native_support::job::StorageFault>),
+    Snapshot(
+        &'a dyn evb_native_support::job::Host,
+        Option<&'a evb_native_support::job::StorageFault>,
+    ),
 }
 impl ByteSource for ScanInput<'_> {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
         match self {
             Self::Bytes(bytes) => ByteSource::read_at(bytes, offset, buffer),
-            Self::Snapshot(host, fault) => host.read_at(0, offset, buffer).map_err(|error| {
-                match fault {
-                    Some(fault) => fault.read_error(error),
-                    None => evb_native_support::job::storage_error(error),
-                }
-            }),
+            Self::Snapshot(host, fault) => {
+                host.read_at(0, offset, buffer)
+                    .map_err(|error| match fault {
+                        Some(fault) => fault.read_error(error),
+                        None => evb_native_support::job::storage_error(error),
+                    })
+            }
         }
     }
     fn copy_range(
@@ -10005,11 +10009,22 @@ impl<'a> ScanSource<'a> {
         Self::new(ScanInput::Bytes(data), data.len() as u64)
     }
     pub fn snapshot(host: &'a impl evb_native_support::job::Host) -> Result<Self> {
-        Self::new(ScanInput::Snapshot(host, None), host.input_len(0).map_err(evb_native_support::job::storage_error)?)
+        Self::new(
+            ScanInput::Snapshot(host, None),
+            host.input_len(0)
+                .map_err(evb_native_support::job::storage_error)?,
+        )
     }
     /// Detection isolates page errors; retain storage provenance across readers that erase it.
-    pub fn snapshot_tracked(host: &'a impl evb_native_support::job::Host, fault: &'a evb_native_support::job::StorageFault) -> Result<Self> {
-        fault.finish(Self::new(ScanInput::Snapshot(host, Some(fault)), host.input_len(0).map_err(evb_native_support::job::storage_error)?))
+    pub fn snapshot_tracked(
+        host: &'a impl evb_native_support::job::Host,
+        fault: &'a evb_native_support::job::StorageFault,
+    ) -> Result<Self> {
+        fault.finish(Self::new(
+            ScanInput::Snapshot(host, Some(fault)),
+            host.input_len(0)
+                .map_err(evb_native_support::job::storage_error)?,
+        ))
     }
     fn new(data: ScanInput<'a>, len: u64) -> Result<Self> {
         Ok(Self {

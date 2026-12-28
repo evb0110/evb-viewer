@@ -323,7 +323,11 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
     fs::create_dir(&short_dir)?;
     let bytes = build_vector_pages_pdf(&[
         (300., 400., "0 g 30 40 70 80 re f".into()),
-        (300., 400., format!("0 g 40 50 60 80 re f\n%{}\n", "x".repeat(1 << 20))),
+        (
+            300.,
+            400.,
+            format!("0 g 40 50 60 80 re f\n%{}\n", "x".repeat(1 << 20)),
+        ),
     ]);
     let short_src = short_dir.join("source.pdf");
     fs::write(&short_src, &bytes)?;
@@ -336,15 +340,27 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         writes: RefCell::new(Vec::new()),
         progress_events: RefCell::new(Vec::new()),
     };
-    let error = detect(&short, &opts).err().expect("short snapshot must stop the job");
-    assert!(evb_native_support::job::is_io_failure(error.as_ref()), "{error}");
+    let error = detect(&short, &opts)
+        .err()
+        .expect("short snapshot must stop the job");
+    assert!(
+        evb_native_support::job::is_io_failure(error.as_ref()),
+        "{error}"
+    );
     assert!(!short_dir.join("record-1").exists());
     assert!(!short_dir.join("output").exists());
     fs::write(&short_src, bytes)?;
-    let resumed_short = TrackingHost { shorten_after_first: false, ..short };
+    let resumed_short = TrackingHost {
+        shorten_after_first: false,
+        ..short
+    };
     resumed_short.writes.borrow_mut().clear();
     assert_eq!(detect(&resumed_short, &opts)?.page_count, 2);
-    assert!(!resumed_short.writes.borrow().iter().any(|w| w.starts_with("analysis-false-0-")));
+    assert!(!resumed_short
+        .writes
+        .borrow()
+        .iter()
+        .any(|w| w.starts_with("analysis-false-0-")));
     for index in 0..2 {
         let record: serde_json::Value =
             serde_json::from_slice(&fs::read(short_dir.join(format!("record-{index}")))?)?;
@@ -1056,13 +1072,19 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried(
             true,
             |_, wide| {
                 if wide && !worker_failure {
-                    return Err(evb_native_support::job::storage_error(io::ErrorKind::PermissionDenied.into()).into());
+                    return Err(evb_native_support::job::storage_error(
+                        io::ErrorKind::PermissionDenied.into(),
+                    )
+                    .into());
                 }
                 Ok((wide, make_raster(wide)))
             },
             |(wide, pixels)| {
                 if wide && worker_failure {
-                    return Err(evb_native_support::job::storage_error(io::ErrorKind::StorageFull.into()).into());
+                    return Err(evb_native_support::job::storage_error(
+                        io::ErrorKind::StorageFull.into(),
+                    )
+                    .into());
                 }
                 Ok(pixels)
             },
@@ -1070,8 +1092,10 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried(
         )
         .err()
         .expect("wide-view I/O failure must stop the job");
-        assert_eq!(evb_native_support::NativeErrorEnvelope::from_error(error.as_ref()).code,
-            evb_native_support::NativeErrorCode::Io);
+        assert_eq!(
+            evb_native_support::NativeErrorEnvelope::from_error(error.as_ref()).code,
+            evb_native_support::NativeErrorCode::Io
+        );
     }
     let mut attempted_wide = false;
     let result = analyze(
@@ -4546,7 +4570,8 @@ fn a_page_is_drawn_without_reading_the_index_of_the_book_again(
 }
 
 #[test]
-fn a_damaged_picture_is_named_and_retried_without_stopping_other_pages() -> Result<(), Box<dyn std::error::Error>> {
+fn a_damaged_picture_is_named_and_retried_without_stopping_other_pages(
+) -> Result<(), Box<dyn std::error::Error>> {
     let text = "BT /F1 12 Tf 60 340 Td (Some text) Tj ET q 200 0 0 150 50 60 cm /Im Do Q";
     let pdf = write_pdf_objects(
         &[
@@ -4576,14 +4601,24 @@ fn a_damaged_picture_is_named_and_retried_without_stopping_other_pages() -> Resu
     let opts = DetectOptions { settings };
     assert_eq!(detect(&host, &opts)?.page_count, 3);
     let record = |i| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        Ok(serde_json::from_slice(&host.scratch(&format!("record-{i}"))?.unwrap())?)
+        Ok(serde_json::from_slice(
+            &host.scratch(&format!("record-{i}"))?.unwrap(),
+        )?)
     };
     let mut failed = record(1)?;
-    let reason = failed["inspectionError"].as_str().expect("damaged image is a page error");
+    let reason = failed["inspectionError"]
+        .as_str()
+        .expect("damaged image is a page error");
     assert!(reason.contains("Page 2"), "{reason}");
     assert_eq!(failed["sourcePageMetadata"]["renderBox"], "cropbox");
-    assert_eq!(failed["sourcePageMetadata"]["widthPoints"].as_f64(), Some(280.));
-    assert_eq!(failed["sourcePageMetadata"]["heightPoints"].as_f64(), Some(360.));
+    assert_eq!(
+        failed["sourcePageMetadata"]["widthPoints"].as_f64(),
+        Some(280.)
+    );
+    assert_eq!(
+        failed["sourcePageMetadata"]["heightPoints"].as_f64(),
+        Some(360.)
+    );
     assert!(record(0)?["inspectionError"].is_null());
     assert!(record(2)?["inspectionError"].is_null());
     assert!(!root.join("analysis-false-1-false-false").exists());

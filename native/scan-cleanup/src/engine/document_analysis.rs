@@ -328,7 +328,10 @@ pub(crate) fn next_analysis_step(
                     if let Some(mut alternate) = alternate.filter(proves_spread) {
                         alternate.alternate_view = true;
                         // Only explicit review can replace the reader's CropBox.
-                        finished[index].as_mut().expect("primary exists for alternate").alternate_view_proposal = Some(Box::new(alternate));
+                        finished[index]
+                            .as_mut()
+                            .expect("primary exists for alternate")
+                            .alternate_view_proposal = Some(Box::new(alternate));
                     }
                 }
             }

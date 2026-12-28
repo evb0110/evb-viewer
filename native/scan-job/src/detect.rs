@@ -12,7 +12,10 @@ use std::io::Write;
 fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     let rotation = &m["rotationDegrees"];
     let swap = rotation == 90 || rotation == 270;
-    let failed = s.inspection_error.as_ref().map(ToString::to_string)
+    let failed = s
+        .inspection_error
+        .as_ref()
+        .map(ToString::to_string)
         .or_else(|| m["inspectionError"].as_str().map(str::to_owned));
     let wide = failed.is_none() && m["alternateView"] == true;
     let mut page = s.view(wide).clone();
@@ -200,7 +203,10 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
 }
 
 fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
-    let Some(bytes) = host.scratch(&format!("record-{index}")).map_err(storage_error)? else {
+    let Some(bytes) = host
+        .scratch(&format!("record-{index}"))
+        .map_err(storage_error)?
+    else {
         return Ok(None);
     };
     let Ok(record) = serde_json::from_slice::<V>(&bytes) else {
@@ -293,7 +299,13 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
                 if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
                     let page = chunk[i].page(index, &options.settings, &record, false)?;
-                    let clear = match fault.finish(chunk[i].plain_perimeter(host, &mut source, &page, media, a)) {
+                    let clear = match fault.finish(chunk[i].plain_perimeter(
+                        host,
+                        &mut source,
+                        &page,
+                        media,
+                        a,
+                    )) {
                         Err(error) if is_io_failure(error.as_ref()) => return Err(error),
                         result => result.unwrap_or(false),
                     };
@@ -316,7 +328,8 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     let summary = crate::anchors::calibrate(&options.settings, |visit| {
         for i in 0..count {
             let bytes = host
-                .scratch(&format!("record-{i}")).map_err(storage_error)?
+                .scratch(&format!("record-{i}"))
+                .map_err(storage_error)?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
             if !record["inspectionError"].is_null() {
@@ -352,7 +365,10 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     let order = fault.finish(crate::order::detect(&mut source, &spreads))?;
     let mut first = None;
     if let Some(order) = order {
-        let bytes = host.scratch("record-0").map_err(storage_error)?.ok_or("Missing first record")?;
+        let bytes = host
+            .scratch("record-0")
+            .map_err(storage_error)?
+            .ok_or("Missing first record")?;
         let mut record: V = serde_json::from_slice(&bytes)?;
         record["bookReadingOrder"] = json!(order);
         let data = serde_json::to_vec(&record)?;
@@ -363,13 +379,15 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     }
     let mut file = host.create("output").map_err(storage_error)?;
     for offset in offsets {
-        file.write_all(&offset.to_le_bytes()).map_err(storage_error)?;
+        file.write_all(&offset.to_le_bytes())
+            .map_err(storage_error)?;
     }
     for i in 0..count {
         let data = match first.take() {
             Some(data) => data,
             None => host
-                .scratch(&format!("record-{i}")).map_err(storage_error)?
+                .scratch(&format!("record-{i}"))
+                .map_err(storage_error)?
                 .ok_or("Missing record")?,
         };
         file.write_all(&data).map_err(storage_error)?;

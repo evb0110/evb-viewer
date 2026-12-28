@@ -14,7 +14,9 @@ impl std::fmt::Display for StorageFailure {
     }
 }
 impl std::error::Error for StorageFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { Some(self.0.as_ref()) }
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
 }
 
 pub fn storage_error(error: io::Error) -> io::Error {
@@ -24,11 +26,17 @@ pub fn storage_error(error: io::Error) -> io::Error {
 
 pub fn is_io_failure(mut error: &(dyn std::error::Error + 'static)) -> bool {
     loop {
-        if error.is::<StorageFailure>() || error.downcast_ref::<io::Error>()
-            .and_then(io::Error::get_ref).is_some_and(|e| e.is::<StorageFailure>()) {
+        if error.is::<StorageFailure>()
+            || error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+                .is_some_and(|e| e.is::<StorageFailure>())
+        {
             return true;
         }
-        let Some(cause) = error.source() else { return false };
+        let Some(cause) = error.source() else {
+            return false;
+        };
         error = cause;
     }
 }
@@ -44,7 +52,10 @@ impl StorageFault {
         self.0.borrow_mut().get_or_insert_with(|| failure.clone());
         io::Error::new(kind, failure)
     }
-    pub fn finish<T>(&self, result: Result<T, Box<dyn std::error::Error>>) -> Result<T, Box<dyn std::error::Error>> {
+    pub fn finish<T>(
+        &self,
+        result: Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         if let Some(failure) = self.0.borrow_mut().take() {
             return Err(io::Error::new(failure.0.kind(), failure).into());
         }
@@ -187,8 +198,12 @@ impl<H: Host> io::Seek for Input<'_, H> {
 #[cfg(test)]
 #[test]
 fn damaged_page_data_is_no_file_failure() {
-    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::PermissionDenied,
-        io::ErrorKind::UnexpectedEof, io::ErrorKind::InvalidData] {
+    for kind in [
+        io::ErrorKind::StorageFull,
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::UnexpectedEof,
+        io::ErrorKind::InvalidData,
+    ] {
         assert!(!is_io_failure(&io::Error::from(kind)));
         assert!(is_io_failure(&storage_error(io::Error::from(kind))));
     }
