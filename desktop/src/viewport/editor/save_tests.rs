@@ -858,8 +858,8 @@ fn a_save_after_a_failed_save_as_of_an_unchanged_document_writes_nothing(
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Some volumes cannot tell when a file last changed, and a sync program can keep moving that time. The reader is
-/// asked again at most once.
+/// Some volumes cannot tell when a file last changed, and a sync program can keep moving that time.
+/// Neither causes a false re-prompt when the file's content is untouched.
 #[gpui::test]
 fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
     use crate::store::drill::{Forced, testing as hooks};
@@ -880,8 +880,8 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         let settings = cx.global_mut::<crate::shell::settings::Settings>();
         settings.active.optimize_pdf_on_save_as = false;
     });
-    for (moves, cancel) in [(false, false), (true, true), (true, false)] {
-        let copy = dir.join(format!("copy-{moves}-{cancel}.pdf"));
+    for moves in [false, true] {
+        let copy = dir.join(format!("copy-{moves}.pdf"));
         fs::write(&copy, b"approved").unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
@@ -917,37 +917,7 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(copy.clone()));
         cx.run_until_parked();
-        assert_eq!(cx.did_prompt_for_new_path(), moves);
-        if moves {
-            assert_eq!(fs::read(&copy).unwrap(), b"approved");
-            if cancel {
-                hooks::clear();
-                cx.simulate_new_path_selection(|_| None);
-                cx.run_until_parked();
-                cx.read(|cx| {
-                    let viewer = view.read(cx);
-                    let shared = viewer.shared().unwrap().read(cx);
-                    assert_eq!(
-                        shared.failed_save.map(|failure| failure.kind),
-                        Some(SaveKind::SaveAs)
-                    );
-                    // Windows may name the same temporary folder by its short name.
-                    assert_eq!(
-                        fs::canonicalize(shared.destination()).unwrap(),
-                        fs::canonicalize(&source).unwrap()
-                    );
-                    assert!(viewer.editor.notice.is_none());
-                });
-                assert_eq!(fs::read(&source).unwrap(), original);
-                assert_eq!(fs::read(&copy).unwrap(), b"approved");
-                let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
-                cx.run_until_parked();
-                continue;
-            }
-            cx.simulate_new_path_selection(|_| Some(copy.clone()));
-            cx.run_until_parked();
-            assert!(!cx.did_prompt_for_new_path());
-        }
+        assert!(!cx.did_prompt_for_new_path());
         hooks::clear();
         assert_eq!(fs::read(&copy).unwrap(), original);
         // Opening the copy would start a real reader, whose thread this test's scheduler does not allow.
@@ -4232,7 +4202,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait_b_check));
     cx.update(|_, cx| {
         b.update(cx, |viewer, cx| {
-            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+            viewer.pick_save_as_from(rx_b, Some(receipt_b), cx);
         });
     });
     cx.run_until_parked();
@@ -4399,7 +4369,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
         });
         assert!(shared.read(cx).saving);
         b.update(cx, |viewer, cx| {
-            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+            viewer.pick_save_as_from(rx_b, Some(receipt_b), cx);
         });
     });
     cx.run_until_parked();
@@ -4829,7 +4799,7 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                         let (tx, rx) = futures::channel::oneshot::channel();
                         cx.update(|_, cx| {
                             a.update(cx, |viewer, cx| {
-                                viewer.pick_save_as_from(rx, None, Some(receipt_a), cx);
+                                viewer.pick_save_as_from(rx, Some(receipt_a), cx);
                             });
                         });
                         (Some(tx), None)
@@ -4860,7 +4830,7 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                         let (tx, rx) = futures::channel::oneshot::channel();
                         cx.update(|_, cx| {
                             b.update(cx, |viewer, cx| {
-                                viewer.pick_save_as_from(rx, None, None, cx);
+                                viewer.pick_save_as_from(rx, None, cx);
                             });
                         });
                         tx.send(Ok(Some(b_copy.clone()))).unwrap();

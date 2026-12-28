@@ -720,13 +720,10 @@ fn tells_last_change(approval: &str) -> bool {
         .is_some_and(|(_, changed)| changed != UNKNOWN)
 }
 
-/// The version of `path` as a reader just chose it: its `approval`, or where that proves nothing, its content.
-/// Can read the whole file.
+/// The version of `path` as a reader just chose it: its metadata and content, so a move of the
+/// change time alone never counts as a change to content. Can read the whole file.
 pub fn choice(path: &Path) -> io::Result<Option<String>> {
-    match approval(path)? {
-        Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
-        approval => Ok(approval),
-    }
+    file_witness(path, true)
 }
 
 /// A sync client can move the change time on every probe, even after the
@@ -771,19 +768,6 @@ pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
         .into_iter()
         .flatten()
         .any(|time| time > closed && time <= now)
-}
-
-/// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes
-/// while it is read. Reads the whole file.
-pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
-    let mut file = File::open(path)?;
-    let found = approval_of_file(&file)?;
-    if !proves_unchanged(&found, approved) {
-        return Ok(None);
-    }
-    let length = file.metadata()?.len();
-    let content = content_of_file(&mut file, length)?;
-    Ok((approval_of_file(&file)? == found).then_some(content))
 }
 
 #[cfg(not(windows))]

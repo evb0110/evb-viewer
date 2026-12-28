@@ -2103,6 +2103,73 @@ fn change_unseen(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Touches an extended attribute (or file metadata where xattrs are unsupported) so only the
+/// change time moves while bytes, size, modification time, and identity stay unchanged.
+fn touch_change_time(path: &Path) -> io::Result<()> {
+    let before = witness::approval(path)?;
+    let fact = witness::path_fact(path)?;
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let mut n = 0u64;
+    loop {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::fd::AsRawFd;
+            let file = File::open(path)?;
+            let name = c"user.evb_test";
+            let value = n.to_le_bytes();
+            // SAFETY: open fd, NUL-terminated name, valid value slice.
+            let res = unsafe {
+                #[cfg(target_os = "macos")]
+                {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        name.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                        0,
+                    )
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        name.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                    )
+                }
+            };
+            if res != 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                    fs::set_permissions(path, file.metadata()?.permissions())?;
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let file = OpenOptions::new().write(true).open(path)?;
+            file.set_modified(file.metadata()?.modified()?)?;
+        }
+        assert_eq!(witness::path_fact(path)?, fact);
+        if witness::approval(path)? != before || Instant::now() >= deadline {
+            break;
+        }
+        n += 1;
+        std::thread::yield_now();
+    }
+    assert_ne!(
+        witness::approval(path)?,
+        before,
+        "attribute touch must move the file's change time"
+    );
+    Ok(())
+}
+
 /// The replacement gives both files another id. With `changes`, the replaced one also gets other bytes.
 fn renumber_on_replace(folder: &Path, changes: bool) {
     testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
@@ -2577,6 +2644,23 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
             b"other's!"
         );
     }
+}
+
+/// An OS mark or extended attribute right after the save dialog moves only the change time;
+/// the chosen file's content is untouched and must be replaced cleanly without keeping an original.
+#[test]
+fn a_chosen_file_whose_change_time_alone_moved_is_replaced() {
+    let b = Batch::new();
+    let path = b.path("book.pdf");
+    fs::write(&path, b"approved").unwrap();
+    let target = path.clone();
+    testing::on("export-chosen", move || touch_change_time(&target));
+    let chosen = b.select("book.pdf");
+    testing::clear();
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    assert!(result.is_ok(), "unexpected failure: {result:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert!(!b.path("book (original).pdf").exists());
 }
 
 /// Another program writes to the new name before the export is done: that is no success, and its file stays.

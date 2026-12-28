@@ -27,7 +27,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
-    store::witness::{self, file_witness, is_approved},
+    store::witness::{self, is_approved},
     workspace::{
         close::Job,
         document::{FailedSave, SaveFailure, SaveKind},
@@ -2436,7 +2436,7 @@ impl Viewer {
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        self.pick_save_as(None, receipt, cx);
+        self.pick_save_as(receipt, cx);
     }
 
     pub(super) fn disarm_save_retry(&self, cx: &mut Context<Self>) {
@@ -2513,14 +2513,7 @@ impl Viewer {
         self.choice_failed(chooser, SaveKind::SaveAs, error, receipt, cx);
     }
 
-    /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
-    /// approved version: on some volumes the time of the last change moves by itself, and would ask for ever.
-    fn pick_save_as(
-        &mut self,
-        changed: Option<std::path::PathBuf>,
-        receipt: Option<SaveReceipt>,
-        cx: &mut Context<Self>,
-    ) {
+    fn pick_save_as(&mut self, receipt: Option<SaveReceipt>, cx: &mut Context<Self>) {
         if crate::application::update::sealed(cx) {
             if let Some(receipt) = receipt {
                 receipt.finish(Err(
@@ -2542,13 +2535,12 @@ impl Viewer {
         let directory = crate::output::folder(&source);
         let name = shared.read(cx).save_as_name();
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
-        self.pick_save_as_from(destination, changed, receipt, cx);
+        self.pick_save_as_from(destination, receipt, cx);
     }
 
     fn pick_save_as_from(
         &mut self,
         destination: futures::channel::oneshot::Receiver<gpui::Result<Option<std::path::PathBuf>>>,
-        changed: Option<std::path::PathBuf>,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -2574,8 +2566,7 @@ impl Viewer {
                 Some(r) if this.read_with(cx, |v, cx| r.stale(v, cx)).unwrap_or(true) => Ok(None),
                 _ => choice,
             };
-            let picked = choice.as_ref().ok().cloned().flatten();
-            let serial = picked.is_some().then(|| {
+            let serial = choice.as_ref().ok().and_then(Option::as_ref).map(|_| {
                 shared.update(cx, |document, cx| {
                     let serial = document.admit_copy(cx);
                     chooser = document.current_chooser();
@@ -2591,7 +2582,7 @@ impl Viewer {
                     files::run(path.clone(), cx.background_executor(), move || {
                         #[cfg(test)]
                         crate::store::drill::point("chooser-closed").unwrap();
-                        look_at_choice(path, changed, closed)
+                        look_at_choice(path, closed)
                     })
                     .await
                 }
@@ -2635,7 +2626,7 @@ impl Viewer {
                     }
                     Err(error) if error.code == "conflict" => {
                         viewer.save_refused_intent(error, SaveKind::SaveAs, cx);
-                        viewer.pick_save_as(picked, receipt.take(), cx);
+                        viewer.pick_save_as(receipt.take(), cx);
                     }
                     Ok(None) => {
                         if let Some(receipt) = receipt.take() {
@@ -3021,7 +3012,7 @@ impl Viewer {
                     }
                     Err(error) => {
                         if repick {
-                            viewer.pick_save_as(None, receipt.take(), cx);
+                            viewer.pick_save_as(receipt.take(), cx);
                             if error.user_reason.is_some() {
                                 viewer
                                     .editor
@@ -3072,7 +3063,7 @@ impl Viewer {
                     && shared.read(cx).failed_save == told.1
                     && shared.read(cx).is_newest_chooser(chooser);
                 if is_taken && is_last && !viewer.editor.busy() {
-                    viewer.pick_save_as(Some(path), receipt.take(), cx);
+                    viewer.pick_save_as(receipt.take(), cx);
                 }
             });
             if let Some(receipt) = receipt {
@@ -3087,19 +3078,14 @@ impl Viewer {
 /// that delivers has as long as it needs. A check that does not finish in time refuses the choice, so the tab can close.
 fn look_at_choice(
     path: std::path::PathBuf,
-    changed: Option<std::path::PathBuf>,
     closed: std::time::SystemTime,
 ) -> Result<Option<FailedSave>, Error> {
     use crate::store::reach;
     let asked = path.clone();
     let look = move || {
-        let version = if changed.as_ref() == Some(&path) {
-            file_witness(&path, true)
-        } else {
-            witness::choice(&path)
-        };
         // Asks the drive once more, so not on the window thread.
-        let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
+        let fact =
+            witness::choice(&path).map_err(|error| classify_save_as_choice_error(&path, error))?;
         // The question of the system was not about this file, so the chooser asks again.
         if fact.is_some() && witness::came_since(&path, closed) {
             return Err(Error::new("conflict", crate::store::replace::changed()));

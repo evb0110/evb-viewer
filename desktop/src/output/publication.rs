@@ -464,13 +464,7 @@ impl Entry {
             before: chosen
                 .and_then(|chosen| chosen.split(' ').next())
                 .map(str::to_owned),
-            // Read here where the choice did not, before the export is made, as it can take long.
-            approved: chosen.and_then(|chosen| match witness::content_fact(chosen) {
-                Some(content) => Some(content.to_owned()),
-                None => witness::approved_content(&target.path, chosen)
-                    .ok()
-                    .flatten(),
-            }),
+            approved: chosen.and_then(witness::content_fact).map(str::to_owned),
             target: target.path,
             temp,
             backup,
