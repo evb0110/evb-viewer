@@ -1421,3 +1421,138 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     );
     assert_eq!(std::fs::read(&basis.input).unwrap(), original);
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn finished_scan_restarts_once() {
+    use crate::{
+        jobs::Output,
+        pilot_edit::PilotEdit,
+        store::{Store, drill::testing},
+    };
+    use std::{fs, io, process};
+    const CHILD: &str = "EVB_SCAN_HANDOFF_CHILD";
+    if let Some(root) = env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let case = env::var("EVB_SCAN_HANDOFF_CASE").unwrap();
+        let profile = root.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        if case == "fallback" {
+            fs::write(profile.join("finished-v1"), b"blocked").unwrap();
+        }
+        let input = root.join("source.pdf");
+        let mut pixels = vec![255; 256 * 256];
+        pixels[3000..7000].fill(0);
+        fs::write(&input, minimal_spread_pdf(&[(256, 256, &pixels)])).unwrap();
+        let basis = Basis {
+            input,
+            generation: 1,
+            file_revision: None,
+            copy_of: None,
+        };
+        let options = whole_pages();
+        let records = detect(&basis, &options);
+        let name = root.join("cleaned.pdf");
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = PilotEdit::new(basis.input.clone(), Some(store));
+        let result = job::convert(
+            &jobs::app().unwrap(),
+            1,
+            job::Cleanup {
+                profile: Some(profile),
+                basis: &basis,
+                output_edits: None,
+                options: &options,
+                records: &records,
+                pages: None,
+            },
+            &Stop::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let out = result.output;
+        fs::copy(&out.path, root.join("expected")).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        if case == "full" {
+            testing::on("manifest-temp-written", full);
+        }
+        let recorded = out.validated(serde_json::json!({"name":name,"summary":result.summary}));
+        testing::clear();
+        if case == "full" {
+            assert!(recorded.is_err());
+            testing::on("copy-new-checked", full);
+        }
+        if case == "parent" {
+            testing::on("generated-parent", full);
+        }
+        let made = source.generated(name, &out.path);
+        match case.as_str() {
+            "full" | "parent" => assert!(made.is_err()),
+            "fallback" | "commit" => {
+                made.unwrap();
+            }
+            _ => unreachable!(),
+        }
+        process::exit(77);
+    }
+    let mut errors = Vec::new();
+    for case in ["full", "commit", "fallback", "parent"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let child = process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "scan::process_tests::finished_scan_restarts_once",
+                "--nocapture",
+            ])
+            .env(CHILD, root)
+            .env("EVB_SCAN_HANDOFF_CASE", case)
+            .output()
+            .unwrap();
+        if child.status.code() != Some(77) {
+            errors.push(format!(
+                "{case}: {}",
+                String::from_utf8_lossy(&child.stderr)
+            ));
+            continue;
+        }
+        let profile = root.join("profile");
+        let store = Store::open(&root.join("store")).unwrap();
+        let slots = profile.join("finished-v1/engine-checkpoints");
+        for entry in fs::read_dir(&slots).into_iter().flatten().flatten() {
+            if let Ok(record) = fs::File::options()
+                .write(true)
+                .open(entry.path().join(".evb-checkpoint.json"))
+            {
+                record
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+        }
+        let mut results = Output::recover(&profile);
+        let expected = usize::from(case == "full" || case == "parent");
+        if results.len() != expected {
+            errors.push(format!(
+                "{case}: {} offered, expected {expected}",
+                results.len()
+            ));
+            continue;
+        }
+        if case == "full" {
+            let (output, _) = results.pop().unwrap();
+            assert_eq!(
+                fs::read(&output.path).unwrap(),
+                fs::read(root.join("expected")).unwrap()
+            );
+            let made =
+                PilotEdit::generated_in(&store, root.join("cleaned.pdf"), &output.path).unwrap();
+            assert_eq!(
+                fs::read(made.working().unwrap().path.clone()).unwrap(),
+                fs::read(root.join("expected")).unwrap()
+            );
+            output.retire().unwrap();
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+}
