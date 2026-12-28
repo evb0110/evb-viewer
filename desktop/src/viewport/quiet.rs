@@ -804,6 +804,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cached_picture_disappears_on_edit_and_cannot_follow_a_rotation(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-cache-identity", cx);
+        view.update(cx, |viewer, cx| {
+            book(viewer, 20, &mut 1000, cx);
+            viewer.continuous = false;
+            viewer.jump(10);
+            viewer.clear_page_turn_hold();
+            viewer.quiet.on = true;
+            viewer.quiet.fast = true;
+            let doc = viewer.document.as_mut().unwrap();
+            let key = doc.idle_preview_key(10).unwrap();
+            let image =
+                crate::viewport::page_picture(image::RgbaImage::new(key.raster.0, key.raster.1))
+                    .unwrap();
+            let id = image.id;
+            assert!(
+                doc.tiles
+                    .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+            );
+            let contains = |frame: &Frame| frame.images.iter().any(|(_, image, _)| image.id == id);
+            let frame = next(viewer, cx);
+            assert!(contains(&frame) && frame.waiting && frame.suppressed_pages.contains(&10));
+            assert!(contains(&next(viewer, cx)));
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .changed_pages
+                .insert(10, (serde_json::Value::Null, 42));
+            assert!(!contains(&next(viewer, cx)));
+            viewer.document.as_mut().unwrap().changed_pages.clear();
+            viewer.rotation = 90;
+            assert!(!contains(&next(viewer, cx)));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn quiet_strip_does_not_exit_on_same_key_disk_preview(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-disk-preview", cx);
         let mut generation = 1000;
@@ -854,8 +892,12 @@ mod tests {
             viewer.ahead.clear();
             let frame = viewer.prepare(area, 1.0, false, cx);
             assert!(
-                viewer.quiet.on && frame.strip.is_some() && frame.images.is_empty(),
-                "quiet strip must not drop onto a same-key disk preview"
+                viewer.quiet.on
+                    && frame.strip.is_some()
+                    && !frame.images.is_empty()
+                    && frame.waiting
+                    && frame.missing > 0,
+                "same-key disk previews show under the strip without completing the page"
             );
             // Deliver all sharp visible tiles (loop since in_flight limit may batch).
             for _ in 0..32 {
@@ -1004,13 +1046,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_scroll_over_missing_pages_shows_neutral_sheets_without_blur(cx: &mut TestAppContext) {
-        let (dir, view, cx) = editable_tab("quiet-missing-no-blur", cx);
+    fn fast_scroll_keeps_cached_pictures_without_text_targets(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-missing-preview", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| {
             book(viewer, 40, &mut generation, cx);
-            // Warm lower-resolution whole-page rasters on pages 8..=14 so they would
-            // produce blurred StandIns at 1.0x if quiet suppression did not hide them.
+            // Warm lower-resolution whole-page rasters on pages 8..=14.
             viewer.zoom = super::super::Zoom::Manual(0.4);
         });
         warm_pages(&view, &[8, 9, 10, 11, 12, 13, 14], 1, &mut generation, cx);
@@ -1033,10 +1074,11 @@ mod tests {
                     !frame.pages.is_empty(),
                     "neutral sheets still have page bounds"
                 );
-                assert!(
-                    frame.images.is_empty(),
-                    "missing pages must not show blurred stand-ins during fast scroll"
-                );
+                for (_, _, key) in &frame.images {
+                    let key = key.as_ref().unwrap();
+                    assert!(frame.suppressed_pages.contains(&(key.page as usize)));
+                    assert!((8..=14).contains(&key.page));
+                }
                 assert!(frame.shell_labels.is_empty());
                 assert!(frame.strip.is_some());
                 assert!(
@@ -1064,9 +1106,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_scroll_over_mix_paints_ready_page_beside_missing_sheet_without_flicker(
-        cx: &mut TestAppContext,
-    ) {
+    fn fast_scroll_keeps_sharp_and_coarse_pages_side_by_side(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-mix", cx);
         let mut generation = 1000;
         let short = PageBox {
@@ -1092,7 +1132,7 @@ mod tests {
         });
         warm_pages(&view, &[10], 1, &mut generation, cx);
         // Give page 11 a blurred 0.4x base without calling painted/retire_other_scales
-        // so its lower-res stand-in is genuinely cached and must stay hidden as a sheet.
+        // so the lower-resolution raster is still available during the fling.
         view.update(cx, |viewer, cx| {
             viewer.zoom = super::super::Zoom::Manual(0.4);
             viewer.jump(11);
@@ -1138,8 +1178,10 @@ mod tests {
         assert!(
             mix.images
                 .iter()
-                .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
-            "only ready page 10 paints tiles; missing page 11 stays a neutral sheet"
+                .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 11))
+                && mix.suppressed_pages.contains(&11)
+                && !mix.suppressed_pages.contains(&10),
+            "page 11 shows its cached picture with interaction disabled"
         );
         // Paint the mix frame, nudge slightly while still fast: page 10 never flickers back to a sheet.
         let keys = mix.images.into_iter().filter_map(|(_, _, k)| k).collect();
@@ -1160,14 +1202,15 @@ mod tests {
             after_nudge
                 .images
                 .iter()
-                .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
-            "missing page 11 still paints no blurred stand-in"
+                .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 11))
+                && after_nudge.suppressed_pages.contains(&11),
+            "page 11 keeps its picture while waiting for sharp tiles"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
-    fn paged_mode_held_key_paints_ready_pages_and_never_blurs_missing_pages(
+    fn paged_mode_held_key_keeps_ready_pages_and_suppresses_coarse_targets(
         cx: &mut TestAppContext,
     ) {
         let (dir, view, cx) = editable_tab("quiet-paged-held-key", cx);
@@ -1277,8 +1320,10 @@ mod tests {
             next(viewer, cx)
         });
         assert!(
-            p6.images.iter().all(|(_, _, key)| key.is_none()),
-            "missing page 6 must not show its blurred 0.4x stand-in during held key repeat"
+            p6.images.iter().all(|(_, _, key)| key
+                .as_ref()
+                .is_none_or(|k| k.page == 6 && p6.suppressed_pages.contains(&6))),
+            "only a noninteractive picture of page 6 can replace the hold"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

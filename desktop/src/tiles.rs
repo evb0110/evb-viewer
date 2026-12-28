@@ -764,8 +764,8 @@ impl<I> Tiles<I> {
             entry.wanted = false;
             entry.ahead = false;
         }
-        for entry in self.disk_thumbnails.values_mut() {
-            entry.wanted = false;
+        for (key, entry) in &mut self.disk_thumbnails {
+            entry.wanted = wanted.iter().any(|tile| tile.same_picture(key));
         }
         for key in &ahead {
             if let Some(entry) = self.entries.get_mut(key) {
@@ -2257,6 +2257,46 @@ impl<I> Tiles<I> {
         }
         self.retire(key, ledger);
         true
+    }
+
+    /// Reuse only a single matching raster that covers every visible tile.
+    pub fn covered_picture<'a>(
+        &'a self,
+        probe: &TileKey,
+        keys: &[TileKey],
+    ) -> Vec<(&'a TileKey, &'a I)> {
+        if let Some(group) = self.best_stand_in_group(probe)
+            && group.0 == probe.revision.as_ref()
+            && group.1 == probe.appearance
+            && group.2 == probe.rotation
+            && self.group_covers_keys(probe, group, &keys.iter().collect::<Vec<_>>())
+        {
+            return self.group_tiles(probe.document, probe.page, group);
+        }
+        self.whole_page_stand_in(probe).into_iter().collect()
+    }
+
+    pub fn cached_page(&self, key: &TileKey) -> Option<&I> {
+        self.disk_thumbnails.get(key).map(|entry| &entry.image)
+    }
+
+    /// Leave rail demand alone. Only displace unused pictures for viewport loads.
+    pub fn preview_slot(&mut self, loading: usize, ledger: &mut Ledger) -> bool {
+        if self.disk_thumbnails.len() + loading < 4 {
+            return true;
+        }
+        if self.disk_thumbnails.len() + loading == 4
+            && let Some(key) = self
+                .disk_thumbnails
+                .iter()
+                .filter(|(_, e)| !e.wanted && !e.visible)
+                .min_by_key(|(_, e)| e.painted)
+                .map(|(key, _)| key.clone())
+        {
+            self.retire_disk_thumbnail(&key, ledger);
+            return true;
+        }
+        false
     }
 
     /// Inserts a pre-decoded thumbnail from the on-disk preview cache directly

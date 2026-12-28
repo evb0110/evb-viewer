@@ -691,7 +691,7 @@ struct Frame {
     missing: usize,
     /// Exact-row and UI layout/plan counters for this frame.
     counts: FrameCounts,
-    /// Missing pages whose picture was suppressed to a neutral sheet this frame.
+    /// Pages without sharp content. Keep interaction disabled even when a preview paints.
     suppressed_pages: Vec<usize>,
     /// Merged logical bounds of painted sharp rows for partially revealed sharp pages.
     painted_clips: Vec<(usize, Vec<Bounds<Pixels>>)>,
@@ -4172,6 +4172,42 @@ impl Viewer {
             layout_plan_secs += t.elapsed().as_secs_f64();
         }
         let mut frame = self.frame(&placed, bounds, scale_factor, now);
+        if frame.waiting
+            && self.ledger.policy().read_ahead
+            && cx.power_mode() != gpui::PowerMode::LowPower
+            && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            && speculative_admission_allowed(cx)
+        {
+            for &page in frame.suppressed_pages.iter().take(4) {
+                let page = page as u32;
+                let Some(doc) = self.document.as_mut() else {
+                    break;
+                };
+                let Some(cache) = doc.preview_cache.clone() else {
+                    break;
+                };
+                if !doc.preview_cached_pages.contains(&page)
+                    || doc.changed_pages.contains_key(&page)
+                    || doc.preview_loading_pages.contains(&page)
+                    || self.rotation != 0
+                    || frame
+                        .images
+                        .iter()
+                        .any(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == page))
+                {
+                    continue;
+                }
+                if let Some(key) = doc.idle_preview_key(page)
+                    && !doc.tiles.has_exact_or_larger_thumbnail(&key)
+                    && self.ledger.can_reserve(key.bytes())
+                    && doc
+                        .tiles
+                        .preview_slot(doc.preview_loading_pages.len(), &mut self.ledger)
+                {
+                    self.load_cached_disk_preview(key.document, page, key, cache, true, cx);
+                }
+            }
+        }
         // A page still opening has one loading mark, and a fast one has none.
         if self.opening_indicator_shown(cx)
             || (matches!(self.status, Status::Presenting) && self.opening_active(cx))
@@ -5276,6 +5312,7 @@ impl Viewer {
         page_num: u32,
         disk_key: TileKey,
         cache: Arc<crate::preview_cache::DocCache>,
+        viewport: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.document.as_mut().filter(|d| d.id == doc_id) else {
@@ -5284,21 +5321,43 @@ impl Viewer {
         if !doc.preview_loading_pages.insert(page_num) {
             return;
         }
+        let jpeg = doc.preview_cached_jpegs.get(&page_num).cloned();
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
-                .spawn(async move { cache.read_page_bgra(page_num) })
+                .spawn(async move {
+                    match jpeg {
+                        Some(bytes) => crate::preview_cache::decode_jpeg_to_bgra(&bytes)
+                            .ok_or_else(|| std::io::Error::other("corrupt preview")),
+                        None => cache.read_page_bgra(page_num),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |viewer, cx| {
                 let Some(doc) = viewer.document.as_mut().filter(|d| d.id == doc_id) else {
                     return;
                 };
                 doc.preview_loading_pages.remove(&page_num);
+                if viewport
+                    && (doc.changed_pages.contains_key(&page_num)
+                        || doc.idle_preview_key(page_num).as_ref() != Some(&disk_key)
+                        || !viewer
+                            .planned
+                            .iter()
+                            .any(|k| k.same_picture(&disk_key) && doc.tiles.image(k).is_none()))
+                {
+                    cx.notify();
+                    return;
+                }
                 let Ok((w, h, bgra)) = decoded else {
                     doc.preview_cached_pages.remove(&page_num);
                     doc.preview_refused_bytes.remove(&page_num);
                     return;
                 };
+                if viewport && (w, h) != disk_key.raster {
+                    doc.preview_cached_pages.remove(&page_num);
+                    return;
+                }
                 let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
                     return;
                 };
@@ -5438,7 +5497,7 @@ impl Viewer {
         };
         // D33 complete reveal: paint a visible page's sharp raster as a
         // complete set (always painted even while scrolling fast); otherwise
-        // show a neutral sheet while fast scrolling or keep stand-ins / shell.
+        // keep a matching picture underneath the page number until sharp.
         for (((page, probe, page_keys), page_bounds), summary) in
             page_plans.into_iter().zip(page_bounds_list).zip(summaries)
         {
@@ -5469,10 +5528,39 @@ impl Viewer {
                 continue;
             }
             let already_sharp = summary.has_painted_same_raster;
-            if suppress_missing && !already_sharp {
-                frame.missing += page_keys.len();
-                frame.suppressed_pages.push(page.page);
-                continue;
+            if !already_sharp && !self.zoom_waiting_sharp {
+                let retained = document.tiles.covered_picture(&probe, &page_keys);
+                let preview = document.idle_preview_key(probe.page).filter(|k| {
+                    k.same_picture(&probe) && !document.changed_pages.contains_key(&probe.page)
+                });
+                if !retained.is_empty()
+                    || suppress_missing
+                    || preview
+                        .as_ref()
+                        .is_some_and(|k| document.tiles.cached_page(k).is_some())
+                {
+                    frame.missing += page_keys.len();
+                    frame.suppressed_pages.push(page.page);
+                    if retained.is_empty() {
+                        if let Some(key) = preview
+                            && let Some(image) = document.tiles.cached_page(&key)
+                        {
+                            frame.images.push((page_bounds, image.clone(), Some(key)));
+                        }
+                    } else {
+                        for (key, image) in retained {
+                            let sx = f64::from(page.raster.0) / f64::from(key.raster.0);
+                            let sy = f64::from(page.raster.1) / f64::from(key.raster.1);
+                            let [tx, ty, tw, th] = key.rect.map(f64::from);
+                            frame.images.push((
+                                to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy),
+                                image.clone(),
+                                Some(key.clone()),
+                            ));
+                        }
+                    }
+                    continue;
+                }
             }
             let damaged = document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page);
             enum Resolved {
@@ -5580,6 +5668,7 @@ impl Viewer {
                     }
                 }
                 Resolved::Shell => {
+                    frame.suppressed_pages.push(page.page);
                     frame.missing += page_keys.len();
                     if damaged {
                         frame.damaged.push((probe.page, page_bounds));
@@ -5626,6 +5715,19 @@ impl Viewer {
                     .collect(),
             });
             self.end_page_turn_hold();
+        } else if !pressed
+            && self
+                .page_turn_hold
+                .as_ref()
+                .is_some_and(|h| !h.interactive())
+            && frame.images.iter().any(|(_, _, key)| {
+                key.as_ref().is_some_and(|k| {
+                    k.page as usize == self.page && frame.suppressed_pages.contains(&self.page)
+                })
+            })
+        {
+            self.end_page_turn_hold();
+            self.last_complete_frame = None;
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
@@ -5644,7 +5746,9 @@ impl Viewer {
                 .map(|(b, img)| (*b, Arc::clone(img), None))
                 .collect();
             frame.shell_labels.clear();
-            frame.suppressed_pages.clear();
+            if !frame.held {
+                frame.suppressed_pages.clear();
+            }
             frame.painted_clips.clear();
             frame.counts.painted_rows = 0;
         } else {

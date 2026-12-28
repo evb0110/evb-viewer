@@ -1149,7 +1149,7 @@ impl Viewer {
             }
         }
         for (doc_id, page_num, disk_key, cache) in disk_loads {
-            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
+            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, false, cx);
         }
 
         let changed = hydrated
