@@ -4,8 +4,8 @@
 //! applied to the OCR layer as one undoable change. Unapplied work stays in the document draft.
 //!
 //! Its tools are reachable by pointer and keyboard (Left/Right across the header tools when the
-//! panel owns focus, Tab/Shift+Tab between paragraphs, Escape clearing active paragraph or returning
-//! focus to the page). Copy and Apply feedback routes to the workspace toast stack without shifting
+//! panel owns focus, Tab/Shift+Tab between paragraphs, F6 to Direction and Escape back to the
+//! paragraph). Copy and Apply feedback routes to the workspace toast stack without shifting
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
@@ -180,6 +180,16 @@ impl Default for Review {
             _changes: Vec::new(),
         }
     }
+}
+
+fn paragraph_label(cx: &App, index: usize) -> String {
+    crate::ocr::session::fill(
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("textReview.paragraph"),
+        &[("number", (index + 1).to_string())],
+    )
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -783,6 +793,19 @@ impl Viewer {
         if self.review.direction_sync == Some(key) {
             return;
         }
+        if self
+            .review
+            .direction_sync
+            .is_some_and(|(lang, _, _)| lang != language)
+            && let Some(Content::Ready { fields, .. }) = self.review.content.shown()
+        {
+            for (index, field) in fields.iter().enumerate() {
+                field.update(cx, |field, cx| {
+                    field.set_accessible_label(paragraph_label(cx, index));
+                    cx.notify();
+                });
+            }
+        }
         let options_changed = self
             .review
             .direction_sync
@@ -930,16 +953,12 @@ impl Viewer {
                 },
             ));
         }
-        let strings = cx.global::<Settings>().active.strings.clone();
         draft
             .paragraphs
             .iter()
             .enumerate()
             .map(|(idx, paragraph)| {
-                let label = crate::ocr::session::fill(
-                    strings.text("textReview.paragraph"),
-                    &[("number", (paragraph.id + 1).to_string())],
-                );
+                let label = paragraph_label(cx, paragraph.id);
                 let text = paragraph.text.clone();
                 let width = widths.get(idx).copied().unwrap_or(effective - 40.0);
                 let (font_size, line_height) = review_paragraph_typography(paragraph.kind, scale);
@@ -1580,21 +1599,40 @@ impl Viewer {
         let in_field = fields
             .iter()
             .position(|f| f.focus_handle(cx).is_focused(window));
-        let in_select = self
-            .review
-            .direction_select
-            .as_ref()
-            .is_some_and(|s| s.focus_handle(cx).is_focused(window));
-        if in_select {
-            return false;
-        }
-        let tools = self.review_tools(cx);
         let focus = self
             .review
             .focus
             .clone()
             .expect("an open panel has a focus");
+        // A real button owns Enter and Space. The panel itself still handles
+        // arrow navigation on pages with no paragraph to focus.
+        if in_field.is_none() && !focus.is_focused(window) {
+            match key {
+                "escape" => {
+                    let Some(field) = self.review.active.and_then(|i| fields.get(i)) else {
+                        return false;
+                    };
+                    window.focus(&field.focus_handle(cx), cx);
+                }
+                "tab" if shift => window.focus_prev(cx),
+                "left" => window.focus_prev(cx),
+                "tab" | "right" => window.focus_next(cx),
+                _ => return false,
+            }
+            return true;
+        }
+        let tools = self.review_tools(cx);
         match (key, in_field) {
+            ("f6", Some(i))
+                if event.keystroke.modifiers == gpui::Modifiers::none()
+                    && !fields[i].read(cx).is_composing()
+                    && !self.review_read_only(cx) =>
+            {
+                self.review.active = Some(i);
+                let select = self.ensure_direction_select(cx);
+                self.sync_direction_select(cx);
+                window.focus(&select.focus_handle(cx), cx);
+            }
             ("tab", Some(i)) => {
                 let next = if shift {
                     i.checked_sub(1)
@@ -3725,6 +3763,14 @@ pub(super) mod tests {
                     .focus_handle(cx)
                     .is_focused(window)
             );
+        });
+        cx.simulate_keystrokes("enter end enter");
+        view.read_with(cx, |viewer, cx| {
+            let page = seeded_paragraphs_page(&["One", "Two", "Three"]);
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].direction, Choice::Auto);
+            assert_eq!(draft.paragraphs[1].direction, Choice::Rtl);
+            assert_eq!(draft.paragraphs[2].direction, Choice::Auto);
         });
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
