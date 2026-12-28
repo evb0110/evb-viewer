@@ -302,13 +302,12 @@ pub(crate) fn focus_after_question(viewer: &Viewer, window: &mut Window, cx: &mu
     let id = cx.entity_id();
     window.defer(cx, move |window, cx| {
         let workspace = workspace(root.read(cx));
-        let workspace = workspace.read(cx);
         if window.is_window_active()
-            && workspace
-                .active_viewer()
-                .is_some_and(|v| v.entity_id() == id)
+            && let Some(active) = workspace.read(cx).active_viewer()
+            && active.entity_id() == id
         {
-            workspace.focus_active(window, cx);
+            let focus = active.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
         }
     });
 }
