@@ -2738,3 +2738,39 @@ fn editor_only_recovery_never_overwrites_another_sticky_note() {
         }
     }
 }
+
+#[test]
+fn a_second_recovered_editor_copies_its_words_instead_of_changing_a_namesake() {
+    let mut record: Value =
+        serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
+    record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert_eq!(read.notes["tab"].text, "box edited");
+    assert_eq!(read.late.len(), 1);
+    let mut bytes = read_of_the_same_bytes();
+    let other = bytes
+        .iter_mut()
+        .find(|e| e.identity.id == "anno_n1")
+        .unwrap();
+    other.page_index = 1;
+    other.identity.pdf_ref = Some("40 0 R".into());
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.baseline = crate::pilot_edit::Baseline::Recovering;
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
+    edits.late = read.late;
+    edits
+        .import_with_pages(bytes, "2", &[square_page(); 2])
+        .unwrap();
+    let survivor = edits.get("anno_n1").unwrap();
+    assert_eq!(survivor.fields["contents"], "hello note");
+    let copies: Vec<_> = edits
+        .live()
+        .filter(|e| e.fields.get("contents").and_then(Value::as_str) == Some("typing ܫܠܡܐ"))
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].identity.pdf_ref.is_none());
+    assert_eq!(copies[0].page_index, 0);
+}
