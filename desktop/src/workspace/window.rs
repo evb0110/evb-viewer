@@ -291,6 +291,32 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
 
+/// A job can finish while its viewer or workspace is being updated. Resolve
+/// the keyboard target after those borrows end, using the current tab.
+pub(crate) fn focus_after_question(viewer: &Viewer, window: &mut Window, cx: &mut Context<Viewer>) {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        // A standalone viewer has no panes or tab strip.
+        window.focus(&viewer.focus_handle(cx), cx);
+        return;
+    };
+    let id = cx.entity_id();
+    window.defer(cx, move |window, cx| {
+        let workspace = workspace(root.read(cx));
+        if let Some(active) = workspace.read(cx).active_viewer()
+            && active.entity_id() == id
+        {
+            let viewer = active.read(cx);
+            // Activation focuses a waiting question. Once it closes, replace
+            // its retired handle even while this window is in the background.
+            if viewer.has_job_question() && !window.is_window_active() {
+                return;
+            }
+            let focus = viewer.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    });
+}
+
 /// During key dispatch the window is borrowed, so read its root directly.
 pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
     if crate::application::update::sealed(cx) {
@@ -808,6 +834,12 @@ impl WorkspaceWindow {
                 .update(cx, |host, cx| host.set_window_active(active, cx));
             if active {
                 attention::window_activated(window, cx);
+                if workspace
+                    .active_viewer()
+                    .is_some_and(|v| v.read(cx).has_job_question())
+                {
+                    workspace.focus_active(window, cx);
+                }
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
