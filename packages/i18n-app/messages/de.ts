@@ -2951,8 +2951,6 @@ export default {
                 'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen.',
             nameTaken: 'Eine Datei mit diesem Namen ist dort schon vorhanden. Wählen Sie einen anderen Dateinamen.',
             reservedTarget: 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner.',
-            signatureUnknown:
-                'Es lässt sich nicht feststellen, ob diese Datei signiert ist. Wählen Sie einen anderen Namen, dann bleibt das Original unverändert.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden.',

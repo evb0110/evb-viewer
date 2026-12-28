@@ -467,7 +467,6 @@ impl Editor {
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
                     | crate::engine::UserReason::SignedOriginal
-                    | crate::engine::UserReason::SignatureUnknown
                     | crate::engine::UserReason::ChangeUncertain
             )
         );

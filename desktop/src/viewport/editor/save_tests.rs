@@ -631,8 +631,6 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     // The store takes the real path of a linked folder, as a Mac's temporary folder is one.
     let dir = crate::store::testing::scratch("save-after-failed-save-as");
     let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
-    let original = crate::whiteboard::build_blank_pdf(4);
-    let edited = [original.as_slice(), EDIT].concat();
     let root = dir.join("store");
     let store = crate::store::Store::open(&root).unwrap();
     install(cx, None, Some(store.clone()));
@@ -645,7 +643,7 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     let interrupted: fn() -> io::Error = || io::Error::other(Forced);
     // The last one fails after the copy is in place: nobody can tell the reader whether it was written.
     for (case, folder, fault, copied) in [
-        ("inconclusive", &dir, None, false),
+        ("signed", &dir, None, false),
         ("refused", &root, None, false),
         (
             "ordinary-retry",
@@ -658,7 +656,13 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     ] {
         let source = dir.join(format!("{case}.pdf"));
         let copy = folder.join(format!("{case}-copy.pdf"));
-        fs::write(&source, &original).unwrap();
+        if case == "signed" {
+            crate::pilot_edit::protected_process_tests::signature_field(&source, true);
+        } else {
+            fs::write(&source, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        }
+        let original = fs::read(&source).unwrap();
+        let edited = [original.as_slice(), EDIT].concat();
         let mut directory = DocumentDirectory::create(
             &store,
             Name::File("sample.pdf"),
@@ -673,9 +677,6 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         let directory = DocumentDirectory::open(&store, case).unwrap();
         let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
-        if case != "inconclusive" {
-            edits.unsigned_fixture();
-        }
         // The inert reader never reports the blank PDF's annotation inventory.
         // Finish that read before clicking Save or Save As in the status bar.
         let revision = crate::engine::file_revision(&edits.working().unwrap().path).unwrap();
@@ -695,15 +696,14 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         cx.run_until_parked();
         let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
 
-        if case == "inconclusive" {
-            // This test runs without the engine, so the signature check cannot clear the original.
+        if case == "signed" {
+            // The signed bytes must be recognized even without the engine.
             for cancel in [true, false] {
                 cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
                 cx.run_until_parked();
                 assert_eq!(fs::read(&source).unwrap(), original);
                 assert!(cx.did_prompt_for_new_path());
-                // One failed probe must not label a file as signed forever.
-                assert!(!cx.read(|cx| view.read(cx).shared().unwrap().read(cx).requires_save_as));
+                assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).requires_save_as));
                 cx.simulate_new_path_selection(|_| (!cancel).then(|| copy.clone()));
                 cx.run_until_parked();
                 assert_eq!(fs::read(&source).unwrap(), original);
@@ -4003,7 +4003,6 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
         let directory = DocumentDirectory::open(&store, case).unwrap();
         let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
-        edits.unsigned_fixture();
         edits.import(vec![], "").unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let shared = cx.update(|cx| document::recovered(source.clone(), edits, notes, cx));
@@ -4139,7 +4138,6 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     let directory = DocumentDirectory::open(&store, "older-save-succeeds").unwrap();
     let (mut edits, notes) =
         PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
-    edits.unsigned_fixture();
     edits.import(vec![], "").unwrap();
     let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
     let shared = cx.update(|cx| document::recovered(source.clone(), edits, notes, cx));

@@ -2916,7 +2916,6 @@ export default {
             incompleteOriginal: 'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre.',
             nameTaken: 'Ya hay un archivo con ese nombre. Elige otro nombre.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta.',
-            signatureUnknown: 'No se puede saber si este archivo está firmado. Elige otro nombre y el original quedará como está.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir.',

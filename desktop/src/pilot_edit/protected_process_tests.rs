@@ -320,7 +320,7 @@ fn restrictions_alone_open_without_a_password_and_a_signed_original_needs_save_a
     check_signed_save(&source, edits, true);
 }
 
-fn signature_field(path: &Path, filled: bool) {
+pub(crate) fn signature_field(path: &Path, filled: bool) {
     let value = if filled { "/V 6 0 R" } else { "" };
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>".into(),

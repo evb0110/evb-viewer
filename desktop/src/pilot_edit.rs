@@ -71,7 +71,7 @@ mod combine_process_tests;
 #[cfg(test)]
 pub(crate) mod page_process_tests;
 #[cfg(test)]
-mod protected_process_tests;
+pub(crate) mod protected_process_tests;
 #[cfg(test)]
 pub(crate) mod protected_tests;
 pub(crate) mod recovery;
@@ -244,8 +244,6 @@ struct Slot {
     unplaced: AtomicBool,
     /// Revision checked together with its destination. Zero means neither is known to be unsigned.
     unsigned: AtomicU64,
-    #[cfg(test)]
-    unsigned_fixture: AtomicBool,
 }
 
 /// What a view needs of a document's directory.
@@ -1684,8 +1682,6 @@ impl PilotEdit {
                 uncertain: Default::default(),
                 unplaced: Default::default(),
                 unsigned: Default::default(),
-                #[cfg(test)]
-                unsigned_fixture: Default::default(),
                 opened,
                 originals: Default::default(),
                 store,
@@ -1846,13 +1842,6 @@ impl PilotEdit {
         {
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn unsigned_fixture(&self) {
-        self.document
-            .unsigned_fixture
-            .store(true, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -4022,7 +4011,7 @@ fn keep_incomplete_original(
 }
 
 /// A page edit can remove the signature from the working copy. Ask the original too, even when
-/// the reader picked it under another name. A failed probe refuses just this attempt.
+/// the reader picked it under another name. Leave drive and read errors to the ordinary Save path.
 fn check_signature(
     document: &mut DocumentDirectory,
     slot: &Slot,
@@ -4036,18 +4025,9 @@ fn check_signature(
     };
     if state.protected_original.is_some() {
         // The store checks the name and aliases of an already protected original on Save As.
-        return if save_as.is_some() {
-            Ok(())
-        } else {
-            Err(Error::new(
-                "save-as",
-                "Choose a new file name to save a copy.",
-            ))
-        };
-    }
-    #[cfg(test)]
-    if slot.unsigned_fixture.load(Ordering::Relaxed) {
-        return Ok(());
+        return save_as
+            .map(|_| ())
+            .ok_or_else(|| Error::new("save-as", "Choose a new file name to save a copy."));
     }
     let baseline = state.baseline.as_deref();
     let unsigned = if let Some(target) = save_as {
@@ -4063,33 +4043,33 @@ fn check_signature(
     }
     let original = save_as.unwrap_or(destination);
     let current = state.current.as_ref().and_then(|r| r.witness.as_deref());
-    let mut answer = protected::signed(input);
+    let mut signed = protected::signed_for_save(input);
     // A private copy of the baseline already answered. Password-protected inputs were checked
     // on the decrypted bytes at open, before any edits, and cannot be queried without a password.
-    if answer == Some(false)
+    if !signed
         && unsigned == 0
+        && !document.is_away()
         && input != original
         && !document.snapshot().opened_decrypted()
         && (save_as.is_some() || (baseline.is_some() && !witness::same(current, baseline)))
     {
-        answer = protected::signed(original);
+        signed = protected::signed_for_save(original);
     }
-    let reason = match answer {
-        Some(false) => return Ok(()),
-        Some(true) => {
-            document
-                .protect_signed_original(destination)
-                .map_err(store_error)?;
-            engine::UserReason::SignedOriginal
-        }
-        None => engine::UserReason::SignatureUnknown,
-    };
+    if !signed {
+        return Ok(());
+    }
+    document
+        .protect_signed_original(destination)
+        .map_err(store_error)?;
     let code = if save_as.is_some() {
         "signed-original"
     } else {
         "save-as"
     };
-    Err(Error::new(code, "Choose a new file name to save a copy.").with_reason(reason))
+    Err(
+        Error::new(code, "That file is a signed original. Choose another name.")
+            .with_reason(engine::UserReason::SignedOriginal),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

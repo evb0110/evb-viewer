@@ -809,7 +809,6 @@ fn recovered_working_copy() -> (PathBuf, PilotEdit) {
     assert!(drafts.is_empty());
     assert!(!recovered.history.dirty());
     assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
-    recovered.unsigned_fixture();
     (root, recovered)
 }
 
@@ -4018,7 +4017,6 @@ fn with_file_entry(root: &std::path::Path) -> PilotEdit {
         )
         .unwrap();
     edits.ocr_adopted(adopted);
-    edits.unsigned_fixture();
     edits
 }
 
@@ -4600,7 +4598,6 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
             PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
         edits.import(vec![], &revision).unwrap();
         edits.import_metadata(read);
-        edits.unsigned_fixture();
         edits
     };
     for _ in 0..2 {
