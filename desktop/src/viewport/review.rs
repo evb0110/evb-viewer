@@ -3694,6 +3694,94 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn review_keyboard_middle_paragraph_round_trip(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-middle", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                ready_review_page(
+                    viewer,
+                    seeded_paragraphs_page(&["One", "Two", "Three"]),
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab tab home right");
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[1].clone());
+        let caret = cx.update(|window, cx| {
+            assert!(field.focus_handle(cx).is_focused(window));
+            field.read(cx).caret()
+        });
+        cx.simulate_keystrokes("f6");
+        cx.update(|window, cx| {
+            let review = &view.read(cx).review;
+            assert_eq!(review.active, Some(1));
+            assert!(
+                review
+                    .direction_select
+                    .as_ref()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert_eq!(field.read(cx).caret(), caret);
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn review_keyboard_language_change_keeps_composition(cx: &mut TestAppContext) {
+        use crate::shell::catalog::{Strings, language};
+        use gpui::EntityInputHandler;
+        let (dir, view, cx) = tab::tests::editable_tab("review-language", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("en"));
+            view.update(cx, |viewer, cx| {
+                ready_review_page(
+                    viewer,
+                    seeded_paragraphs_page(&["One", "Two", "Three"]),
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab tab");
+        cx.update(|window, cx| {
+            let field = paragraph_fields(view.read(cx))[1].clone();
+            assert!(field.focus_handle(cx).is_focused(window));
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx)
+            });
+            window.draw(cx).clear(cx);
+            assert!(
+                ui::a11y_nodes(window)
+                    .values()
+                    .any(|n| n["aria"]["label"] == "Paragraph 2")
+            );
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert!(field.read(cx).is_composing());
+            for i in 1..=3 {
+                assert!(
+                    ui::a11y_nodes(window)
+                        .values()
+                        .any(|n| n["aria"]["label"] == format!("Absatz {i}"))
+                );
+            }
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn both_panes_explain_and_lock_a_replaced_layer_until_page_discard(cx: &mut TestAppContext) {
         let (pair, cx) = tab::tests::linked(cx, "review-previous");
         let (left, right, dir) = pair.read_with(cx, |pair, _| {
