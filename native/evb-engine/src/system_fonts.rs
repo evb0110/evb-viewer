@@ -11,33 +11,91 @@ use std::{
     fs::File,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
-    sync::OnceLock,
-    sync::{mpsc, Arc, Mutex, PoisonError},
+    sync::{mpsc, Arc},
     task::Poll,
+    time::{Duration, Instant},
 };
 use CjkCollection::{Japanese, Korean, SimplifiedChinese, TraditionalChinese};
 use Script::{Alphabetic, Any, Regional};
 
-/// Lends the installed fonts to every page that this process draws.
-pub fn install(interactive: Arc<AtomicBool>, notify: impl FnOnce() + Send + 'static) {
-    let cache = Resolver::watch(folders(), notify);
-    set_system_fonts(Arc::new(move |query| {
-        // A job has no second frame. Only a subscribed view can draw early.
-        let resolver = if interactive.load(Ordering::Acquire) {
-            let Some(resolver) = cache.get() else {
-                return Poll::Pending;
-            };
-            resolver
+const WAIT: Duration = Duration::from_millis(100);
+
+type Directory = (usize, Paths);
+type Remaining = Option<mpsc::Receiver<Directory>>;
+type Match = Poll<Option<SystemGlyph>>;
+
+enum Work {
+    Lookup(SystemFontQuery, Instant, mpsc::Sender<Match>),
+    Complete(Vec<Directory>),
+}
+
+/// One owner for cache and file I/O. A stalled drive cannot hold a renderer
+/// lock. Expired requests never start another file read.
+pub fn install(interactive: Arc<AtomicBool>, notify: impl Fn() + Send + 'static) {
+    let lookup = watch(|| Resolver::new(folders()), interactive, notify);
+    set_system_fonts(Arc::new(lookup));
+}
+
+fn watch(
+    discover: impl FnOnce() -> (Resolver, Remaining) + Send + 'static,
+    interactive: Arc<AtomicBool>,
+    notify: impl Fn() + Send + 'static,
+) -> impl Fn(&SystemFontQuery) -> Match + Send + Sync {
+    let (send, requests) = mpsc::sync_channel(8);
+    let listed = Arc::new(AtomicBool::new(false));
+    let ready = listed.clone();
+    let late = send.clone();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let (mut resolver, rest) = discover();
+        let mut pending = rest.is_some();
+        if let Some(rest) = rest {
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = late.send(Work::Complete(rest.into_iter().collect()));
+            });
         } else {
-            cache.wait()
-        };
-        Poll::Ready(
-            resolver
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .lookup(query),
-        )
-    }));
+            drop(late);
+        }
+        ready.store(true, Ordering::Release);
+        notify();
+        for request in requests {
+            match request {
+                Work::Complete(paths) => {
+                    for (i, files) in paths {
+                        resolver.roots[i] = files;
+                    }
+                    resolver.orders.clear();
+                    pending = false;
+                    notify();
+                }
+                Work::Lookup(query, deadline, reply) => {
+                    let mut glyph = resolver.lookup(&query, deadline);
+                    if let Some(hit) = &mut glyph {
+                        hit.pending = pending;
+                    }
+                    let _ = reply.send(if pending && glyph.is_none() {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(glyph)
+                    });
+                }
+            }
+        }
+    });
+    move |query| {
+        if interactive.load(Ordering::Acquire) && !listed.load(Ordering::Acquire) {
+            return Poll::Pending;
+        }
+        let deadline = Instant::now() + WAIT;
+        let (reply, rx) = mpsc::channel();
+        if send
+            .try_send(Work::Lookup(query.clone(), deadline, reply))
+            .is_err()
+        {
+            return Poll::Ready(None);
+        }
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(Poll::Ready(None))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -238,25 +296,7 @@ struct Resolver {
 }
 
 impl Resolver {
-    fn watch(
-        roots: Vec<PathBuf>,
-        notify: impl FnOnce() + Send + 'static,
-    ) -> Arc<OnceLock<Mutex<Self>>> {
-        let cache = Arc::new(OnceLock::new());
-        let ready = cache.clone();
-        if std::thread::Builder::new()
-            .spawn(move || {
-                let _ = ready.set(Mutex::new(Self::new(roots)));
-                notify();
-            })
-            .is_err()
-        {
-            let _ = cache.set(Mutex::new(Self::default()));
-        }
-        cache
-    }
-
-    fn new(roots: Vec<PathBuf>) -> Self {
+    fn new(roots: Vec<PathBuf>) -> (Self, Remaining) {
         let (tx, rx) = mpsc::channel();
         let count = roots.len();
         for (i, root) in roots.into_iter().enumerate() {
@@ -269,20 +309,23 @@ impl Resolver {
         Self::snapshot(count, rx)
     }
 
-    // A stalled folder cannot hold up the other roots. Publish once, in search order.
-    fn snapshot(count: usize, rx: mpsc::Receiver<(usize, Paths)>) -> Self {
-        use std::time::{Duration, Instant};
+    fn snapshot(count: usize, rx: mpsc::Receiver<Directory>) -> (Self, Remaining) {
         let mut roots = vec![Paths::new(); count];
-        let deadline = Instant::now() + Duration::from_millis(100);
-        while let Ok((i, paths)) =
-            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            roots[i] = paths;
-        }
-        Self {
-            roots,
-            ..Self::default()
-        }
+        let deadline = Instant::now() + WAIT;
+        let rest = loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok((i, paths)) => roots[i] = paths,
+                Err(mpsc::RecvTimeoutError::Timeout) => break Some(rx),
+                Err(_) => break None,
+            }
+        };
+        (
+            Self {
+                roots,
+                ..Self::default()
+            },
+            rest,
+        )
     }
 }
 
@@ -311,7 +354,7 @@ fn style_key(query: &SystemFontQuery) -> Style {
 }
 
 impl Resolver {
-    fn lookup(&mut self, query: &SystemFontQuery) -> Option<SystemGlyph> {
+    fn lookup(&mut self, query: &SystemFontQuery, deadline: Instant) -> Option<SystemGlyph> {
         let key = style_key(query);
         let query = &SystemFontQuery {
             collection: key.1,
@@ -344,6 +387,9 @@ impl Resolver {
         let mut found = None;
         for &(face, ref path, uncertain) in candidates.clone().iter() {
             if !self.files.contains_key(path) {
+                if Instant::now() >= deadline {
+                    return None;
+                }
                 let used: usize = self.files.values().flatten().map(|b| b.len()).sum();
                 if used > 2 * LIMIT {
                     self.files.clear();
@@ -721,34 +767,73 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_root_does_not_hide_local_fonts() {
+    fn a_late_root_completes_the_list_once() {
         let (tx, rx) = mpsc::channel();
         tx.send((1, Paths::from([("msmincho.ttc".into(), vec![fixture()])])))
             .unwrap();
-        let mut resolver = Resolver::snapshot(2, rx);
-        assert!(!resolved(resolver.lookup(&query(b"MS-Mincho", '日', None))).uncertain);
+        let (wake, notices) = mpsc::channel();
+        let lookup = watch(
+            move || Resolver::snapshot(2, rx),
+            Arc::new(AtomicBool::new(true)),
+            move || wake.send(()).unwrap(),
+        );
+        let local = query(b"MS-Mincho", '日', None);
         let mut vertical = query(b"SourceHanSansSC", '日', None);
         vertical.vertical = true;
-        assert!(resolved(resolver.lookup(&vertical)).uncertain);
+        notices.recv_timeout(Duration::from_secs(3)).unwrap();
+        let Poll::Ready(Some(early)) = lookup(&local) else {
+            panic!("local font unavailable")
+        };
+        assert!(early.pending && !early.uncertain);
+        let Poll::Ready(Some(fallback)) = lookup(&vertical) else {
+            panic!("fallback unavailable")
+        };
+        assert!(fallback.pending && fallback.uncertain);
+        tx.send((0, Paths::from([("simhei.ttf".into(), vec![fixture()])])))
+            .unwrap();
+        drop(tx);
+        notices.recv_timeout(Duration::from_secs(3)).unwrap();
+        let Poll::Ready(Some(final_form)) = lookup(&vertical) else {
+            panic!("late font unavailable")
+        };
+        assert!(!final_form.pending && !final_form.uncertain);
+        assert!(notices.try_recv().is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn reloading_a_known_font_does_not_renew_pages() {
-        let root = env::temp_dir().join(format!("font-reload-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::copy(fixture(), root.join("arial.ttf")).unwrap();
+    fn a_file_that_never_opens_does_not_hold_the_caller() {
+        // Model an enumerated regular file whose mount goes away before open.
+        let pipe = env::temp_dir().join(format!("stalled-font-{}", std::process::id()));
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        let path = pipe.clone();
         let (tx, rx) = mpsc::channel();
-        let cache = Resolver::watch(vec![root.clone()], move || tx.send(()).unwrap());
-        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
-        let mut resolver = cache.wait().lock().unwrap();
-        for _ in 0..3 {
-            resolved(resolver.lookup(&query(b"Arial", 'Б', None)));
-            resolver.files.clear();
-            resolver.faces.clear();
-            resolver.orders.clear();
-        }
-        assert!(rx.try_recv().is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        let lookup = watch(
+            move || {
+                (
+                    Resolver {
+                        roots: vec![Paths::from([("arial.ttf".into(), vec![path])])],
+                        ..Resolver::default()
+                    },
+                    None,
+                )
+            },
+            Default::default(),
+            move || tx.send(()).unwrap(),
+        );
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let start = Instant::now();
+        assert!(matches!(
+            lookup(&query(b"Arial", 'Б', None)),
+            Poll::Ready(None)
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let _release = File::options().read(true).write(true).open(&pipe).unwrap();
+        std::fs::remove_file(pipe).unwrap();
     }
 
     #[test]
@@ -759,8 +844,8 @@ mod tests {
         }
         std::fs::write(root.join("a/arial.ttf"), b"damaged").unwrap();
         std::fs::copy(fixture(), root.join("c/arial.ttf")).unwrap();
-        let mut resolver = Resolver::new(vec![root.clone()]);
-        resolved(resolver.lookup(&query(b"Arial", 'Б', None)));
+        let mut resolver = Resolver::new(vec![root.clone()]).0;
+        resolved(resolver.lookup(&query(b"Arial", 'Б', None), Instant::now() + WAIT));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -784,16 +869,35 @@ mod tests {
                 .set_len(25 << 20)
                 .unwrap();
         }
+        let (tx, rx) = mpsc::channel();
+        let folder = root.clone();
+        let lookup = watch(
+            move || Resolver::new(vec![folder]),
+            Default::default(),
+            move || tx.send(()).unwrap(),
+        );
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Four 25 MiB fonts evict the first face. A reload is not a list change.
+        for (name, _) in families.into_iter().chain([families[0]]) {
+            assert!(matches!(
+                lookup(&query(name.as_bytes(), 'Б', None)),
+                Poll::Ready(Some(_))
+            ));
+        }
+        assert!(rx.try_recv().is_err());
         for a in 0..4 {
             for b in 0..4 {
                 for c in 0..4 {
                     if a == b || b == c || a == c {
                         continue;
                     }
-                    let mut resolver = Resolver::new(vec![root.clone()]);
+                    let mut resolver = Resolver::new(vec![root.clone()]).0;
                     for i in [a, b, c, 6 - a - b - c] {
                         let (name, file) = families[i];
-                        resolved(resolver.lookup(&query(name.as_bytes(), 'Б', None)));
+                        resolved(
+                            resolver
+                                .lookup(&query(name.as_bytes(), 'Б', None), Instant::now() + WAIT),
+                        );
                         assert!(
                             resolver
                                 .files

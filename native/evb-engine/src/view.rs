@@ -738,7 +738,7 @@ pub fn serve_with_idle_hook(
 pub fn serve_with_fonts(
     input: impl BufRead + Send,
     output: impl Write,
-    install: impl FnOnce(Arc<AtomicBool>, Box<dyn FnOnce() + Send>),
+    install: impl FnOnce(Arc<AtomicBool>, Box<dyn Fn() + Send>),
 ) -> io::Result<()> {
     serve_inner(input, output, || {}, install)
 }
@@ -747,7 +747,7 @@ fn serve_inner(
     input: impl BufRead + Send,
     output: impl Write,
     mut on_idle_release: impl FnMut(),
-    install: impl FnOnce(Arc<AtomicBool>, Box<dyn FnOnce() + Send>),
+    install: impl FnOnce(Arc<AtomicBool>, Box<dyn Fn() + Send>),
 ) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();

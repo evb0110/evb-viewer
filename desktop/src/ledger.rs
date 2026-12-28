@@ -734,7 +734,7 @@ impl Ledger {
     /// admitted even when the visible set exceeds the share (for example a 4K
     /// full-screen window or split panes), while keeping full CPU + GPU
     /// accounting so off-screen retained tiles shed cleanly afterward.
-    pub fn reserve_required(&mut self, bytes: u64) -> Lease {
+    pub fn reserve_required(&self, bytes: u64) -> Lease {
         self.update(|account| {
             account.cpu += bytes;
             account.leases += 1;

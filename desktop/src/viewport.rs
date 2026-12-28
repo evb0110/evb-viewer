@@ -5023,7 +5023,7 @@ impl Viewer {
             && document.tiles.visible_work_done()
         {
             let next_id = self.tile_request_id.wrapping_add(1);
-            if let Some(key) = document.tiles.next_base_request(next_id) {
+            if let Some(key) = document.tiles.next_base_request(next_id, &self.ledger) {
                 self.tile_request_id = next_id;
                 match send_tile(document, key, next_id) {
                     Ok(true) => {}
@@ -9498,7 +9498,7 @@ mod tests {
                     while let Some(key) = doc
                         .tiles
                         .next_visible_request(*gen_id, &viewer.ledger)
-                        .or_else(|| doc.tiles.next_base_request(*gen_id))
+                        .or_else(|| doc.tiles.next_base_request(*gen_id, &viewer.ledger))
                         .or_else(|| doc.tiles.next_ahead_request(*gen_id, &viewer.ledger))
                     {
                         assert_eq!(
@@ -9686,7 +9686,7 @@ mod tests {
                     while let Some(key) = doc
                         .tiles
                         .next_visible_request(*gen_id, &viewer.ledger)
-                        .or_else(|| doc.tiles.next_base_request(*gen_id))
+                        .or_else(|| doc.tiles.next_base_request(*gen_id, &viewer.ledger))
                         .or_else(|| doc.tiles.next_ahead_request(*gen_id, &viewer.ledger))
                     {
                         progressed = true;
@@ -13651,7 +13651,10 @@ mod tests {
                 let _ = viewer.retire_painted_tiles(&painted, cx);
                 {
                     let doc = viewer.document.as_mut().unwrap();
-                    assert_eq!(doc.tiles.next_base_request(generation), Some(base.clone()));
+                    assert_eq!(
+                        doc.tiles.next_base_request(generation, &viewer.ledger),
+                        Some(base.clone())
+                    );
                     assert_eq!(
                         doc.tiles.delivered(generation, true, &mut viewer.ledger),
                         Delivery::Ready(base.clone())

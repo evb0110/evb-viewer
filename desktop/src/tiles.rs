@@ -1557,9 +1557,7 @@ impl<I> Tiles<I> {
             if let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
                 old
             {
-                let lease =
-                    std::mem::replace(&mut entry.lease, ledger.reserve_required(key.bytes()));
-                entry.prior = Some((image, lease));
+                entry.prior = Some((image, std::mem::take(&mut entry.lease)));
             } else {
                 entry.state = old;
             }
@@ -1587,10 +1585,20 @@ impl<I> Tiles<I> {
                 }
             }
             _ => {
-                ledger.release(entry.lease);
+                if entry.lease.cpu() != 0 {
+                    ledger.release(entry.lease);
+                }
                 None
             }
         }
+    }
+
+    fn dispatch(&mut self, key: &TileKey, ledger: &Ledger) {
+        let entry = self.entries.get_mut(key).expect("reserved");
+        if entry.prior.is_some() && entry.lease.cpu() == 0 {
+            entry.lease = ledger.reserve_required(key.bytes());
+        }
+        entry.state = State::Decoding;
     }
 
     /// The next visible viewport tile request to send, if the policy allows one more
@@ -1608,7 +1616,7 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.dispatch(&key, ledger);
         self.in_flight.push_back(InFlight {
             key: key.clone(),
             generation,
@@ -1658,7 +1666,7 @@ impl<I> Tiles<I> {
     }
 
     /// The single optional whole-page request, after sharp tiles and visible text.
-    pub fn next_base_request(&mut self, generation: u64) -> Option<TileKey> {
+    pub fn next_base_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
         if !self.in_flight.is_empty()
             || !self.rail_in_flight.is_empty()
             || !self.visible_work_done()
@@ -1674,7 +1682,7 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| entry.base && matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.dispatch(&key, ledger);
         self.in_flight.push_back(InFlight {
             key: key.clone(),
             generation,
@@ -1784,7 +1792,7 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.dispatch(&key, ledger);
         self.in_flight.push_back(InFlight {
             key: key.clone(),
             generation,
@@ -1822,7 +1830,7 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| entry.thumbnail && matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.dispatch(&key, ledger);
         self.rail_in_flight
             .push_back((key.clone(), generation, Instant::now()));
         self.counts.requests += 1;
@@ -1855,7 +1863,7 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| entry.thumbnail && matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.dispatch(&key, ledger);
         self.rail_in_flight
             .push_back((key.clone(), generation, Instant::now()));
         self.counts.requests += 1;
@@ -1926,11 +1934,8 @@ impl<I> Tiles<I> {
                     .map(|(_, flaw)| *flaw)
             })
             .or_else(|| {
-                self.entries
-                    .get(key)?
-                    .font_change
-                    .as_ref()
-                    .map(|_| Flaw::MissingText)
+                let entry = self.entries.get(key)?;
+                (entry.font_change.is_some() || entry.prior.is_some()).then_some(Flaw::MissingText)
             })
     }
 
@@ -3717,18 +3722,21 @@ mod tests {
         assert!(!tiles.needs_plan());
         tiles.font_changed(&first, &mut ledger);
         assert_eq!(tiles.image(&first), Some(&1));
-        assert_eq!(ledger.used(), original + first.bytes());
-        assert_eq!(tiles.flaw(&first), None);
+        assert_eq!(ledger.used(), original);
+        assert_eq!(tiles.flaw(&first), Some(Flaw::MissingText));
         assert!(tiles.needs_plan());
         tiles.plan(wanted, &mut ledger);
         assert_eq!(tiles.next_request(3, &ledger), Some(first.clone()));
+        assert_eq!(ledger.used(), original + first.bytes());
         assert_eq!(tiles.image(&first), Some(&1));
         assert_eq!(
             tiles.delivered(3, true, &mut ledger),
             Delivery::Ready(first.clone())
         );
         assert_eq!(tiles.image(&first), Some(&1));
+        assert_eq!(tiles.flaw(&first), Some(Flaw::MissingText));
         tiles.uploaded(&first, 2, &mut ledger);
+        assert_eq!(tiles.flaw(&first), None);
         assert_eq!(tiles.image(&first), Some(&2));
         assert!(tiles.painted(&first, &mut ledger));
         assert!(tiles.frame_painted(&mut ledger).is_empty());
@@ -3861,7 +3869,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(2), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(2, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(2, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -7120,18 +7128,18 @@ mod tests {
                 &mut ledger,
             );
             assert!(
-                tiles.next_base_request(1).is_none(),
+                tiles.next_base_request(1, &ledger).is_none(),
                 "never ahead of required sharp"
             );
             assert_eq!(tiles.next_visible_request(2, &ledger), Some(sharp.clone()));
-            assert!(tiles.next_base_request(3).is_none());
+            assert!(tiles.next_base_request(3, &ledger).is_none());
             assert_eq!(
                 tiles.delivered(2, true, &mut ledger),
                 Delivery::Ready(sharp.clone())
             );
             tiles.uploaded(&sharp, 1, &mut ledger);
             tiles.painted(&sharp, &mut ledger);
-            assert_eq!(tiles.next_base_request(4), Some(base.clone()));
+            assert_eq!(tiles.next_base_request(4, &ledger), Some(base.clone()));
             assert!(tiles.base_in_flight());
             assert!(
                 tiles.next_ahead_request(5, &ledger).is_none(),
@@ -7216,14 +7224,14 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         let charged = ledger.used();
         tiles.base_failed(201, false, &mut ledger);
         assert_eq!(ledger.used(), charged - base.bytes());
         assert!(!tiles.refused(&sharp));
         assert!(!tiles.has_refusal_for_page(sharp.page));
         assert!(!tiles.base_missing(&ledger));
-        assert!(tiles.next_base_request(202).is_none());
+        assert!(tiles.next_base_request(202, &ledger).is_none());
         tiles.plan_with_bases(
             vec![sharp.clone()],
             vec![],
@@ -7233,7 +7241,7 @@ mod tests {
             &mut ledger,
         );
         assert!(
-            tiles.next_base_request(203).is_none(),
+            tiles.next_base_request(203, &ledger).is_none(),
             "failure cap stays for the visible base"
         );
         tiles.plan(vec![key(1, 2, 1., 0)], &mut ledger);
@@ -7246,7 +7254,7 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(
-            tiles.next_base_request(204),
+            tiles.next_base_request(204, &ledger),
             Some(base.clone()),
             "returning retries"
         );
@@ -7292,7 +7300,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(201, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -7362,7 +7370,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(201, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -7396,7 +7404,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(201, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -7432,7 +7440,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(201, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -7462,13 +7470,19 @@ mod tests {
             tiles.image(&base).is_some(),
             "old whole page is fallback until replacement arrives"
         );
-        assert_eq!(tiles.next_base_request(401), Some(new_base.clone()));
+        assert_eq!(
+            tiles.next_base_request(401, &ledger),
+            Some(new_base.clone())
+        );
         // Reader busy in another pane: a deferred submission owns only its reservation, no owed reply.
         let charged = ledger.used();
         tiles.defer_base(401);
         assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(ledger.used(), charged);
-        assert_eq!(tiles.next_base_request(402), Some(new_base.clone()));
+        assert_eq!(
+            tiles.next_base_request(402, &ledger),
+            Some(new_base.clone())
+        );
         assert_eq!(
             tiles.delivered(402, true, &mut ledger),
             Delivery::Ready(new_base.clone())
@@ -7495,7 +7509,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(201, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -7521,7 +7535,7 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        assert_eq!(tiles.next_base_request(201), Some(base.clone()));
+        assert_eq!(tiles.next_base_request(201, &ledger), Some(base.clone()));
         assert_eq!(
             tiles.delivered(201, true, &mut ledger),
             Delivery::Ready(base.clone())
@@ -8074,7 +8088,7 @@ mod tests {
         // Settle the pending base tile so read-ahead (`ahead3`) is unblocked
         // and uploaded before testing hidden-window vs low-memory release.
         let mut base_seq = 1050;
-        while let Some(key) = tiles.next_base_request(base_seq) {
+        while let Some(key) = tiles.next_base_request(base_seq, &ledger) {
             assert_eq!(
                 tiles.delivered(base_seq, true, &mut ledger),
                 Delivery::Ready(key.clone())

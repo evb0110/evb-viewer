@@ -1369,7 +1369,7 @@ type FontChange = futures::future::Shared<futures::channel::oneshot::Receiver<()
 
 /// All early tiles wait on the same font list. Process exit releases them too.
 struct FontEvents {
-    send: Option<futures::channel::oneshot::Sender<()>>,
+    send: futures::channel::oneshot::Sender<()>,
     ready: FontChange,
 }
 
@@ -1378,7 +1378,7 @@ impl Default for FontEvents {
         use futures::FutureExt;
         let (send, receive) = futures::channel::oneshot::channel();
         Self {
-            send: Some(send),
+            send,
             ready: receive.shared(),
         }
     }
@@ -1412,9 +1412,7 @@ fn read_view_reply(reader: &mut impl BufRead, fonts: &mut FontEvents) -> Result<
             if frame.bytes != 0 {
                 return Err(protocol("font notification has a payload".into()));
             }
-            if let Some(send) = fonts.send.take() {
-                let _ = send.send(());
-            }
+            let _ = std::mem::take(fonts).send.send(());
         } else {
             break frame;
         }
@@ -2153,7 +2151,7 @@ mod tests {
         use futures::FutureExt;
         assert!(waiting.now_or_never().is_some());
         assert!(neighbour.now_or_never().is_some());
-        assert!(fonts.ready.clone().now_or_never().is_some());
+        assert!(fonts.ready.clone().now_or_never().is_none());
     }
 
     #[test]

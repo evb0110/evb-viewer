@@ -327,7 +327,7 @@ mod tests {
                 viewer.prepare(area, 2., false, cx);
                 deliver_tiles(viewer, &mut 1000);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
-                assert!(tiles.next_base_request(2000).is_none());
+                assert!(tiles.next_base_request(2000, &viewer.ledger).is_none());
                 if more {
                     assert!(tiles.next_ahead_request(2001, &viewer.ledger).is_some());
                     viewer.zoom_to(super::super::Zoom::Manual(1.8), viewer.centre());
@@ -343,7 +343,7 @@ mod tests {
                     viewer.prepare(area, 2., false, cx);
                     deliver_tiles(viewer, &mut 3000);
                     let tiles = &mut viewer.document.as_mut().unwrap().tiles;
-                    assert!(tiles.next_base_request(4000).is_some());
+                    assert!(tiles.next_base_request(4000, &viewer.ledger).is_some());
                 });
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -423,7 +423,7 @@ mod tests {
             deliver_tiles(viewer, &mut id);
             let tiles = &mut viewer.document.as_mut().unwrap().tiles;
             while let Some(key) = tiles
-                .next_base_request(id)
+                .next_base_request(id, &viewer.ledger)
                 .or_else(|| tiles.next_ahead_request(id, &viewer.ledger))
             {
                 tiles.delivered(id, true, &mut viewer.ledger);
