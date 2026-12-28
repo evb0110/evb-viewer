@@ -14,7 +14,7 @@ mod schema;
 
 use super::{
     http::Cancel,
-    scope::{Binding, Scopes, Turn},
+    scope::{Binding, Turn},
     workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
 };
 use flate2::read::GzDecoder;
@@ -368,25 +368,23 @@ impl Identity {
 #[derive(Clone)]
 pub enum Caller {
     External,
-    Internal { scopes: Scopes, session: String },
+    Internal(Turn),
 }
 
 impl Caller {
     fn kind(&self) -> &'static str {
         match self {
             Self::External => "external",
-            Self::Internal { .. } => "internal",
+            Self::Internal(_) => "internal",
         }
     }
 
     fn binding(&self) -> Result<Option<Binding>, String> {
         match self {
             Self::External => Ok(None),
-            Self::Internal { scopes, session } => {
-                scopes.current(session).map(Some).ok_or_else(|| {
-                    "No active assistant turn is bound to the internal EVB MCP session.".into()
-                })
-            }
+            Self::Internal(turn) => turn.binding().map(Some).ok_or_else(|| {
+                "No active assistant turn is bound to the internal EVB MCP session.".into()
+            }),
         }
     }
 }
@@ -522,21 +520,21 @@ impl Context<'_> {
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
         let edits = command.edits();
-        let turn = match (&binding, &self.caller) {
-            (Some(binding), Caller::Internal { scopes, .. }) => Turn::of(scopes, binding),
-            _ => Turn::default(),
+        let external = Turn::default();
+        let turn = match &self.caller {
+            Caller::Internal(turn) => turn,
+            Caller::External => &external,
         };
         let outcome =
             self.workspace
-                .run(Some(view.window), command, Some(guard), &turn, self.cancel);
-        if edits && let (Some(binding), Caller::Internal { scopes, .. }) = (&binding, &self.caller)
-        {
+                .run(Some(view.window), command, Some(guard), turn, self.cancel);
+        if edits && let Some(binding) = &binding {
             let successor = match &outcome {
                 Ok(outcome) => &outcome.successor,
                 Err(failure) => &failure.successor,
             };
             if let Some(successor) = successor {
-                scopes.adopt(binding, successor);
+                turn.adopt(binding, successor);
             }
         }
         let mut result = outcome.map_err(|failure| failure.message)?.result;
@@ -565,7 +563,7 @@ impl Context<'_> {
                 id: id.into(),
                 input,
                 dry_run,
-                scoped: matches!(self.caller, Caller::Internal { .. }),
+                scoped: matches!(self.caller, Caller::Internal(_)),
                 edits: !template(id)
                     .is_some_and(|t| matches!(t["risk"].as_str(), Some("read" | "navigate"))),
             },
@@ -1614,7 +1612,7 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
                 c.internal_overrides
                     .get(tool["name"].as_str().unwrap_or_default()),
             ) {
-                (Caller::Internal { .. }, Some(over)) => {
+                (Caller::Internal(_), Some(over)) => {
                     let mut tool = tool.clone();
                     tool["annotations"] = over["annotations"].clone();
                     tool
@@ -1669,7 +1667,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 // Embedded providers already receive the role prompt, including the safety rules.
                 "instructions": match cx.caller {
                     Caller::External => c.instructions.as_str(),
-                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                    Caller::Internal(_) => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
                 },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
@@ -1689,7 +1687,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
             // An embedded provider is limited to the assistant tools even if
             // its CLI ignored the restriction it was launched with.
-            if matches!(cx.caller, Caller::Internal { .. })
+            if matches!(cx.caller, Caller::Internal(_))
                 && !c.assistant_tools.iter().any(|t| t == name)
             {
                 return Some(result_response(

@@ -114,23 +114,22 @@ impl Rig {
         self.pump(move |c| c.get(&key).is_some_and(|c| !c.busy()));
     }
 
-    /// Drains late events from a discarded conversation until its process reports
-    /// `Event::Exited`, asserting none are accepted by `self.chats`.
-    fn drain_until_exited(&mut self, key: &Key) {
+    /// No event from the retired process may reach the conversation.
+    fn drain_late_until(&mut self, key: &Key, done: impl Fn(&Tagged) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             match self.events.try_recv() {
                 Ok(event) => {
-                    let exited = event.key == *key && matches!(event.event, Ok(Event::Exited(_)));
+                    let finished = event.key == *key && done(&event);
                     assert!(!self.chats.apply(event));
-                    if exited {
+                    if finished {
                         return;
                     }
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
         }
-        panic!("timed out waiting for Exited event on {key:?}");
+        panic!("timed out waiting for late event on {key:?}");
     }
 
     /// The only conversation's process, once it answers.
@@ -420,7 +419,7 @@ fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     assert!(rig.chats.get(&key).is_none());
     assert!(gone(pid));
     // Whatever the old process managed to send is dropped.
-    rig.drain_until_exited(&key);
+    rig.drain_late_until(&key, |e| matches!(e.event, Ok(Event::Exited(_))));
     assert!(rig.chats.conversations.is_empty());
 }
 
@@ -735,6 +734,52 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
         assert_eq!(turns, 1, "case {case}");
         rig.chats.shutdown();
     }
+}
+
+#[test]
+fn a_start_finishing_after_stop_cannot_reopen_the_retired_process() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let (entered, starting) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let environment = Arc::get_mut(&mut rig.chats.environment).unwrap();
+    let server = std::mem::replace(&mut environment.server_url, Box::new(|| unreachable!()));
+    environment.server_url = Box::new(move || {
+        if entered.send(()).is_ok() {
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap();
+        }
+        server()
+    });
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("cancelled", None))
+        .unwrap();
+    starting.recv_timeout(Duration::from_secs(20)).unwrap();
+    drop(starting);
+    let chat = rig.chats.get(&key).unwrap();
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    let children = chat.children.clone();
+    rig.chats.stop_provider_process(&key);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !children.ended() {
+        assert!(Instant::now() < deadline, "start was not retired");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    resume.send(()).unwrap();
+    rig.drain_late_until(&key, |event| event.event.is_err());
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("kept", None))
+        .unwrap();
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: kept"));
+    assert_eq!(noted(&rig.records(), "turn/start").len(), 1);
+    rig.chats.shutdown();
 }
 
 #[test]
@@ -1646,7 +1691,7 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
     let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     rig.chats.discard(&key);
     assert!(gone(pid));
-    rig.drain_until_exited(&key);
+    rig.drain_late_until(&key, |e| matches!(e.event, Ok(Event::Exited(_))));
     assert!(rig.chats.get(&key).is_none());
 }
 
