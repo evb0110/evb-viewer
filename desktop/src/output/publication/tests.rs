@@ -2426,7 +2426,7 @@ fn an_uncertain_export_with_an_invalid_marker_waits_for_recovery() {
     let result = finish(
         &files,
         journal.path(),
-        Err(io::Error::other("lost acknowledgement")),
+        Err(io::Error::other("lost acknowledgement").into()),
     );
     assert!(matches!(result, Err(Failure::Recovery(..))));
     assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
