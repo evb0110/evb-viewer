@@ -349,6 +349,9 @@ pub(crate) fn recognize_page_cpu(
     } else {
         inherited_turn
     };
+    if !blank && config.preprocessing_mode != Some(OcrPreprocessingMode::Clean) {
+        rendered_raster.straighten(matches!(turn, Some(90 | 270)), || models.is_cancelled())?;
+    }
     let mut rotated = turn.and_then(|turn| rendered_raster.turned(turn).map(|image| (turn, image)));
 
     let is_syriac_latin =
