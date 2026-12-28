@@ -505,6 +505,10 @@ pub(crate) fn keep_beside(
         lost += 1;
         if lost > 8 { Err(error) } else { Ok(()) }
     };
+    let pending = match folder {
+        Some(dir) => kept_notices::pending_link(dir, source)?,
+        None => None,
+    };
     let same = if folder.is_some() {
         fsio::linked
     } else {
@@ -517,24 +521,33 @@ pub(crate) fn keep_beside(
             format!(" (original {copy})")
         };
         let mut kept = target.with_file_name(name_within(limit, &name, &suffix)?);
-        let mut found = fsio::entry(&kept);
-        if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
-            limit = name.len();
-            kept = target.with_file_name(name_within(limit, &name, &suffix)?);
-            found = fsio::entry(&kept);
-        }
-        // One that is not proved to be this file, also because it cannot be read, is another file.
-        if found.is_ok() && !same(&kept, source).unwrap_or(false) {
-            continue;
-        }
+        let found = if let Some(path) = &pending {
+            // A receipt may only finish the same link, never authorize installing a file.
+            kept = path.clone();
+            true
+        } else {
+            let mut found = fsio::entry(&kept);
+            if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
+                limit = name.len();
+                kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+                found = fsio::entry(&kept);
+            }
+            if found.is_ok() && !same(&kept, source).unwrap_or(false) {
+                continue;
+            }
+            found.is_ok()
+        };
         // Held until the other name is gone: another Save may take this one as soon as it is there.
         let _lock = match lease::beside(&kept) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(error) if pending.is_none() && error.kind() == io::ErrorKind::AlreadyExists => {
                 get_lost(error)?;
                 continue;
             }
             lock => lock?,
         };
+        if pending.is_some() && !same(&kept, source)? {
+            return Err(replace::changed());
+        }
         let mut owed = None;
         let mut from_witness = None;
         let mut notice = None;
@@ -566,7 +579,7 @@ pub(crate) fn keep_beside(
             }
             notice
         };
-        if found.is_err() {
+        if !found {
             let install = if folder.is_some() {
                 fsio::move_exclusive
             } else {
@@ -592,6 +605,9 @@ pub(crate) fn keep_beside(
             drill::point("kept-proved")?;
             fsio::remove_on_drive(source)?;
             return Ok(finish(notice, kept));
+        }
+        if pending.is_some() {
+            return Err(replace::changed());
         }
         if let Some(witness) = from_witness.as_deref() {
             let source_stayed = witness::path_fact(source)

@@ -1419,7 +1419,7 @@ fn clear_batch(list: &mut Notices) {
 }
 
 // A retry can supersede an outcome if the plan had not been retired yet.
-pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<()> {
+pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<bool> {
     let file = path(folder);
     let mut list = read_map(&file)?;
     clear_batch(&mut list);
@@ -1428,7 +1428,8 @@ pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<()>
             list.insert(key_of("", kind, path), path.clone());
         }
     }
-    write_map(&file, &list)
+    write_map(&file, &list)?;
+    Ok(list.is_empty())
 }
 
 /// One dismissal clears the batch and its verified copies together under the owner lock.
@@ -1450,6 +1451,21 @@ pub(crate) fn acknowledge(folder: &Path, batch: bool, shown: &[KeptOriginal]) ->
     }
     write_map(&file, &list)?;
     Ok(list.is_empty())
+}
+
+/// A pre-move receipt names a possible second link. Its presence proves no ownership.
+pub(crate) fn pending_link(folder: &Path, source: &Path) -> io::Result<Option<PathBuf>> {
+    for copy in copies(&read_map(&path(folder))?) {
+        if let Some((from, _)) = copy.from
+            && Path::new(&from) == source
+        {
+            let kept = PathBuf::from(copy.kept);
+            if kept != source && kept.parent() == source.parent() && kept.try_exists()? {
+                return Ok(Some(kept));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// With no plan left, read all visible copies in this export's own list.

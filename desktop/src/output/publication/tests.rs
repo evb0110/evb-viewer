@@ -895,6 +895,9 @@ fn restoring_over_a_link_does_not_unlink_a_later_writer() {
     testing::on("move-write-through", || {
         Err(io::ErrorKind::Unsupported.into())
     });
+    testing::on("move-exclusive-rename", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
     let backup = original.backup.clone();
     testing::on("move-linked", move || {
         fs::remove_file(&backup)?;
@@ -905,6 +908,43 @@ fn restoring_over_a_link_does_not_unlink_a_later_writer() {
     assert_eq!(fs::read(&original.target).unwrap(), b"old one.png");
     assert_eq!(fs::read(&original.backup).unwrap(), b"later");
     assert!(folder.join(PLAN).exists() && !recovery.problems.is_empty());
+}
+
+#[test]
+fn a_share_without_link_proof_never_gains_another_numbered_original() {
+    for weak_before in [false, true] {
+        let (batch, files, folder) = abandoned();
+        let backup = &files[0].backup;
+        let copy = batch.path("one (original).png");
+        let unsupported = || Err(io::ErrorKind::Unsupported.into());
+        testing::on("move-write-through", unsupported);
+        testing::on("move-exclusive-rename", unsupported);
+        if weak_before {
+            testing::on("change-time", unsupported);
+        } else {
+            testing::on("one-file-found", unsupported);
+        }
+        for _ in 0..3 {
+            let start = recover([batch.store.as_path()]);
+            assert_eq!(start.problems.len(), 1);
+            assert!(folder.join(PLAN).is_file());
+            assert_eq!(fs::read(backup).unwrap(), b"old one.png");
+            assert_eq!(copy.exists(), !weak_before);
+            assert!(!batch.path("one (original 2).png").exists());
+            if !weak_before {
+                let messages = start.notices(&crate::shell::catalog::Strings::default());
+                assert!(
+                    messages.join(" ").contains("one (original).png"),
+                    "{messages:?}"
+                );
+            }
+        }
+        testing::clear();
+        settled(&batch.store);
+        assert!(!backup.exists() && !folder.exists());
+        assert_eq!(fs::read(copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    }
 }
 
 #[test]
@@ -2836,6 +2876,31 @@ fn the_displaced_export_waits_for_its_durable_kept_name() {
         resumed.told();
         assert!(settled(&batch.store).is_empty());
     }
+}
+
+#[test]
+fn a_retry_that_finds_the_whole_batch_clears_the_old_partial_notice() {
+    let (batch, files, folder) = abandoned();
+    let journal = folder.clone();
+    testing::on("atomic-directory-sync", move || {
+        if !kept_notices::batch(&journal)?[0].is_empty() {
+            return Err(io::Error::other(drill::Forced));
+        }
+        Ok(())
+    });
+    let start = || recover([batch.store.as_path()]);
+    assert_eq!(start().problems.len(), 1);
+    testing::clear();
+    assert!(folder.join(PLAN).is_file() && !kept_notices::batch(&folder).unwrap()[0].is_empty());
+    fs::write(&files[1].target, b"second").unwrap();
+    assert!(start().problems.is_empty());
+    assert!(!folder.join(PLAN).exists());
+    let replay = start();
+    let messages = replay.notices(&crate::shell::catalog::Strings::default());
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("one (original).png") && !messages[0].contains("two.png"));
+    replay.told();
+    assert!(!folder.exists());
 }
 
 #[test]
