@@ -2659,6 +2659,8 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpTokenPrivate:
+            'External MCP is off because Windows could not save the access key privately. Use a writable NTFS folder for your profile.',
         agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpEntryKept:
             'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',

@@ -145,6 +145,7 @@ impl Handler for McpHandler {
 
 pub struct Running {
     pub server: http::Server,
+    pub(super) token: Option<String>,
 }
 
 impl Running {
@@ -206,7 +207,10 @@ fn start_external_inner(
     workspace: Arc<dyn Workspace>,
     #[cfg_attr(not(test), allow(unused_variables))] reserved: Option<std::net::TcpListener>,
 ) -> io::Result<Running> {
-    let token = token::external(profile, configured_token)?;
+    let token = token::external(profile, configured_token);
+    #[cfg(windows)]
+    let token = token.map_err(|error| io::Error::other(token::windows::TokenStorage(error)));
+    let token = token?;
     if access.is_cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -230,7 +234,10 @@ fn start_external_inner(
     #[cfg(not(test))]
     let server =
         http::Server::bind_until_retrying(access.clone(), port, rebind_retry, make_handler)?;
-    Ok(Running { server })
+    Ok(Running {
+        server,
+        token: Some(token),
+    })
 }
 
 pub fn start_embedded(
@@ -247,7 +254,10 @@ pub fn start_embedded(
             auth: Auth::Scoped(scopes),
         })
     })?;
-    Ok(Running { server })
+    Ok(Running {
+        server,
+        token: None,
+    })
 }
 
 #[cfg(test)]

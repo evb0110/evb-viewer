@@ -2782,6 +2782,8 @@ export default {
         agentMcpStatusServerStopped: 'Локальный MCP-сервер не запущен.',
         agentMcpStatusStarting: 'Проверка состояния',
         agentMcpStatusError: 'Состояние неизвестно',
+        agentMcpTokenPrivate:
+            'Внешний MCP выключен. Windows не удалось защитить ключ доступа. Выберите для профиля папку NTFS с правом записи.',
         agentMcpEntryLeft: 'Внешний MCP выключен, но его запись осталась в настройках Codex: {error}',
         agentMcpEntryKept:
             'Внешний MCP выключен, но запись «{name}» в настройках Codex уже не такая, какой её создал EVB Viewer, поэтому она осталась.',
