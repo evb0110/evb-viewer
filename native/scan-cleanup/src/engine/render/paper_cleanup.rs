@@ -407,17 +407,26 @@ pub(crate) fn whiten_unmarked_paper_protected(
         }
         group.area += c.area;
     }
-    // The crop census keeps print-sized strokes. A thin stem may have
-    // less ink than a compact dust spot even at the same resolution.
+    // A thin digit can have less ink than a dust spot. Require a dark
+    // upright stem and a projecting stroke to exclude isolated hairs.
     let minimum_stroke = (dpi / 25.4).round() as usize;
     let keep_ordinary = |component: &scan_primitives::Component| {
         let label = component.label as usize;
         component.area > speck_area
             || speck_groups[group_of[label]].area > speck_area
             || speck_groups[group_of[label]].colon
-            || ((component.right + 1 - component.left).max(component.bottom + 1 - component.top)
-                >= minimum_stroke
-                && !crate::content::filled_spot(component))
+            || (component.bottom + 1 - component.top >= minimum_stroke
+                && component.right > component.left
+                && !crate::content::filled_spot(component)
+                && (component.left..=component.right).any(|x| {
+                    (component.top..=component.bottom)
+                        .filter(|&y| {
+                            components.label_at(x, y) == component.label
+                                && gray.get(x, y) <= page_paper / 3
+                        })
+                        .count()
+                        >= minimum_stroke
+                }))
             || touches_near_large[label]
     };
     let ruled_dots = if components

@@ -228,7 +228,20 @@ mod tests {
                     }
                 }
             }
+            // A straight black hair, a slanted hair and a pale hooked hair.
+            for i in 0..9 {
+                page.set(620, 200 + i, 0);
+                page.set(620 + i / 3, 500 + i, 0);
+                page.set(620 + usize::from(i > 0), 800 + i, 135);
+            }
             let bare = render_grayscale_crop(&page);
+            for y in [200., 500., 800.] {
+                assert_eq!(
+                    dark_pixels_in_source_rect(&bare, Rect::new(620., y, 3., 9.)),
+                    0,
+                    "hair at {y} on paper {paper}"
+                );
+            }
             assert!(bare.metadata.crop_rect.y >= 99., "bed on paper {paper}");
             page.set(1179, 40, 0);
             for y in 41..49 {
