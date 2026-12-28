@@ -2,8 +2,8 @@
 //! the opt-in service for clients the user configures: the persistent token
 //! of `token.rs`, a distinct default name and port per product, or
 //! `EVB_MCP_PORT`. The embedded server exists while an assistant chat needs
-//! it: an ephemeral port, and one token per conversation, which names its
-//! turn's scope. Both refuse browser-originated requests.
+//! it: an ephemeral port, and one token per provider process. Requests capture the
+//! current turn at admission. Both refuse browser-originated requests.
 use super::{
     http::{self, Cancel, Handler, Request, Response},
     mcp::{self, Caller, Context, Identity},
@@ -93,14 +93,7 @@ impl McpHandler {
             Auth::Bearer(token) => {
                 equal(presented.as_bytes(), token.as_bytes()).then_some(Caller::External)
             }
-            Auth::Scoped(scopes) => {
-                scopes.authenticate(presented)?;
-                let session = scopes.session_of(presented)?;
-                Some(Caller::Internal {
-                    scopes: scopes.clone(),
-                    session,
-                })
-            }
+            Auth::Scoped(scopes) => scopes.authenticate(presented).map(Caller::Internal),
         }
     }
 }
