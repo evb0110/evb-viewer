@@ -3289,6 +3289,8 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         })
         .unwrap();
         assert_eq!(drill::take_read(), 0, "{case}");
+        // The earlier frozen change time can no longer prove the destination.
+        drill::clear();
         let mut slot = edits.document.directory.lock().unwrap();
         let directory = slot.as_mut().unwrap();
         // What a page command and Undo ask before they take the file for the document's own.

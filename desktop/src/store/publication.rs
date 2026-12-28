@@ -95,13 +95,15 @@ pub enum Expected {
     /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
+    /// The same version, with a lasting local approval from when its bytes were known.
+    Stamped(String, String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
             Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
-            Self::Version(version) => Some(version),
+            Self::Version(version) | Self::Stamped(version, _) => Some(version),
         }
     }
 
@@ -109,18 +111,23 @@ impl Expected {
         match self {
             Self::Any => true,
             Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
-            Self::Version(expected) => witness::same(found, Some(expected)),
+            Self::Version(expected) | Self::Stamped(expected, _) => {
+                witness::same(found, Some(expected))
+            }
         }
     }
 
     /// At replacement, even matching file numbers cannot overrule known bytes.
     fn is_at(&self, destination: &Path, original: Option<&Original>) -> io::Result<bool> {
+        if let Self::Stamped(_, stamp) = self
+            && witness::is_approved(destination, Some(stamp))?
+        {
+            return Ok(true);
+        }
         let found = witness::path_fact(destination)?;
-        match (self, original) {
-            (Self::Version(_), Some(original)) => {
-                Ok(witness::same_length(found.as_deref(), self.version())
-                    && original.compare(destination)?)
-            }
+        match (self.version(), original) {
+            (Some(_), Some(original)) => Ok(witness::same_length(found.as_deref(), self.version())
+                && original.compare(destination)?),
             _ => Ok(self.matches(found.as_deref())),
         }
     }
@@ -260,11 +267,17 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         if !is_approved()? {
             return Ok(expected);
         }
+        let stamp = witness::Seen::at_path(destination)?.and_then(witness::Seen::lasting);
         let length = fs::metadata(destination)?.len();
         let content = witness::content_of_path(destination, length)?;
         // The bytes just read are the approved ones only if nothing changed the file meanwhile.
         return Ok(if is_approved()? {
-            Expected::Version(format!("{fact} {content}"))
+            let known = format!("{fact} {content}");
+            if stamp.as_ref() == Some(version) {
+                Expected::Stamped(known, version.clone())
+            } else {
+                Expected::Version(known)
+            }
         } else {
             expected
         });
@@ -1077,7 +1090,7 @@ pub fn publish(
             Expected::Missing => Target::Missing,
             Expected::New => Target::New,
             Expected::Fresh(_) => Target::Fresh,
-            Expected::Version(_) => {
+            Expected::Version(_) | Expected::Stamped(..) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
             }

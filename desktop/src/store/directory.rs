@@ -1514,10 +1514,16 @@ impl DocumentDirectory {
         expected: publication::Expected,
     ) -> io::Result<publication::Expected> {
         if self.is_destination(target) && self.original().is_some() {
-            let fact = expected.version().and_then(witness::approved_fact);
-            return Ok(match fact {
-                Some(fact) => publication::Expected::Version(fact.into()),
-                None => expected,
+            use publication::Expected;
+            let Some(version) = expected.version() else {
+                return Ok(expected);
+            };
+            let fact = witness::approved_fact(version).unwrap_or(version);
+            return Ok(match self.manifest.baseline_approval() {
+                Some(stamp) if witness::same(Some(fact), self.manifest.baseline.as_deref()) => {
+                    Expected::Stamped(fact.into(), stamp.into())
+                }
+                _ => Expected::Version(fact.into()),
             });
         }
         publication::with_content(target, expected)

@@ -3368,7 +3368,7 @@ fn recover_document(
             None => return Err("the generated document has no working copy".into()),
         };
         let (mut edits, mut notes, page) =
-            PilotEdit::recover_reading(source.clone(), store, document, &wanted.tab, pages)?;
+            PilotEdit::recover_reading(source.clone(), store, document, &wanted.tab, &pages)?;
         let owners: Vec<_> = wanted.owners.iter().collect();
         edits.seat_notes(&mut notes, &wanted.tab, &owners);
         edits.regenerate_previews(page);

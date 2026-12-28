@@ -27,7 +27,10 @@ fn changed(bytes: &[u8]) -> Vec<u8> {
 
 pub(super) fn change_at(point: &str, path: &Path) {
     let path = path.to_owned();
-    hooks::on(point, move || change_in_place(&path).map(drop));
+    hooks::on(point, move || {
+        change_in_place(&path)?;
+        drill::point("foreign-written")
+    });
 }
 
 fn rewrite(doc: &mut DocumentDirectory, bytes: &[u8]) {
@@ -77,6 +80,14 @@ fn a_save_keeps_a_change_no_metadata_shows() {
             }
             let result = save(&mut doc);
             hooks::clear();
+            // Only a write after the final comparison can be displaced.
+            if point != Some("s4-checked") {
+                assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+                assert_eq!(fs::read(&book).unwrap(), changed(ORIGINAL));
+                assert_eq!(fixture.beside(), ["Book.pdf"]);
+                assert!(doc.state().dirty);
+                continue;
+            }
             assert_kept(&result, "Book (original).pdf", &changed(ORIGINAL));
             assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
             assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
@@ -188,13 +199,17 @@ fn a_later_save_compares_with_the_last_saved_version() {
         drop(doc);
         let mut doc = fixture.reopen();
         let result = save(&mut doc);
-        assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
         if foreign {
-            assert_kept(&result, "Book (original).pdf", &changed(EDIT_A));
+            // The saved revision still proves the previous content.
+            assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+            assert_eq!(fs::read(&book).unwrap(), changed(EDIT_A));
+            fs::write(&book, EDIT_A).unwrap();
+            assert_saved(&save(&mut doc));
         } else {
             assert_saved(&result);
             assert_eq!(fixture.beside(), ["Book.pdf"]);
         }
+        assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
         // The version that was replaced needs no copy any more.
         rewrite(&mut doc, EDIT_A);
         doc.retain(&[]).unwrap();
@@ -221,11 +236,11 @@ fn a_replaced_file_with_the_known_bytes_leaves_no_copy() {
     assert_eq!(fixture.beside(), ["Book.pdf"]);
 }
 
-/// The file changes just before the publish checks it, then the process is killed at each later step.
+/// The file changes just after the publish checks it, then the process is killed at each later step.
 #[test]
 fn a_crash_around_the_swap_keeps_a_change_no_metadata_shows() {
     let mut cases = vec![
-        ("save-foreign", "s4-checked", false),
+        ("save-foreign", "foreign-written", false),
         ("save-foreign", "s4-replaced", true),
         ("save-foreign", "s5-before-acknowledge", true),
         ("save-foreign-sequence", "s4-displaced", false),
@@ -242,7 +257,11 @@ fn a_crash_around_the_swap_keeps_a_change_no_metadata_shows() {
         if !swapped {
             assert_eq!(fs::read(&book).unwrap(), changed(ORIGINAL), "{point}");
             assert!(!kept.exists() && doc.state().dirty, "{point}");
-            assert_kept(&save(&mut doc), "Book (original).pdf", &changed(ORIGINAL));
+            // The retry can see the outside change before it swaps.
+            assert!(matches!(save(&mut doc), SaveResult::Conflict { .. }));
+            assert_eq!(fs::read(&book).unwrap(), changed(ORIGINAL));
+            assert!(!kept.exists() && doc.state().dirty);
+            continue;
         }
         assert_eq!(fs::read(&book).unwrap(), edited, "{scenario} {point}");
         assert_eq!(fs::read(&kept).unwrap(), changed(ORIGINAL), "{point}");
@@ -277,8 +296,10 @@ fn save_as_keeps_a_change_no_metadata_shows() {
         ..SaveOptions::default()
     });
     hooks::clear();
-    assert_kept(&result.unwrap(), "Copy (original).pdf", &changed(EXTERNAL));
-    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    // The picker proof no longer matches at the final check.
+    assert!(matches!(result.unwrap(), SaveResult::Conflict { .. }));
+    assert_eq!(fs::read(&target).unwrap(), changed(EXTERNAL));
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
 
     for (foreign, scenario) in [(true, "save-as-foreign"), (false, "save-as-approved")] {
         for point in ["s4-replaced", "s5-before-acknowledge"] {
@@ -772,12 +793,24 @@ fn a_change_while_a_start_reads_the_new_file_is_no_save() {
 #[test]
 fn a_save_nothing_disturbs_does_not_read_the_new_file() {
     for exchange in [true, false] {
+        hooks::let_time_pass();
         let fixture = Fixture::new("no-extra-read");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
         if !exchange {
             no_exchange();
+        }
+        if doc.snapshot().baseline_approval().is_some() {
+            hooks::on("s3-staged", || {
+                hooks::take_read();
+                Ok(())
+            });
+            hooks::on("s4-checked", || {
+                // Only the existing staged-revision comparison, no destination read.
+                assert_eq!(hooks::take_read(), (ORIGINAL.len() + EDIT_A.len()) as u64);
+                Ok(())
+            });
         }
         hooks::on("installed-compare", || panic!("the new file is read"));
         let result = save(&mut doc);
@@ -811,12 +844,14 @@ fn save_as_keeps_a_change_where_no_change_time_is_told() {
         hooks::clear();
         let result = result.unwrap();
         if foreign {
-            assert_kept(&result, "Copy (original).pdf", &changed(EXTERNAL));
+            // Without change time the picker's digest decides.
+            assert!(matches!(result, SaveResult::Conflict { .. }));
+            assert_eq!(fs::read(&target).unwrap(), changed(EXTERNAL));
         } else {
             assert_saved(&result);
-            assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+            assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
         }
-        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
     }
 }
 
@@ -835,7 +870,10 @@ fn save_as_over_the_open_file_keeps_a_change_no_metadata_shows() {
         save_as_expected: expected,
         ..SaveOptions::default()
     });
-    assert_kept(&result.unwrap(), "Book (original).pdf", &changed(ORIGINAL));
+    // Choosing the same name cannot approve a change to the opened bytes.
+    assert!(matches!(result.unwrap(), SaveResult::Conflict { .. }));
+    assert_eq!(fs::read(&book).unwrap(), changed(ORIGINAL));
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
 }
 
 /// Undo of a page change: the manifest landed, only its folder did not sync. The caller must hear that the
