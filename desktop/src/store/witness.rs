@@ -501,8 +501,13 @@ pub fn approval_of_file(file: &File) -> io::Result<String> {
 }
 
 /// The `approval` of an open file whose `stat` was just read.
+pub(crate) fn open_approval(file: &File, stat: &Stat) -> (String, bool) {
+    let seen = Seen::at(file, stat);
+    (seen.approval, seen.is_lasting)
+}
+
 pub fn approval_of(file: &File, stat: &Stat) -> String {
-    Seen::at(file, stat).approval
+    open_approval(file, stat).0
 }
 
 /// Longer than a step of any clock that times files: 2 s on the coarsest. No `clock_step`, as nobody waits here.

@@ -1834,41 +1834,48 @@ pub(crate) fn present_in(
         }
         Some((owner.clone(), doc.reopen_content(grant)?))
     }) {
-        let candidate = grant.clone();
-        let check = files::run(
-            candidate.path.clone(),
-            cx.background_executor(),
-            move || {
-                let same = crate::store::witness::holds(&candidate.path, &content).unwrap_or(false);
-                (candidate.recheck().is_ok(), same, content)
-            },
-        );
+        let original = grant.clone();
+        let readers = cx.global::<Session>().readers.clone();
+        let path = grant.path.clone();
+        let check = files::run(path.clone(), cx.background_executor(), move || {
+            let verify = |o: &Opened| {
+                let g = o.grant();
+                let same = crate::store::witness::holds(&g.path, &content).ok()?;
+                (crate::store::witness::approval(&g.path).ok()?? == g.version()).then_some(same)
+            };
+            if let Some(same) = verify(&opened) {
+                return Some((opened, same, content));
+            }
+            let mut grant = Grant::acquire(opened.grant().path.clone()).ok()?;
+            grant.explicit = opened.grant().explicit;
+            let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
+            let same = verify(&fresh)?;
+            Some((fresh, same, content))
+        });
         cx.spawn(async move |cx| {
-            let (current, same, content) = check.await;
+            let result = check.await;
             cx.update(|cx| {
-                let grant = opened.grant();
-                if !current
-                    || !owner.read(cx).shows(grant)
-                    || owner.read(cx).reopen_content(grant) != Some(content.clone())
+                if let Some((opened, same, content)) = result
+                    && owner.read(cx).shows(opened.grant())
+                    && owner.read(cx).reopen_content(&original) == Some(content.clone())
                 {
-                    return;
+                    present_checked(opened, new_tab, target, same.then_some(content), cx);
+                } else {
+                    show_error_in("errors.file.changedWhileOpening", Some(path), target, cx);
                 }
-                if same {
-                    owner.update(cx, |doc, _| doc.touched(grant, &content));
-                }
-                present_checked(opened, new_tab, target, cx);
             });
         })
         .detach();
         return;
     }
-    present_checked(opened, new_tab, target, cx);
+    present_checked(opened, new_tab, target, None, cx);
 }
 
 fn present_checked(
     opened: Opened,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
+    identical: Option<String>,
     cx: &mut App,
 ) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
@@ -1901,7 +1908,16 @@ fn present_checked(
     if !changed.is_empty() {
         changed.sort_by_key(|entry| (!entry.4, !entry.3));
         let (window, tab, viewer, _, dirty) = &changed[0];
-        if *dirty {
+        if let Some(content) = identical {
+            for (_, _, view, ..) in &changed {
+                view.update(cx, |v, cx| {
+                    v.shared()
+                        .unwrap()
+                        .update(cx, |doc, _| doc.touched(opened.grant(), &content));
+                    v.refresh_reader(&opened, cx);
+                });
+            }
+        } else if *dirty {
             viewer.update(cx, Viewer::disk_conflict);
         } else if !changed
             .iter()

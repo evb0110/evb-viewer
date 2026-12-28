@@ -389,7 +389,8 @@ pub(crate) fn open_queued(
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Refused> {
-    let grant = grant.map_err(|error| Refused { error, grant: None })?;
+    let mut grant = grant.map_err(|error| Refused { error, grant: None })?;
+    grant.explicit = !grant.is_djvu();
     open_granted(grant.clone(), readers, recent).map_err(|error| Refused::new(error, grant))
 }
 

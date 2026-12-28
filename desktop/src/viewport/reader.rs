@@ -390,6 +390,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
+            && !self.grant.needs_proof(grant)
             && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)

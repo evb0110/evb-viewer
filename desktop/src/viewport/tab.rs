@@ -912,6 +912,31 @@ impl Viewer {
         true
     }
 
+    // Same bytes, new engine fence. Do not detach the editor or reset the view.
+    pub(crate) fn refresh_reader(&mut self, opened: &Opened, cx: &mut Context<Self>) {
+        if let Some(cold) = &mut self.tab.cold {
+            cold.revision = Some(opened.revision.as_str().into());
+        }
+        let Some(doc) = &self.document else { return };
+        if !doc.grant.same_document(opened.grant()) {
+            return;
+        }
+        let (client, replies) = opened.reader.subscribe();
+        let Ok(pump) = self.pump(doc.id, replies, cx) else {
+            self.editor.feedback_key("errors.file.changedWhileOpening");
+            return;
+        };
+        let doc = self.document.as_mut().unwrap();
+        doc.grant = opened.grant().clone();
+        doc.revision = opened.revision.as_str().into();
+        doc.reader = opened.reader.clone();
+        doc.session = client;
+        doc._pump = pump;
+        doc.search = None;
+        self.restart("file timestamp changed");
+        cx.notify();
+    }
+
     pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
         if self.has_password_dialog() {
             return None;
@@ -1577,7 +1602,9 @@ impl Viewer {
         };
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
-        let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let changed = |s: &Entity<SharedDocument>| s.read(cx).changed_on_disk(&document.grant);
+        let replaced = slept_at
+            .is_some_and(|rev| rev != document.revision || self.shared().is_some_and(changed));
         let mut replaced_all_key = None;
         if replaced {
             let old_key = self.doc_key(cx);

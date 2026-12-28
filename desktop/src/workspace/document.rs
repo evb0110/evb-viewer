@@ -779,7 +779,11 @@ impl SharedDocument {
     // Save retires the old grant and installs the published version instead.
     pub(crate) fn changed_on_disk(&self, grant: &Grant) -> bool {
         let version = self.grant.as_ref().map(Grant::version).or(self.version());
-        version.is_some() && !crate::store::witness::same_version(version, Some(grant.version()))
+        self.grant
+            .as_ref()
+            .is_some_and(|old| old.needs_proof(grant))
+            || version.is_some()
+                && !crate::store::witness::same_version(version, Some(grant.version()))
     }
 
     pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
