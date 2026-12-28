@@ -2283,22 +2283,32 @@ mod tests {
     fn pdf_progress_names_the_document_being_exported(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("pdf-progress-title", cx);
         cx.simulate_accessibility_activation();
-        view.update_in(cx, |viewer, _, cx| {
-            viewer.export.running =
-                Some((Running::Engine(Stop::default(), output::Format::Pdf), 1, 3));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let strings = &cx.global::<Settings>().active.strings;
-            let name = strings.text("print.exportPdf").trim_end_matches(['…', '.']);
-            assert!(
-                ui::a11y_nodes(window).values().any(|node| {
-                    node["aria"]["role"] == "Dialog" && node["aria"]["label"] == name
-                })
-            );
-        });
+        for djvu in [false, true] {
+            view.update_in(cx, |viewer, _, cx| {
+                if djvu {
+                    viewer.become_djvu_for_test(cx);
+                }
+                viewer.export.running =
+                    Some((Running::Engine(Stop::default(), output::Format::Pdf), 1, 3));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let strings = &cx.global::<Settings>().active.strings;
+                let name = if djvu {
+                    strings.text("djvu.overlayConverting")
+                } else {
+                    strings.text("print.exportPdf").trim_end_matches(['…', '.'])
+                };
+                assert!(
+                    ui::a11y_nodes(window).values().any(|node| {
+                        node["aria"]["role"] == "Dialog" && node["aria"]["label"] == name
+                    }),
+                    "missing progress dialog {name}"
+                );
+            });
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

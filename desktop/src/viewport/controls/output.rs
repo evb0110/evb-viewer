@@ -2588,6 +2588,7 @@ mod tests {
     // so clicks go through the real modal while destination approval waits.
     fn pending_destination<'a>(
         name: &str,
+        existing: bool,
         cx: &'a mut gpui::TestAppContext,
     ) -> (
         std::path::PathBuf,
@@ -2596,9 +2597,10 @@ mod tests {
         crate::jobs::files::testing::Guard,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
-        let target = dir.join("existing.pdf");
-        std::fs::write(&target, b"original").unwrap();
-        cx.simulate_accessibility_activation();
+        let target = dir.join("chosen.pdf");
+        if existing {
+            std::fs::write(&target, b"original").unwrap();
+        }
         view.update_in(cx, |v, w, cx| {
             cx.global_mut::<crate::workspace::session::Session>().store =
                 Some(crate::store::Store::open(&dir.join("profile")).unwrap());
@@ -2619,7 +2621,7 @@ mod tests {
 
     #[gpui::test]
     fn a_pending_pdf_save_cannot_be_replaced_by_print(cx: &mut gpui::TestAppContext) {
-        let (target, view, cx, mut drive) = pending_destination("save-before-print", cx);
+        let (target, view, cx, mut drive) = pending_destination("save-before-print", true, cx);
         // This is Print this layout in the original window, Cancel during the save.
         let first = cx.debug_bounds("dialog-button-0").unwrap();
         cx.simulate_click(first.center(), gpui::Modifiers::none());
@@ -2631,6 +2633,11 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(cx.read(|cx| view.read(cx).accepts_input()));
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let decision = view.update_in(cx, |v, w, cx| {
+            v.may_close(Scope::Quit, false, &Confirmations::default(), w, cx)
+        });
+        assert_eq!(decision, Decision::Ready);
         drive.release();
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
         let _ = std::fs::remove_dir_all(target.parent().unwrap());
@@ -2638,7 +2645,7 @@ mod tests {
 
     #[gpui::test]
     fn cancel_withdraws_pdf_replacement_before_the_drive_answers(cx: &mut gpui::TestAppContext) {
-        let (target, view, cx, mut drive) = pending_destination("cancel-before-replace", cx);
+        let (target, view, cx, mut drive) = pending_destination("cancel-before-replace", true, cx);
         let cancel = cx
             .debug_bounds("dialog-button-1")
             .or_else(|| cx.debug_bounds("dialog-button-0"))
@@ -2655,6 +2662,20 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
         assert!(!cx.read(|cx| view.read(cx).exporting()));
         assert!(cx.debug_bounds("dialog-button-2").is_some());
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn escape_withdraws_a_new_pdf_before_the_drive_answers(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("escape-before-create", false, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(drive.waiting_count(), 0);
+        assert!(!cx.read(|cx| view.read(cx).exporting()));
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        drive.release();
+        cx.run_until_parked();
+        assert!(!target.exists());
         let _ = std::fs::remove_dir_all(target.parent().unwrap());
     }
 
