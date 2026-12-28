@@ -65,6 +65,8 @@ mod view;
 pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use protected::Saving;
 pub(super) use stop_ocr::AfterOcr;
+#[cfg(test)]
+pub(super) use view::capture_text;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
 const ANNOTATE_MENU: &[Action] = {
