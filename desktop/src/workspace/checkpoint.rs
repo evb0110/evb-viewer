@@ -1279,6 +1279,68 @@ mod tests {
     }
 
     #[test]
+    fn damaged_save_as_flag_keeps_the_generated_tabs_review() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let output = root.path().join("output.pdf");
+        fs::write(&output, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let edits = crate::pilot_edit::PilotEdit::generated_in(
+            &store,
+            root.path().join("Combined.pdf"),
+            &output,
+        )
+        .unwrap();
+        let id = edits.directory_id().unwrap();
+        let mut stored = window(1, &[("combined", Some(&id), None)]);
+        let tab = &mut stored.workspace.tabs[0];
+        tab.source_ref = None;
+        tab.file_name = Some("Combined.pdf".into());
+        tab.scan_review = Some(("lease".into(), "choices".into()));
+        let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
+        value["layout"]["checkpoint"]["tabs"][0]["requiresSaveAsOnFirstSave"] = json!("bad");
+        drop(edits);
+        let checkpoints = Checkpoints::new(store);
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+        let claim = checkpoints.plan_claim().unwrap();
+        assert_eq!(claim.documents(), 1);
+        let tab = &claim.windows[0].workspace.tabs[0];
+        assert_eq!(tab.tab_id, "combined");
+        assert_eq!(tab.requires_save_as_on_first_save, Some(true));
+        assert_eq!(tab.current_page, Some(3));
+        assert_eq!(tab.scan_review, stored.workspace.tabs[0].scan_review);
+    }
+
+    #[test]
+    fn repeated_interrupted_starts_keep_one_copy_and_one_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let checkpoints = Checkpoints::new(Store::open(root.path()).unwrap());
+        let mut value: Value =
+            serde_json::from_slice(&window(1, &[("a", None, None)]).encode()).unwrap();
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let strings = crate::shell::catalog::Strings::new(0);
+        for (zoom, copies, notices) in [("bad", 1, 1), ("bad", 1, 0), ("changed", 2, 1)] {
+            value["layout"]["checkpoint"]["tabs"][0]["zoom"] = json!(zoom);
+            fs::write(&path, value.to_string()).unwrap();
+            // A crash before handover leaves the original checkpoint in place.
+            assert_eq!(checkpoints.plan_claim().unwrap().taken, ["owner"]);
+            let untold = left_out::untold(root.path());
+            assert_eq!(untold.notices(root.path(), &strings).len(), notices);
+            untold.told(root.path()).unwrap();
+            assert_eq!(
+                fsio::list(&left_out::dir(root.path()))
+                    .unwrap()
+                    .iter()
+                    .filter(|name| name.starts_with("owner."))
+                    .count(),
+                copies
+            );
+        }
+    }
+
+    #[test]
     fn a_failed_evidence_flush_keeps_the_original_window() {
         use crate::store::drill::testing;
         let root = tempfile::tempdir().unwrap();
