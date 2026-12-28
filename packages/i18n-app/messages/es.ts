@@ -779,6 +779,14 @@ export default {
         noModelsFound: 'No se encontraron modelos',
         showMore: 'Mostrar más',
         showLess: 'Mostrar menos',
+        effortNone: 'Ninguno',
+        effortOff: 'Desactivado',
+        effortMinimal: 'Mínimo',
+        effortLow: 'Bajo',
+        effortMedium: 'Medio',
+        effortHigh: 'Alto',
+        effortExtraHigh: 'Muy alto',
+        effortMax: 'Máximo',
         effortDefault: 'Predeterminado',
         noEffortLevels: 'Sin niveles de razonamiento',
         selectInstance: 'Seleccionar instancia',
@@ -2465,6 +2473,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'No se pudieron comprobar los adjuntos ni los metadatos. Elige qué omitir.',
         extractPageItems: 'Los elementos propios de cada página se conservan.',
+        omittedAnswers: 'No se pueden eliminar ni extraer estas páginas. El PDF podría conservar respuestas de las páginas excluidas.',
         extractShared: 'Una página u otro elemento aún usa los datos que se iban a omitir. No se creó el PDF.',
         extractIncludesBoth:
             'Los archivos adjuntos de todo el documento y los metadatos del documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
@@ -2794,8 +2803,14 @@ export default {
         restartingStatus: 'Reiniciando para actualizar...',
         retryStatus: 'Reintentar actualización',
         restartHeldTitle: 'Reinicio pospuesto',
-        restartHeldDescription:
-            'EVB Viewer sigue abierto porque no se pudo guardar parte de tu trabajo. Guarda tus documentos y reinicia para actualizar.',
+        restartHeldDescription: 'Había otras tareas en curso. Cuando terminen, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftPending:
+            'Quedó un mensaje sin enviar en EVB Assistant. Envíalo o bórralo, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftOff:
+            'EVB Assistant está desactivado, pero quedó un mensaje sin enviar. Actívalo para enviar o borrar el mensaje, cierra este aviso y vuelve a reiniciar la aplicación.',
+        combinePending:
+            'Quedaban archivos en la lista para combinar. Combínalos o vacía la lista, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftNotKept: 'No se pudieron guardar algunos cambios. Guarda el documento, cierra este aviso y vuelve a reiniciar la aplicación.',
         appliedTitle: 'Actualizado a {version}',
         appliedDescription: 'La actualización se instaló.',
     },
@@ -3083,6 +3098,8 @@ export default {
         annotation: {
             gone: 'Esa anotación ya no está disponible.',
             lockedNote: 'Este comentario está bloqueado en el archivo. Aquí se puede leer, pero no modificar.',
+            unmatchedNote: 'Ya no se pudo identificar esta nota, por lo que no se eliminó.',
+            keptThread: 'Al recuperar los cambios, se conservó un comentario porque una respuesta impide eliminarlo.',
             lockedReply: 'Este comentario tiene una respuesta bloqueada en el archivo, por lo que no se puede eliminar.',
             readOnlyLabel: 'Aquí no se puede editar el estilo del borde de este cuadro de texto. Se conserva su aspecto original.',
             enterText: 'Introduce texto en este cuadro de texto.',

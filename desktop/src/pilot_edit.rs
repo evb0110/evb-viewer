@@ -9,7 +9,9 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
+        annotations::{
+            Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES, RecoveryFile,
+        },
         document::{DocumentHistory, PendingSave, Settled},
     },
     jobs::Stop,
@@ -225,9 +227,8 @@ struct Slot {
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
     revision_bytes: Mutex<BTreeMap<u64, u64>>,
-    /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
-    /// which is not the version a plain Save may replace.
-    changed_since_crash: bool,
+    /// What the store proved about the bytes the recovered edits are shown on.
+    recovery_file: RecoveryFile,
     /// Recovered edits whose file changed while the app was away and whose own version the store has: the
     /// views show that version, not the file.
     on_earlier_version: bool,
@@ -523,7 +524,7 @@ impl Slot {
         // file with another id, so the contents settle it now and the baseline follows.
         let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
-        let found = if self.changed_since_crash {
+        let found = if self.recovery_file == RecoveryFile::Changed {
             if held {
                 Some(baseline)
             } else {
@@ -575,7 +576,7 @@ impl Slot {
         let Some(path) = manifest.destination.as_ref().filter(|_| {
             manifest.current.is_none()
                 && manifest.opened_content().is_none()
-                && !self.changed_since_crash
+                && self.recovery_file != RecoveryFile::Changed
         }) else {
             return Ok(());
         };
@@ -1078,6 +1079,7 @@ pub struct SaveTicket {
     document: Arc<Slot>,
     save_as: Option<PathBuf>,
     save_as_expected: Expected,
+    history: Arc<DocumentHistory>,
     pending: PendingSave,
     deletes: Vec<Removal>,
     /// The saved pictures among them, which Undo can bring back.
@@ -1095,11 +1097,25 @@ pub struct SaveTicket {
     fake_publish: Option<fn() -> Saved>,
 }
 
-/// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
+/// A sticky note keeps its bound object even when its history id belongs to another note in the PDF.
 #[derive(Clone)]
 struct Removal {
     identity: Identity,
     pdf_ref: Option<String>,
+    bound_note: bool,
+}
+
+impl Removal {
+    fn of(entity: Entity) -> Self {
+        Self {
+            bound_note: entity.kind == Kind::Note && entity.identity.pdf_ref.is_some(),
+            identity: Identity {
+                name: entity.identity.id,
+                page_index: entity.page_index,
+            },
+            pdf_ref: entity.identity.pdf_ref,
+        }
+    }
 }
 
 /// What a publication itself knows of the file it wrote. Another program can write the file right
@@ -1673,7 +1689,7 @@ impl PilotEdit {
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
-                changed_since_crash: false,
+                recovery_file: RecoveryFile::Proven,
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
@@ -1801,7 +1817,7 @@ impl PilotEdit {
     fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
         let slot = &self.document;
         // The next start would take a file that nobody compared for the opened one.
-        if slot.changed_since_crash {
+        if slot.recovery_file == RecoveryFile::Changed {
             return;
         }
         let copied = || {
@@ -1919,7 +1935,7 @@ impl PilotEdit {
     /// fields and bind to the object the read reports for their identity.
     #[cfg(test)]
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
-        self.import_with_pages(entities, revision, &[])
+        self.import_with_pages(entities, revision, &[]).map(|_| ())
     }
 
     /// Records the PDF object references of parent annotations whose reply thread
@@ -1946,28 +1962,51 @@ impl PilotEdit {
         entities: Vec<Entity>,
         revision: &str,
         pages: &[PageBox],
-    ) -> Result<(), Error> {
+    ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let recovering = self.recovering_drafts();
         self.remember_labels(&entities);
-        Arc::make_mut(&mut self.history)
+        let withdrawn = Arc::make_mut(&mut self.history)
             .read(
                 entities,
                 self.unpublished,
                 Some(revision.to_owned()),
                 pages,
-                recovering,
+                recovering.then_some(self.document.recovery_file),
             )
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
         self.apply_late_edits();
-        Ok(())
+        Ok(withdrawn)
+    }
+
+    fn recovered_sticky(&self, base: &Entity) -> Option<&Entity> {
+        self.live().find(|e| {
+            e.same_note_object(base, self.document.recovery_file)
+                || (e.kind == Kind::Note
+                    && e.identity.id == base.identity.id
+                    && e.is_dirty()
+                    && e.identity.pdf_ref.is_none())
+        })
     }
 
     /// Border 2: reconciles one crash-recovered note draft against the live file read on `page`.
     pub(crate) fn reconcile_recovered_note(&self, draft: &mut NoteDraft, page: PageBox) {
         if !draft.is_recovered() {
             return;
+        }
+        if draft.base.kind == Kind::Note {
+            if let Some(own) = self.recovered_sticky(&draft.base) {
+                Arc::make_mut(&mut draft.base).identity = own.identity.clone();
+            } else if self.get(draft.id()).is_some() {
+                let base = Arc::make_mut(&mut draft.base);
+                base.identity.id = unique_name();
+                base.identity.pdf_ref = None;
+                base.persisted_revision = -1;
+                draft.existing = false;
+                draft.recovered = false;
+                return;
+            }
         }
         if let Some(current) = self.get(draft.id()) {
             draft.reconcile_with_file(current, page);
@@ -2003,9 +2042,9 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let (now, lasting) = directory.judge_destination_to_show().map_or_else(
-            |error| (Err(error), None),
-            |(now, lasting)| (Ok(now), lasting),
+        let (now, lasting, metadata_only) = directory.judge_destination_to_show().map_or_else(
+            |error| (Err(error), None, false),
+            |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
         );
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
@@ -2035,8 +2074,12 @@ impl PilotEdit {
             && directory.snapshot().current.is_none();
         // Without a look at the file nothing tells which one a view opens later.
         let unseen = on_the_file && slot.fact.is_none();
-        slot.changed_since_crash = on_the_file && !unseen;
-        if !opened && !slot.changed_since_crash {
+        if on_the_file && !unseen {
+            slot.recovery_file = RecoveryFile::Changed;
+        } else if opened && metadata_only && directory.snapshot().current.is_none() {
+            slot.recovery_file = RecoveryFile::Metadata;
+        }
+        if !opened && slot.recovery_file != RecoveryFile::Changed {
             // The store has the version the edits are on. What was opened now is not that one.
             slot.fact = None;
         }
@@ -2045,7 +2088,7 @@ impl PilotEdit {
             && matches!(now, Ok(Destination::Unproven | Destination::Other));
         // The edits stay on the version they were made on when the store has it; a failure here must not
         // lose them.
-        if matches!(now, Ok(Destination::Other)) && !slot.changed_since_crash {
+        if matches!(now, Ok(Destination::Other)) && slot.recovery_file != RecoveryFile::Changed {
             // The file was read just now. What it holds can matter again only under the numbers it had.
             let manifest = directory.snapshot();
             let held = manifest
@@ -2060,7 +2103,7 @@ impl PilotEdit {
         } else {
             let _ = slot.destination(&mut directory);
         }
-        if slot.changed_since_crash
+        if slot.recovery_file == RecoveryFile::Changed
             && let Some(opened) = directory.snapshot().opened_pages()
         {
             let count = opened
@@ -2089,7 +2132,7 @@ impl PilotEdit {
                 tab,
                 &page,
             )?;
-            if edits.document.changed_since_crash
+            if edits.changed_since_crash()
                 && !edits_fit(
                     directory.snapshot(),
                     matches!(now, Ok(Destination::Unproven)),
@@ -2128,7 +2171,7 @@ impl PilotEdit {
 
     /// Whether recovered edits show on a version of the file other than the one they were made on.
     pub fn changed_since_crash(&self) -> bool {
-        self.document.changed_since_crash
+        self.document.recovery_file == RecoveryFile::Changed
     }
 
     /// Whether recovered edits show on the store's copy of their version because the file changed while the
@@ -2167,7 +2210,7 @@ impl PilotEdit {
             };
             let id = note.identity.id.clone();
             let asked = crate::history::semantic::Snapshot::from_entity(&note);
-            match preview(&self.document, self.bytes, note, page, false) {
+            match preview(&self.document, &self.history, self.bytes, note, page, false) {
                 Ok(prepared) => {
                     self.shaped.insert(id.clone(), Shaped::Ready(asked));
                     self.appearances.insert(id, prepared.appearance);
@@ -2685,6 +2728,7 @@ impl PilotEdit {
     ) -> impl FnOnce() -> Result<PreparedNote, Error> + use<> {
         let document = self.document.clone();
         let byte_revision = self.bytes;
+        let history = self.history.clone();
         move || {
             if draft.text.trim().is_empty() {
                 return Err(Error::new("free-text", "Enter text for this FreeText note")
@@ -2705,7 +2749,7 @@ impl PilotEdit {
             note.fields.insert("text".into(), draft.text.into());
             let before = kinds::bounds(&note);
             note.fields.extend(draft.style.clone());
-            let mut prepared = preview(&document, byte_revision, note, page, changed)?;
+            let mut prepared = preview(&document, &history, byte_revision, note, page, changed)?;
             prepared.style = draft.style;
             if prepared.style.remove("rect").is_some() {
                 prepared.rect_before = before;
@@ -3487,16 +3531,7 @@ impl PilotEdit {
                 })
             })
             .collect();
-        let deletes = deleted
-            .into_iter()
-            .map(|entity| Removal {
-                identity: Identity {
-                    name: entity.identity.id,
-                    page_index: entity.page_index,
-                },
-                pdf_ref: entity.identity.pdf_ref,
-            })
-            .collect();
+        let deletes = deleted.into_iter().map(Removal::of).collect();
         let metadata = self
             .history
             .metadata()
@@ -3507,6 +3542,7 @@ impl PilotEdit {
             document: self.document.clone(),
             save_as: save_as.map(Path::to_owned),
             save_as_expected,
+            history: self.history.clone(),
             pending,
             deletes,
             pictures,
@@ -3608,10 +3644,16 @@ pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
 
 /// The same portable shaper that writes the PDF supplies the line count and
 /// the actual type size. Its one-page PDF also serves as a display edit slice.
-fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
+fn shape_label(
+    slot: &Slot,
+    history: &DocumentHistory,
+    note: &Entity,
+    page: PageBox,
+) -> Result<(Vec<u8>, Value), Error> {
     let scratch = Scratch::create()?;
     let mut editor = kinds::text_box(note, page)?;
     let original = slot.restore_labels(
+        history,
         std::iter::once((&mut editor, note)),
         |_| Some(page),
         &scratch,
@@ -3644,12 +3686,14 @@ fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Va
 
 fn preview(
     document: &Arc<Slot>,
+    history: &DocumentHistory,
     byte_revision: u64,
     mut note: Entity,
     page: PageBox,
     fit_text: bool,
 ) -> Result<PreparedNote, Error> {
-    let (mut bytes, metrics) = shape_label(document, &note, page)?;
+    let shape = |note: &Entity| shape_label(document, history, note, page);
+    let (mut bytes, metrics) = shape(&note)?;
     let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
     // shrank changed text, measure at its chosen width with the full page
@@ -3672,7 +3716,7 @@ fn preview(
             }
             .label_in(upright, page)
         );
-        let (_, full) = shape_label(document, &note, page)?;
+        let (_, full) = shape(&note)?;
         let lines = full["lineCount"]
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
@@ -3684,7 +3728,7 @@ fn preview(
         } else {
             note.fields["rect"] = json!(before);
         }
-        bytes = shape_label(document, &note, page)?.0;
+        bytes = shape(&note)?.0;
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let digest = Sha256::digest(encoded.as_bytes())
@@ -3720,6 +3764,7 @@ impl SaveTicket {
             document,
             save_as,
             save_as_expected,
+            history,
             pending,
             deletes,
             pictures,
@@ -3788,7 +3833,7 @@ impl SaveTicket {
                     }
                     let done = publish(
                         directory,
-                        &document,
+                        (&document, &history),
                         save_as.as_deref(),
                         save_as_expected,
                         &deletes,
@@ -3912,61 +3957,34 @@ fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
     Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
-/// Default minimum PDF byte size for automatic Save As lossless optimization
-/// when `optimizePdfOnSaveAs` is off (64 MiB, matching Stable `PDF_LOSSLESS_OPTIMIZE_MIN_BYTES`).
-const LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES: u64 = 64 * 1024 * 1024;
-
-fn large_pdf_save_optimize_min_bytes() -> u64 {
-    std::env::var("EVB_LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|&bytes| bytes >= 1)
-        .unwrap_or(LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES)
+fn should_optimize_save_as(save_as: Option<&Path>, repair: bool, enabled: bool) -> bool {
+    enabled && save_as.is_some() && !repair
 }
 
-/// Decides whether Save As runs the lossless-rewrite policy (W25, §7, matching
-/// Stable `optimizePdfForSaveAs`):
-/// - When `optimize_lossless` is `true`, always run (`force: true`).
-/// - When `optimize_lossless` is `false`, still run on non-Low hosts when the
-///   candidate is at least `min_bytes` (64 MiB by default).
-pub(crate) fn should_optimize_save_as(
-    optimize_lossless: bool,
-    tier: crate::jobs::HostTier,
-    source_bytes: u64,
-    min_bytes: u64,
-) -> bool {
-    if optimize_lossless {
-        return true;
-    }
-    tier != crate::jobs::HostTier::Low && source_bytes >= min_bytes
-}
-
-/// Whether conformance facts allow lossless Save As optimization
-/// (matching Stable `getPdfLosslessOptimizationSkipReason`).
-pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
-    facts["isSigned"] != true
+/// A full rewrite discards earlier revisions. Older engines cannot rule them out.
+fn conformance_allows_lossless_save_as(facts: &Value, input: &Path) -> bool {
+    facts["singleRevision"] == true
+        && facts["isSigned"] != true
         && facts["isEncrypted"] != true
         && facts["hasXfa"] != true
         && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
+        && File::open(input).is_ok_and(|file| {
+            // The index can miss broken links and hybrid sections. Require one intact
+            // footer, even if a marker inside a stream costs us a possible saving.
+            let markers = ["startxref", "%%EOF", "/XRefStm"];
+            aho_corasick::AhoCorasick::new(markers).is_ok_and(|scan| {
+                scan.stream_find_iter(file)
+                    .map(|hit| hit.ok().map(|m| m.pattern().as_usize()))
+                    .eq([Some(0), Some(1)])
+            })
+        })
 }
 
 /// Best-effort lossless rewrite for Save As (W25): skips signed, encrypted, XFA,
 /// and PDF/A files, keeps the candidate only if strictly smaller and valid, and
 /// never fails Save As if optimization cannot shrink or validate the file.
-fn try_optimize_save_as(
-    input: &Path,
-    expected_pages: usize,
-    optimize_lossless: bool,
-) -> Option<(Scratch, PathBuf)> {
+fn try_optimize_save_as(input: &Path, expected_pages: usize) -> Option<(Scratch, PathBuf)> {
     let original_bytes = std::fs::metadata(input).ok()?.len();
-    if !should_optimize_save_as(
-        optimize_lossless,
-        crate::jobs::host_tier(),
-        original_bytes,
-        large_pdf_save_optimize_min_bytes(),
-    ) {
-        return None;
-    }
     let preflight_scratch = Scratch::create().ok()?;
     let facts = engine::run(
         &[input],
@@ -3976,7 +3994,7 @@ fn try_optimize_save_as(
     .ok()?
     .report["data"]
         .clone();
-    if !conformance_allows_lossless_save_as(&facts) {
+    if !conformance_allows_lossless_save_as(&facts, input) {
         return None;
     }
     let scratch = Scratch::create().ok()?;
@@ -4029,7 +4047,7 @@ fn keep_incomplete_original(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
-    slot: &Slot,
+    (slot, history): (&Slot, &DocumentHistory),
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
@@ -4088,7 +4106,8 @@ fn publish(
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
-        match write(&input, deletes, written, metadata, pages, Some(slot), None) {
+        let labels = Some((slot, history));
+        match write(&input, deletes, written, metadata, pages, labels, None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -4125,7 +4144,7 @@ fn publish(
                     written,
                     metadata,
                     pages,
-                    Some(slot),
+                    labels,
                     None,
                 );
                 rebuilt = Some(repaired);
@@ -4162,11 +4181,9 @@ fn publish(
     } else {
         (None, output)
     };
-    // W25 / §7: Save As runs the lossless-rewrite policy (forced when
-    // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
-    let (optimized, output) = if save_as.is_some() && !repair {
+    let (optimized, output) = if should_optimize_save_as(save_as, repair, optimize_lossless) {
         let candidate_source = output.as_deref().unwrap_or(&input);
-        match try_optimize_save_as(candidate_source, pages.len(), optimize_lossless) {
+        match try_optimize_save_as(candidate_source, pages.len()) {
             Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
             None => (None, output),
         }
@@ -4334,7 +4351,7 @@ fn write(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let stopped = || stop.is_some_and(Stop::stopped);
@@ -4493,7 +4510,7 @@ fn write_all(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let named = |error: Error, written: &[Entity]| match stop {
@@ -4566,7 +4583,7 @@ fn write_batch(
     written: &[Entity],
     mut payload: Value,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
@@ -4574,7 +4591,8 @@ fn write_batch(
         slot,
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
     ) {
-        (Some(slot), Some(boxes)) => slot.restore_labels(
+        (Some((slot, history)), Some(boxes)) => slot.restore_labels(
+            history,
             boxes
                 .iter_mut()
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
@@ -4788,8 +4806,7 @@ pub(crate) fn store_error(error: StoreError) -> Error {
     }
 }
 
-// Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the
-// object its identity is bound to, which must still be an annotation of its page there.
+// Resolve bound sticky notes by their object on this page. Other removals prefer a durable /NM.
 fn resolve_targets(
     source: &Path,
     removals: &[Removal],
@@ -4829,6 +4846,7 @@ fn match_removals(
     #[serde(rename_all = "camelCase")]
     struct Entry {
         name: Option<String>,
+        subtype: String,
         page_index: u32,
         object_number: u32,
         generation_number: u16,
@@ -4855,13 +4873,22 @@ fn match_removals(
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                let named = entry.name.as_ref() == Some(&removal.identity.name);
+                let named =
+                    !removal.bound_note && entry.name.as_ref() == Some(&removal.identity.name);
                 if named {
                     found.shared = found.named.replace(target).is_some();
                 }
                 if kinds::object(removal.pdf_ref.as_deref())
                     == Some((entry.object_number, entry.generation_number))
                 {
+                    // An indirect /Subtype is Unknown in this index.
+                    if removal.bound_note
+                        && !["Text", "FreeText", "Unknown"]
+                            .iter()
+                            .any(|kind| entry.subtype.eq_ignore_ascii_case(kind))
+                    {
+                        continue;
+                    }
                     found.object = Some(target);
                     found.named_object = named.then_some(target);
                 }
@@ -5174,47 +5201,100 @@ fn unique_name() -> String {
 #[cfg(test)]
 mod save_as_optimize_tests {
     use super::*;
-    use crate::jobs::HostTier;
 
     #[test]
-    fn save_as_optimization_policy_matches_stable_on_and_off() {
-        let min = LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES;
-        // Setting ON forces lossless optimization regardless of size or host tier.
-        assert!(should_optimize_save_as(true, HostTier::Low, 1024, min));
-        assert!(should_optimize_save_as(true, HostTier::High, 1024, min));
-
-        // Setting OFF still runs for large PDFs on non-Low hosts, and skips on Low or small files.
-        assert!(!should_optimize_save_as(false, HostTier::Low, min * 2, min));
-        assert!(!should_optimize_save_as(
-            false,
-            HostTier::Medium,
-            min - 1,
-            min
-        ));
-        assert!(should_optimize_save_as(false, HostTier::Medium, min, min));
-        assert!(should_optimize_save_as(false, HostTier::High, min * 2, min));
+    fn only_an_enabled_save_as_can_optimize() {
+        let copy = Some(Path::new("copy.pdf"));
+        assert!(!should_optimize_save_as(copy, false, false));
+        assert!(!should_optimize_save_as(None, false, true));
+        assert!(!should_optimize_save_as(copy, true, true));
+        assert!(should_optimize_save_as(copy, false, true));
     }
 
     #[test]
     fn save_as_conformance_preflight_skips_signed_encrypted_xfa_and_pdfa() {
-        assert!(conformance_allows_lossless_save_as(&json!({
+        let facts = json!({
+            "singleRevision": true,
             "isSigned": false,
             "isEncrypted": false,
             "hasXfa": false,
             "pdfaLevel": null
-        })));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isSigned": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isEncrypted": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"hasXfa": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"pdfaLevel": "PDF/A-2b"})
-        ));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain.pdf");
+        let input = path.as_path();
+        super::combine_process_tests::pdf(input, "plain", 1, "", &[]);
+        assert!(conformance_allows_lossless_save_as(&facts, input));
+        for (key, value) in [
+            ("singleRevision", json!(false)),
+            ("singleRevision", Value::Null),
+            ("isSigned", json!(true)),
+            ("isEncrypted", json!(true)),
+            ("hasXfa", json!(true)),
+            ("pdfaLevel", json!("PDF/A-2b")),
+        ] {
+            let mut blocked = facts.clone();
+            blocked[key] = value;
+            assert!(
+                !conformance_allows_lossless_save_as(&blocked, input),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_as_can_optimize_a_single_revision_with_linked_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bookmarks.pdf");
+        super::combine_process_tests::pdf(
+            &path,
+            "bookmarks",
+            1,
+            "/Outlines 6 0 R",
+            &[
+                "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>",
+                "<< /Title (First) /Parent 6 0 R /Next 8 0 R /Dest [4 0 R /Fit] >>",
+                "<< /Title (Second) /Parent 6 0 R /Prev 7 0 R /Dest [4 0 R /Fit] >>",
+            ],
+        );
+        let facts = json!({"singleRevision": true, "isSigned": false});
+        assert!(conformance_allows_lossless_save_as(&facts, &path));
+    }
+
+    #[test]
+    fn save_as_keeps_earlier_bytes_even_when_the_index_reports_one_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.pdf");
+        super::combine_process_tests::pdf(&path, "first", 1, "", &[]);
+        let plain = std::fs::read_to_string(&path).unwrap();
+        let (_, table) = plain.split_once("\nxref\n").unwrap();
+        let (rows, _) = table.split_once("trailer").unwrap();
+        let facts = json!({"singleRevision": true, "isSigned": false});
+        for link in ["/Prev (broken)", "/XRefStm", ""] {
+            let mut pdf = plain.clone();
+            let mut trailer = format!("/Size 6 {link}");
+            let mut table = format!("xref\n{rows}");
+            if link == "/XRefStm" {
+                trailer = format!("/Size 7 /XRefStm {}", pdf.len());
+                table += &format!("6 1\n{:010} 00000 n \n", pdf.len());
+                pdf.push_str("6 0 obj\n<< /Type /XRef /Size 7 /W [1 1 1] /Index [0 1] /Length 3 >>\nstream\n\0\0\0\nendstream\nendobj\n");
+            }
+            let at = pdf.len();
+            pdf +=
+                &format!("{table}trailer\n<< /Root 1 0 R {trailer} >>\nstartxref\n{at}\n%%EOF\n");
+            std::fs::write(&path, pdf).unwrap();
+            assert!(
+                !conformance_allows_lossless_save_as(&facts, &path),
+                "{link}"
+            );
+        }
+        for bytes in [
+            plain.replace("startxref", "damaged"),
+            format!("%%EOF\n{plain}"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(!conformance_allows_lossless_save_as(&facts, &path));
+        }
     }
 
     #[test]

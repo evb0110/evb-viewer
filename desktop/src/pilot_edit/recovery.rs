@@ -519,6 +519,7 @@ fn known(kind: Kind, key: &str) -> bool {
 fn portable(entity: Entity) -> Entity {
     let mut entity = super::own_picture(&entity).unwrap_or(entity);
     entity.fields.remove("source");
+    entity.fields.remove("generatedName");
     entity.materialize_image_data();
     entity
 }
