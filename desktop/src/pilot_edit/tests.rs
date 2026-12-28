@@ -2162,6 +2162,53 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
+    use std::sync::mpsc::sync_channel;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    let target = root.path().join("saved.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(
+        source.clone(),
+        Some(Store::open(&root.path().join("store")).unwrap()),
+    );
+    edits.import(vec![], &revision).unwrap();
+    store::fsio::NO_CLONE.set(true);
+    ensure_directory(
+        &mut edits.document.hold(),
+        &edits.document,
+        &source,
+        &revision,
+    )
+    .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    let ticket = edits
+        .begin_save(Some(&target), &revision, Arc::from([]), false)
+        .unwrap();
+    let (started, reading) = sync_channel(0);
+    let (resume, paused) = sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        let mut first = true;
+        store::drill::testing::on("whole-read", move || {
+            if std::mem::take(&mut first) {
+                started.send(()).unwrap();
+                paused.recv().unwrap();
+            }
+            Ok(())
+        });
+        ticket.run()
+    });
+    reading.recv().expect("Save did not read the original");
+    let available = edits.document.directory.try_lock().is_ok();
+    resume.send(()).unwrap();
+    let done = worker.join().unwrap();
+    edits.finish_save(done).unwrap();
+    assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    assert!(available, "Save held the directory during the source read");
+}
+
 /// Where the disk cannot share blocks no copy of the opened bytes is left once they are replaced. The store
 /// still knows them, also after a restart, so Save keeps what another program wrote with the same time.
 #[test]
