@@ -3930,6 +3930,22 @@ impl Viewer {
                     }),
             )
         });
+        // The pressed control goes first and can open a different field.
+        let leave = |viewer: gpui::Entity<Self>, field: gpui::Entity<Field>| {
+            move |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
+                let (viewer, field) = (viewer.clone(), field.clone());
+                window.defer(cx, move |window, cx| {
+                    viewer.update(cx, |v, cx| {
+                        if v.outline()
+                            .and_then(|o| o.rename.as_ref())
+                            .is_some_and(|r| r.field == field)
+                        {
+                            v.commit_rename_on_leave(window, cx);
+                        }
+                    });
+                });
+            }
+        };
         let first = rename.as_ref().filter(|draft| {
             matches!(draft.kind, RenameKind::New { .. })
                 && !draft.path.is_empty()
@@ -3980,6 +3996,7 @@ impl Viewer {
                         .rounded_md()
                         .border_1()
                         .border_color(theme.primary)
+                        .on_mouse_down_out(leave(cx.entity(), draft.field.clone()))
                         .child(draft.field.clone())
                 } else {
                     slot.child(
@@ -4024,6 +4041,9 @@ impl Viewer {
                         .filter(|path| shown.iter().any(|row| &row.path == path))
                 })
                 .or_else(|| shown.first().map(|row| row.path.clone()));
+            let edited_row = rename.as_ref().and_then(|r| {
+                shown.binary_search_by(|row| row.path.cmp(&r.path)).ok()
+            });
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
@@ -4035,6 +4055,8 @@ impl Viewer {
                 let drag_source = drag_source.clone();
                 let drop_target = drop_target.clone();
                 move |range, window, _| {
+                    let first = range.start;
+                    let offscreen = edited_row.is_some_and(|i| !range.contains(&i));
                     range
                         .filter_map(|index| {
                             let row = shown.get(index)?;
@@ -4380,6 +4402,7 @@ impl Viewer {
                                         .border_1()
                                         .border_color(theme.primary)
                                         .bg(input_bg)
+                                        .on_mouse_down_out(leave(entity.clone(), field.clone()))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -4536,6 +4559,12 @@ impl Viewer {
                                     .pl(px((15. + indent) * scale))
                                     .pr(px(15. * scale))
                                     .child(entry)
+                                    .when_some(rename.as_ref().filter(|_| offscreen && index == first), |row, r| {
+                                        // A virtualized editor has no hitbox: every press is outside.
+                                        row.child(div().absolute().size(px(0.)).on_mouse_down_out(
+                                            leave(entity.clone(), r.field.clone()),
+                                        ))
+                                    })
                                     .into_any_element(),
                             )
                         })
@@ -6634,6 +6663,51 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(title_of(0, cx), "After Save");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_rename_ends_on_header_and_toolbar_presses(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmark-rename-outside", five(), cx);
+        cx.update(|window, _| window.activate_window());
+        let start = |cx: &mut gpui::VisualTestContext| {
+            select_path(&view, &[0], cx);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.start_rename(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.read(|cx| view.read(cx).is_typing_bookmark_title()));
+        };
+        for (selector, changed) in [("bookmark-controls", false), ("reader-toolbar", true)] {
+            start(cx);
+            if changed {
+                cx.simulate_input("New title");
+            }
+            // The top padding in the header and the left padding in the toolbar hold no control.
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            let at = bounds.origin + point(px(1.), px(1.));
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let v = view.read(cx);
+                assert!(!v.is_typing_bookmark_title(), "{selector}: closes on press");
+                let (_, edits) = v.edit_snapshot().unwrap();
+                assert_eq!(edits.can_undo(), changed);
+                let title = &edits.metadata().bookmarks.as_ref().unwrap()[0]["title"];
+                assert_eq!(title.as_str(), Some(if changed { "New title" } else { "A" }));
+            });
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        }
+        start(cx);
+        press_on("icon-button:bookmark-expand-all", cx);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(!v.is_typing_bookmark_title());
+            assert_eq!(
+                v.tab.sidebar.as_ref().unwrap().outline.display,
+                DisplayMode::ExpandAll
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
