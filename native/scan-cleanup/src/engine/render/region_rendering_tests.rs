@@ -2412,3 +2412,89 @@ fn skipping_unused_or_identity_content_transforms_preserves_render_output() {
         }
     }
 }
+
+#[test]
+fn capture_routing_reuse_matches_fresh_measurements() {
+    let mut source = GrayImage::new(181, 151, 238);
+    for y in (24..126).step_by(12) {
+        for x in (28..153).filter(|x| x % 9 < 6) {
+            source.set(x, y, 35);
+            source.set(x, y + 1, 115);
+        }
+    }
+    let split = crate::split::single_page(181, 151);
+    let region = Rect::new(0.0, 0.0, 181.0, 151.0);
+    let plan = ComposedRenderPlan::new(
+        region,
+        Affine::scaling(1.0, 1.0),
+        Affine::scaling(1.0, 1.0),
+        None,
+        181,
+        151,
+        region,
+    );
+    for mode in [crate::BinarizationMode::Otsu, crate::BinarizationMode::Wolf] {
+        let options = CleanupOptions {
+            output_mode: OutputMode::Bw,
+            binarization: mode,
+            capture_detail_replay: Some(true),
+            ..CleanupOptions::default()
+        };
+        let routing = resolve_binarization_diagnostics(&source, &options);
+        assert_eq!(
+            crate::bw::soft_capture_detail_enabled(&options, &routing, &source, None),
+            mode == crate::BinarizationMode::Otsu,
+        );
+        let render = |recompute| {
+            let mut timings = PageStageTimings::default();
+            let input = BilevelProcessingInput {
+                rendered_gray: source.clone(),
+                rendered_source_gray: source.clone(),
+                spread_source: &source,
+                canonical_routing_sample: &source,
+                options: &options,
+                spread_plan: None,
+                calibration: PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default()),
+                rendered_picture_mask: None,
+                rendered_text_mask: None,
+                rendered_text_vicinity_mask: None,
+                rendered_trusted_foreground_mask: None,
+                rendered_acquisition_edge_mask: None,
+                rendered_manual_picture_mask: None,
+                rendered_manual_protected_mask: None,
+                ink_ownership_mask: None,
+                normalized_width: 181,
+                normalized_height: 151,
+                source_page_index: 0,
+                half: PageHalf::Full,
+                split: &split,
+                region,
+                render_plan: &plan,
+                source_content_box: None,
+                fold_edge_blank_leaf: false,
+                unowned_fold_edge_blank_leaf: false,
+                suppress_bilevel_collapse: true,
+                effectively_blank: false,
+                pale_tonal_structure: false,
+                timings: &mut timings,
+            };
+            if recompute {
+                process_fresh_bilevel_with_capture_conservation::<true>(input)
+            } else {
+                process_fresh_bilevel_with_capture_conservation::<false>(input)
+            }
+        };
+        let old = render(true);
+        let new = render(false);
+        assert!(old.image.bilevel().is_some());
+        assert_eq!(old.image, new.image);
+        assert_eq!(old.binarization_mode, new.binarization_mode);
+        assert_eq!(
+            serde_json::to_vec(&old.binarization_diagnostics).unwrap(),
+            serde_json::to_vec(&new.binarization_diagnostics).unwrap(),
+        );
+        assert_eq!(old.despeckle_fallback, new.despeckle_fallback);
+        assert_eq!(old.emitted_output_mode, new.emitted_output_mode);
+        assert_eq!(old.conservation_warnings, new.conservation_warnings);
+    }
+}

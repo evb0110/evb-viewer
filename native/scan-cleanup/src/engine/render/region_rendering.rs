@@ -4611,7 +4611,10 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
     }
 }
 
-fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessingOutput {
+fn process_fresh_bilevel_output(
+    input: BilevelProcessingInput<'_>,
+    routing: Option<BinarizationDiagnostics>,
+) -> BilevelProcessingOutput {
     let BilevelProcessingInput {
         rendered_gray,
         mut rendered_source_gray,
@@ -4707,10 +4710,12 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
             // threshold and postprocess stages just to discard their output.
             (binary, false, None, None)
         } else {
-            let routing_diagnostics = spread_plan.map_or_else(
-                || resolve_binarization_diagnostics(canonical_routing_sample, options),
-                |plan| plan.diagnostics(),
-            );
+            let routing_diagnostics = routing.unwrap_or_else(|| {
+                spread_plan.map_or_else(
+                    || resolve_binarization_diagnostics(canonical_routing_sample, options),
+                    |plan| plan.diagnostics(),
+                )
+            });
             let mode = routing_diagnostics.route;
             let global_threshold_source =
                 (mode == crate::BinarizationMode::Otsu).then_some(&rendered_source_gray);
@@ -4863,7 +4868,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     }
 }
 
-fn process_fresh_bilevel_with_capture_conservation(
+fn process_fresh_bilevel_with_capture_conservation<const RECOMPUTE_ROUTING: bool>(
     input: BilevelProcessingInput<'_>,
 ) -> BilevelProcessingOutput {
     if input.options.ocr_mode
@@ -4873,7 +4878,7 @@ fn process_fresh_bilevel_with_capture_conservation(
             .unwrap_or(input.options.explicitly_requested_bw)
         || input.spread_plan.is_some()
     {
-        return process_fresh_bilevel_output(input);
+        return process_fresh_bilevel_output(input, None);
     }
     let routing = resolve_binarization_diagnostics(input.canonical_routing_sample, input.options);
     if !crate::bw::soft_capture_detail_enabled(
@@ -4882,25 +4887,29 @@ fn process_fresh_bilevel_with_capture_conservation(
         &input.rendered_source_gray,
         input.spread_plan,
     ) {
-        return process_fresh_bilevel_output(input);
+        return process_fresh_bilevel_output(input, (!RECOMPUTE_ROUTING).then_some(routing));
     }
+    let shared_routing = (!RECOMPUTE_ROUTING).then_some(routing);
     // Evaluate both tonal cuts on this same rendered leaf. Placement, paper
     // ownership and the source raster stay fixed; there is no second PDF
     // render or any additional lossy encoding. The reference still passes
     // through all final noise/fold/marginalia guards before supplying pixels.
     let mut reference_options = input.options.clone();
     reference_options.capture_detail_replay = Some(false);
-    let reference = process_fresh_bilevel_output(BilevelProcessingInput {
-        rendered_gray: input.rendered_gray.clone(),
-        rendered_source_gray: input.rendered_source_gray.clone(),
-        options: &reference_options,
-        timings: &mut *input.timings,
-        ..input
-    });
+    let reference = process_fresh_bilevel_output(
+        BilevelProcessingInput {
+            rendered_gray: input.rendered_gray.clone(),
+            rendered_source_gray: input.rendered_source_gray.clone(),
+            options: &reference_options,
+            timings: &mut *input.timings,
+            ..input
+        },
+        shared_routing,
+    );
     let Some(reference_ink) = reference.image.bilevel() else {
         return reference;
     };
-    let mut candidate = process_fresh_bilevel_output(input);
+    let mut candidate = process_fresh_bilevel_output(input, shared_routing);
     let CleanupRaster::Bilevel(candidate_ink) = candidate.image else {
         return reference;
     };
@@ -4972,7 +4981,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             normalized_height,
         })
     } else {
-        process_fresh_bilevel_with_capture_conservation(input)
+        process_fresh_bilevel_with_capture_conservation::<false>(input)
     }
 }
 
