@@ -1937,6 +1937,11 @@ impl PilotEdit {
         }
     }
 
+    pub fn remember_opening(&self, limit: u64) {
+        self.remember_content(limit);
+        self.remember_sample(limit);
+    }
+
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {
