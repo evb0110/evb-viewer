@@ -2502,7 +2502,7 @@ mod tests {
             },
             text,
         );
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), None);
         assert_eq!(rx.try_recv().unwrap().kind, RequestKind::Tile);
         assert_eq!(rx.try_recv().unwrap().kind, RequestKind::Tile);
         assert!(rx.try_recv().is_err());
