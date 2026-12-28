@@ -2924,11 +2924,14 @@ fn a_late_export_rename_is_reported_once_after_restart() {
     drive.answer();
     reach::drills::next_start(&copy);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while scratch::lock_owner(&folder).unwrap().is_none() {
+    // The worker lets the folder go first, then the target and the claim.
+    while scratch::lock_owner(&folder).unwrap().is_none()
+        || lease::restoring(target)
+        || claim.upgrade().is_some()
+    {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    assert!(!lease::restoring(target) && claim.upgrade().is_none());
     assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
     assert!(!files[0].backup.exists());
     let strings = crate::shell::catalog::Strings::default();
