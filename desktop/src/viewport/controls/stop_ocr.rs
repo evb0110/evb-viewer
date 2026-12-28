@@ -13,7 +13,6 @@ use gpui::{Context, Window};
 pub(in crate::viewport) enum AfterOcr {
     /// A page operation, the generation its pages were chosen on, and the agent that asked for it.
     Pages(PageOp, u64, Option<PageReceipt>),
-    WhiteboardPage,
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
@@ -42,10 +41,9 @@ impl StopOcrDialog {
             AfterOcr::Save(..) | AfterOcr::Publish(..) | AfterOcr::Optimize => {
                 "ocr.stillRunning.save"
             }
-            AfterOcr::Pages(..)
-            | AfterOcr::WhiteboardPage
-            | AfterOcr::Step { .. }
-            | AfterOcr::Equalize => "ocr.stillRunning.pages",
+            AfterOcr::Pages(..) | AfterOcr::Step { .. } | AfterOcr::Equalize => {
+                "ocr.stillRunning.pages"
+            }
         }
     }
 }
@@ -147,7 +145,6 @@ impl Viewer {
             AfterOcr::Pages(op, generation, agent) => {
                 self.run_page_op_for(op, generation, agent, cx)
             }
-            AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
             AfterOcr::Step { redo, by_agent, .. } => {
                 self.step_history(redo, by_agent, question.run, cx)
             }

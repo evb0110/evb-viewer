@@ -105,6 +105,7 @@ pub fn page_slice<S: ByteSource>(
         0,
         &hooks,
     )
+    .map(|s| s.bytes)
 }
 
 pub(crate) fn read_selected_slice<S: ByteSource>(
@@ -181,6 +182,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
         prefix_len,
         &hooks,
     )
+    .map(|s| s.bytes)
 }
 
 pub(super) struct EvbSliceHooks<'a, B: ByteSource + ?Sized> {
@@ -203,8 +205,8 @@ impl<B: ByteSource + ?Sized> SliceHooks for EvbSliceHooks<'_, B> {
         self.options.print()
     }
 
-    fn has_edits(&self) -> bool {
-        self.options.has_edits()
+    fn has_added_appearances(&self) -> bool {
+        self.options.has_added_appearances()
     }
 
     fn layer_config(&self) -> layers::LayerConfig {
@@ -251,8 +253,15 @@ impl EvbSliceOptions {
         self.intent == Intent::Print
     }
 
-    fn has_edits(&self) -> bool {
-        self.edits.is_some()
+    fn has_added_appearances(&self) -> bool {
+        self.edits.as_ref().is_some_and(|edits| {
+            edits.entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    edits::SliceEditEntry::Append { .. } | edits::SliceEditEntry::Replace { .. }
+                )
+            })
+        })
     }
 
     fn layer_config(&self) -> layers::LayerConfig {

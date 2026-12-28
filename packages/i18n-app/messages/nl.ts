@@ -782,6 +782,14 @@ export default {
         noModelsFound: 'Geen modellen gevonden',
         showMore: 'Meer tonen',
         showLess: 'Minder tonen',
+        effortNone: 'Geen',
+        effortOff: 'Uit',
+        effortMinimal: 'Minimaal',
+        effortLow: 'Laag',
+        effortMedium: 'Gemiddeld',
+        effortHigh: 'Hoog',
+        effortExtraHigh: 'Zeer hoog',
+        effortMax: 'Maximaal',
         effortDefault: 'Standaard',
         noEffortLevels: 'Geen redeneerniveaus',
         selectInstance: 'Instantie selecteren',
@@ -1596,6 +1604,7 @@ export default {
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
         pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
+        selectionUnavailable: 'Deze tekst kon niet worden geselecteerd.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
@@ -2467,6 +2476,7 @@ export default {
         rotateCcw: 'Linksom draaien',
         insertBefore: 'Pagina’s ervoor invoegen',
         insertAfter: 'Pagina’s erna invoegen',
+        insertBlankPage: 'Lege pagina invoegen',
         setOpeningPage: 'Instellen als openingspagina',
         resetOpeningPage: 'Openingspagina herstellen',
         selectAll: 'Alles selecteren',
@@ -2493,6 +2503,7 @@ export default {
         exportPages: 'Pagina’s exporteren',
         extractUnknown: 'Bijlagen en metagegevens konden niet worden gecontroleerd. Kies wat u wilt weglaten.',
         extractPageItems: 'Items die alleen bij een pagina horen, blijven behouden.',
+        omittedAnswers: 'Je kunt deze pagina’s niet verwijderen of uitnemen. De pdf kan antwoorden van weggelaten pagina’s bewaren.',
         extractShared: 'Een pagina of ander item gebruikt de weg te laten gegevens. Er is geen PDF gemaakt.',
         extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
         extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
@@ -2501,6 +2512,18 @@ export default {
         extractOmitAttachments: 'Bijlagen van het hele document weglaten',
         extractOmitMetadata: 'Documentmetagegevens weglaten',
         extractAction: 'Extraheren…',
+        deletedDone: plural({
+            one: '{count} pagina verwijderd',
+            other: '{count} pagina’s verwijderd',
+        }),
+        movedDone: plural({
+            one: '{count} pagina verplaatst',
+            other: '{count} pagina’s verplaatst',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina gedraaid',
+            other: '{count} pagina’s gedraaid',
+        }),
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -2821,8 +2844,15 @@ export default {
         restartingStatus: 'Herstarten om bij te werken...',
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
-        restartHeldDescription:
-            'EVB Viewer is open gebleven omdat een deel van uw werk niet kon worden opgeslagen. Sla uw documenten op en herstart dan om bij te werken.',
+        restartHeldDescription: 'Er waren nog andere taken bezig. Sluit dit bericht zodra ze klaar zijn en start het programma opnieuw.',
+        draftPending:
+            'In EVB Assistant stond nog een niet-verzonden bericht. Verstuur of verwijder het, sluit deze melding en start het programma opnieuw.',
+        draftOff:
+            'EVB Assistant staat uit, maar er stond nog een niet-verzonden bericht. Zet EVB Assistant aan om het te versturen of te verwijderen. Sluit daarna deze melding en start het programma opnieuw.',
+        combinePending:
+            'Er stonden nog bestanden in de lijst. Voeg ze samen of maak de lijst leeg, sluit deze melding en start het programma opnieuw.',
+        draftNotKept:
+            'Sommige wijzigingen konden niet worden opgeslagen. Sla het document op, sluit deze melding en start het programma opnieuw.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },
@@ -3115,6 +3145,8 @@ export default {
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
             lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
+            unmatchedNote: 'Deze notitie kon niet meer worden herkend en is daarom niet verwijderd.',
+            keptThread: 'Bij het herstellen is een opmerking behouden omdat een antwoord het verwijderen ervan verhindert.',
             lockedReply: 'Deze opmerking heeft een vergrendeld antwoord in het bestand en kan daarom niet worden verwijderd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',
@@ -3341,6 +3373,9 @@ export default {
         scopeSelectedPage: 'Geselecteerde pagina ({page})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
+        mirrorMargins: 'Linker- en rechtermarge spiegelen op even en oneven pagina’s',
+        previewEven: 'Even',
+        previewOdd: 'Oneven',
     },
     equalizeSizes: {
         dialogTitle: 'Pagina’s dezelfde grootte geven',

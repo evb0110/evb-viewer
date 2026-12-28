@@ -87,6 +87,7 @@ pub enum UserReason {
     HistoryAfterSave,
     HistoryFileChanged,
     SaveReadingAnnotations,
+    SignedOriginal,
     AnnotationsUnreadable,
     SaveApplyingOcr,
     BookmarkDepth(usize),
