@@ -1416,7 +1416,7 @@ fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {
     assert_eq!(cut.files(), cut.settled());
 }
 
-/// The record of a kept original is gone with the settling, so it is told although nothing moved.
+/// A failed import still presents and acknowledges its kept-original notice.
 #[test]
 fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
     let pair = Pair::filled();
@@ -1432,6 +1432,7 @@ fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
     assert_eq!(exports.kept.len(), 1);
     assert_eq!(fs::read(&exports.kept[0].copy).unwrap(), b"old");
     assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
+    exports.told();
     let mut exports = Recovered::default();
     pair.run_exports(plenty, &mut exports).unwrap();
     assert!(exports.kept.is_empty() && exports.problems.is_empty());
