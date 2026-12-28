@@ -128,6 +128,24 @@ fn nothing_is_drawn_while_a_page_is_added(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("stroke-during-save", cx);
+    cx.simulate_accessibility_activation();
+    let saved = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let label = cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("status.allSaved");
+            crate::ui::a11y_nodes(window)
+                .into_iter()
+                .filter(|(_, node)| {
+                    node["aria"]["role"] == "Status" && node["aria"]["value"] == label
+                })
+                .map(|(_, node)| node["accesskit_id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+    };
     let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
     let at = |x: f32, y: f32| bounds.origin + gpui::point(gpui::px(x), gpui::px(y));
     let draw = |y: f32, viewer: &mut crate::viewport::Viewer, cx: &mut gpui::Context<_>| {
@@ -153,6 +171,7 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
         });
     });
     cx.run_until_parked();
+    assert!(saved(cx).is_empty(), "the newer stroke has not been saved");
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             assert!(!viewer.editor.busy());
@@ -167,6 +186,9 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
         assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
         assert!(!viewer.unsaved(cx), "the second Save did");
     });
+    let announcement = saved(cx);
+    assert_eq!(announcement.len(), 1, "one complete Save message");
+    assert_eq!(saved(cx), announcement, "a redraw keeps the same live node");
     fs::remove_dir_all(dir).unwrap();
 }
 

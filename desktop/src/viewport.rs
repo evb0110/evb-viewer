@@ -6400,6 +6400,16 @@ impl Render for Viewer {
         let settings = &cx.global::<Settings>().active;
         let dark = settings.dark;
         let theme = Theme::new(dark);
+        // Voice speaks a stable node on appearance, not on each redraw.
+        if self.editor.announce_saved && self.shows_unsaved(cx) {
+            self.editor.announce_saved = false;
+        }
+        let saved = self.editor.announce_saved.then(|| {
+            div().id("save-complete").absolute().message(
+                Voice::Status,
+                settings.strings.text("status.allSaved").to_owned(),
+            )
+        });
         let pages = settings.strings.text("sidebar.pages").to_owned();
         let hint_text = self.capture.hint(&settings.strings).or_else(|| {
             self.area_armed
@@ -6949,6 +6959,7 @@ impl Render for Viewer {
                     .children(self.sidebar_grip(cx))
                     .children(sidebar_overlay),
             })
+            .children(saved)
             .children(hint)
             .children(page_surface)
             .children(opening_on_modal)
