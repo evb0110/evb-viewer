@@ -297,7 +297,15 @@ pub(crate) fn restore_text_box_recovery(
 ) -> Result<()> {
     // The text box snapshot strips /Popup, so the restore writes no popup and
     // reserves no number for one.
-    let graph = original_text_box_graph(original)?;
+    let mut graph = original_text_box_graph(original)?;
+    if let (Some(_), Cow::Owned(snapshot)) = (current, &mut graph) {
+        let id = snapshot.trailer.get(b"Root")?.as_reference()?;
+        let dict = snapshot.get_dictionary_mut(id)?;
+        for key in TEXT_BOX_METADATA_FIELDS.iter().chain(TEXT_BOX_LIVE_FIELDS) {
+            dict.remove(key);
+        }
+        snapshot.prune_objects();
+    }
     restore_recovery_graph(document, &graph, root, None, |_, _| Ok(page))?;
     let contents = document
         .dictionary(root)?
