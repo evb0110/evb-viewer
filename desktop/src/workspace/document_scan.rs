@@ -966,6 +966,9 @@ impl SharedDocument {
                         )?;
                         (Some(file), sha256)
                     }
+                    // A working checkpoint already has its immutable lease path.
+                    // Only a stored document entry can use the hash here.
+                    None if !saved.has_documents() => return None,
                     None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                 };
                 let own = saved.review_options(&sha256, &review);
@@ -1940,6 +1943,49 @@ mod tests {
         let document = opened(path, cx);
         document.update(cx, |doc, _| doc.scan_review = "continuing".into());
         document
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn general_choices_do_not_read_an_unsaved_book(cx: &mut gpui::TestAppContext) {
+        use std::io::Read;
+        use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("combined.pdf");
+        fs::write(&pdf, b"%PDF-1.4").unwrap();
+        let working = working_copy(dir.path(), &pdf);
+        let mut saved = preferences::Saved::default();
+        saved.preferences.skip_blank_pages = true;
+        preferences::save(dir.path(), &saved).unwrap();
+
+        // Observe actual file access, independent of mount-time atime policy.
+        let path = std::ffi::CString::new(working.path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: take ownership only of a newly created, valid descriptor.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: fd is open and path is a live, terminated string.
+        assert!(unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_ACCESS) } >= 0);
+        // SAFETY: this is the descriptor's sole owner.
+        let mut watch = unsafe { fs::File::from_raw_fd(fd) };
+        let doc = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let doc = opened(&pdf, cx);
+            doc.update(cx, |doc, cx| {
+                doc.working = Some(working.clone());
+                doc.scan.on_disk = None;
+                doc.open_scan(3, cx);
+            });
+            doc
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert!(doc.read(cx).scan.options.skip_blank_pages));
+        let mut events = [0; 256];
+        assert_eq!(
+            watch.read(&mut events).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        fs::read(&working.path).unwrap();
+        assert!(watch.read(&mut events).unwrap() > 0);
     }
 
     #[gpui::test]
