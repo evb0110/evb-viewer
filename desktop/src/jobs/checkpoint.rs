@@ -615,6 +615,42 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_checkpoint_refreshes_its_age_without_replacing_its_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let store = DirCheckpoints::new(root.path());
+        let id = identity(&"a".repeat(64), "engine");
+        let slot = store.claim(&id, 1).unwrap().unwrap();
+        let record = slot.dir.join(RECORD_FILE);
+        let page = slot.dir.join("page-400.json");
+        fs::write(&page, b"finished").unwrap();
+        let receipt = fs::read(&record).unwrap();
+        let age = || {
+            File::options()
+                .write(true)
+                .open(&record)
+                .unwrap()
+                .set_modified(SystemTime::now() - 2 * MAX_AGE)
+                .unwrap();
+        };
+        age();
+        drop(slot); // The process exited without settling.
+        let resumed = store.claim(&id, 2).unwrap().unwrap();
+        assert!(resumed.resumed);
+        assert_eq!(fs::read(&record).unwrap(), receipt);
+        assert!(fs::metadata(&record).unwrap().modified().unwrap() > SystemTime::now() - MAX_AGE);
+        age();
+        store.settle(resumed, true);
+        assert_eq!(DirCheckpoints::new(root.path()).sweep(MAX_AGE), 0);
+        assert_eq!(fs::read(&record).unwrap(), receipt);
+
+        // A read error is not evidence that this slot is stale.
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        assert!(store.claim(&id, 3).is_err());
+        assert_eq!(fs::read(page).unwrap(), b"finished");
+    }
+
+    #[test]
     fn sweep_removes_old_unclaimed_slots() {
         let root = root("sweep");
         let store = DirCheckpoints::new(&root);
