@@ -1891,7 +1891,7 @@ mod tests {
             assert_eq!(doc.scan.options.binarization, Binarization::Wolf);
             assert!(!doc.scan.options.crop);
             assert_eq!(doc.scan.options.layout_mode, LayoutMode::ForceTwoPage);
-            assert!(doc.scan.options.page(3).excluded);
+            assert!(!doc.scan.options.page(3).excluded);
         });
     }
 
@@ -2182,13 +2182,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cleanup_waits_for_the_old_apps_choices_and_then_uses_them(cx: &mut gpui::TestAppContext) {
+    fn fresh_open_ignores_old_page_choices_in_preview_and_run(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_placed_choices(&profile, &pdf);
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let page = crate::layout::PageBox {
             view_box: [0., 0., 595., 842.],
@@ -2224,7 +2224,8 @@ mod tests {
                     doc.scan.begin(basis, 3);
                     assert_eq!(run(doc, cx), Ok(()));
                     let queued = doc.scan.queued_run.as_ref().unwrap();
-                    assert!(queued.options.page(2).excluded, "flushed: {flushed}");
+                    assert!(queued.options.page_overrides.is_empty(), "flushed: {flushed}");
+                    assert!(doc.scan.options.page_overrides.is_empty());
                     assert!(!queued.options.page(1).excluded);
                     doc.stop_scan_run(cx);
                 });
