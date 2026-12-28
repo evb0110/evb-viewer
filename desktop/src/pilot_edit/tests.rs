@@ -4397,6 +4397,44 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
 }
 
 #[test]
+fn recovery_refuses_a_rewrite_during_a_weakly_stamped_copy() {
+    use crate::store::drill::testing as drill;
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    as_an_older_version(&store, &id);
+    let original = std::fs::read(&source).unwrap();
+    let mut bytes = original.clone();
+    bytes[10] ^= 1;
+    replace_preserving_time(&source, &bytes);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let path = source.clone();
+    drill::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    drill::on("recovery-copy", move || {
+        let modified = path.metadata()?.modified()?;
+        std::fs::write(&path, &original)?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(modified)
+    });
+    let recovered = PilotEdit::recover(source, &store, directory, "tab", |_| Some(page()));
+    drill::clear();
+    assert!(matches!(recovered, Err(Unrecovered::Failed(_))));
+    assert!(
+        DocumentDirectory::open(&store, &id)
+            .unwrap()
+            .drafts()
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn recovered_input_survives_replacement_before_inventory_and_save_as() {
     let root = tempfile::tempdir().unwrap();
     let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);

@@ -7238,8 +7238,13 @@ fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
 fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_rewrite() {
     use super::recovery;
     use crate::store::directory::DocumentDirectory;
-    for (delete, rewrite_again) in [(false, false), (true, false), (false, true)] {
-        let case = format!("swapped-notes-{delete}-{rewrite_again}");
+    for (delete, change) in [
+        (false, "none"),
+        (true, "none"),
+        (false, "rewrite"),
+        (false, "remove"),
+    ] {
+        let case = format!("swapped-notes-{delete}-{change}");
         let mut doc = check_pdf(&case, |path| write_note_pair(path, false, true));
         let pages = boxes(&doc);
         let original = doc.edits.get("A").unwrap();
@@ -7279,38 +7284,29 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
         )
         .unwrap();
         assert!(recovered.changed_since_crash());
-        let revision = engine::file_revision(&source).unwrap();
-        let read = PilotEdit::read_annotations(&source).unwrap();
+        let input = recovered.working().unwrap();
+        let revision = engine::file_revision(&input.path).unwrap();
+        if change == "rewrite" {
+            write_note_pair(&source, false, true);
+        } else if change == "remove" {
+            fs::remove_file(&source).unwrap();
+        }
+        let foreign = fs::read(&source).ok();
+        let read = PilotEdit::read_annotations(&input.path).unwrap();
         let notice = recovered
             .import_with_pages(read, &revision, &pages)
             .unwrap();
-        if rewrite_again {
-            // Restore the pre-crash bytes under the recovered file's size, time and id.
-            // They match the manifest but no longer match the notes we just imported.
-            let modified = fs::metadata(&source).unwrap().modified().unwrap();
-            write_note_pair(&source, false, true);
-            fs::File::options()
-                .write(true)
-                .open(&source)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-            assert_eq!(engine::file_revision(&source).unwrap(), revision);
-            let copy = source.with_extension("copy.pdf");
-            let error = recovered.save(Some(&copy), &revision, &pages).unwrap_err();
-            assert_eq!(error.code, "revision");
-            assert!(recovered.dirty() && !copy.exists());
-            continue;
+        if change == "none" {
+            assert_eq!(
+                recovered.save(None, &revision, &pages).unwrap_err().code,
+                "conflict"
+            );
         }
-        let output = match recovered.save(None, &revision, &pages) {
-            Ok(_) => source.clone(),
-            Err(error) => {
-                assert_eq!(error.code, "conflict", "{error}");
-                let copy = source.with_extension("copy.pdf");
-                recovered.save(Some(&copy), &revision, &pages).unwrap();
-                copy
-            }
-        };
+        let folder = source.with_extension("elsewhere");
+        fs::create_dir(&folder).unwrap();
+        let output = folder.join("copy.pdf");
+        recovered.save(Some(&output), &revision, &pages).unwrap();
+        assert_eq!(fs::read(&source).ok(), foreign);
         let saved = PilotEdit::read_annotations(&output).unwrap();
         assert!(
             saved

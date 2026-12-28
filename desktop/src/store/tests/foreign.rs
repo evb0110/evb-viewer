@@ -797,27 +797,29 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
         let fixture = Fixture::new("no-extra-read");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
-        append(&mut doc, EDIT_A);
-        if !exchange {
-            no_exchange();
+        let local = doc.snapshot().baseline_approval().is_some();
+        for edit in [EDIT_A, EDIT_B] {
+            let length = append(&mut doc, edit).length;
+            if !exchange {
+                no_exchange();
+            }
+            if local {
+                hooks::on("s3-staged", || {
+                    hooks::take_read();
+                    Ok(())
+                });
+                hooks::on("s4-checked", move || {
+                    // Only the staged revision, never the old destination.
+                    let read = hooks::take_read();
+                    eprintln!("Save compared {read} bytes for {length} staged bytes");
+                    assert_eq!(read, length);
+                    Ok(())
+                });
+            }
+            hooks::on("installed-compare", || panic!("the new file is read"));
+            assert_saved(&save(&mut doc));
         }
-        if doc.snapshot().baseline_approval().is_some() {
-            hooks::on("s3-staged", || {
-                hooks::take_read();
-                Ok(())
-            });
-            hooks::on("s4-checked", || {
-                // Only the existing staged-revision comparison, no destination read.
-                let read = hooks::take_read();
-                assert_eq!(read, (ORIGINAL.len() + EDIT_A.len()) as u64);
-                eprintln!("Save with lasting approval compared {read} staged bytes");
-                Ok(())
-            });
-        }
-        hooks::on("installed-compare", || panic!("the new file is read"));
-        let result = save(&mut doc);
         hooks::clear();
-        assert_saved(&result);
     }
 }
 
