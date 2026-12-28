@@ -1368,7 +1368,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
             let target = target_id.as_deref().and_then(|id| view.tab(id));
             let mut result = json!({"activeTabId": view.active_tab,
                 "targetTabId": target.map(|t| t.tab_id.clone()),
-                "example": action_example(id),
+                "example": action_example(id, target.map(|t| t.tab_id.as_str())),
                 "capability": descriptor(template, target, true)});
             if id.starts_with("bookmarks.") {
                 result["exampleNote"] = "Example revisions and paths are invented. Use the latest bookmarks.read result.".into();
@@ -1410,8 +1410,12 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
     Ok(tool_result(data))
 }
 
-fn action_example(id: &str) -> Value {
+fn action_example(id: &str, tab: Option<&str>) -> Value {
     let input = match id {
+        "view.activate_tab" => json!({"tabId":tab.unwrap_or("<tabId>")}),
+        "annotation.create_note_at_point" => json!({"pageX":0.5,"pageY":0.5}),
+        "page_labels.apply_range" => json!({"startPage":1,"style":"D"}),
+        "page_labels.set_labels" => json!({"labels":["i"]}),
         "document.set_opening_page" => json!({"page": 1}),
         "page_labels.preview" | "page_labels.apply_plan" => {
             json!({"ranges":[{"startPage":1,"style":"D"}]})
@@ -1459,7 +1463,7 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     let Some(cap) = template(id) else {
         return format!(
             "{error}\nUse evb_list_capabilities to choose an id. Example: {}",
-            action_example("workspace.snapshot")
+            action_example("workspace.snapshot", None)
         );
     };
     if name == "evb_read_action" && cap["risk"] != "read" {
@@ -1473,7 +1477,7 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     format!(
         "{error}\n{}{note}\nExample: {}",
         advertise::line(cap),
-        action_example(id)
+        action_example(id, tab_of(arguments).as_deref())
     )
 }
 

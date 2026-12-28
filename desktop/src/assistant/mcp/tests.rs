@@ -101,6 +101,29 @@ fn page_capture_accepts_reads_and_legacy_runs() {
 }
 
 #[test]
+fn described_examples_supply_the_required_positions_labels_and_target() {
+    let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r1")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let example = |id: &str| {
+        tool(&cx, "evb_describe_capability", json!({"id":id,"tabId":"b"}))["structuredContent"]["example"].clone()
+    };
+    for id in ["page_labels.apply_range", "page_labels.set_labels"] {
+        crate::page_labels::plan::parse(id, example(id)["input"].as_object().unwrap(), 4).unwrap();
+    }
+    let note = example("annotation.create_note_at_point");
+    for axis in ["pageX", "pageY"] {
+        assert!((0.0..=1.0).contains(&note["input"][axis].as_f64().unwrap()));
+    }
+    let activation = tool(&cx, "evb_run_action", example("view.activate_tab"));
+    assert_eq!(activation["structuredContent"]["activeTabId"], "b");
+}
+
+#[test]
 fn compact_discovery_does_not_allow_invalid_actions() {
     let cx = Context {
         identity: &identity(),
