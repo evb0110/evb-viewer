@@ -438,6 +438,7 @@ pub enum TabEvent {
     OpenInNewTab(PathBuf),
     /// What became of files dropped on the page list, when not all of them went in.
     DropNotice(String),
+    CommandRefused(&'static str),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -561,6 +562,7 @@ pub(super) struct Tab {
     attached: bool,
     _observe: Option<Subscription>,
     _scan_progress: Option<Subscription>,
+    _draft_receipt: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -1676,6 +1678,12 @@ impl Viewer {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
+        self.tab._draft_receipt = Some(cx.subscribe(
+            &shared,
+            |viewer, _, event: &document::DraftReceiptChanged, cx| {
+                viewer.draft_receipt_changed(event, cx);
+            },
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
         crate::assistant::runtime::schedule_retire_documents(cx);
@@ -2026,6 +2034,23 @@ impl Viewer {
         }
     }
 
+    fn draft_receipt_changed(
+        &mut self,
+        event: &document::DraftReceiptChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let clear = self.tab.lost_work.is_some()
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).directory().is_some());
+        if clear {
+            self.tab.lost_work = None;
+        }
+        if clear || event.refresh || self.controls.confirming_close() || self.save_hangs(cx) {
+            cx.notify();
+        }
+    }
+
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
     /// so page commands chosen before then name the pages where they were (T3).
     pub(crate) fn shown_generation(&self) -> u64 {
@@ -2262,6 +2287,7 @@ impl Viewer {
         }
         self.tab._observe = None;
         self.tab._scan_progress = None;
+        self.tab._draft_receipt = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -3403,6 +3429,12 @@ pub(super) mod tests {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
+        viewer.tab._draft_receipt = Some(cx.subscribe(
+            &shared,
+            |viewer, _, event: &document::DraftReceiptChanged, cx| {
+                viewer.draft_receipt_changed(event, cx);
+            },
+        ));
         let (edits, lease) = {
             let shared = shared.read(cx);
             (shared.edits.clone(), shared.lease_for(&grant.path))
@@ -4145,6 +4177,7 @@ pub(super) mod tests {
         let [early, late] = cx.update(|cx| {
             use crate::workspace::{checkpoint, window};
             let stored = checkpoint::Stored {
+                partial: false,
                 directories: [("alpha".into(), id.clone())].into(),
                 workspace: checkpoint::Workspace {
                     native_placement: None,
@@ -4370,8 +4403,13 @@ pub(super) mod tests {
             test_tab("linked", shared, &grant, window, cx)
         });
         let mut note = NoteDraft::new(0, PAGE, [30., 50., 160., 90.], 12.).unwrap();
-        for (text, warning) in [("newest", true), ("newest final", false)] {
-            if !warning {
+        for (text, warning) in [
+            ("newest", true),
+            ("newest final", false),
+            ("another edit", false),
+        ] {
+            let before = cx.read(|cx| view.read(cx).shared_changed_count());
+            if !warning && root.is_file() {
                 fs::remove_file(&root).unwrap();
             }
             note.text = text.into();
@@ -4382,6 +4420,9 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
+            if text == "another edit" {
+                assert_eq!(cx.read(|cx| view.read(cx).shared_changed_count()), before);
+            }
             cx.update(|_, cx| {
                 view.update(cx, |v, cx| {
                     assert_eq!(v.note_draft(cx).as_ref(), Some(&note));
@@ -7694,6 +7735,94 @@ pub(super) mod tests {
         let new_revision = engine::file_revision(&path).unwrap();
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn draft_receipts_leave_both_panes_current_without_reprojecting(cx: &mut TestAppContext) {
+        let (host, cx) = linked(cx, "draft-receipts");
+        let (shared, panes, dir) = cx.read(|cx| {
+            let host = host.read(cx);
+            (
+                host.shared.clone(),
+                [host.a.clone(), host.b.clone()],
+                host.dir.clone(),
+            )
+        });
+        let paints = panes.each_ref().map(|view| {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = count.clone();
+            let sub = cx.update(|_, cx| cx.observe(view, move |_, _| seen.set(seen.get() + 1)));
+            (count, sub)
+        });
+        let counts = |cx: &gpui::App| panes.each_ref().map(|v| v.read(cx).shared_changed_count());
+        let receipt = |cx: &mut gpui::VisualTestContext, proven, result, projection, refresh| {
+            let before = cx.read(counts);
+            for (count, _) in &paints {
+                count.set(0);
+            }
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.deliver_draft_receipt_for_test(proven, result, projection, cx);
+                })
+            });
+            assert_eq!(cx.read(counts), before);
+            for (count, _) in &paints {
+                assert_eq!(count.get() != 0, refresh);
+            }
+        };
+        cx.update(|_, cx| {
+            panes[0].update(cx, |view, _| {
+                view.tab.lost_work = Some(LostWork {
+                    directory: "old".into(),
+                    source_ref: None,
+                });
+            })
+        });
+        let stored = || Ok(Some("current".to_owned()));
+        receipt(cx, false, stored(), None, true);
+        assert!(cx.read(|cx| panes[0].read(cx).tab.lost_work.is_none()));
+
+        for undo in [false, true] {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let mut edits = doc.edits.clone().unwrap();
+                    if undo {
+                        assert!(edits.undo());
+                    } else {
+                        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                        note.text = "Review".into();
+                        edits.accept_sticky(note).unwrap();
+                    }
+                    assert!(doc.set_edits("tab-a", edits, cx));
+                })
+            });
+            receipt(cx, false, stored(), None, false);
+            for pane in &panes {
+                let edits = cx.read(|cx| pane.read(cx).edit_snapshot().unwrap().1);
+                assert_eq!(edits.live().count(), usize::from(!undo));
+            }
+        }
+        receipt(cx, true, stored(), None, true);
+        assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+        receipt(cx, false, Err(Error::new("io", "disk full")), None, true);
+        for pane in &panes {
+            assert!(cx.update(|_, cx| pane.update(cx, |v, cx| v.notice(cx).is_some())));
+        }
+        receipt(cx, false, stored(), None, true);
+        for pane in &panes {
+            assert!(cx.update(|_, cx| pane.update(cx, |v, cx| v.notice(cx).is_none())));
+        }
+
+        let before = cx.read(counts);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let mut projection = doc.edits.as_ref().unwrap().projection();
+                projection.destination = dir.join("moved.pdf");
+                doc.deliver_draft_receipt_for_test(false, stored(), Some(projection), cx);
+            })
+        });
+        assert_eq!(cx.read(counts), before.map(|n| n + 1));
         let _ = fs::remove_dir_all(dir);
     }
 

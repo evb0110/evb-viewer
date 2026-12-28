@@ -1160,6 +1160,7 @@ export default {
     annotations: {
         externalLink: 'Link zu {url}',
         internalLink: 'Link zu einer anderen Stelle in diesem Dokument',
+        noClipboardImage: 'Die Zwischenablage enthält kein unterstütztes Bild.',
         clipboardImageReadBlocked:
             'Der Browser hat das Lesen der Zwischenablage blockiert. Drücken Sie Strg+V (⌘V auf dem Mac), um das Bild einzufügen.',
         toolDefaults: 'Werkzeugvorgaben',
@@ -2491,6 +2492,7 @@ export default {
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
         visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
         keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
+        fieldDetached: 'Einige Formularfelder können nicht mehr bearbeitet werden.',
         importDisabled: 'Der Formulardatenimport wurde deaktiviert.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',

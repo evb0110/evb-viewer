@@ -2712,7 +2712,7 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
             save(&mut doc);
         }
         "save-foreign" | "save-foreign-sequence" => {
-            foreign::change_at("s3-staged", &fixture.files.join("Book.pdf"));
+            foreign::change_at("s4-checked", &fixture.files.join("Book.pdf"));
             if scenario == "save-foreign-sequence" {
                 foreign::no_exchange();
             }
@@ -2721,7 +2721,7 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
         "save-as-foreign" | "save-as-approved" => {
             let target = fixture.files.join("Other.pdf");
             if scenario == "save-as-foreign" {
-                foreign::change_at("s3-staged", &target);
+                foreign::change_at("s4-checked", &target);
             }
             let fact = witness::path_fact(&target).unwrap().unwrap();
             doc.save(SaveOptions {

@@ -90,8 +90,11 @@ pub(crate) fn content_of_file_checked(
     check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<String> {
     let mut hasher = ContentHasher::default();
-    read_first_checked(file, length, check, |bytes| hasher.update(bytes))?;
     check()?;
+    read_first(file, length, |bytes| {
+        hasher.update(bytes);
+        check()
+    })?;
     Ok(hasher.finish())
 }
 
@@ -109,14 +112,10 @@ pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io:
     let mut hasher = ContentHasher::default();
     for group in prefixes.chunk_by(|a, b| a.0 == b.0) {
         let length = group[0].0;
-        read_next(
-            &mut file,
-            &mut buffer,
-            hasher.size,
-            length,
-            &|| Ok(()),
-            |bytes| hasher.update(bytes),
-        )?;
+        read_next(&mut file, &mut buffer, hasher.size, length, |bytes| {
+            hasher.update(bytes);
+            Ok(())
+        })?;
         // Finishing chains a partial block. Longer prefixes still need those bytes in the carry.
         let actual = hasher.clone().finish();
         if group.iter().any(|&(_, expected)| actual != expected) {
@@ -129,23 +128,21 @@ pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io:
 /// The SHA-256 of exactly the first `length` bytes of `path`.
 pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
     let mut hash = Sha256::new();
-    read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
+    read_first(&mut File::open(path)?, length, |bytes| {
+        hash.update(bytes);
+        Ok(())
+    })?;
     Ok(hex(&hash.finalize()))
 }
 
-pub(crate) fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
-    read_first_checked(file, length, &|| Ok(()), each)
-}
-
-fn read_first_checked(
+pub(crate) fn read_first(
     file: &mut File,
     length: u64,
-    check: &dyn Fn() -> io::Result<()>,
-    each: impl FnMut(&[u8]),
+    each: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
-    read_next(file, &mut vec![0; READ_BYTES], 0, length, check, each)
+    read_next(file, &mut vec![0; READ_BYTES], 0, length, each)
 }
 
 fn read_next(
@@ -153,12 +150,10 @@ fn read_next(
     buffer: &mut [u8],
     start: u64,
     length: u64,
-    check: &dyn Fn() -> io::Result<()>,
-    mut each: impl FnMut(&[u8]),
+    mut each: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut left = length - start;
     while left > 0 {
-        check()?;
         let want = READ_BYTES.min(usize::try_from(left).unwrap_or(READ_BYTES));
         let read = fill(file, &mut buffer[..want])?;
         if read == 0 {
@@ -169,7 +164,7 @@ fn read_next(
         }
         #[cfg(test)]
         super::drill::testing::count_read(read as u64);
-        each(&buffer[..read]);
+        each(&buffer[..read])?;
         left -= read as u64;
     }
     Ok(())
@@ -225,7 +220,13 @@ impl<T> Look<T> {
 
     /// Waits until the volume's clock has left the step in which this look saw the file.
     fn wait(&self) {
-        let left = clock_step(&self.seen.approval).saturating_sub(self.at.elapsed());
+        self.seen.wait_since(self.at);
+    }
+}
+
+impl Seen {
+    fn wait_since(&self, at: Instant) {
+        let left = clock_step(&self.approval).saturating_sub(at.elapsed());
         if !left.is_zero() {
             let _ = super::drill::point("clock-wait");
             std::thread::sleep(left);
@@ -577,6 +578,14 @@ impl Seen {
         }
     }
 
+    /// A local change time exists but was too recent at opening to stand for the bytes.
+    pub(crate) fn recent_local(&self, file: &File) -> bool {
+        !self.is_lasting
+            && tells_last_change(&self.approval)
+            && file_id(self.fact()).is_some()
+            && keeps_our_time(file)
+    }
+
     pub fn proves(&self, now: &str) -> bool {
         self.is_lasting && self.approval == now
     }
@@ -585,6 +594,24 @@ impl Seen {
     /// to compare, which cannot authorize skipping a later content check.
     pub fn admits(&self, file: &File) -> bool {
         approval_of_file(file).is_ok_and(|now| now == self.approval)
+    }
+
+    /// On a weak clock compare a second read of the held file, even if its name now refers elsewhere.
+    pub fn confirms_copy(
+        &self,
+        file: &mut File,
+        started: Instant,
+        digest: &str,
+    ) -> io::Result<bool> {
+        if !self.admits(file) {
+            return Ok(false);
+        }
+        if self.is_lasting {
+            return Ok(true);
+        }
+        self.wait_since(started);
+        let length = file.metadata()?.len();
+        Ok(content_of_file(file, length)? == digest && self.admits(file))
     }
 
     pub fn fact(&self) -> &str {
