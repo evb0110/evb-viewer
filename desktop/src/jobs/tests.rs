@@ -136,7 +136,11 @@ fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
         owner,
         job: json!({ "kind": "fake", "options": options }),
         inputs: Vec::new(),
-        resumable,
+        storage: if resumable {
+            Storage::Resume
+        } else {
+            Storage::Scratch
+        },
     }
 }
 
@@ -1312,5 +1316,126 @@ fn adoption_has_room_from_pruned_checkpoint_before_releasing_output() {
     fs::copy(&output.path, &adopted).unwrap();
     assert_eq!(fs::read(adopted).unwrap(), b"pages 1");
     drop(output);
+    cleanup_done();
+}
+
+fn finished_run(fixture: &Fixture, profile: &Path) -> Output {
+    let supervisor = fixture.supervisor(1);
+    let (tx, rx) = mpsc::channel();
+    let mut job = spec(1, json!({"output":true}), true);
+    job.storage = Storage::Result(profile.to_owned());
+    supervisor.submit(job, tx).unwrap();
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx).report
+    else {
+        panic!("expected a finished result")
+    };
+    assert!(
+        output
+            .path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("done-0")
+            .exists()
+    );
+    output
+}
+
+#[test]
+fn crash_recovery_distinguishes_finalizing_and_waiting() {
+    const CHILD: &str = "EVB_TEST_FINISHED_PROFILE";
+    if let Some(root) = env::var_os(CHILD) {
+        let fixture = Fixture::new("finished-child");
+        let profile = PathBuf::from(root);
+        let output = finished_run(&fixture, &profile);
+        fs::write(
+            profile.join("path"),
+            output.path.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        if env::var_os("EVB_TEST_VALIDATED").is_some() {
+            output
+                .validated(json!({"basis":"revision-1","pages":[1,2]}))
+                .unwrap();
+        }
+        drop(fixture);
+        std::process::exit(75);
+    }
+    for validated in [false, true] {
+        let fixture = Fixture::new(&format!("finished-{validated}"));
+        let profile = fixture.root.clone();
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "jobs::tests::crash_recovery_distinguishes_finalizing_and_waiting",
+            ])
+            .env(CHILD, &profile);
+        if validated {
+            command.env("EVB_TEST_VALIDATED", "yes");
+        }
+        let child = command.output().unwrap();
+        assert_eq!(child.status.code(), Some(75), "{child:?}");
+        let path = PathBuf::from(fs::read_to_string(profile.join("path")).unwrap());
+        assert!(path.exists());
+        // An older supervisor only knows its original two scratch namespaces.
+        fixture.supervisor(1).sweep();
+        let mut recovered = Output::recover(&profile);
+        assert_eq!(recovered.len(), usize::from(validated));
+        if let Some((output, receipt)) = recovered.pop() {
+            assert_eq!(receipt["action"]["basis"], "revision-1");
+            assert_eq!(output.path, path);
+            assert_eq!(fs::read(&path).unwrap(), b"pages 1");
+            assert!(Output::recover(&profile).is_empty());
+            output.retire().unwrap();
+            drop(output);
+            cleanup_done();
+            assert!(!path.exists());
+        } else {
+            let output = finished_run(&fixture, &profile);
+            assert_eq!(output.path, path);
+            drop(output);
+            cleanup_done();
+        }
+    }
+}
+
+#[test]
+fn identical_results_survive_sweep_and_retire_independently() {
+    let fixture = Fixture::new("waiting");
+    let profile = &fixture.root;
+    let first = finished_run(&fixture, profile);
+    first.validated(json!({"basis":"a"})).unwrap();
+    let original = first.path.clone();
+    drop(first);
+    cleanup_done();
+    let store = DirCheckpoints::new(&profile.join("finished-v1"));
+    assert_eq!(store.sweep(Duration::ZERO), 0);
+    let second = finished_run(&fixture, profile);
+    assert_ne!(second.path, original);
+    second.validated(json!({"basis":"b"})).unwrap();
+    drop(second);
+    cleanup_done();
+    let mut results = Output::recover(profile);
+    assert_eq!(results.len(), 2);
+    assert_ne!(results[0].1["id"], results[1].1["id"]);
+    let (discarded, _) = results.pop().unwrap();
+    let gone = discarded.path.clone();
+    discarded.retire().unwrap();
+    drop(discarded);
+    let held = results[0].0.path.clone();
+    drop(results);
+    cleanup_done();
+    assert!(!gone.exists());
+    assert!(held.exists());
+    fs::write(&held, b"pages 2").unwrap();
+    assert!(Output::recover(profile).is_empty());
+    assert!(held.exists());
+    fs::write(&held, b"pages 1").unwrap();
+    assert_eq!(Output::recover(profile).len(), 1);
     cleanup_done();
 }

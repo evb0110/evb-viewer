@@ -387,7 +387,7 @@ pub fn combine(
                 owner,
                 job,
                 inputs: files,
-                resumable: false,
+                storage: crate::jobs::Storage::Scratch,
             };
             let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
@@ -403,7 +403,7 @@ pub fn combine(
         owner,
         job,
         inputs: effective,
-        resumable: false,
+        storage: crate::jobs::Storage::Scratch,
     };
     let mut done = 0;
     let mut place = Counter::new(inputs.len());

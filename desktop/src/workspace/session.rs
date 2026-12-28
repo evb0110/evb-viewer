@@ -344,6 +344,7 @@ const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
 pub struct Session {
+    finished: Vec<(crate::jobs::Output, serde_json::Value)>,
     writer: Option<Writer>,
     pub store: Option<Store>,
     profile: Option<PathBuf>,
@@ -465,6 +466,7 @@ pub fn install(
     let install_about_close_hook = !cx.has_global::<Session>();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
+        finished: Vec::new(),
         writer,
         store,
         recent,
@@ -3323,18 +3325,22 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    let mut recovery = match profile_dir.clone() {
+    let (mut recovery, finished) = match profile_dir.clone() {
         Some(profile) => {
             cx.background_executor()
                 .spawn(async move {
                     // A log saved without the store leaves its record in the profile.
                     let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
-                    crate::output::recover(roots.into_iter().flatten())
+                    (
+                        crate::output::recover(roots.into_iter().flatten()),
+                        crate::jobs::Output::recover(&profile),
+                    )
                 })
                 .await
         }
         None => Default::default(),
     };
+    cx.update(|cx| cx.global_mut::<Session>().finished.extend(finished));
     let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
     recovery.extend(from_next);
     let checkpoints = cx.update(|cx| {

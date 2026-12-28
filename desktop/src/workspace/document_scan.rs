@@ -284,6 +284,7 @@ impl SharedDocument {
         };
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
+        let profile = session::profile(cx);
         let name = output::path(&self.destination(), partial);
         let running = self
             .scan
@@ -305,6 +306,7 @@ impl SharedDocument {
                 &supervisor,
                 owner,
                 job::Cleanup {
+                    profile: profile.clone(),
                     basis: &basis,
                     output_edits: Some(&output_edits),
                     options: &options,
@@ -318,15 +320,34 @@ impl SharedDocument {
             );
             drop(lease);
             let result = match cleaned {
-                Ok(cleaned) if !stop.stopped() => edits
-                    .generated(name.clone(), &cleaned.output.path)
-                    .map(|made| (made, cleaned.summary, name))
-                    .map_err(|error| {
-                        crate::app_log::error(&format!(
-                            "cannot store scan cleanup output: {error}"
-                        ));
-                        RunEnd::Failed(store_failure_key(&error), None)
-                    }),
+                Ok(cleaned) if !stop.stopped() => {
+                    let action = json!({"kind":"scan-convert", "name":name,
+                        "summary":cleaned.summary, "revision":basis.file_revision,
+                        "generation":generation, "copyOf":basis.copy_of});
+                    let record = |status: std::io::Result<()>| {
+                        if let Err(error) = status {
+                            crate::app_log::error(&format!("scan result receipt: {error}"));
+                        }
+                    };
+                    if profile.is_some() {
+                        record(cleaned.output.validated(action));
+                    }
+                    let made = edits.generated(name.clone(), &cleaned.output.path);
+                    if profile.is_some() {
+                        if made.is_ok() {
+                            record(cleaned.output.retire());
+                        } else {
+                            cleaned.output.defer();
+                        }
+                    }
+                    made.map(|made| (made, cleaned.summary, name))
+                        .map_err(|error| {
+                            crate::app_log::error(&format!(
+                                "cannot store scan cleanup output: {error}"
+                            ));
+                            RunEnd::Failed(store_failure_key(&error), None)
+                        })
+                }
                 Ok(_) | Err(None) => Err(RunEnd::Stopped),
                 Err(Some(error)) => {
                     crate::app_log::error(&format!(

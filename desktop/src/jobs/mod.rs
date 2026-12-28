@@ -81,8 +81,14 @@ pub struct Spec {
     /// The engine `job` value, such as `{"kind": "ocr", "options": …}`.
     pub job: Value,
     pub inputs: Vec<PathBuf>,
-    /// Runs in a checkpoint slot so a retry resumes where it stopped.
-    pub resumable: bool,
+    pub storage: Storage,
+}
+
+pub enum Storage {
+    Scratch,
+    Resume,
+    /// Hold checkpoints through validation and adoption under the claimed profile.
+    Result(PathBuf),
 }
 
 /// The finished file keeps its original workspace locked until the caller is done.
@@ -1222,15 +1228,18 @@ impl Shared {
             Ending::Failed { error, retryable }
         };
         // A resumable job runs in its checkpoint slot when it can claim it.
-        let slot = match spec.resumable {
-            true => {
-                let identity = Identity {
-                    key: checkpoint::key(&spec.job, &spec.inputs),
-                    engine: self.engine_identity.clone(),
-                };
-                self.checkpoints.claim(&identity, attempt).ok().flatten()
-            }
-            false => None,
+        let resumable = !matches!(spec.storage, Storage::Scratch);
+        let identity = || Identity {
+            key: checkpoint::key(&spec.job, &spec.inputs),
+            engine: self.engine_identity.clone(),
+        };
+        let slot = match &spec.storage {
+            Storage::Scratch => None,
+            Storage::Resume => self.checkpoints.claim(&identity(), attempt).ok().flatten(),
+            Storage::Result(profile) => match Slot::for_result(profile, identity(), attempt) {
+                Ok(slot) => Some(slot),
+                Err(error) => return failed(error.into(), true),
+            },
         };
         let scratch = match slot {
             Some(_) => None,
@@ -1288,13 +1297,13 @@ impl Shared {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // PR-P07: kill stalled engine after inactivity timeout.
                     let proven = process.kill().is_ok();
-                    self.release(slot, scratch, spec.resumable, proven);
+                    self.release(slot, scratch, resumable, proven);
                     return failed(
                         Error::new(
                             "timeout",
                             "The background job stopped reporting progress and timed out.",
                         ),
-                        spec.resumable,
+                        resumable,
                     );
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1314,7 +1323,9 @@ impl Shared {
                 let output = if let Some(name) = result.output {
                     let path = dir.join(name);
                     let holder = if let Some(slot) = slot {
-                        slot.prune(&path);
+                        if !matches!(spec.storage, Storage::Result(_)) {
+                            slot.prune(&path);
+                        }
                         Workspace::Checkpoint(self.checkpoints.clone(), slot)
                     } else {
                         scratch::keep_result(&dir, &path);
@@ -1338,7 +1349,7 @@ impl Shared {
                 // A failed or crashed engine keeps its checkpoint for a retry.
                 let proven = process.kill().is_ok();
                 self.release(slot, scratch, true, proven);
-                failed(error, spec.resumable)
+                failed(error, resumable)
             }
         }
     }

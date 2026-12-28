@@ -155,36 +155,32 @@ impl Drop for OwnedScratch {
     }
 }
 
-/// After a successful engine exit only the reported file is handed to
-/// the caller. Prune siblings before adoption needs room for another copy.
-/// Never descend through links or remove anything on an unproven path.
+/// A regular file reached without links, including exact spelling on
+/// case-insensitive filesystems. Shared by recovery and sibling pruning.
+pub(super) fn result_path(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut path = root.to_owned();
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else {
+            return None;
+        };
+        let mut entries = fs::read_dir(&path).ok()?.flatten();
+        if !entries.any(|entry| entry.file_name() == name) {
+            return None;
+        }
+        path.push(name);
+        if path.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    path.is_file().then_some(path)
+}
+
 pub(super) fn keep_result(root: &Path, output: &Path) {
     let Ok(relative) = output.strip_prefix(root) else {
         return;
     };
-    let mut dir = root.to_owned();
-    for step in relative.components() {
-        let std::path::Component::Normal(name) = step else {
-            return;
-        };
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return;
-        };
-        // Confirm exact spelling even on case-insensitive filesystems.
-        if !entries.flatten().any(|entry| entry.file_name() == name) {
-            return;
-        }
-        dir.push(name);
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
-            return;
-        };
-        if dir == output {
-            if !meta.is_file() {
-                return;
-            }
-        } else if !meta.is_dir() {
-            return;
-        }
+    if result_path(root, relative).is_none() {
+        return;
     }
     for child in output.ancestors().take_while(|p| *p != root) {
         let Some(parent) = child.parent() else { break };

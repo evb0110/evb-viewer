@@ -7,6 +7,7 @@
 //! `CheckpointStore` is the seam for M12: the store can back it later with
 //! its own records. `DirCheckpoints` keeps the BASE layout, one directory
 //! per key under `engine-checkpoints`.
+mod waiting;
 use super::scratch::{OWNER_FILE, clear, lock_owner, private_dir, release};
 use crate::store::witness;
 use serde::{Deserialize, Serialize};
@@ -192,7 +193,7 @@ impl DirCheckpoints {
         }
     }
 
-    fn lock(dir: &Path) -> io::Result<Option<File>> {
+    fn lock(dir: &Path, waiting: bool) -> io::Result<Option<File>> {
         let Some(owner) = lock_owner(dir)? else {
             return Ok(None);
         };
@@ -202,7 +203,8 @@ impl DirCheckpoints {
         let current = witness::path_stat(&dir.join(OWNER_FILE))?;
         Ok(current
             .is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino))
-            .then_some(owner))
+            .then_some(owner)
+            .filter(|_| Slot::waiting(dir) == waiting))
     }
 
     /// Discard the contents and unlink the owner while still holding it.
@@ -257,7 +259,7 @@ impl DirCheckpoints {
             if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            let Ok(Some(owner)) = Self::lock(&dir) else {
+            let Ok(Some(owner)) = Self::lock(&dir, false) else {
                 continue;
             };
             // A finished slot can outlive the cleanup worker at shutdown.
@@ -302,7 +304,7 @@ impl CheckpointStore for DirCheckpoints {
         let dir = self.root.join(&identity.key);
         private_dir(&self.root)?;
         private_dir(&dir)?;
-        let Some(owner) = Self::lock(&dir)? else {
+        let Some(owner) = Self::lock(&dir, false)? else {
             return Ok(None);
         };
         let previous = fs::read(dir.join(RECORD_FILE))
@@ -327,11 +329,14 @@ impl CheckpointStore for DirCheckpoints {
     }
 
     fn settle(&self, mut slot: Slot, keep: bool) {
+        if Slot::waiting(&slot.dir) {
+            return;
+        }
         if keep {
-            // Touch the record so the sweep counts the age from now.
-            if let Ok(bytes) = fs::read(slot.dir.join(RECORD_FILE)) {
-                let _ = fs::write(slot.dir.join(RECORD_FILE), bytes);
-            }
+            let _ = File::options()
+                .write(true)
+                .open(slot.dir.join(RECORD_FILE))
+                .and_then(|file| file.set_modified(SystemTime::now()));
             let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
             let seen = Seen::now(&slot.dir, Duration::ZERO);
             known.slots.insert(slot.dir.clone(), seen);
@@ -503,7 +508,7 @@ mod tests {
         let store = DirCheckpoints::new(&root);
         let dir = store.root.join("a".repeat(64));
         fs::create_dir_all(&dir).unwrap();
-        let owner = DirCheckpoints::lock(&dir).unwrap().unwrap();
+        let owner = DirCheckpoints::lock(&dir, false).unwrap().unwrap();
         assert_eq!(store.sweep(Duration::ZERO), 0);
         assert!(dir.exists());
         fs::create_dir(dir.join(RECORD_FILE)).unwrap();
