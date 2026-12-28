@@ -603,37 +603,43 @@ impl Options {
         }
     }
 
-    /// Sets document layout mode, clearing any inherited all-pages layout default and pruning
-    /// explicit page overrides that now match the document mode while preserving distinct
-    /// per-page exceptions (matching Stable's `updateScopeLayout`).
+    /// The first edit of a page copies all defaults. Only a field that differs from
+    /// its old default is a page-specific choice when the book setting changes.
     pub fn set_document_layout(&mut self, layout_mode: LayoutMode) {
         self.layout_mode = layout_mode;
-        self.page_override_defaults.layout_override = PageLayout::Auto;
-        let matching_override = match layout_mode {
+        let inherited = self.page_override_defaults.layout_override;
+        let matching = match layout_mode {
             LayoutMode::ForceSingle => PageLayout::Single,
             LayoutMode::ForceTwoPage => PageLayout::Spread,
             LayoutMode::Auto => PageLayout::Auto,
         };
-        let pages: Vec<u32> = self.page_overrides.keys().copied().collect();
-        for page in pages {
-            let mut value = self.page(page);
-            if value.layout_override == matching_override {
-                value.layout_override = PageLayout::Auto;
+        self.edit_all_pages(|page| {
+            if page.layout_override == inherited || page.layout_override == matching {
+                page.layout_override = PageLayout::Auto;
             }
-            self.set_page(page, value);
-        }
+        });
     }
 
-    /// Sets document margins, clearing any inherited all-pages margin default and normalizing
-    /// explicit page overrides that now equal the document margins (matching Stable's
-    /// `updateScopeMargins` / `updateMargin`).
     pub fn set_document_margins(&mut self, margins: Margins) {
         self.margins_mm = margins.clamped();
-        self.page_override_defaults.margins_mm = None;
-        let pages: Vec<u32> = self.page_overrides.keys().copied().collect();
-        for page in pages {
-            let value = self.page(page);
-            self.set_page(page, value);
+        let inherited = self.page_override_defaults.margins_mm;
+        self.edit_all_pages(|page| {
+            if page.margins_mm == inherited {
+                page.margins_mm = None;
+            }
+        });
+    }
+
+    pub fn set_document_output(&mut self, mode: OutputMode) {
+        self.preserve_original_quality = false;
+        self.output_mode = mode;
+        let inherited = self.page_override_defaults.output_mode_override;
+        if inherited.is_some() {
+            self.edit_all_pages(|page| {
+                if page.output_mode_override == inherited {
+                    page.output_mode_override = None;
+                }
+            });
         }
     }
 

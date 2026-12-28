@@ -208,3 +208,7 @@ fn filter_fold_edge_fragments_with_removed_and_source(
 }
 
 include!("../render_tests.rs");
+
+#[path = "../../../tests/support/authored.rs"]
+mod authored;
+mod rail_modes;

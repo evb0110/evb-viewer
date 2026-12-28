@@ -85,7 +85,7 @@ impl Viewer {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         let (has_attachments, has_metadata) = extras.unwrap_or((true, true));
         if !has_attachments && !has_metadata {
-            self.extract_pages_with_options(targets, ExtractOptions::default(), agent, cx);
+            self.confirm_extraction(targets, ExtractOptions::default(), agent, window, cx);
             return;
         }
         self.show_panel(
@@ -112,7 +112,22 @@ impl Viewer {
             return;
         };
         let options = extract.options();
-        self.extract_pages_with_options(extract.targets, options, extract.agent, cx);
+        self.confirm_extraction(extract.targets, options, extract.agent, window, cx);
+    }
+
+    fn confirm_extraction(
+        &mut self,
+        targets: Targets,
+        options: ExtractOptions,
+        agent: Option<crate::viewport::agent::PageReceipt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_pdf_copy(window, cx, move |viewer, accepted, _, cx| {
+            if accepted {
+                viewer.extract_pages_with_options(targets, options, agent, cx);
+            }
+        });
     }
 
     pub(super) fn extract_overlay(
@@ -429,6 +444,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(tab_dir);
     }
 
+    #[gpui::test]
+    fn protected_extract_asks_for_copy_only_before_the_picker(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("protected-extract", cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+        });
+        view.update_in(cx, |viewer, _, cx| {
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |doc, _| doc.protected = true);
+            set_catalog_extras(viewer, false, false);
+        });
+        for (answer, picker) in [(1, false), (2, true)] {
+            view.update_in(cx, |viewer, w, cx| {
+                viewer.request_extract_pages(viewer.page_targets(), None, w, cx);
+                assert_eq!(
+                    viewer.unprotected_rows(),
+                    ["dont-show:false", "cancel", "continue", "close"]
+                );
+                viewer.activate_row(answer, 1, w, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.did_prompt_for_new_path(), picker);
+        }
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx)
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .asks_before_save(false, cx)
+            )
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn extract_source_reports_and_strips_extras_through_real_engine() {
@@ -441,6 +496,7 @@ mod tests {
         assert!(catalog.has_metadata);
 
         let source = crate::output::Source {
+            originals: Vec::new(),
             grant: crate::application::grant::Grant::acquire(source_path.clone()).unwrap(),
             destination: source_path.clone(),
             lease: None,
@@ -452,6 +508,28 @@ mod tests {
         };
         let strings = crate::shell::catalog::Strings::default();
         let stop = crate::jobs::Stop::default();
+
+        for (include_attachments, include_metadata) in [(true, false), (false, true)] {
+            let path = dir.join(format!("all-{include_metadata}.pdf"));
+            let copy = source
+                .choose_copy(std::time::SystemTime::now(), path.clone(), &strings)
+                .unwrap();
+            source
+                .extract(
+                    vec![0, 1],
+                    ExtractOptions {
+                        include_attachments,
+                        include_metadata,
+                    },
+                    copy,
+                    &strings,
+                    &stop,
+                )
+                .unwrap();
+            let reopened = crate::engine::read_pdf_catalog(&path).unwrap();
+            assert_eq!(reopened.has_attachments, include_attachments);
+            assert_eq!(reopened.has_metadata, include_metadata);
+        }
 
         let kept_path = dir.join("kept.pdf");
         let kept_copy = source

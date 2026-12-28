@@ -24,17 +24,14 @@ const OPEN: &str = r#"rm -f "$4"
 opener=$2
 record=$4
 patience=$5
-run_open() {
-  out="$record.out"
-  rm -f "$out"
-  # A full or locked disk loses only what the opener says, never the start itself.
-  (: >"$out") 2>/dev/null || out=/dev/null
-  "$opener" "$1" >"$out" 2>&1 </dev/null &
+bounded() {
+  budget=$1; shift
+  "$@" <&3 &
   pid=$!
   (
     sleeper=
     trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; exit 0' TERM
-    sleep "$patience" </dev/null >/dev/null 2>&1 &
+    sleep "$budget" </dev/null >/dev/null 2>&1 &
     sleeper=$!
     wait "$sleeper" 2>/dev/null
     trap - TERM
@@ -47,6 +44,15 @@ run_open() {
   status=$?
   kill "$watcher" 2>/dev/null
   wait "$watcher" 2>/dev/null
+  return "$status"
+}
+run_open() {
+  out="$record.out"
+  rm -f "$out"
+  # A full or locked disk loses only what the opener says, never the start itself.
+  (: >"$out") 2>/dev/null || out=/dev/null
+  bounded "$patience" "$opener" "$1" 3</dev/null >"$out" 2>&1
+  status=$?
   said=$(cat "$out" 2>/dev/null)
   rm -f "$record.out"
   # Only the watcher ends the opener by a signal.
@@ -71,9 +77,11 @@ while kill -0 "$1" 2>/dev/null; do
 done
 failed=$missing
 if run_open "$3"; then
+  deadline=$((SECONDS + patience))
   left=$patience
   while [ "$left" -gt 0 ]; do
     if opened "$3"; then exit; fi
+    if [ "$image_probe" = yes ] && [ "$SECONDS" -ge "$deadline" ]; then break; fi
     left=$((left - 1))
     sleep 1
   done
@@ -83,7 +91,36 @@ if [ -n "$6" ]; then run_open "$6"; fi
 "#;
 
 const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
-opened() { hdiutil info | grep -qF "${1##*/}"; }
+image_probe=yes
+probe() {
+  remaining=$((deadline - SECONDS))
+  cap=$(((patience + 1) / 2))
+  [ "$remaining" -le "$cap" ] || remaining=$cap
+  [ "$remaining" -gt 0 ] || return 124
+  bounded "$remaining" "$@" 3<&0
+}
+query() {
+  printf '%s' "$plist" | probe /usr/bin/xmllint --nonet --xpath "$1" -
+}
+opened() {
+  [ "$SECONDS" -lt "$deadline" ] || return 1
+  failed="Could not confirm that macOS opened the image"
+  plist=$(probe hdiutil info -plist </dev/null) || return 1
+  images='/plist/dict/key[.="images"]/following-sibling::*[1][self::array]'
+  mounted="$images/dict[key[.='system-entities']/following-sibling::*[1]/dict/key[.='mount-point']/following-sibling::*[1][self::string and string-length(.)>0]]"
+  paths="$mounted/key[.='image-path']/following-sibling::*[1][self::string]"
+  count=$(query "concat(name($images), count($paths), count($mounted) = count($paths))") || return 1
+  case "$count" in array*true) count=${count#array}; count=${count%true} ;; *) return 1 ;; esac
+  index=1
+  while [ "$index" -le "$count" ]; do
+    path=$(query "string(($paths)[$index])") || return 1
+    probe /bin/test "$path" -ef "$1"
+    case $? in 0) return 0 ;; 1) ;; *) return 1 ;; esac
+    index=$((index + 1))
+  done
+  failed=$missing
+  return 1
+}
 "#;
 
 /// The app has opened when it has removed `$mark`. While its main program `$main`
@@ -264,6 +301,127 @@ mod tests {
         // The list of open images is that of the whole computer.
         let name = root.file_name().unwrap().to_string_lossy();
         root.join(format!("EVB-Viewer-{}.dmg", name.trim_start_matches('.')))
+    }
+
+    fn probe(root: &Path, script: &str) -> Option<String> {
+        observe(root, script, root, "2")
+    }
+
+    fn observe(root: &Path, script: &str, folder: &Path, seconds: &str) -> Option<String> {
+        let image = root.join("update.dmg");
+        fs::write(&image, "").unwrap();
+        executable(&root.join("hdiutil"), script);
+        executable(&root.join("opener"), "echo open >> opens");
+        let mut observer = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("{IMAGE_OPENED}{OPEN}\nexit 1"),
+                "sh",
+                "999999",
+                "./opener",
+            ])
+            .arg(image)
+            .arg(folder.join(NOT_OPENED))
+            .args([seconds, ""])
+            .current_dir(root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .spawn()
+            .unwrap();
+        let status =
+            within(10, || observer.try_wait().unwrap()).expect("probe exceeded its deadline");
+        let failure = take_failure(folder);
+        assert!(take_failure(folder).is_none());
+        assert_eq!(status.success(), failure.is_none());
+        failure
+    }
+
+    fn image_list(prefix: &str, mounted: bool, others: usize) -> String {
+        let volume = if mounted {
+            "<key>mount-point</key><string>/Volumes/Test</string>"
+        } else {
+            ""
+        };
+        let other = "<dict><key>image-path</key><string>/other.dmg</string><key>system-entities</key><array><dict><key>mount-point</key><string>/Volumes/Other</string></dict></array></dict>".repeat(others);
+        format!(
+            r#"echo "<plist version='1.0'><dict><key>images</key><array>{other}<dict><key>image-path</key><string>$PWD/{prefix}update.dmg</string><key>system-entities</key><array><dict>{volume}</dict></array></dict></array></dict></plist>""#
+        )
+    }
+
+    #[test]
+    fn a_stalled_observation_supersedes_an_earlier_negative() {
+        let (_dir, root) = root();
+        let script = format!(
+            "if [ -e tried ]; then touch stalled; exec sleep 20; fi\ntouch tried\n{}",
+            image_list("", false, 0)
+        );
+        let failure = observe(&root, &script, &root, "4").unwrap();
+        assert!(root.join("stalled").exists());
+        assert!(failure.contains("Could not confirm"), "{failure}");
+    }
+
+    #[test]
+    fn a_delayed_image_list_can_still_confirm_the_mount() {
+        let (_dir, root) = root();
+        let script = format!(
+            "if [ ! -e tried ]; then touch tried; exec sleep 20; fi\n{}",
+            image_list("", true, 0)
+        );
+        assert!(observe(&root, &script, &root, "6").is_none());
+        assert_eq!(fs::read_to_string(root.join("opens")).unwrap(), "open\n");
+    }
+
+    #[test]
+    fn an_unwritable_record_folder_does_not_prevent_mount_detection() {
+        let (_dir, root) = root();
+        let folder = root.join("locked");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = observe(&root, &image_list("", true, 0), &folder, "3");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn an_attached_device_without_a_volume_is_not_mounted() {
+        let (_dir, root) = root();
+        assert!(
+            probe(&root, &image_list("", false, 1))
+                .unwrap()
+                .contains("did not mount")
+        );
+    }
+
+    #[test]
+    fn an_incomplete_scan_of_many_images_is_not_a_negative_observation() {
+        let (_dir, root) = root();
+        let failure = probe(&root, &image_list("", true, 2000)).unwrap();
+        assert!(failure.contains("Could not confirm"), "{failure}");
+    }
+
+    #[test]
+    fn only_the_staged_image_counts_as_mounted() {
+        let (_dir, root) = root();
+        fs::create_dir(root.join("other")).unwrap();
+        fs::write(root.join("other/update.dmg"), "").unwrap();
+        for prefix in ["other/", ""] {
+            let script = image_list(prefix, true, 0);
+            assert_eq!(probe(&root, &script).is_none(), prefix.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stalled_image_probe_is_reaped_and_reported_once() {
+        let (_dir, root) = root();
+        let failure = probe(&root, "echo $$ > pid; trap '' TERM; exec /bin/sleep 20").unwrap();
+        assert!(failure.contains("Could not confirm"));
+        let pid = fs::read_to_string(root.join("pid")).unwrap();
+        assert!(
+            !Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     #[test]

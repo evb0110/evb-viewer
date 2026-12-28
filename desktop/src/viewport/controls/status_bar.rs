@@ -809,7 +809,7 @@ mod tests {
                 (
                     StateSummary::Held {
                         version: "0.1.638".into(),
-                        refusal: false,
+                        key: "updates.restartHeldDescription",
                     },
                     Origin::Manual,
                     false,
