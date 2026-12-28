@@ -937,6 +937,7 @@ impl SharedDocument {
         let file = self.destination();
         // A tab of the same file that just closed may still be storing its choices.
         let storing = session::scan_writes(Some(&file), cx);
+        let witness = self.opening_witness.clone();
         let content = on_disk
             .as_ref()
             .and_then(|on_disk| self.opened_content(on_disk));
@@ -1004,6 +1005,10 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
                 storing.await;
+            }
+            // Finish the opening proof before the one read that identifies this review.
+            if let Some(witness) = witness {
+                let _ = witness.await;
             }
             let read = files::run(place, cx.background_executor(), read).await;
             let _ = this.update(cx, |document, cx| {
