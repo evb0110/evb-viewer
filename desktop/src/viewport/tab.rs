@@ -5219,9 +5219,10 @@ pub(super) mod tests {
                         "rotate-pages-ccw",
                         "crop",
                         "insert-pages-before",
-                        "insert-pages-after"
+                        "insert-pages-after",
+                        "insert-blank-page",
                     ],
-                    "the opening page waits for the catalog the test document has none of"
+                    "page commands are available before the catalog enables Set Opening Page"
                 );
             })
         });
