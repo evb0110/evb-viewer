@@ -341,8 +341,8 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         progress_events: RefCell::new(Vec::new()),
     };
     let error = detect(&short, &opts)
-        .err()
-        .expect("short snapshot must stop the job");
+        .map(|report| report.page_count)
+        .expect_err("short snapshot must stop the job");
     assert!(
         evb_native_support::job::is_io_failure(error.as_ref()),
         "{error}"
@@ -723,10 +723,13 @@ fn a_page_with_too_much_picture_data_is_named_in_the_error(
     let detection = DetectOptions {
         settings: serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}}),
     };
-    let Err(error) = detect(&host, &detection) else {
-        panic!("the page is refused");
-    };
-    assert!(error.to_string().starts_with("Page 1: "), "{error}");
+    // The page is damaged for this tool, the rest of the document is not.
+    detect(&host, &detection)?;
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("record-0"))?)?;
+    let error = record["inspectionError"]
+        .as_str()
+        .expect("the page is refused");
+    assert!(error.starts_with("Page 1: "), "{error}");
     fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -1052,13 +1055,13 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried(
     };
     let make_raster = |wide| {
         let w = if wide { 400 } else { 160 };
-        let mut bytes = format!("P5\n{w} 240\n255\n").into_bytes();
+        let mut bytes = format!("P6\n{w} 240\n255\n").into_bytes();
         let start = bytes.len();
-        bytes.resize(start + w * 240, 255);
+        bytes.resize(start + 3 * w * 240, 255);
         for y in [50, 70, 90, 110, 130, 150, 170] {
             for x in (35..120).step_by(8) {
                 for row in y..y + 7 {
-                    bytes[start + row * w + x..start + row * w + x + 5].fill(20);
+                    bytes[start + 3 * (row * w + x)..start + 3 * (row * w + x + 5)].fill(20);
                 }
             }
         }
@@ -1090,8 +1093,8 @@ fn optional_wide_analysis_io_failure_aborts_and_is_retried(
             },
             |_| Ok(()),
         )
-        .err()
-        .expect("wide-view I/O failure must stop the job");
+        .map(|pages| pages[0].to_string())
+        .expect_err("wide-view I/O failure must stop the job");
         assert_eq!(
             evb_native_support::NativeErrorEnvelope::from_error(error.as_ref()).code,
             evb_native_support::NativeErrorCode::Io

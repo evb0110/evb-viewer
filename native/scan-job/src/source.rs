@@ -1777,7 +1777,7 @@ pub fn raster_pair(
     match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
         Ok(sliced) => {
             if !sliced.complete {
-                return Err(named(partial_slice_error()).into());
+                return Err(named(partial_slice_error()));
             }
             let shared = std::sync::Arc::new(sliced.bytes);
             let primary_region =
@@ -1819,7 +1819,7 @@ pub fn raster_pair(
                 .raster(number, dpi as f64, media, max_pixels)
                 .map_err(named)?
             else {
-                return Err(named(error).into());
+                return Err(named(error));
             };
             let primary = PageRaster::Pixels(primary_bytes);
             let secondary_raster = match secondary {
@@ -1831,17 +1831,17 @@ pub fn raster_pair(
                             .map_err(named)?
                         {
                             Some(bytes) => Some(PageRaster::Pixels(bytes)),
-                            None => return Err(named(error).into()),
+                            None => return Err(named(error)),
                         }
                     } else {
-                        return Err(named(error).into());
+                        return Err(named(error));
                     }
                 }
                 None => None,
             };
             Ok((primary, secondary_raster))
         }
-        Err(error) => Err(named(error).into()),
+        Err(error) => Err(named(error)),
     }
 }
 
