@@ -299,7 +299,7 @@ pub(super) struct Controls {
     /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
     copy_notice: Option<(NoticeText, Option<String>)>,
     /// In-flight background portioned Copy task for multi-page PDF selections.
-    copy_task: Option<gpui::Task<()>>,
+    pub(super) copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
     /// What waits for the window to ask whether to stop OCR.

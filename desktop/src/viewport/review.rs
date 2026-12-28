@@ -312,39 +312,79 @@ fn escape_html(input: &str) -> String {
     out
 }
 
-/// Stable's `formattedReviewText`: `<h2 dir="...">` for headings and `<p dir="...">` otherwise.
-fn formatted_review_html(paragraphs: &[review::Paragraph]) -> String {
+fn formatted_review_html(draft: &Draft) -> Option<String> {
+    use std::fmt::Write as _;
     let mut out = String::new();
-    for paragraph in paragraphs {
-        let tag = if paragraph.kind == Some(Kind::Heading) {
-            "h2"
-        } else {
-            "p"
-        };
-        let dir = match review::direction_of(paragraph) {
-            Direction::Rtl => "rtl",
-            Direction::Ltr => "ltr",
-        };
-        let joined = review::join_lines(&paragraph.text);
-        out.push('<');
-        out.push_str(tag);
-        out.push_str(" dir=\"");
-        out.push_str(dir);
-        out.push_str("\">");
-        out.push_str(&escape_html(&joined));
-        out.push_str("</");
-        out.push_str(tag);
-        out.push('>');
+    let direction = |dir| if dir == Direction::Rtl { "rtl" } else { "ltr" };
+    let paragraphs = |out: &mut String, group: &review::Group| {
+        for &id in &group.paragraphs {
+            let p = &draft.paragraphs[id];
+            let tag = if p.kind == Some(Kind::Heading) {
+                "h2"
+            } else {
+                "p"
+            };
+            let dir = direction(review::direction_of(p));
+            let text = escape_html(&review::join_lines(&p.text));
+            write!(out, r#"<{tag} dir="{dir}">{text}</{tag}>"#).unwrap();
+        }
+    };
+    for region in &draft.regions {
+        let mut cells = std::collections::BTreeMap::new();
+        let mut rows = 0;
+        for group in &region.groups {
+            if let Some(cell) = &group.cell {
+                rows = rows.max(cell.row.saturating_add(cell.row_span.max(1)));
+                cells.insert((cell.row, cell.col), (cell, group));
+            }
+        }
+        if cells.is_empty()
+            || cells.len() != region.groups.len()
+            || rows > crate::ocr::layout::MAX_TABLE_ROWS
+            || region.columns > crate::ocr::layout::MAX_TABLE_COLS as usize
+        {
+            for group in &region.groups {
+                paragraphs(&mut out, group);
+            }
+            continue;
+        }
+        write!(out, r#"<table dir="{}">"#, direction(region.direction)).unwrap();
+        let mut occupied_until = vec![0; region.columns];
+        for row in 0..rows {
+            out.push_str("<tr>");
+            for col in 0..region.columns {
+                if occupied_until[col] > row {
+                    continue;
+                }
+                if let Some((cell, group)) = cells.remove(&(row, col as u32)) {
+                    let height = cell.row_span.max(1).min(rows - row);
+                    let width = (cell.col_span.max(1) as usize).min(region.columns - col);
+                    occupied_until[col..col + width].fill(row + height);
+                    write!(out, r#"<td rowspan="{height}" colspan="{width}">"#).unwrap();
+                    paragraphs(&mut out, group);
+                    out.push_str("</td>");
+                } else {
+                    out.push_str("<td></td>");
+                }
+            }
+            out.push_str("</tr>");
+        }
+        // A misplaced or overlapping cell must never silently drop edited text.
+        if !cells.is_empty() {
+            return None;
+        }
+        out.push_str("</table>");
     }
-    out
+    Some(out)
 }
 
 fn clipboard_item_for_copy(
     page: &Page,
-    paragraphs: &[review::Paragraph],
+    draft: &Draft,
     active: Option<usize>,
     mode: CopyMode,
 ) -> Option<ClipboardItem> {
+    let paragraphs = &draft.paragraphs;
     match mode {
         CopyMode::Paragraph => {
             let paragraph = active.and_then(|i| paragraphs.get(i))?;
@@ -353,24 +393,21 @@ fn clipboard_item_for_copy(
             )))
         }
         CopyMode::Lines => Some(ClipboardItem::new_string(review::lines(page, paragraphs))),
-        CopyMode::Paragraphs => {
-            let joined = paragraphs
-                .iter()
-                .map(|p| review::join_lines(&p.text))
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            Some(ClipboardItem::new_string(joined))
-        }
-        CopyMode::Formatted => {
+        CopyMode::Paragraphs | CopyMode::Formatted => {
             let plain = paragraphs
                 .iter()
                 .map(|p| review::join_lines(&p.text))
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let html = formatted_review_html(paragraphs);
-            // GPUI's ClipboardItem carries plain text plus optional metadata (no text/html MIME
-            // slot); plain text pastes cleanly everywhere and metadata preserves Stable's HTML.
-            Some(ClipboardItem::new_string_with_metadata(plain, html))
+            if mode == CopyMode::Formatted
+                && page.layout.as_ref().is_some_and(|l| !l.regions.is_empty())
+                && let Some(html) = formatted_review_html(draft)
+            {
+                let data = evb_pointer::clipboard::review_metadata(html);
+                Some(ClipboardItem::new_string_with_metadata(plain, data))
+            } else {
+                Some(ClipboardItem::new_string(plain))
+            }
         }
     }
 }
@@ -1277,11 +1314,27 @@ impl Viewer {
         };
         let page = page.clone();
         let draft = self.review_draft_shared(&page, base_draft, cx);
-        let Some(item) =
-            clipboard_item_for_copy(&page, &draft.paragraphs, self.review.active, mode)
-        else {
-            return;
-        };
+        self.controls.copy_task = None;
+        let active = self.review.active;
+        if mode == CopyMode::Formatted {
+            let task = cx
+                .background_executor()
+                .spawn(async move { clipboard_item_for_copy(&page, &draft, active, mode) });
+            self.controls.copy_task = Some(cx.spawn(async move |viewer, cx| {
+                let item = task.await;
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.controls.copy_task = None;
+                    if let Some(item) = item {
+                        viewer.finish_review_copy(item, mode, cx);
+                    }
+                });
+            }));
+        } else if let Some(item) = clipboard_item_for_copy(&page, &draft, active, mode) {
+            self.finish_review_copy(item, mode, cx);
+        }
+    }
+
+    fn finish_review_copy(&mut self, item: ClipboardItem, mode: CopyMode, cx: &mut Context<Self>) {
         cx.write_to_clipboard(item);
         self.push_review_toast("errors.runtime.copied", false);
         self.input("review", serde_json::json!({"copy": format!("{mode:?}")}));
@@ -3166,6 +3219,62 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn review_copy_merged_cells_escape_edits_and_preserve_plain_text() {
+        let mut page = seeded_paragraphs_page(&["source", "B", "C"]);
+        let region = &mut page.layout.as_mut().unwrap().regions[0];
+        region.kind = Some(Kind::Table);
+        let cell = |row, col, text: &str| LayoutCell {
+            row,
+            col,
+            row_span: None,
+            col_span: None,
+            paragraphs: vec![text.into()],
+            direction: None,
+        };
+        region.table = Some(LayoutTable {
+            rows: 2,
+            cols: 3,
+            cells: vec![
+                LayoutCell {
+                    row_span: Some(2),
+                    col_span: Some(2),
+                    ..cell(0, 0, "source")
+                },
+                cell(0, 2, "B"),
+                cell(1, 2, "C"),
+            ],
+        });
+        let mut draft = Draft::new(&page);
+        draft.paragraphs[0].text = r#"مرحبا <script>"&"#.into();
+        draft.paragraphs[0].direction = Choice::Rtl;
+        let expected = concat!(
+            r#"<table dir="ltr"><tr><td rowspan="2" colspan="2"><p dir="rtl">مرحبا &lt;script&gt;&quot;&amp;</p></td>"#,
+            r#"<td rowspan="1" colspan="1"><p dir="ltr">B</p></td></tr>"#,
+            r#"<tr><td rowspan="1" colspan="1"><p dir="ltr">C</p></td></tr></table>"#
+        );
+        assert_eq!(formatted_review_html(&draft).as_deref(), Some(expected));
+        let copy = |page, mode| clipboard_item_for_copy(page, &draft, Some(0), mode).unwrap();
+        let rich = copy(&page, CopyMode::Formatted);
+        assert_eq!(rich.text(), copy(&page, CopyMode::Paragraphs).text());
+        assert_eq!(
+            rich.metadata(),
+            Some(&evb_pointer::clipboard::review_metadata(expected.into()))
+        );
+        for mode in [CopyMode::Paragraphs, CopyMode::Paragraph, CopyMode::Lines] {
+            assert!(copy(&page, mode).metadata().is_none());
+        }
+        let flat = Page {
+            layout: None,
+            ..page.clone()
+        };
+        assert!(copy(&flat, CopyMode::Formatted).metadata().is_none());
+        draft.regions[0].groups[1].cell.as_mut().unwrap().col = 1;
+        let fallback = clipboard_item_for_copy(&page, &draft, None, CopyMode::Formatted).unwrap();
+        assert_eq!(fallback.text(), rich.text());
+        assert!(fallback.metadata().is_none());
+    }
+
     #[gpui::test]
     fn review_copy_menu_items_clipboard_and_toast_emission(cx: &mut TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("review-copy", cx);
@@ -3236,8 +3345,10 @@ pub(super) mod tests {
             let clip = cx.read_from_clipboard().expect("clipboard written");
             assert_eq!(clip.text().as_deref(), Some("Heading\n\nHello world"));
             assert_eq!(
-                clip.metadata().map(String::as_str),
-                Some("<h2 dir=\"ltr\">Heading</h2><p dir=\"ltr\">Hello world</p>")
+                clip.metadata(),
+                Some(&evb_pointer::clipboard::review_metadata(
+                    r#"<h2 dir="ltr">Heading</h2><p dir="ltr">Hello world</p>"#.into()
+                ))
             );
 
             let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);

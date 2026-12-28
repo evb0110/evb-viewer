@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
-const MAX_TABLE_ROWS: u32 = 256;
-const MAX_TABLE_COLS: u32 = 64;
+pub(crate) const MAX_TABLE_ROWS: u32 = 256;
+pub(crate) const MAX_TABLE_COLS: u32 = 64;
 const ASIDE_MAX_WIDTH_SHARE: f64 = 0.1;
 const GUTTER_SLACK_SHARE: f64 = 0.05;
 const FULL_WIDTH_MIN_LETTERS: usize = 12;

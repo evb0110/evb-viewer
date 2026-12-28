@@ -193,6 +193,14 @@ fn write_string(item: &ClipboardString) -> Result<()> {
     set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
 
     if let Some(metadata) = item.metadata.as_ref() {
+        // EVB: plain text is already available even if HTML registration or writing fails.
+        if let Some(html) = evb_pointer::clipboard::html(Some(metadata)) {
+            let format = unsafe { RegisterClipboardFormatW(windows::core::w!("HTML Format")) };
+            if format != 0 {
+                let _ = set_clipboard_bytes(html.as_bytes(), format);
+            }
+            return Ok(());
+        }
         let hash_bytes = ClipboardString::text_hash(&text).to_ne_bytes();
         set_clipboard_bytes(&hash_bytes, *CLIPBOARD_HASH_FORMAT)?;
 

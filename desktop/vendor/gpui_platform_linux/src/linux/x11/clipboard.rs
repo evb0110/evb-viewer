@@ -78,7 +78,7 @@ x11rb::atom_manager! {
         TEXT,
         TEXT_MIME_UNKNOWN: b"text/plain",
 
-        // HTML: b"text/html",
+        HTML: b"text/html", // EVB
         // URI_LIST: b"text/uri-list",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
@@ -1085,13 +1085,21 @@ impl Clipboard {
     pub(crate) fn set_text(
         &self,
         message: Cow<'_, str>,
+        html: Option<&str>,
         selection: ClipboardKind,
         wait: WaitConfig,
     ) -> Result<()> {
-        let data = vec![ClipboardData {
+        let mut data = vec![ClipboardData {
             bytes: message.into_owned().into_bytes(),
             format: self.inner.atoms.UTF8_STRING,
         }];
+        // EVB: TARGETS and incremental transfers already handle multiple formats.
+        if let Some(html) = html {
+            data.push(ClipboardData {
+                bytes: html.as_bytes().to_vec(),
+                format: self.inner.atoms.HTML,
+            });
+        }
         self.inner.write(data, selection, wait)
     }
 
@@ -1458,6 +1466,7 @@ mod tests {
             clipboard
                 .set_text(
                     Cow::Borrowed(&text),
+                    Some("<p>مرحبا</p>"),
                     ClipboardKind::Secondary,
                     WaitConfig::None,
                 )
@@ -1469,6 +1478,10 @@ mod tests {
                 .unwrap();
             assert_eq!(read.bytes.len(), text.len());
             assert!(read.bytes == text.as_bytes());
+            let html = inner
+                .read_single(&reader, ClipboardKind::Secondary, inner.atoms.HTML)
+                .unwrap();
+            assert_eq!(html.bytes, "<p>مرحبا</p>".as_bytes());
         }
     }
 }

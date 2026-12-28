@@ -232,6 +232,13 @@ impl Pasteboard {
                 .setData_forType(Some(&text_bytes), NSPasteboardTypeString);
 
             if let Some(metadata) = string.metadata.as_ref() {
+                // EVB: add HTML to the same pasteboard item as the plain text.
+                if let Some(html) = evb_pointer::clipboard::html(Some(metadata)) {
+                    let bytes = NSData::with_bytes(html.as_bytes());
+                    self.inner
+                        .setData_forType(Some(&bytes), &NSString::from_str("public.html"));
+                    return;
+                }
                 let hash_bytes = ClipboardString::text_hash(&string.text).to_be_bytes();
                 let hash_bytes = NSData::with_bytes(&hash_bytes);
                 self.inner
