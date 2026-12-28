@@ -125,12 +125,32 @@ fn check(case: Case, cx: &mut TestAppContext) {
                 let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = "Keep this".into();
                 edits.accept_sticky(note).unwrap();
-                doc.commit_pages_for_test(PageMap::reorder(&[3, 0, 1, 2]).unwrap(), vec![], cx);
+                // The page operation supplies the complete inventory parsed from the
+                // reordered bytes. An empty inventory would erase the note before wake.
+                let map = PageMap::reorder(&[3, 0, 1, 2]).unwrap();
+                let mut moved = edits
+                    .live()
+                    .next()
+                    .expect("sibling accepted the note")
+                    .clone();
+                assert_eq!(moved.fields["contents"], "Keep this");
+                moved.page_index = map.map(moved.page_index).unwrap();
+                doc.commit_pages_for_test(map, vec![moved], cx);
                 assert!(doc.dirty());
             });
         });
         cx.run_until_parked();
         home.update(cx, |w, window, cx| {
+            let sibling = w.tabs[front].read(cx).shared().unwrap().read(cx);
+            assert!(
+                sibling
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .any(|item| { item.page_index == 1 && item.fields["contents"] == "Keep this" }),
+                "sibling must still show the note after the reorder settles"
+            );
             if case == Case::IndependentClean {
                 return;
             }
