@@ -568,6 +568,24 @@ describe('latest release endpoint policy', () => {
             expect(github).toHaveBeenCalledTimes(1);
         });
 
+        it.each(['missing', 'empty', 'bad digest'])('keeps Mac updates and downloads on common Stable for a %s DMG', async (fault) => {
+            const { read, github } = await fixture();
+            const image = 'EVB-Viewer-2.0.3-arm64.dmg';
+            const candidate = record(mac, ['evb-viewer-mac-only.json', 'latest-mac.yml', 'EVB-Viewer-2.0.3-arm64.zip']);
+            if (fault !== 'missing') {
+                candidate.assets.push({
+                    ...release.assets[0],
+                    name: image,
+                    size: fault === 'empty' ? 0 : 1024,
+                    digest: fault === 'bad digest' ? 'sha256:bad' : 'sha256:' + 'a'.repeat(64),
+                });
+            }
+            const fallback = 'EVB-Viewer-2.0.0-arm64.dmg';
+            github.mockResolvedValue([candidate, record(common, ['latest-mac.yml', fallback])]);
+            expect((await read({ os: 'macos', arch: 'arm64' })).release.tag).toBe(common);
+            expect((await read({ view: 'downloads' })).assets).toContainEqual(expect.objectContaining({ name: fallback }));
+        });
+
         it('offers the Mac-only release solely to eligible Mac builds and honors withdrawal', async () => {
             const query = { os: 'macos', arch: 'arm64' };
             const { read } = await fixture();

@@ -225,13 +225,14 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witn
     return normalizeInstallers(installers);
 }
 
+const GITHUB_SHA256 = /^sha256:([a-f0-9]{64})$/u;
 const UPDATE_FEED = /^latest-(?:mac|(?:win|linux)-(?:x64|arm64))\.yml$/u;
 const UPDATE_PACKAGE = /-(?:arm64\.zip|(?:x64|arm64)-setup\.exe|(?:amd64|arm64)\.deb)$/u;
 
 /** Only digests that GitHub computed itself. A file without one is left out. */
 function toUpdateFiles(release: IGithubRelease): IUpdateFileDigest[] {
     return (release.assets ?? []).flatMap(({ name, size, digest }) => {
-        const sha256 = /^sha256:([a-f0-9]{64})$/u.exec(digest ?? '')?.[1];
+        const sha256 = GITHUB_SHA256.exec(digest ?? '')?.[1];
         return sha256 && (UPDATE_FEED.test(name) || UPDATE_PACKAGE.test(name)) ? [{ name, size, sha256 }] : [];
     });
 }
@@ -495,10 +496,18 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         if (!pinned || !isEligibleChannelRelease(pinned, 'stable', withdrawnTags)) {
             return release;
         }
-        const names = new Set(toUpdateFiles(pinned).map((file) => file.name));
+        // The disk image is required for admin installs, but is not a relayed update file.
+        const names = new Set(
+            (mac
+                ? (pinned.assets ?? []).filter(
+                      ({ size, digest }) => Number.isSafeInteger(size) && size > 0 && GITHUB_SHA256.test(digest ?? ''),
+                  )
+                : toUpdateFiles(pinned)
+            ).map(({ name }) => name),
+        );
         const base = 'EVB-Viewer-' + tag.slice(1) + '-';
         const required = mac
-            ? ['latest-mac.yml', base + 'arm64.zip']
+            ? ['latest-mac.yml', base + 'arm64.zip', base + 'arm64.dmg']
             : os === 'windows'
               ? ['latest-win-x64.yml', 'latest-win-arm64.yml', base + 'x64-setup.exe', base + 'arm64-setup.exe']
               : [base + 'amd64.deb', base + 'arm64.deb'];
