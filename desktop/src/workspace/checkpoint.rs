@@ -1038,6 +1038,70 @@ mod tests {
     }
 
     #[test]
+    fn damaged_session_keeps_ten_tabs_and_defaults_only_the_bad_view() {
+        let names: Vec<_> = (0..10).map(|i| format!("tab-{i}")).collect();
+        let tabs: Vec<_> = names.iter().map(|id| (id.as_str(), None, None)).collect();
+        let mut value: Value = serde_json::from_slice(&window(5, &tabs).encode()).unwrap();
+        value["layout"]["checkpoint"]["tabs"][4]["zoom"] = json!("bad");
+        let saved = Stored::decode(&serde_json::to_vec(&value).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.workspace.tabs.len(), 10);
+        for (i, tab) in saved.workspace.tabs.iter().enumerate() {
+            assert_eq!(tab.source_ref, Some(format!("/books/tab-{i}.pdf")));
+            assert_eq!(tab.current_page, (i != 4).then_some(3));
+        }
+    }
+
+    #[test]
+    fn damaged_session_recovers_a_broken_layout_but_distinguishes_empty_from_unreadable() {
+        let mut value: Value =
+            serde_json::from_slice(&window(1, &[("a", None, None), ("b", None, None)]).encode())
+                .unwrap();
+        let decode = |v: &Value| Stored::decode(&serde_json::to_vec(v).unwrap());
+        value["layout"]["checkpoint"]["layout"] = json!("broken");
+        let saved = decode(&value).unwrap().unwrap();
+        assert_eq!(saved.workspace.panes.len(), 1);
+        assert_eq!(saved.workspace.panes[0].tab_ids, ["a", "b"]);
+        value["layout"]["checkpoint"]["tabs"] = json!([false, null]);
+        assert!(decode(&value).is_err());
+        assert_eq!(Stored::decode(&window(1, &[]).encode()), Ok(None));
+    }
+
+    #[test]
+    fn damaged_session_offers_an_omitted_tabs_unsaved_work_once() {
+        let root = crate::store::testing::scratch("damaged-tab");
+        let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
+        let stored = window(1, &[("good", None, None), ("bad", Some("draft"), None)]);
+        let mut value: Value = serde_json::from_slice(&stored.encode()).unwrap();
+        value["layout"]["checkpoint"]["tabs"][1]["sourceRef"] = json!(42);
+        let path = checkpoints.path("owner").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let dir = root.join(DOCUMENTS_DIR).join("draft");
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest = manifest::Manifest::new("pdf".into(), None);
+        manifest.destination = Some(root.join("work.pdf").to_string_lossy().into());
+        manifest.drafts = Some("drafts-1.json".into());
+        fs::write(dir.join(MANIFEST_NAME), manifest::encode_bytes(&manifest)).unwrap();
+        let claim = checkpoints.plan_claim().unwrap();
+        assert_eq!(claim.unreadable, ["owner"]);
+        assert_eq!(claim.documents(), 2);
+        assert_eq!(claim.windows[0].workspace.tabs[0].tab_id, "good");
+        assert_eq!(
+            claim.windows[0]
+                .directories
+                .values()
+                .filter(|id| *id == "draft")
+                .count(),
+            1
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn placement_is_optional_and_damage_does_not_discard_tabs() {
         let old = window(5, &[("tab-a", Some("doc-1"), None)]);
         let mut value: Value = serde_json::from_slice(&old.encode()).unwrap();
