@@ -578,6 +578,17 @@ pub fn push_closed_tab(entry: ClosedTab, cx: &mut App) {
     }
 }
 
+/// Keeps an unreachable closed tab behind older ones so the next reopen reaches them.
+pub fn defer_closed_tab(entry: ClosedTab, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let stack = &mut cx.global_mut::<Session>().closed_tabs;
+    if stack.len() < CLOSED_TABS_LIMIT {
+        stack.insert(0, entry);
+    }
+}
+
 /// Pops the most recently closed document tab (LIFO).
 pub fn pop_closed_tab(cx: &mut App) -> Option<ClosedTab> {
     if !cx.has_global::<Session>() {

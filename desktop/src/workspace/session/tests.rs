@@ -14018,6 +14018,90 @@ fn reopen_closed_tab_keeps_an_absent_volume_for_retry(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn reopen_closed_tab_absent_volume_stays_without_blocking_earlier_tabs(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) =
+        window_of("reopen-absent-passes-on", &["a.pdf", "b.pdf", "c.pdf"], cx);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let b_id = tabs[1].0.clone();
+            let c_id = tabs[2].0.clone();
+            w.close_tab(&b_id, window, cx);
+            w.close_tab(&c_id, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let absent_path = crate::workspace::recent::tests::absent_volume().join("c.pdf");
+    view.update(|_, cx| {
+        cx.global_mut::<Session>()
+            .closed_tabs
+            .last_mut()
+            .unwrap()
+            .path = absent_path.clone();
+    });
+    let _b = view.update(|_, cx| {
+        cx.global::<Session>().readers.inert_pdf_pages(
+            root.join("b.pdf"),
+            vec![crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            }],
+        )
+    });
+
+    // First press hits the file on the absent drive: report it and keep it in the list.
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap(),
+        1
+    );
+    assert!(
+        handle
+            .update(&mut view, |w, _, _| w
+                .notice_texts_for_test()
+                .iter()
+                .any(|n| n.contains("c.pdf")))
+            .unwrap()
+    );
+    assert!(view.read(has_closed_tabs));
+
+    // Second press must pass on to b.pdf instead of blocking on c.pdf, while c.pdf stays queued.
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    let (tab_count, reopened_source) = handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            let active = w.active_viewer().expect("active viewer");
+            (
+                tabs.len(),
+                active
+                    .read(cx)
+                    .checkpoint_tab("reopened", "pane", cx)
+                    .source_ref,
+            )
+        })
+        .unwrap();
+    assert_eq!(tab_count, 2, "a.pdf plus reopened b.pdf");
+    assert_eq!(
+        reopened_source.as_deref(),
+        Some(root.join("b.pdf").to_string_lossy().as_ref())
+    );
+    assert!(view.read(has_closed_tabs));
+    assert_eq!(
+        view.update(|_, cx| pop_closed_tab(cx)).unwrap().path,
+        absent_path
+    );
+    assert!(!view.read(has_closed_tabs));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("reopen-slow-drive", &["alpha.pdf", "beta.pdf"], cx);
     let beta = handle
