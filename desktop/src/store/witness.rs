@@ -556,8 +556,10 @@ impl Seen {
         self.is_lasting && self.approval == now
     }
 
+    /// Bracket a worker read. Two missing change times leave only the metadata fact
+    /// to compare, which cannot authorize skipping a later content check.
     pub fn admits(&self, file: &File) -> bool {
-        approval_of_file(file).is_ok_and(|now| proves_unchanged(&now, &self.approval))
+        approval_of_file(file).is_ok_and(|now| now == self.approval)
     }
 
     pub fn fact(&self) -> &str {

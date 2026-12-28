@@ -735,10 +735,13 @@ impl Slot {
                 kept: Kept::Working(lease),
             });
         }
-        if let Some((path, _)) = destination {
+        if let Some((path, selected)) = destination {
             #[cfg(test)]
             store::drill::point("save-destination-selected").unwrap();
             let before = witness::Seen::at_path(&path)?.ok_or_else(changed)?;
+            if !witness::same(Some(&selected), Some(before.fact())) {
+                return Err(changed());
+            }
             self.describe_opened(directory, proof)?;
             let known = self.opened_content(directory);
             return Ok(Base {
