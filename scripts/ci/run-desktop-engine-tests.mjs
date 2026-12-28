@@ -22,14 +22,19 @@ export const ENGINE_TEST_MODULES = Object.freeze([
     'pilot_edit::page_process_tests',
     'pilot_edit::combine_process_tests',
     'pilot_edit::protected_process_tests',
+    'pilot_edit::tests',
+    'scan::job::tests',
     'scan::process_tests::turned_export',
     'viewport::agent::jobs::tests',
     'viewport::reader::tests',
+    'viewport::scan::shared_copy_tests',
     ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
 ]);
 
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const SHOWN_LINES = 40;
+/** Cargo starts the tests here too, and some read their samples from it. */
+const DESKTOP = fileURLToPath(new URL('../../desktop', import.meta.url));
 /** How long a stop took, which is worth seeing in a green run too. */
 const MEASURED = /stopped in |Engine job .* stopped:/u;
 const MEASURED_WIDTH = 160;
@@ -92,6 +97,7 @@ export function runEngineTests({ program, tools, work }) {
         mkdirSync(store, { recursive: true });
         const started = Date.now();
         const result = spawnSync(executable, [name, '--exact', '--ignored', '--nocapture'], {
+            cwd: DESKTOP,
             encoding: 'utf8',
             env: { ...process.env, EVB_PAGES_CHECK_DIR: documents, EVB_NEXT_STORE_DIR: store, EVB_ALL_CUT_SAVES: '1' },
             maxBuffer: 256 * 1024 * 1024,

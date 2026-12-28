@@ -255,7 +255,7 @@ fn closing_the_last_window_with_an_admitted_run_releases_both_copies(cx: &mut Te
     let (host, view, handle) = window(&book, "a", cx);
     until(cx, |cx| ready(&view, cx));
     let paths = copies(&book, cx);
-    let mut lane = files::testing::Guard::new(1, Duration::from_secs(3600));
+    let mut lane = files::testing::Guard::new(2, Duration::from_secs(3600));
     lane.hold(book.source.clone());
     press(&view, cx);
     assert!(cx.read(|cx| book.shared.read(cx).scan.run.is_some()));
@@ -278,7 +278,7 @@ fn closing_the_last_window_with_an_admitted_run_releases_both_copies(cx: &mut Te
 #[ignore = "requires evb-engine beside the test executable"]
 fn cleanup_pressed_while_the_base_is_waiting_freezes_the_accepted_notes(cx: &mut TestAppContext) {
     let book = book(cx);
-    let mut lane = files::testing::Guard::new(1, Duration::from_secs(3600));
+    let mut lane = files::testing::Guard::new(2, Duration::from_secs(3600));
     lane.hold(book.source.clone());
     let (host, view, _handle) = window(&book, "a", cx);
     assert!(cx.read(|cx| !book.shared.read(cx).scan_base_ready()));
