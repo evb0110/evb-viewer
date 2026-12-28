@@ -965,6 +965,8 @@ pub(crate) struct TextBoxOriginalAppearance {
     pub(crate) source_annotation_id: Option<String>,
     #[serde(skip)]
     pub(crate) source_graph: Option<Document>,
+    #[serde(skip)]
+    pub(crate) move_without_paint: bool,
 }
 
 #[derive(Deserialize)]
