@@ -1391,9 +1391,14 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
+        }
+        self.set_pane_visible(shown);
+        if resumed {
+            self.refresh_pdf(false, cx);
         }
     }
 
@@ -1403,6 +1408,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
@@ -3560,6 +3566,12 @@ impl Viewer {
         }
         let before = self.scroll;
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
+        // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
+        // bubble and the fast strip read this same page until the next move.
+        if self.continuous && self.thumb_owns_page() && self.scroll != before {
+            let page = geometry.page_indicator(self.scroll, self.page);
+            self.set_current_page(page);
+        }
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -3980,7 +3992,7 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.jump_landing == Some(scroll) {
+        if self.thumb_owns_page() || self.jump_landing == Some(scroll) {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)

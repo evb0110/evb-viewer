@@ -1327,8 +1327,9 @@ impl Viewer {
                     btn.child(
                         div()
                             .text_color(theme.text)
-                            .whitespace_nowrap()
-                            .child(self.page.to_string()),
+                            .min_w_0()
+                            .truncate()
+                            .child(page),
                     )
                 });
             let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -4764,6 +4765,8 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 #[path = "chrome_layout_tests.rs"]
 mod chrome_layout_tests;
+#[cfg(test)]
+pub(in crate::viewport) use chrome_layout_tests::capture_text;
 
 #[cfg(test)]
 mod tests {
