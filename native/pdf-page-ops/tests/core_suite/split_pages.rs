@@ -3188,7 +3188,10 @@ fn split_pages_assembly_interleave_preserves_optional_content_pixels() {
 }
 
 fn write_review_large_source(input: &Path) {
-    let mut source = review_catalog_source();
+    write_large_form(input, review_catalog_source());
+}
+
+fn write_large_form(input: &Path, mut source: Document) {
     let mut bytes = Vec::new();
     source.save_to(&mut bytes).unwrap();
     let previous = Document::load_mem(&bytes).unwrap().xref_start;
@@ -4936,6 +4939,29 @@ fn split_pages_rewrites_a_large_form_when_only_the_right_leaf_is_removed() {
         .ok()
         == Some(b"value"))));
     for file in [input, output, instructions] {
+        remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn split_pages_purges_detached_answer_from_large_output_bytes() {
+    let input = path("detached-input", "pdf");
+    let output = path("detached-output", "pdf");
+    let plan = path("detached-plan", "json");
+    let mut source = review_catalog_source();
+    source.catalog_mut().unwrap().remove(b"AcroForm");
+    let answer = b"detached-secret-answer";
+    source
+        .get_dictionary_mut((27, 0))
+        .unwrap()
+        .set("V", Object::string_literal(answer.to_vec()));
+    write_large_form(&input, source);
+    write(&plan, r#"{"pages":[{"sourcePageIndex":1,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":120}}]}]}"#).unwrap();
+    run_split_pages(&input, &output, &plan);
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(!bytes.windows(answer.len()).any(|w| w == answer));
+    assert!(!Document::load_mem(&bytes).unwrap().trailer.has(b"Prev"));
+    for file in [input, output, plan] {
         remove_file(file).unwrap();
     }
 }

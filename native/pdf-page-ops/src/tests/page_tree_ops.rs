@@ -5365,4 +5365,16 @@ fn subset_answers_do_not_select_an_unselected_namesake() {
     let bytes = ws09_save(&mut doc);
     let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[1]).unwrap().data).unwrap();
     assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).unwrap(), b"A");
+
+    let nested = doc.add_object(dictionary! {
+        "Parent" => parent, "T" => Object::string_literal("nested"),
+        "Kids" => vec![Object::Reference(live), Object::Reference(gone)],
+    });
+    for id in [live, gone] {
+        doc.get_dictionary_mut(id).unwrap().set("Parent", nested);
+    }
+    doc.get_dictionary_mut(parent).unwrap().set("Kids", vec![Object::Reference(nested)]);
+    let bytes = ws09_save(&mut doc);
+    let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[1]).unwrap().data).unwrap();
+    assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).unwrap(), b"A");
 }
