@@ -5,8 +5,8 @@ use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
         Alignment, Binarization, Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES,
-        MANUAL_SKEW_MIN_DEGREES, MARGIN_MAX_MM, Margins, Options, OutputMode, PageOverride,
-        ReadingOrder, Rect, ZonePolygon,
+        MANUAL_SKEW_MIN_DEGREES, MARGIN_MAX_MM, Margins, Options, OutputMode, PageLayout,
+        PageOverride, ReadingOrder, Rect, Spread, Turns, ZonePolygon,
     },
 };
 use crate::{
@@ -547,6 +547,31 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 fn stored_page(value: &Value) -> Option<PageOverride> {
     let mut page: PageOverride = serde_json::from_value(value.clone()).ok()?;
     page.box_seam = value["boxSeam"].as_f64().filter(|x| within(*x, 0.0, 1.0));
+    if let Some(parked) = value.get("parkedSpreads") {
+        let spreads: [Spread; 4] = serde_json::from_value(parked.clone()).ok()?;
+        for (index, spread) in spreads.iter().enumerate() {
+            let turn = [0, 90, 180, 270][index];
+            if !matches!(
+                spread.kept,
+                PageLayout::Auto | PageLayout::KeepLeft | PageLayout::KeepRight
+            ) || spread.seam.is_some_and(|x| !within(x, 0.0, 1.0))
+                || spread.split.is_some_and(|s| {
+                    s.rotation_degrees != turn
+                        || !within(s.x_normalized, MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX)
+                })
+                || spread
+                    .boxes
+                    .iter()
+                    .flatten()
+                    .any(|r| r.rotation_degrees != turn || !rect_is_valid(r))
+            {
+                return None;
+            }
+        }
+        let mut turns = Turns::default();
+        turns.spreads = spreads;
+        page.turns = Some(turns.into());
+    }
     for half in Half::ALL {
         if let Some(mut rect) = page.manual_content_boxes.get(half).copied() {
             clip(&mut rect.x_normalized);

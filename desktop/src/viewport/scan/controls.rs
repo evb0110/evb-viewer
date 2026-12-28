@@ -1991,7 +1991,7 @@ impl Viewer {
                     if let Some(ui) = viewer.scan.controls_ui.as_mut() {
                         ui.synced_page_layout = Some(layout);
                     }
-                    viewer.scan_edit_scope(|p| p.layout_override = layout, cx);
+                    viewer.scan_edit_scope(|p| p.choose_layout(layout), cx);
                 },
             ));
             subs.push(cx.subscribe(
@@ -4249,7 +4249,7 @@ impl Viewer {
                         true,
                         Some(Box::new(move |_, _, cx| {
                             viewer_layout_reset.update(cx, |viewer, cx| {
-                                viewer.scan_edit_scope(|p| p.layout_override = default_layout, cx);
+                                viewer.scan_edit_scope(|p| p.choose_layout(default_layout), cx);
                             });
                         })),
                         strings,

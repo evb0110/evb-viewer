@@ -430,19 +430,19 @@ pub fn apply_override_answer(
 ) -> bool {
     match answer {
         FindingAnswer::Spread => {
-            page_override.layout_override = PageLayout::Spread;
+            page_override.choose_layout(PageLayout::Spread);
             true
         }
         FindingAnswer::Single => {
-            page_override.layout_override = PageLayout::Single;
+            page_override.choose_layout(PageLayout::Single);
             true
         }
         FindingAnswer::KeepLeft | FindingAnswer::KeepRight => {
-            page_override.layout_override = if answer == FindingAnswer::KeepLeft {
+            page_override.choose_layout(if answer == FindingAnswer::KeepLeft {
                 PageLayout::KeepLeft
             } else {
                 PageLayout::KeepRight
-            };
+            });
             if let Some(suggestion) = record.and_then(|r| r.suggested_keep_half) {
                 page_override.manual_split = Some(Split {
                     x_normalized: suggestion

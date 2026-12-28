@@ -318,13 +318,13 @@ impl<T> PerHalf<T> {
 }
 
 /// A turned half has coordinates relative to its own edge, measured in whole-sheet units.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Spread {
-    kept: PageLayout,
-    split: Option<Split>,
-    seam: Option<f64>,
-    boxes: [Option<Rect>; 2],
-    placement: [Option<Alignment>; 2],
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Spread {
+    pub(super) kept: PageLayout,
+    pub(super) split: Option<Split>,
+    pub(super) seam: Option<f64>,
+    pub(super) boxes: [Option<Rect>; 2],
+    pub(super) placement: [Option<Alignment>; 2],
 }
 
 impl Spread {
@@ -356,12 +356,12 @@ impl Spread {
     }
 }
 
-/// Session-only originals avoid roundoff on return. Horizontal cuts have no engine representation.
+/// Original coordinates avoid roundoff. Only parked spreads need separate checkpoint storage.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turns {
     full: Option<Rect>,
     zones: ManualZones,
-    spreads: [Spread; 4],
+    pub(super) spreads: [Spread; 4],
 }
 
 impl Rect {
@@ -429,6 +429,19 @@ pub struct PageOverride {
 impl PageOverride {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn choose_layout(&mut self, layout: PageLayout) {
+        self.layout_override = layout;
+        if let Some(turns) = &mut self.turns {
+            let turns = Arc::make_mut(turns);
+            for spread in &mut turns.spreads {
+                spread.kept = PageLayout::Auto;
+            }
+            if *turns == Turns::default() {
+                self.turns = None;
+            }
+        }
     }
 
     pub fn rotate_to(&mut self, degrees: u16) {
@@ -723,7 +736,7 @@ impl Options {
         };
         self.edit_all_pages(|page| {
             if page.layout_override == inherited || page.layout_override == matching {
-                page.layout_override = PageLayout::Auto;
+                page.choose_layout(PageLayout::Auto);
             }
         });
     }

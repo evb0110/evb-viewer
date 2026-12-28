@@ -861,17 +861,25 @@ impl Review {
             return None;
         }
         let cached = self.checkpoint.get_or_init(|| {
-            // Only this tab needs the measured seam. It is not an engine setting.
             let mut pages = serde_json::json!({
                 "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
             });
-            if let Some(x) = o.page_override_defaults.box_seam {
-                pages["pageOverrideDefaults"]["boxSeam"] = x.into();
-            }
-            for (number, page) in &o.page_overrides {
+            let remember = |value: &mut serde_json::Value, page: &PageOverride| {
                 if let Some(x) = page.box_seam {
-                    pages["overrides"][number.to_string()]["boxSeam"] = x.into();
+                    value["boxSeam"] = x.into();
                 }
+                if let Some(turns) = &page.turns
+                    && turns.spreads.iter().any(|s| *s != Default::default())
+                {
+                    value["parkedSpreads"] = serde_json::json!(turns.spreads);
+                }
+            };
+            remember(
+                &mut pages["pageOverrideDefaults"],
+                &o.page_override_defaults,
+            );
+            for (number, page) in &o.page_overrides {
+                remember(&mut pages["overrides"][number.to_string()], page);
             }
             pages.to_string()
         });
@@ -1666,6 +1674,66 @@ mod tests {
     use super::*;
     use crate::scan::settings::{LayoutMode, Rect};
     use std::path::PathBuf;
+
+    fn parked_leaf() -> Review {
+        use crate::scan::settings::{PageLayout, Split};
+        let mut review = Review::default();
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.layout_override = PageLayout::KeepLeft;
+                p.manual_split = Some(Split {
+                    x_normalized: 0.4,
+                    rotation_degrees: 0,
+                });
+                p.manual_content_boxes.left = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.05,
+                    y_normalized: 0.1,
+                    width_normalized: 0.2,
+                    height_normalized: 0.8,
+                });
+                p.rotate_to(90);
+            })
+        });
+        review
+    }
+
+    #[test]
+    fn turn_restore_explicit_layout_supersedes_only_the_kept_side() {
+        use crate::scan::{
+            findings::{FindingAnswer, apply_override_answer},
+            settings::PageLayout,
+        };
+        let mut page = parked_leaf().options.page(1);
+        assert!(apply_override_answer(
+            FindingAnswer::Spread,
+            None,
+            &mut page
+        ));
+        page.rotate_to(0);
+        assert_eq!(page.layout_override, PageLayout::Spread);
+        assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);
+        assert_eq!(page.manual_content_boxes.left.unwrap().x_normalized, 0.05);
+    }
+
+    #[test]
+    fn turn_restore_parked_leaf_survives_restart() {
+        use crate::scan::settings::PageLayout;
+        let review = parked_leaf();
+        let value = serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        let restored = preferences::Saved::pages(&value, Options::default()).unwrap();
+        assert!(
+            !restored
+                .engine_settings()
+                .to_string()
+                .contains("parkedSpreads")
+        );
+        let mut page = restored.page(1);
+        page.rotate_to(0);
+        assert_eq!(page.layout_override, PageLayout::KeepLeft);
+        assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);
+        assert_eq!(page.manual_content_boxes.left.unwrap().x_normalized, 0.05);
+    }
 
     #[test]
     fn turn_restore_uses_the_measured_seam_only_in_the_checkpoint() {
