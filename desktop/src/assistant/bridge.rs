@@ -186,6 +186,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             pane_id: Some(pane.clone()),
             file_name: state.file_name,
             path: state.path,
+            picture_source: state.picture_source,
             kind,
             undo: state.undo,
             dirty: state.dirty,

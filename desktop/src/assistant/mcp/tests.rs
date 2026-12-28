@@ -1019,6 +1019,34 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
 }
 
 #[test]
+fn reads_keep_picture_identity_without_advertising_a_pdf_file() {
+    for (name, picture) in [("photo.png", true), ("photo", true), ("book.pdf", false)] {
+        let mut source = tab("a", name, "r1");
+        source.picture_source = picture;
+        let fake = Fake::new(vec![source]);
+        let cx = Context {
+            identity: &identity(),
+            caller: Caller::External,
+            workspace: &fake,
+            cancel: &Cancel::default(),
+        };
+        for (tool_name, args) in [
+            ("evb_inspect_document_text", json!({})),
+            ("evb_search_document", json!({"query":"page"})),
+        ] {
+            let reply = tool(&cx, tool_name, args);
+            let data = &reply["structuredContent"];
+            assert_eq!(data["originalPath"], format!("/books/{name}"));
+            assert_eq!(data["requestedPath"], data["originalPath"]);
+            assert_eq!(
+                data.get("resolvedPdfPath"),
+                (!picture).then_some(&data["originalPath"])
+            );
+        }
+    }
+}
+
+#[test]
 fn document_resources_read_through_the_view_and_inspect_text_reports_coverage() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let cancel = Cancel::default();

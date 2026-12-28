@@ -24,6 +24,7 @@ pub struct AgentTab {
     pub file_name: Option<String>,
     pub path: Option<PathBuf>,
     pub djvu: bool,
+    pub picture_source: bool,
     pub opening: bool,
     pub failed: bool,
     pub undo: Option<String>,
@@ -223,11 +224,10 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let path = shared.map(|s| {
-            s.clean_picture()
-                .map_or_else(|| s.destination(), |path| path.to_owned())
-        });
+        let picture = shared.and_then(|s| s.clean_picture());
+        let path = shared.map(|s| picture.map_or_else(|| s.destination(), |path| path.to_owned()));
         AgentTab {
+            picture_source: picture.is_some(),
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
             djvu: document.map_or_else(
                 || path.as_deref().is_some_and(crate::djvu::is_djvu),

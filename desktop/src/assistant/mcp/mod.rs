@@ -662,7 +662,6 @@ impl Context<'_> {
             (t, w) if t == w && !any_incomplete => "complete",
             _ => "partial",
         };
-        let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let recommendations = match status {
             "none" | "partial" => vec![json!({"id": "ocr_all_pages", "title": "OCR all pages",
                 "reason": if !unavailable.is_empty() || any_incomplete {
@@ -691,12 +690,13 @@ impl Context<'_> {
             text_status["unavailableTextPageSample"] =
                 json!(unavailable.iter().take(80).copied().collect::<Vec<_>>());
         }
-        Ok(json!({
-            "tabId": tab.tab_id, "fileName": tab.file_name, "originalPath": path,
-            "requestedPath": path, "resolvedPdfPath": path,
+        let mut response = json!({
+            "tabId": tab.tab_id, "fileName": tab.file_name,
             "textStatus": text_status,
             "recommendations": recommendations,
-        }))
+        });
+        add_read_paths(&tab, &mut response);
+        Ok(response)
     }
 
     fn page_labels(&self, params: &Value) -> Result<Value, String> {
@@ -848,7 +848,6 @@ impl Context<'_> {
                 result
             })
             .collect();
-        let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let mut options = json!({
             "matchCase": match_case,
             "wholeWord": whole_word,
@@ -860,9 +859,6 @@ impl Context<'_> {
         let mut response = json!({
             "tabId": tab.tab_id,
             "fileName": tab.file_name,
-            "originalPath": path,
-            "requestedPath": path,
-            "resolvedPdfPath": path,
             "query": query,
             "options": options,
             "results": results,
@@ -874,10 +870,20 @@ impl Context<'_> {
             "searchTruncated": window.truncated,
             "toolTruncated": tool_truncated,
         });
+        add_read_paths(&tab, &mut response);
         if let Some(coverage) = &window.coverage {
             response["textStatus"] = search_text_status(coverage);
         }
         Ok(response)
+    }
+}
+
+fn add_read_paths(tab: &TabView, response: &mut Value) {
+    let path = json!(tab.path.as_ref().map(|p| p.to_string_lossy()));
+    response["originalPath"] = path.clone();
+    response["requestedPath"] = path.clone();
+    if !tab.picture_source {
+        response["resolvedPdfPath"] = path;
     }
 }
 
