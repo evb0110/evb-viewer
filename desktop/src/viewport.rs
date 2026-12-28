@@ -294,7 +294,7 @@ struct Document {
     _preview_init_task: Option<Task<()>>,
     /// Low-priority idle preview warmer; cancelled immediately on user input.
     _preview_warm_task: Option<Task<()>>,
-    /// A shared reader was busy with ordinary work when this base was offered.
+    /// Wake optional work after a busy reader or a newly painted landing.
     base_retry_task: Option<Task<()>>,
     /// Printed labels from the reader's catalog (A15).
     labels: PageLabels,
@@ -4577,13 +4577,10 @@ impl Viewer {
         active_motion: bool,
         cx: &gpui::App,
     ) -> (Vec<TileKey>, usize, tiles::ReadAhead) {
-        let Some(geometry) = &self.geometry else {
+        let budget_pages = self.ledger.policy().read_ahead_pages;
+        let Some(geometry) = self.geometry.as_ref().filter(|_| budget_pages > 0) else {
             return (Vec::new(), 0, tiles::ReadAhead::Continuous);
         };
-        let budget_pages = self.ledger.policy().read_ahead_pages;
-        if budget_pages == 0 {
-            return (Vec::new(), 0, tiles::ReadAhead::Continuous);
-        }
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -4673,9 +4670,7 @@ impl Viewer {
             return (ahead, near, tiles::ReadAhead::Paged(Some(primary)));
         }
 
-        // A button lands at the page start, even when travelling backwards.
-        // Only predict a turn at a landing. A scroll needs the nearest strips
-        // instead, including those remaining on this page.
+        // Predict page starts at button landings and nearby rows during scroll.
         let sharp_first = budget_pages >= 2
             && self.ledger.pool().single_view()
             && cx.power_mode() != gpui::PowerMode::LowPower
@@ -4750,8 +4745,7 @@ impl Viewer {
             }
         }
 
-        // 2. Finish the nearer rows first. Keep the same lead at speed,
-        // when the first row of the next page has the least time to arrive.
+        // 2. Finish the nearer rows first, even at speed.
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         for step in 1..=self.ledger.policy().read_ahead_views() {
             let next_top =
@@ -4982,7 +4976,6 @@ impl Viewer {
             }
         }
         // Priority 3: one optional underlay unless the sharp lead takes precedence.
-        // Do not queue speculative work behind the optional call.
         if failed.is_none()
             && !withdrawn
             && asks.speculative
@@ -5005,14 +4998,15 @@ impl Viewer {
                 }
             }
         }
-        // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
-        // current page's text/zone read are not waiting on the engine pipe).
+        // Priority 4: read ahead after visible tiles and the current text read.
         if failed.is_none()
             && asks.speculative
             && !started_text
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
+            && (!document.tiles.predicts_turn()
+                || (self.rested && document.base_retry_task.is_none()))
         {
             while document.tiles.in_flight_len() < max_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
@@ -5064,23 +5058,19 @@ impl Viewer {
         }
         if let Some(error) = failed {
             self.fault(&error, cx);
-        } else if retry_base {
-            self.retry_base_after_idle(cx);
+        } else if retry_base
+            && let Some(doc) = &mut self.document
+            && doc.base_retry_task.is_none()
+        {
+            Self::resume_optional_after(doc, 50, cx);
         }
     }
 
-    fn retry_base_after_idle(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.document.as_mut() else {
-            return;
-        };
-        if doc.base_retry_task.is_some() {
-            return;
-        }
+    fn resume_optional_after(doc: &mut Document, ms: u64, cx: &mut Context<Self>) {
         let id = doc.id;
+        let timer = cx.background_executor().timer(Duration::from_millis(ms));
         doc.base_retry_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(50))
-                .await;
+            timer.await;
             let _ = this.update(cx, |viewer, cx| {
                 if let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) {
                     doc.base_retry_task = None;
@@ -5790,6 +5780,12 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
+        // A jump just after sharp paint must not wait for an in-progress JPEG.
+        if let Some(doc) = &mut self.document
+            && doc.tiles.predicts_turn()
+        {
+            Self::resume_optional_after(doc, 100, cx);
+        }
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm(cx) {
@@ -9842,20 +9838,64 @@ mod tests {
     #[gpui::test]
     fn only_continuous_predictions_serialize_the_next_page(cx: &mut gpui::TestAppContext) {
         for continuous in [false, true] {
-            tab::tests::with_reader(cx, |viewer, _, cx| {
-                let area = tall_scan(viewer, 16 << 30);
-                viewer.continuous = continuous;
-                if !continuous {
-                    viewer.zoom = Zoom::FitHeight;
-                }
-                viewer.prepare(area, 2., false, cx);
-                deliver_tiles(viewer, &mut 1000);
-                let (wake, _asked) = std::sync::mpsc::sync_channel(1);
-                let doc = viewer.document.as_mut().unwrap();
-                doc.text = Layer::default();
-                doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
-                doc.session = doc.reader.subscribe().0;
-                viewer.send_requests(cx);
+            let (dir, view, cx) = tab::tests::editable_tab("prediction-delay", cx);
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let area = tall_scan(viewer, 16 << 30);
+                    viewer.continuous = continuous;
+                    if !continuous {
+                        viewer.zoom = Zoom::FitHeight;
+                    }
+                    viewer.prepare(area, 2., false, cx);
+                    deliver_tiles(viewer, &mut 1000);
+
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.text = Layer::default();
+                    doc.reader =
+                        reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+                    doc.session = doc.reader.subscribe().0;
+                    viewer.rested = false;
+                    viewer.send_requests(cx);
+                    if continuous {
+                        assert!(
+                            viewer
+                                .document
+                                .as_ref()
+                                .unwrap()
+                                .reader
+                                .queued_tiles()
+                                .is_empty()
+                        );
+                        let _ = viewer.painted(viewer.planned.clone(), false, window, cx);
+                        assert!(viewer.rested);
+                        viewer.send_requests(cx);
+                        assert!(
+                            viewer
+                                .document
+                                .as_ref()
+                                .unwrap()
+                                .reader
+                                .queued_tiles()
+                                .is_empty()
+                        );
+                    }
+                })
+            });
+            if continuous {
+                cx.executor().advance_clock(Duration::from_millis(50));
+                assert!(cx.read(|cx| {
+                    view.read(cx)
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .reader
+                        .queued_tiles()
+                        .is_empty()
+                }));
+                cx.executor().advance_clock(Duration::from_millis(60));
+            }
+            view.update(cx, |viewer, cx| {
                 let reader = &viewer.document.as_ref().unwrap().reader;
                 assert!(reader.queued_tiles().len() > 1);
                 assert_eq!(reader.take_page(), Some(2));
@@ -9874,6 +9914,7 @@ mod tests {
                     );
                 }
             });
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

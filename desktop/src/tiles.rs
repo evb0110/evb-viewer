@@ -1785,6 +1785,10 @@ impl<I> Tiles<I> {
         matches!(self.read_ahead, ReadAhead::Landing(_))
     }
 
+    pub fn predicts_turn(&self) -> bool {
+        matches!(self.read_ahead, ReadAhead::Landing(1..))
+    }
+
     pub fn waiting_for_prediction(&self) -> bool {
         self.prediction() && self.first_unmet(&self.ahead).is_some()
     }
