@@ -1967,7 +1967,10 @@ mod tests {
             // even when a narrow pane shows only the other leaf of that spread.
             let at = scroll(&query["scroll"]);
             let leaf = geometry.page_rects[expected - 1];
-            if leaf.left >= at.left + geometry.viewport_width || leaf.left + leaf.width <= at.left {
+            if expected == geometry.page_rects.len()
+                && (leaf.left >= at.left + geometry.viewport_width
+                    || leaf.left + leaf.width <= at.left)
+            {
                 expected = geometry
                     .rows
                     .iter()
