@@ -916,6 +916,44 @@ fn a_failed_providers_exit_cannot_end_the_waiting_message() {
 }
 
 #[test]
+fn claude_without_a_session_id_restarts_after_failure_and_reports_lost_context() {
+    let mut rig = rig("no-session-id");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    streaming(&mut rig, &key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.resumable.is_none());
+    let pid = chat.process_id().unwrap();
+    let generation = chat.generation;
+    send(&mut rig, "next");
+    assert!(rig.chats.apply(Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(Event::Failed("Network unavailable.".into())),
+    }));
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let chat = rig.chats.get(&key).unwrap();
+    assert_ne!(chat.process_id().unwrap(), pid);
+    let fresh = Notice::new(
+        "dialogs.agentAssistant.freshContext",
+        &[("provider", "Claude")],
+    );
+    assert!(
+        chat.messages
+            .iter()
+            .any(|m| m.notice.as_ref() == Some(&fresh))
+    );
+    rig.chats.shutdown();
+}
+
+#[test]
 fn pi_keeps_its_conversation_after_a_settled_network_error() {
     let mut rig = rig("");
     let key = rig.key("pi", "tab-a");

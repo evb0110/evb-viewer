@@ -542,7 +542,7 @@ fn claude(args: &[String]) {
                 tools.push("Bash".into());
             }
             out(
-                json!({"type": "system", "subtype": "init", "session_id": session, "tools": tools,
+                json!({"type": "system", "subtype": "init", "session_id": (!behavior("no-session-id")).then_some(&session), "tools": tools,
                 "mcp_servers": [{"name": "evb", "status": "connected"}]}),
             );
             announced = true;

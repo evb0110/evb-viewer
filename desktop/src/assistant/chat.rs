@@ -1347,9 +1347,9 @@ impl Chats {
             }
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
-                // A late exit must not end a queued turn if we can resume in a new process.
+                // A late exit must not end a queued turn, even if Claude gave us no session ID.
                 // Pi keeps its context only in the running process, even after a failed turn.
-                if conversation.resumable.is_some() {
+                if conversation.driver != Driver::Pi {
                     self.scopes.revoke_session(&conversation.session_key);
                     conversation.end_process();
                     self.next_generation += 1;
@@ -1359,6 +1359,9 @@ impl Chats {
                 conversation
                     .messages
                     .push(Message::notice(Notice::ProviderError(detail)));
+                if conversation.driver != Driver::Pi && conversation.resumable.is_none() {
+                    fresh(conversation);
+                }
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
