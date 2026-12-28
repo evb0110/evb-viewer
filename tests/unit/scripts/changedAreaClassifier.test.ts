@@ -1913,6 +1913,7 @@ describe('changed-area classifier', () => {
             ['native/evb-engine/src/main.rs'],
             ['native/evb-engine/Cargo.toml'],
             ['native/pdf-page-ops/Cargo.toml'],
+            ['native/Cargo.toml'],
             ['native/Cargo.lock'],
             ['native/ocr-policy/src/selection.rs', 'scripts/verify.mjs'],
         ])('requires native PDF integration before merging %s', (...files) => {

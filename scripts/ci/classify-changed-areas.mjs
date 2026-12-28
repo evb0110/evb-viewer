@@ -1201,6 +1201,7 @@ export function classifyChangedFiles(files, options = {}) {
     const pdfInputs = [
         'native/evb-engine/**',
         'native/ocr-policy/**',
+        'native/Cargo.toml',
         'native/Cargo.lock',
         'native/evb-native-support/Cargo.toml',
         'native/pdf-page-ops/Cargo.toml',
