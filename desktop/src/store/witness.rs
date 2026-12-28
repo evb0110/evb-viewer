@@ -82,7 +82,10 @@ pub fn hex(bytes: &[u8]) -> String {
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
     let mut hasher = ContentHasher::default();
-    read_first(file, length, |bytes| hasher.update(bytes))?;
+    read_first(file, length, |bytes| {
+        hasher.update(bytes);
+        Ok(())
+    })?;
     Ok(hasher.finish())
 }
 
@@ -101,7 +104,8 @@ pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io:
     for group in prefixes.chunk_by(|a, b| a.0 == b.0) {
         let length = group[0].0;
         read_next(&mut file, &mut buffer, hasher.size, length, |bytes| {
-            hasher.update(bytes)
+            hasher.update(bytes);
+            Ok(())
         })?;
         // Finishing chains a partial block. Longer prefixes still need those bytes in the carry.
         let actual = hasher.clone().finish();
@@ -115,11 +119,18 @@ pub(super) fn matches_prefixes(path: &Path, prefixes: &mut [(u64, &str)]) -> io:
 /// The SHA-256 of exactly the first `length` bytes of `path`.
 pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
     let mut hash = Sha256::new();
-    read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
+    read_first(&mut File::open(path)?, length, |bytes| {
+        hash.update(bytes);
+        Ok(())
+    })?;
     Ok(hex(&hash.finalize()))
 }
 
-pub(crate) fn read_first(file: &mut File, length: u64, each: impl FnMut(&[u8])) -> io::Result<()> {
+pub(crate) fn read_first(
+    file: &mut File,
+    length: u64,
+    each: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
     read_next(file, &mut vec![0; READ_BYTES], 0, length, each)
@@ -130,7 +141,7 @@ fn read_next(
     buffer: &mut [u8],
     start: u64,
     length: u64,
-    mut each: impl FnMut(&[u8]),
+    mut each: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut left = length - start;
     while left > 0 {
@@ -144,7 +155,7 @@ fn read_next(
         }
         #[cfg(test)]
         super::drill::testing::count_read(read as u64);
-        each(&buffer[..read]);
+        each(&buffer[..read])?;
         left -= read as u64;
     }
     Ok(())

@@ -3358,10 +3358,9 @@ fn recover_document(
         if state.damaged {
             return Err("the working copy is missing or cut short".into());
         }
-        let lease = document.lease_current();
         let source = match state.destination {
             Some(destination) => PathBuf::from(destination),
-            None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+            None if state.current.is_some() => PathBuf::from(checkpoint::recovered_name(
                 document.snapshot(),
                 wanted.file_name.as_deref(),
             )),

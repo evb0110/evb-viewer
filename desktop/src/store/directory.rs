@@ -1444,7 +1444,7 @@ impl DocumentDirectory {
     fn original(&self) -> Option<publication::Original> {
         use publication::Original;
         // First, as a copy made after the opening can hold a later change.
-        if let Some(content) = self.manifest.opened_content() {
+        if let Some(content) = self.known_content() {
             return Some(Original::Content(content.into()));
         }
         self.baseline_copy().map(Original::Copy)

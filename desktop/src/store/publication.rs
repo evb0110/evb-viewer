@@ -1062,7 +1062,10 @@ pub fn publish(
     }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
-    if !expected.matches(existing.as_deref()) && !expected.is_at(destination, original)? {
+    // Defer a possible content match to the last check, so a touched file is judged only once.
+    let can_compare =
+        original.is_some() && witness::same_length(existing.as_deref(), expected.version());
+    if !can_compare && !expected.matches(existing.as_deref()) {
         return Ok(Outcome::Conflict {
             kept_original: None,
         });

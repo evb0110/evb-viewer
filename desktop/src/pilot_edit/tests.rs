@@ -4398,37 +4398,36 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
 
 #[test]
 fn recovered_input_survives_replacement_before_inventory_and_save_as() {
-    for import in [true, false] {
-        let root = tempfile::tempdir().unwrap();
-        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
-        let id = edits.directory_id().unwrap();
-        drop(edits);
-        as_an_older_version(&store, &id);
-        let mut bytes = std::fs::read(&source).unwrap();
-        let replace = |bytes: &[u8]| replace_preserving_time(&source, bytes);
-        bytes[10] ^= 1;
-        replace(&bytes);
-        let directory = DocumentDirectory::open(&store, &id).unwrap();
-        let (edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |i| {
-            (i < 3).then(page)
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    as_an_older_version(&store, &id);
+    let mut bytes = std::fs::read(&source).unwrap();
+    let replace = |bytes: &[u8]| replace_preserving_time(&source, bytes);
+    bytes[10] ^= 1;
+    replace(&bytes);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (edits, _, _) =
+        PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+            assert_eq!(std::fs::read(input).unwrap(), bytes);
+            |i| (i < 3).then(page)
         })
         .unwrap();
-        assert!(edits.changed_since_crash());
-        let mut intervening = bytes.clone();
-        intervening[11] ^= 1;
-        replace(&intervening);
-        if import {
-            let input = edits.projection().working;
-            let view = input.as_ref().map_or(&source, |lease| &lease.path);
-            assert_eq!(std::fs::read(view).unwrap(), bytes);
-        } else {
-            let mut held = edits.document.hold();
-            let base = edits.document.base(held.as_mut().unwrap(), None).unwrap();
-            assert_eq!(std::fs::read(&base.path).unwrap(), bytes);
-            base.check().unwrap();
-        }
-        assert_eq!(std::fs::read(&source).unwrap(), intervening);
-    }
+    assert!(edits.changed_since_crash());
+    let mut intervening = bytes.clone();
+    intervening[11] ^= 1;
+    replace(&intervening);
+
+    let input = edits.projection().working;
+    let view = input.as_ref().map_or(&source, |lease| &lease.path);
+    assert_eq!(std::fs::read(view).unwrap(), bytes);
+
+    let mut held = edits.document.hold();
+    let base = edits.document.base(held.as_mut().unwrap(), None).unwrap();
+    assert_eq!(std::fs::read(&base.path).unwrap(), bytes);
+    base.check().unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), intervening);
 }
 
 #[test]

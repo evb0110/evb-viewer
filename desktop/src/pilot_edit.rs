@@ -474,14 +474,10 @@ impl Slot {
         let input = lease::ReadLease::recovered(Scratch::create()?, metadata.len());
         let mut copy = File::create_new(&input.path)?;
         let mut digest = witness::ContentHasher::default();
-        let mut written = Ok(());
         witness::read_first(&mut file, metadata.len(), |bytes| {
             digest.update(bytes);
-            if written.is_ok() {
-                written = copy.write_all(bytes);
-            }
+            copy.write_all(bytes)
         })?;
-        written?;
         if !before.admits(&file) {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
@@ -579,6 +575,7 @@ impl Slot {
         witness::read_first(file, length, |bytes| {
             hash.update(bytes);
             proof.update(bytes);
+            Ok(())
         })
         .ok()?;
         match self.check_opening(file, Some(&proof.finish()), None).ok()? {
@@ -636,7 +633,7 @@ impl Slot {
         // file with another id, so the contents settle it now and the baseline follows.
         let renumbered = held && !witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
-        let found = if self.recovery_file == RecoveryFile::Changed {
+        let found = if self.recovery_file == RecoveryFile::Changed && manifest.current.is_none() {
             self.content
                 .get()
                 .and_then(|digest| holds_content(&path, digest))

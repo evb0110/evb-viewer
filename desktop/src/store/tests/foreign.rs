@@ -808,7 +808,9 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
             });
             hooks::on("s4-checked", || {
                 // Only the existing staged-revision comparison, no destination read.
-                assert_eq!(hooks::take_read(), (ORIGINAL.len() + EDIT_A.len()) as u64);
+                let read = hooks::take_read();
+                assert_eq!(read, (ORIGINAL.len() + EDIT_A.len()) as u64);
+                eprintln!("Save with lasting approval compared {read} staged bytes");
                 Ok(())
             });
         }
