@@ -135,8 +135,22 @@ impl Entity {
         self.revision > self.persisted_revision
     }
 
+    /// PDF names are page-local. A rewrite can give a removed annotation's
+    /// editor ID to the first surviving namesake, even at the same ordinal.
+    pub(crate) fn follows(&self, old: &Self, pages: Option<&super::pages::PageMap>) -> bool {
+        self.id() == old.id()
+            && self.kind == old.kind
+            && match pages {
+                Some(map) => {
+                    map.slots().get(self.page_index as usize)
+                        == Some(&super::pages::Slot::From(old.page_index))
+                }
+                None => self.page_index == old.page_index,
+            }
+    }
+
     fn uses_object_identity(&self) -> bool {
-        matches!(self.kind, Kind::Note | Kind::TextMarkup)
+        matches!(self.kind, Kind::Note | Kind::TextMarkup | Kind::TextBox)
     }
 
     pub(crate) fn same_note_object(&self, other: &Entity, file: RecoveryFile) -> bool {
@@ -150,7 +164,10 @@ impl Entity {
             && match file {
                 RecoveryFile::Proven => true,
                 RecoveryFile::Metadata => local(self) || local(other) || self.id() == other.id(),
-                RecoveryFile::Changed => !local(self) && self.id() == other.id(),
+                // A replacement can reuse both the name and the object number of a text box.
+                RecoveryFile::Changed => {
+                    self.kind != Kind::TextBox && !local(self) && self.id() == other.id()
+                }
             }
     }
 
@@ -1290,6 +1307,7 @@ impl AnnotationStore {
         parsed: Vec<Entity>,
         read_revision: Option<String>,
         pages: &[PageBox],
+        map: &super::pages::PageMap,
     ) -> Result<PageState, Error> {
         let mut next = PageState {
             read_revision,
@@ -1298,7 +1316,11 @@ impl AnnotationStore {
         for mut entity in parsed {
             entity.detach_image_data();
             let id = entity.id().to_owned();
-            if let Some(live) = self.entities.get(&id).filter(|live| !live.deleted) {
+            if let Some(live) = self
+                .entities
+                .get(&id)
+                .filter(|live| !live.deleted && entity.follows(live, Some(map)))
+            {
                 let rounding = pages
                     .get(entity.page_index as usize)
                     .copied()
