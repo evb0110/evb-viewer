@@ -2651,6 +2651,7 @@ export default {
         channel: 'Update channel',
         stable: 'Stable',
         nightly: 'Nightly',
+        getNightly: 'Get Nightly versions',
         channelHelp: 'Nightly builds get the latest changes first but may be less reliable.',
         androidChannelHelp: 'Switching channels keeps your files and settings. Nightly includes changes still being tested.',
         waitForStable: 'You’ll stay on {version} until a newer stable version is available.',

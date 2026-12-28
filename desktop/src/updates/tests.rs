@@ -535,6 +535,15 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
         ],
         &[],
     );
+    // The opted-in Stable should see the newest feed even with an intervening personal copy.
+    let mut stable = viewer(&probe, &server, "0.1.629");
+    *probe.newer_copy.lock().unwrap() = Some("0.1.630");
+    stable.set_native_nightly(Some(true));
+    let check = stable.check().unwrap();
+    assert_eq!(stable.finish(check.run()), Event::Available);
+    assert!(matches!(stable.state(), State::Available(offer, _) if offer.tag == release(VERSION)));
+    drop(stable);
+    *probe.newer_copy.lock().unwrap() = None;
     let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
     ready(&mut app);
     assert_eq!(
@@ -1488,7 +1497,14 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(!probe.dir.join(HANDOFF_FILE).exists());
     let path = probe.dir.join(HANDOFF_FILE).with_extension("partial");
-    let manifest: Handoff = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .unwrap()
+            .get("native_nightly")
+            .is_none()
+    );
+    let manifest: Handoff = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(manifest.schema, evb_updater::windows::HANDOFF_SCHEMA);
     assert_eq!(manifest.install_dir, install);
     assert_eq!(manifest.version, VERSION);

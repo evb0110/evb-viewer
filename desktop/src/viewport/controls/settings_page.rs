@@ -2258,10 +2258,16 @@ impl Viewer {
         // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
         let updates_title = t("settings.updates");
         let check_updates_label = t("settings.checkForUpdates");
+        let nightly = update::nightly_choice(cx);
         if update::supported(cx)
             && matches_query(
                 &query,
-                &[&updates_title, &check_updates_label, &t("updates.channel")],
+                &[
+                    &updates_title,
+                    &check_updates_label,
+                    &t("updates.channel"),
+                    &nightly.map(|_| t("updates.getNightly")).unwrap_or_default(),
+                ],
             )
         {
             let offer = update::offer(cx);
@@ -2467,6 +2473,17 @@ impl Viewer {
                 ));
             }
             update_rows.push(actions.into_any_element());
+            if let Some(on) = nightly {
+                update_rows.push(switch_row(
+                    ui::Switch::new("settings-get-nightly", on)
+                        .size(SwitchSize::Sm)
+                        .label(t("updates.getNightly"))
+                        .description(t("updates.channelHelp"))
+                        .disabled(!update::can_choose(cx))
+                        .on_change(|on, _, cx| update::choose_nightly(on, cx)),
+                    false,
+                ));
+            }
 
             sections.push(section_band(
                 "settings-section-updates",
@@ -3468,6 +3485,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn nightly_switch_checks_once_and_is_shared_by_both_settings_windows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use update::{Command, StateSummary, test_support};
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                Some(dir.path().to_path_buf()),
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1200., 900.),
+                cx,
+            );
+            test_support::install_mock(StateSummary::Idle, cx);
+        });
+        let mut other = cx.clone();
+        let open = |window: &mut Window, cx: &mut Context<Viewer>| {
+            let mut viewer = Viewer::new(options.clone(), "updates".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        };
+        let (_, first) = cx.add_window_view(open);
+        let (_, second) = other.add_window_view(open);
+        first.simulate_resize(gpui::size(px(1200.), px(3000.)));
+        second.simulate_resize(gpui::size(px(1200.), px(3000.)));
+        first.run_until_parked();
+        let id = "settings-get-nightly";
+        assert!(first.debug_bounds(id).is_none());
+        first.update(|_, cx| {
+            test_support::native_build(false, cx);
+            assert_eq!(update::nightly_choice(cx), Some(false));
+            cx.refresh_windows();
+        });
+        first.run_until_parked();
+        for (window, on) in [(first, true), (second, false)] {
+            let toggle = window.debug_bounds(id).unwrap();
+            window.simulate_click(toggle.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            window.update(|_, cx| {
+                assert_eq!(Settings::load(Some(dir.path())).native_nightly(), Some(on));
+                assert_eq!(
+                    test_support::performed(cx),
+                    vec![Command::Check; if on { 1 } else { 2 }]
+                );
+                test_support::set_state(StateSummary::Idle, cx);
+            });
+            window.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
     fn settings_search_preserves_all_rows_in_matching_sections(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("settings-section-search", cx);
@@ -3891,6 +3965,7 @@ mod tests {
             "settings.updates",
             "settings.checkForUpdates",
             "updates.nightly",
+            "updates.getNightly",
             "settings.aboutTitle",
             "settings.openAbout",
             "settings.aboutDescription",

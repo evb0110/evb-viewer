@@ -500,6 +500,7 @@ impl Installer for Linux {
         let mut line = serde_json::to_vec(&Request {
             schema: HANDOFF_SCHEMA,
             tag: stage.tag().to_string(),
+            native_nightly: request.native_nightly,
             cohort: request.cohort.map(str::to_owned),
             proxy: proxy(),
             size,

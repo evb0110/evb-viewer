@@ -2390,8 +2390,9 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // The Start page shows the mark in its own line (`start_hint`).
-        if !self.opening_delay.is_shown() || self.keeping_start_while_opening(cx) {
+        // Combine can cover the Start hint while another picture is still opening.
+        let in_start = !self.is_combine_page() && self.keeping_start_while_opening(cx);
+        if !self.opening_delay.is_shown() || in_start {
             return None;
         }
         let label = self.opening_label(cx)?;
@@ -4662,6 +4663,7 @@ fn opening_status(
             el.child(
                 div()
                     .id("dismiss-open")
+                    .debug_selector(|| "dismiss-open".into())
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(cancel.clone())
@@ -4714,6 +4716,38 @@ mod chrome_layout_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn stalled_picture_can_be_cancelled_over_combine_after_start(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready.png");
+        std::fs::write(&ready, b"\x89PNG\r\n\x1a\n").unwrap();
+        let options = cx.update(session::tests::test_session);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Viewer::new(options, "start".into(), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("start-page").is_some());
+        cx.update(|window, cx| {
+            application::submit(vec![dir.path().join("slow.png")], cx);
+            view.update(cx, |viewer, cx| {
+                viewer.open_combine_page(window, cx);
+                viewer.queue_combine_for_test(vec![ready], cx);
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                assert!(viewer.opening_label(cx).unwrap().contains("slow.png"));
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("combine-row-0").is_some());
+        let cancel = cx
+            .debug_bounds("dismiss-open")
+            .expect("Cancel over Combine");
+        cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(application::pending), 0);
+        assert!(cx.debug_bounds("combine-row-0").is_some());
+    }
 
     #[gpui::test]
     fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {

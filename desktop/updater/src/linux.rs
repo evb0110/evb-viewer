@@ -64,6 +64,8 @@ pub struct Request {
     pub schema: u32,
     pub tag: String,
     pub cohort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_nightly: Option<bool>,
     /// The proxy of the user's session. polkit starts the helper without it.
     pub proxy: Option<String>,
     /// How many bytes follow.
@@ -211,6 +213,7 @@ fn prepare(
     let check = CheckRequest {
         running: &installed,
         channel: updater.channel(),
+        native_nightly: request.native_nightly,
         cohort: request.cohort.as_deref(),
     };
     let stage = updater.receive(&check, &tag, &mut bytes, site.dir, &NoPublisher)?;

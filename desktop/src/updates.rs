@@ -415,6 +415,7 @@ struct Engine {
     installer: Arc<dyn Installer>,
     running: ReleaseTag,
     channel: Channel,
+    native_nightly: Option<bool>,
     cohort: Option<String>,
     /// Where the silence of this app's own feed is noted. Another app's has none.
     silence: Option<Arc<HealthStore>>,
@@ -427,6 +428,7 @@ impl Engine {
         CheckRequest {
             running: &self.running,
             channel: self.channel,
+            native_nightly: self.native_nightly,
             cohort: self.cohort.as_deref(),
         }
     }
@@ -767,6 +769,7 @@ impl Updates {
                     installer,
                     running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
+                    native_nightly: None,
                     cohort: None,
                     silence: None,
                     way: Way::Itself,
@@ -807,6 +810,12 @@ impl Updates {
     }
 
     /// Call before [`Self::check`].
+    pub fn set_native_nightly(&mut self, choice: Option<bool>) {
+        if let Some(engine) = &mut self.engine {
+            engine.native_nightly = choice;
+        }
+    }
+
     pub fn set_skipped(&mut self, version: Option<String>) {
         self.skipped = version;
     }
@@ -944,6 +953,7 @@ impl Updates {
                     installer,
                     running,
                     channel: settings.channel,
+                    native_nightly: None,
                     cohort: settings.cohort,
                     silence: Some(store.clone()),
                     way: Way::Itself,
@@ -1122,25 +1132,27 @@ impl Updates {
                 let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
                 let stopped =
                     (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
-                if let Some((tag, _)) = &copy
-                    && !stopped
-                    && !passed_over.iter().any(|version| version == tag.version())
+                let local = copy.and_then(|(tag, app)| {
+                    let way = if stopped {
+                        Way::CopyDidNotStart {
+                            folder: app.parent()?.to_owned(),
+                            for_me: false,
+                        }
+                    } else if !passed_over.iter().any(|v| v == tag.version()) {
+                        Way::NewerCopy(false)
+                    } else {
+                        return None;
+                    };
+                    Some((tag, way))
+                });
+                // A Nightly subscriber may already have a newer release on either feed.
+                if let Some((tag, Way::NewerCopy(_))) = &local
+                    && engine.native_nightly != Some(true)
                 {
                     return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy(false)));
                 }
-                // Only a newer release goes before a copy that did not start.
-                let stopped = copy.filter(|_| stopped).and_then(|(tag, app)| {
-                    let folder = app.parent()?.to_owned();
-                    Some((
-                        tag,
-                        Way::CopyDidNotStart {
-                            folder,
-                            for_me: false,
-                        },
-                    ))
-                });
                 let instead = |selection: Result<&Selection, &Refusal>| {
-                    let (tag, way) = stopped.as_ref()?;
+                    let (tag, way) = local.as_ref()?;
                     match selection {
                         Ok(Selection::Available(newest)) if newest.tag > *tag => None,
                         Err(refusal) if Problem::from(refusal) != Problem::Network => None,
