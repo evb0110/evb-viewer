@@ -20041,7 +20041,12 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 },
                 draft: Some(DraftSnapshot("keep my draft".into(), Vec::new())),
             });
+            shared1.update(cx, |doc, _| doc.edits = None);
             w.close_tab(&tabs[1], window, cx);
+            assert!(
+                w.agent_tabs().1.iter().all(|(id, _, _, _)| id != &tabs[1]),
+                "tab[1] must close before testing closed-tab refusals"
+            );
             panel
         })
         .unwrap();

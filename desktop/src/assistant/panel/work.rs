@@ -459,7 +459,7 @@ pub(super) fn render_work_group(
 
     if open && !items.is_empty() {
         #[cfg(test)]
-        BUILT_WORK_ENTRIES.fetch_add(items.len(), std::sync::atomic::Ordering::Relaxed);
+        BUILT_WORK_ENTRIES.with(|n| n.set(n.get() + items.len()));
         let mono = mono_font(cx);
         let entries: Vec<AnyElement> = items
             .iter()
@@ -587,7 +587,9 @@ pub(super) fn render_work_group(
 }
 
 #[cfg(test)]
-static BUILT_WORK_ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static BUILT_WORK_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 mod tests {
@@ -1225,8 +1227,6 @@ mod tests {
 
     #[gpui::test]
     fn collapsed_work_group_skips_building_detail_entries(cx: &mut gpui::TestAppContext) {
-        use std::sync::atomic::Ordering;
-
         struct BulkHost {
             items: Vec<WorkItem>,
             open: bool,
@@ -1283,17 +1283,17 @@ mod tests {
             .collect();
         let (view, cx) = cx.add_window_view(|_, _| BulkHost { items, open: false });
 
-        BUILT_WORK_ENTRIES.store(0, Ordering::SeqCst);
+        BUILT_WORK_ENTRIES.with(|n| n.set(0));
         let t_collapsed = std::time::Instant::now();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let collapsed_us = t_collapsed.elapsed().as_micros();
-        let collapsed_built = BUILT_WORK_ENTRIES.load(Ordering::SeqCst);
+        let collapsed_built = BUILT_WORK_ENTRIES.with(|n| n.get());
         assert_eq!(
             collapsed_built, 0,
             "collapsed work group must build 0 detail entries"
         );
 
-        BUILT_WORK_ENTRIES.store(0, Ordering::SeqCst);
+        BUILT_WORK_ENTRIES.with(|n| n.set(0));
         let t_open = std::time::Instant::now();
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
@@ -1303,7 +1303,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         let open_us = t_open.elapsed().as_micros();
-        let open_built = BUILT_WORK_ENTRIES.load(Ordering::SeqCst);
+        let open_built = BUILT_WORK_ENTRIES.with(|n| n.get());
         assert_eq!(
             open_built, 200,
             "expanded work group builds all 200 entries"
