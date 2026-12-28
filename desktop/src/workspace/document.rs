@@ -884,6 +884,11 @@ impl SharedDocument {
         self.published_destination.then_some(&self.destination)
     }
 
+    /// The original reader revision only describes the pages before the first change.
+    pub(crate) fn opening_revision(&self) -> Option<&str> {
+        (self.generation == 0).then_some(&self.revision)
+    }
+
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
     }

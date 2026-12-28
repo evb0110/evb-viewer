@@ -776,9 +776,10 @@ impl Viewer {
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.tab.viewer_id = Some(cx.entity_id());
-        if let Some(group) = &restore_group {
+        let restored_owner = restore_group.as_ref().and_then(|group| {
             group.pending.borrow_mut().push(cx.weak_entity());
-        }
+            group.owner.borrow().as_ref()?.upgrade()
+        });
         viewer.tab.restore_group = restore_group;
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
@@ -807,6 +808,9 @@ impl Viewer {
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
                 search_source: None,
             });
+            if let Some(owner) = restored_owner {
+                viewer.join_pending_view(&owner, cx);
+            }
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
             viewer.tab.settled = true;
@@ -838,8 +842,8 @@ impl Viewer {
         if silent.is_some() {
             viewer.options.file = path;
             viewer.tab.silent = silent;
-            if let Some(owner) = viewer.tab.shared.take() {
-                viewer.bind_owner(owner, cx);
+            if let Some(owner) = viewer.tab.shared.take().or(restored_owner) {
+                viewer.join_pending_view(&owner, cx);
             }
             viewer.tab.settled = true;
             viewer.await_arrival(cx);
@@ -1002,18 +1006,13 @@ impl Viewer {
 
     /// Treat a deferred restore like an already open view released to cold. From here the
     /// ordinary document observer follows page changes, transfers and working revisions.
-    fn join_pending_view(
-        &mut self,
-        owner: &Entity<SharedDocument>,
-        revision: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn join_pending_view(&mut self, owner: &Entity<SharedDocument>, cx: &mut Context<Self>) {
         if self.owner().is_some() {
             return;
         }
         if let Some(cold) = &mut self.tab.cold {
             cold.path = owner.read(cx).view_path();
-            cold.revision = Some(revision.into());
+            cold.revision = owner.read(cx).opening_revision().map(Into::into);
         } else if self.tab.silent.is_some() {
             self.options.file = Some(owner.read(cx).view_path());
         } else {
@@ -1851,9 +1850,7 @@ impl Viewer {
                 *group.owner.borrow_mut() = Some(shared.downgrade());
                 for peer in group.pending.take() {
                     if peer.entity_id() != cx.entity_id() {
-                        let _ = peer.update(cx, |view, cx| {
-                            view.join_pending_view(&shared, &document.revision, cx)
-                        });
+                        let _ = peer.update(cx, |view, cx| view.join_pending_view(&shared, cx));
                     }
                 }
             }

@@ -129,6 +129,14 @@ enum Case {
 }
 
 fn check(case: Case, cx: &mut TestAppContext) {
+    // A just-created file has a weak change time. These opens use a stable local file
+    // so the revision check permits sharing and the dirty-owner rule is exercised.
+    crate::store::drill::testing::let_time_pass();
+    check_stable_file(case, cx);
+    crate::store::drill::testing::clear();
+}
+
+fn check_stable_file(case: Case, cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap().join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
