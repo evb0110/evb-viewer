@@ -152,18 +152,10 @@ fn angle(width: usize, height: usize, level: impl Fn(usize, usize) -> u8) -> Opt
     let (a, b): (Vec<_>, Vec<_>) = points
         .into_iter()
         .partition(|&(x, _)| x < (left + right) / 2);
-    let mut votes = 0;
-    let mut prior = best;
-    for region in [a, b] {
-        if let Some((slope, count)) = fit(&region, w, h, false) {
-            if (slope - best).abs() > 1. || (slope - prior).abs() > 1. {
-                return None;
-            }
-            prior = slope;
-            votes += if count >= 8 { 2 } else { 1 };
-        }
-    }
-    (votes >= 2).then_some(best)
+    let (left, _) = fit(&a, w, h, false)?;
+    let (right, _) = fit(&b, w, h, false)?;
+    ((left - right).abs() <= 1. && (left - best).abs() <= 1. && (right - best).abs() <= 1.)
+        .then_some(best)
 }
 
 fn fit(points: &[(i32, i32)], w: usize, h: usize, refine: bool) -> Option<(f64, usize)> {
@@ -251,11 +243,21 @@ fn dashed_guides_do_not_rotate_upright_labels() {
 
 #[test]
 fn coloured_print_needs_agreeing_baselines_and_room_for_both_images() {
-    let page = |left_slope: f64| {
+    let page = |left_slope: f64, legend: bool| {
         let mut pixels = vec![255; 540 * 720 * 3];
         for line in 0..10 {
             for x in (20..520).step_by(18) {
-                let slope = if x < 270 { left_slope } else { 7. };
+                // An upright one-line legend beside a sloping table of symbols.
+                if legend && x >= 270 && line != 0 {
+                    continue;
+                }
+                let slope = if x < 270 {
+                    left_slope
+                } else if legend {
+                    0.
+                } else {
+                    7.
+                };
                 let top = 60 + 50 * line + (x as f64 * slope.to_radians().tan()).round() as usize;
                 // Red capital H, with space between adjacent letters.
                 for dy in 0..12 {
@@ -270,8 +272,18 @@ fn coloured_print_needs_agreeing_baselines_and_room_for_both_images() {
         }
         OcrRaster::from_rgb(540, 720, pixels)
     };
-    assert!(page(0.).straightened(u64::MAX, || false).unwrap().is_none());
-    let tilted = page(7.);
+    assert!(page(0., false)
+        .straightened(u64::MAX, || false)
+        .unwrap()
+        .is_none());
+    assert!(
+        page(7., true)
+            .straightened(u64::MAX, || false)
+            .unwrap()
+            .is_none(),
+        "the upright legend must stay upright"
+    );
+    let tilted = page(7., false);
     let bytes = tilted.pixels.as_slice().len() as u64;
     assert!(tilted.straightened(2 * bytes, || false).unwrap().is_none());
     assert!(tilted.straightened(3 * bytes, || true).is_err());
