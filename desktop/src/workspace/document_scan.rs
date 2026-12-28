@@ -1890,7 +1890,9 @@ mod tests {
                 (saved, doc.scan_checkpoint().unwrap())
             })
         });
-        fs::File::open(&pdf)
+        fs::File::options()
+            .write(true)
+            .open(&pdf)
             .unwrap()
             .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100000))
             .unwrap();
@@ -1906,8 +1908,13 @@ mod tests {
                 let doc = opened(&pdf, cx);
                 doc.update(cx, |doc, cx| {
                     doc.working = lease;
-                    doc.start_scan_review(Some(checkpoint));
+                    doc.start_scan_review(Some(checkpoint.clone()));
                     doc.open_scan(3, cx);
+                    if doc.working.is_none() {
+                        assert!(!doc.scan.options.page(2).excluded);
+                        assert!(!doc.edit_scan(3, |o| o.edit_page(3, |p| p.excluded = true), cx));
+                        assert_eq!(doc.scan_checkpoint(), Some(checkpoint));
+                    }
                 });
                 doc
             });
