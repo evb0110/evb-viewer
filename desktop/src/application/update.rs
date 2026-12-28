@@ -2969,11 +2969,28 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
 
 /// Whether the result is shown depends on who wants it when it arrives.
 fn run(job: Job, cx: &mut App) {
-    let work = cx.background_executor().spawn(async move { job.run() });
+    let (request, ready) = futures::channel::oneshot::channel();
+    let work = cx.background_executor().spawn(async move {
+        job.run_with(move |decision| {
+            let _ = request.send(decision);
+        })
+    });
     cx.spawn(async move |cx| {
+        if let Ok(decision) = ready.await {
+            cx.update(|cx| {
+                if let Some(updates) = cx
+                    .try_global::<Owner>()
+                    .and_then(|owner| owner.source.live())
+                {
+                    updates.authorize(decision);
+                }
+            });
+        }
         let completion = work.await;
         cx.update(|cx| {
-            let origin = cx.global::<Owner>().check_origin;
+            let Some(origin) = cx.try_global::<Owner>().map(|owner| owner.check_origin) else {
+                return;
+            };
             let (event, download, installing, cohort, state_summary, offer_tag, offered_version) = {
                 let owner = cx.global_mut::<Owner>();
                 let Some(updates) = owner.source.live_mut() else {

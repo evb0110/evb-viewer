@@ -150,7 +150,7 @@ echo '{{"state":"installed"}}'
     );
     let mut app = start(&probe, &server, &script);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     let root = probe.root.path();
     assert_eq!(fs::read(root.join("deb")).unwrap(), BYTES);
     let request: Request =
@@ -160,7 +160,8 @@ echo '{{"state":"installed"}}'
     assert_eq!(request.cohort.as_deref(), Some(COHORT));
     assert!(!root.join("answers").exists());
 
-    assert_eq!(app.finish(prepared), Event::Exit);
+    app.authorize(decision);
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Exit);
     assert_eq!(
         probe.store().legacy_marker().unwrap().pending_version,
         VERSION
@@ -220,9 +221,10 @@ head -c 7 >> "$1/commit"
     );
     let mut app = start(&probe, &server, &script);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
-    assert_eq!(app.finish(prepared), Event::Stale);
+    app.authorize(decision);
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     let root = probe.root.path();
     ended(&probe);
     assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
@@ -278,14 +280,15 @@ wait
         let (probe, server) = (Probe::new(), feed());
         let mut app = start_with(&probe, &server, &script, &relaunch);
         let ticket = app.begin_install().unwrap();
-        let prepared = preserved(&mut app, ticket).run();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
         let root = probe.root.path();
         if reason.ends_with("gone") {
             eventually("the waiter stayed", || {
                 !lock_held(&probe.dir.join("handoff.lock"))
             });
         }
-        let event = app.finish(prepared);
+        app.authorize(decision);
+        let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(&event, Event::InstallFailed(said) if said == reason),
             "{event:?}"

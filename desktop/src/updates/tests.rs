@@ -1168,8 +1168,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         InstallStep::Stale
     ));
     let job = preserved(&mut app, fresh);
-    let completion = std::thread::spawn(move || job.run()).join().unwrap();
+    let (decision, worker) = waiting(job);
     probe.uncharged();
+    app.authorize(decision);
+    let completion = worker.join().unwrap();
     assert_eq!(app.finish(completion), Event::Exit);
     assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
     assert!(!app.cancel_install() && !app.accepts_mutations());
@@ -1217,8 +1219,11 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     assert_eq!(server.requests().len(), before);
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
+    assert!(app.stopping() && app.check().is_none());
+    app.authorize(decision);
+    let prepared = worker.join().unwrap();
     let new_check = app.check().unwrap();
     assert_eq!(app.finish(prepared), Event::Stale);
     assert_eq!(app.state(), &State::Checking);
@@ -1259,11 +1264,12 @@ fn marker_failure_and_spawn_refusal_keep_the_app_usable() {
         ready(&mut app);
         probe.refuse.store(spawn, Ordering::SeqCst);
         let ticket = app.begin_install().unwrap();
-        let prepared = preserved(&mut app, ticket).run();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
         if !spawn {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        let event = app.finish(prepared);
+        app.authorize(decision);
+        let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(event, Event::InstallFailed(_)),
             "spawn={spawn}: {event:?}"
@@ -1482,7 +1488,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     };
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
-    let prepared = preserved(&mut app, ticket).run();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(!probe.dir.join(HANDOFF_FILE).exists());
     let path = probe.dir.join(HANDOFF_FILE).with_extension("partial");
     let manifest: Handoff = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1493,7 +1499,8 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
     assert!(app.cancel_install());
-    assert_eq!(app.finish(prepared), Event::Stale);
+    app.authorize(decision);
+    assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     assert!(!path.exists() && !probe.dir.join(LAUNCHER_EXECUTABLE).exists());
     assert!(
         !probe
@@ -3636,6 +3643,13 @@ fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
         assert!(
             matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
         );
+    }
+}
+
+impl Job {
+    /// Synchronous tests that have no intervening owner action grant the request immediately.
+    fn run(self) -> Completion {
+        self.run_with(Decision::approve)
     }
 }
 
