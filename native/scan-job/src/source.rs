@@ -1,6 +1,6 @@
 use crate::{policy::*, Result};
 use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
-use evb_pdf_page_ops::ScanSource;
+use evb_pdf_page_ops::{ScanPageContentError, ScanSource};
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
@@ -237,15 +237,20 @@ pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
     let mut outline = None;
     for first in (1..=count).step_by(128) {
         let last = count.min(first + 127);
-        if let Ok(batch) = inspect_range(source, first, last) {
-            sheets.extend(batch);
-            continue;
+        match inspect_range(source, first, last) {
+            Ok(batch) => {
+                sheets.extend(batch);
+                continue;
+            }
+            Err(error) if error.is::<ScanPageContentError>() => {}
+            Err(error) => return Err(error),
         }
         // A batch error says nothing about which sheets failed. Isolate
         // each failure using the same inspector and keep the source indices.
         for n in first..=last {
             match inspect_range(source, n, n) {
                 Ok(page) => sheets.extend(page),
+                Err(error) if !error.is::<ScanPageContentError>() => return Err(error),
                 Err(error) => {
                     let boxes = match &outline {
                         Some(boxes) => boxes,

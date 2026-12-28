@@ -1389,7 +1389,8 @@ where
         page_scope: &ResourceScope<'a>,
     ) -> Result<()> {
         let document = self.document;
-        let annotations = crate::page_annotation_array(document, page)?;
+        let annotations =
+            crate::page_annotation_array(document, page).map_err(ScanPageContentError)?;
         if annotations.len() > MAX_ANNOTATIONS_PER_PAGE {
             self.inventory.mark_incomplete("annotation limit exceeded");
         }
@@ -1518,6 +1519,22 @@ fn in_memory_stream_length(_: Option<ObjectId>, stream: &Stream) -> Option<u64> 
         .and_then(Object::as_i64)
         .ok()
         .and_then(|value| u64::try_from(value).ok())
+}
+
+/// Only failures resolving a page's already loaded objects can be isolated.
+/// Snapshot reads, decoding budgets and other job errors remain fatal.
+#[derive(Debug)]
+pub struct ScanPageContentError(Box<dyn std::error::Error>);
+
+impl std::fmt::Display for ScanPageContentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for ScanPageContentError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
 }
 
 fn page_raster_inventory_read<'d>(

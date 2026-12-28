@@ -253,6 +253,29 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
     assert_eq!(fs::read(dir.join("record-1"))?, record1_before);
     assert_eq!(fs::read(dir.join("output"))?, output_before);
 
+    // Scratch read faults must abort. On resume, refresh only the obsolete
+    // record, keeping the other page and the completed analysis checkpoints.
+    let path = dir.join("record-1");
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    let error = detect(&replay, &opts).err().unwrap();
+    assert!(error.is::<io::Error>(), "{error}");
+    fs::remove_dir(&path)?;
+    for stale in [
+        serde_json::json!({"pageNumber":2,"inspectionError":"unavailable"}),
+        serde_json::json!({"pageNumber":2,"alternateView":true}),
+    ] {
+        fs::write(&path, serde_json::to_vec(&stale)?)?;
+        replay.writes.borrow_mut().clear();
+        assert_eq!(detect(&replay, &opts)?.page_count, 2);
+        assert_eq!(fs::read(&path)?, record1_before);
+        assert_eq!(fs::read(dir.join("output"))?, output_before);
+        assert_eq!(
+            replay.writes.borrow().as_slice(),
+            ["record-1.part", "output"]
+        );
+    }
+
     fs::remove_dir_all(&dir)?;
     Ok(())
 }

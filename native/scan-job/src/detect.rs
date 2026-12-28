@@ -207,7 +207,10 @@ fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
     let Ok(record) = serde_json::from_slice::<V>(&bytes) else {
         return Ok(None);
     };
-    if record["pageNumber"] == index + 1 {
+    if record["pageNumber"] == index + 1
+        && record["inspectionError"].is_null()
+        && record["alternateView"] != true
+    {
         Ok(Some(bytes.len() as u64))
     } else {
         Ok(None)
