@@ -534,6 +534,7 @@ export default {
             failed: 'Não foi possível salvar estas configurações. Elas valem até você fechar o documento.',
         },
         notSavedYet: 'Ainda não foi salvo.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Salvar como não está mais disponível nesta notificação. Use Salvar como na aba do PDF limpo ou reabra o PDF.',
@@ -1654,6 +1655,7 @@ export default {
         preparing: 'Preparando impressão...',
         waitingForSystem: 'Aguardando o serviço de impressão…',
         submitted: 'Trabalho de impressão enviado.',
+        reducedResolution: 'Folhas com resolução reduzida: {count}. Resolução mínima: {dpi} dpi.',
         unconfirmed: 'O serviço de impressão não confirmou o recebimento do trabalho. Confira a fila antes de tentar de novo.',
         cancelled: 'Impressão cancelada.',
         noService: 'Nenhuma caixa de diálogo de impressão ou impressora disponível.',
@@ -2698,6 +2700,7 @@ export default {
         channel: 'Canal de atualizações',
         stable: 'Estável',
         nightly: 'Nightly',
+        getNightly: 'Receber versões Nightly',
         channelHelp: 'As versões Nightly incluem as últimas alterações, mas podem ser menos confiáveis.',
         androidChannelHelp:
             'Mudar de canal mantém seus arquivos e configurações. O canal Nightly inclui mudanças que ainda estão em teste.',

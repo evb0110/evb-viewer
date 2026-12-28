@@ -615,8 +615,8 @@ impl Viewer {
             return gpui::CursorStyle::OpenHand;
         }
         if let Some(tool) = tool {
-            // A press beside an open note or text box ends or keeps that one and places nothing.
-            return if self.editor.composing() || self.editor.busy() {
+            // A press beside an inline text box finishes it before placing anything.
+            return if self.editor.label_draft().is_some() || self.editor.busy() {
                 gpui::CursorStyle::Arrow
             } else if doc.text.pdf_point(position).is_some() {
                 tool.cursor()
@@ -1214,11 +1214,11 @@ mod pointer_tests {
                 assert_eq!(viewer.editor.note_draft(cx).unwrap().text, "Draft");
             })
         });
-        // Escape goes back to the note first, and only then closes it.
+        // Escape on the page cannot take focus back into a card.
         cx.simulate_keystrokes("escape");
         cx.simulate_input("ed");
         cx.read(|cx| {
-            assert_eq!(view.read(cx).editor.note_draft(cx).unwrap().text, "Drafted");
+            assert_eq!(view.read(cx).editor.note_draft(cx).unwrap().text, "Draft");
         });
         let _ = std::fs::remove_dir_all(dir);
     }

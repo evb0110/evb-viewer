@@ -443,7 +443,7 @@ fn process_named(
                 owner,
                 inputs,
                 job,
-                resumable: false,
+                storage: crate::jobs::Storage::Scratch,
             },
             display_name,
             stop,

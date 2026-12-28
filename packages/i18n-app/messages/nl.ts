@@ -535,6 +535,7 @@ export default {
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
             failed: 'Deze instellingen konden niet worden opgeslagen. Ze gelden totdat u het document sluit.',
         },
+        waitingCopyKept: 'De wachtende kopie blijft bewaard totdat deze kan worden gecontroleerd.',
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         notSavedYet: 'Nog niet opgeslagen.',
         outputClosedBeforeSaveAs:
@@ -1655,6 +1656,7 @@ export default {
         preparing: 'Afdruk voorbereiden...',
         waitingForSystem: 'Wachten op de afdrukservice…',
         submitted: 'Afdruktaak verzonden.',
+        reducedResolution: 'Vellen met lagere resolutie: {count}. Laagste resolutie: {dpi} dpi.',
         unconfirmed:
             'De afdrukservice heeft de ontvangst van de taak niet bevestigd. Controleer de wachtrij voordat u het opnieuw probeert.',
         cancelled: 'Afdrukken geannuleerd.',
@@ -2707,6 +2709,7 @@ export default {
         channel: 'Updatekanaal',
         stable: 'Stabiel',
         nightly: 'Nightly',
+        getNightly: 'Nightly-versies ontvangen',
         channelHelp: 'Nightly-versies bevatten de nieuwste wijzigingen, maar zijn soms minder betrouwbaar.',
         androidChannelHelp:
             'Bij het wisselen van kanaal blijven uw bestanden en instellingen behouden. Nightly bevat wijzigingen die nog worden getest.',

@@ -1421,6 +1421,7 @@ export default {
             failed: 'These settings could not be saved. They apply until you close the document.',
         },
         notSavedYet: 'Not saved yet.',
+        waitingCopyKept: 'The waiting copy is kept until it can be verified.',
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',
@@ -1636,6 +1637,7 @@ export default {
         preparing: 'Preparing print...',
         waitingForSystem: 'Waiting for the print service…',
         submitted: 'Print job submitted.',
+        reducedResolution: 'Sheets at reduced resolution: {count}. Lowest resolution: {dpi} dpi.',
         unconfirmed: 'The print service did not confirm whether it accepted the job. Check the queue before retrying.',
         cancelled: 'Printing cancelled.',
         noService: 'No print dialog or available printer was found.',
@@ -2669,6 +2671,7 @@ export default {
         channel: 'Update channel',
         stable: 'Stable',
         nightly: 'Nightly',
+        getNightly: 'Get Nightly versions',
         channelHelp: 'Nightly builds get the latest changes first but may be less reliable.',
         androidChannelHelp: 'Switching channels keeps your files and settings. Nightly includes changes still being tested.',
         waitForStable: 'You’ll stay on {version} until a newer stable version is available.',

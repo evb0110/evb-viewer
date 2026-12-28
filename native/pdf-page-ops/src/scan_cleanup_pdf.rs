@@ -103,6 +103,7 @@ struct RasterInventory {
     has_visible_text_outside_images: bool,
     /// The placement inventory alone cannot establish painted page coverage.
     coverage_complex: bool,
+    has_overlay: bool,
     has_annotation_rasters: bool,
 }
 
@@ -115,6 +116,7 @@ impl RasterInventory {
             incomplete_reason: None,
             has_visible_text_outside_images: false,
             coverage_complex: false,
+            has_overlay: false,
             has_annotation_rasters: false,
         }
     }
@@ -833,6 +835,8 @@ enum ActiveExtGStateSmask<'a> {
 struct GraphicsState<'a> {
     matrix: Matrix,
     text_rendering_mode: i64,
+    fill_visible: bool,
+    stroke_visible: bool,
     text_leading: f64,
     active_extgstate_smask: Option<ActiveExtGStateSmask<'a>>,
 }
@@ -903,6 +907,13 @@ where
         }
     }
 
+    // A background painted before a scan is common. Only subsequent paint
+    // needs the mixed-page floor, and mask contents never paint directly.
+    fn record_overlay(&mut self, visible: bool) {
+        self.inventory.has_overlay |=
+            visible && self.in_soft_mask_group_depth == 0 && !self.inventory.uses.is_empty();
+    }
+
     fn walk(
         &mut self,
         operations: &[Operation],
@@ -915,6 +926,8 @@ where
         let base_state = GraphicsState {
             matrix: base,
             text_rendering_mode: 0,
+            fill_visible: true,
+            stroke_visible: true,
             text_leading: 0.0,
             active_extgstate_smask: None,
         };
@@ -1047,6 +1060,14 @@ where
                         }
                         continue;
                     };
+                    for (key, visible) in [
+                        (b"ca", &mut state.fill_visible),
+                        (b"CA", &mut state.stroke_visible),
+                    ] {
+                        if let Some(alpha) = state_dict.get(key).ok().and_then(object_number) {
+                            *visible = alpha > 0.0;
+                        }
+                    }
                     if let Ok(raw_smask) = state_dict.get(b"SMask") {
                         match document.resolved(raw_smask) {
                             // `null` or `/None` clears the active soft mask.
@@ -1225,6 +1246,11 @@ where
                     }
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" => {
+                    self.record_overlay(match operation.operator.as_str() {
+                        "S" | "s" => state.stroke_visible,
+                        "f" | "F" | "f*" | "sh" => state.fill_visible,
+                        _ => state.fill_visible || state.stroke_visible,
+                    });
                     if let Some(active) = state.active_extgstate_smask {
                         self.realize_extgstate_smask(active, scope)?;
                     }
@@ -1245,11 +1271,18 @@ where
                     if let Some(active) = state.active_extgstate_smask {
                         self.realize_extgstate_smask(active, scope)?;
                     }
-                    if !self.in_annotation_appearance
-                        && self.in_soft_mask_group_depth == 0
+                    if self.in_soft_mask_group_depth == 0
                         && !matches!(state.text_rendering_mode, 3 | 7)
                         && text_op_has_glyphs(&operation.operator, &operation.operands)
                     {
+                        self.record_overlay(match state.text_rendering_mode {
+                            1 | 5 => state.stroke_visible,
+                            2 | 6 => state.fill_visible || state.stroke_visible,
+                            _ => state.fill_visible,
+                        });
+                        if self.in_annotation_appearance {
+                            continue;
+                        }
                         let (x, y) = state.matrix.transform(text_matrix.e, text_matrix.f);
                         if x.is_finite() && y.is_finite() {
                             self.visible_text_origins.push((x, y));
@@ -1381,6 +1414,16 @@ where
                 .and_then(|object| resolved_dictionary(document, object))
                 .and_then(|appearances| appearances.get(b"N").ok())
             else {
+                // Readers can synthesize a note even without an appearance stream.
+                if !matches!(
+                    crate::annotation_parse::annotation_subtype_name(document, annotation).as_str(),
+                    "" | "Link" | "Widget" | "Popup"
+                ) {
+                    self.record_overlay(
+                        crate::annotation_parse::read_annotation_rect(document, annotation)
+                            .is_ok_and(|r| r.x2 > r.x1 && r.y2 > r.y1),
+                    );
+                }
                 continue;
             };
             // A normal appearance is a form, or one form per appearance state.
@@ -1827,6 +1870,7 @@ pub(crate) struct SourceDpiPageInspection {
     pub(crate) raster_uses: Vec<SourceDpiRasterUse>,
     pub(crate) raster_inventory_complete: bool,
     pub(crate) coverage_complex: bool,
+    pub(crate) has_overlay: bool,
     pub(crate) single_external_image: bool,
 }
 
@@ -1861,6 +1905,7 @@ pub(crate) fn inspect_page_for_source_dpi<S: ByteSource>(
     Ok(SourceDpiPageInspection {
         user_unit,
         coverage_complex: inventory.coverage_complex,
+        has_overlay: inventory.has_overlay || inventory.has_annotation_rasters,
         single_external_image,
         raster_uses: inventory
             .uses

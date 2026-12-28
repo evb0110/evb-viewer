@@ -367,12 +367,7 @@ pub(super) fn record(
             None => add(&mut edits, added, index >= first),
         };
         if let Some(draft) = draft {
-            // This app has one open editor in each tab.
-            let tab = match index - first {
-                0 => TAB.to_owned(),
-                more => format!("tab-{}", more + 1),
-            };
-            notes.insert(tab, draft);
+            notes.insert(TAB.into(), draft);
         }
     }
     if let Some(parts) = &work.metadata {
@@ -465,7 +460,7 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory, mode: Mode) -> V
         .count();
     if mode == Mode::Cancel {
         // As `cancel_note` in the view does.
-        notes.clear();
+        notes = Default::default();
     }
     let editors = notes
         .values()
