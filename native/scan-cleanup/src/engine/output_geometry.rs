@@ -2583,6 +2583,14 @@ pub(crate) fn canvas_warning_to_protocol(
     }
 }
 
+/// Each page edge is rounded up independently. A w × h grid can
+/// represent any aspect in ((w-1)/h, w/(h-1)). Compare those open
+/// intervals without dividing by a possibly one-pixel edge.
+pub(crate) fn analysis_aspect_matches(w: usize, h: usize, x: usize, y: usize) -> bool {
+    let (w, h, x, y) = (w as u128, h as u128, x as u128, y as u128);
+    w.min(h).min(x).min(y) > 0 && (w - 1) * (y - 1) < x * h && (x - 1) * (h - 1) < w * y
+}
+
 pub(crate) fn aspect_ratio_matches(
     input_width: usize,
     input_height: usize,

@@ -66,7 +66,8 @@ pub fn dimensions(size: (f64, f64), dpi: u32) -> (u64, u64) {
     (px(size.0), px(size.1))
 }
 pub fn analysis(size: (f64, f64), source: f64) -> u32 {
-    bounded(size, source.min(150.), ANALYSIS)
+    let scale = evb_scan_cleanup::scan_placement_scale(size.0.max(size.1), source);
+    bounded(size, source.min((150. / scale.min(1.)).ceil()), ANALYSIS)
 }
 
 pub fn override_for(settings: &V, page: usize) -> V {
@@ -412,4 +413,20 @@ fn keep_half_replays_matching_automatic_split_without_inventing_one() {
     let with_manual = effective(&manual);
     assert_eq!(with_manual["manualSplit"]["xNormalized"], 0.42);
     assert!(with_manual.get("automaticSplit").is_none());
+}
+
+#[test]
+fn odd_page_sizes_keep_layout_detail_within_source_and_analysis_limits() {
+    for (size, source) in [
+        ((5.39815, 8.78606), 20487.),
+        ((12.4974, 16.5616), 14403.),
+        ((1536., 2500.), 72.),
+    ] {
+        let dpi = analysis(size, source);
+        let (w, h) = dimensions(size, dpi);
+        assert!(
+            w.min(h) >= 512 && w * h <= ANALYSIS && w.max(h) <= EDGE && dpi as f64 <= source,
+            "{size:?}: {w}x{h}"
+        );
+    }
 }

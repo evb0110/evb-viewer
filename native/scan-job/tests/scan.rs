@@ -5714,3 +5714,71 @@ fn check_turn_at_dpi(
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
+
+#[test]
+fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
+    let (w, h) = (1536usize, 2500usize);
+    let mut rgb = vec![255u8; w * h * 3];
+    for row in (300..2200).step_by(60) {
+        for y in row..row + 12 {
+            rgb[(y * w + 260) * 3..(y * w + w - 260) * 3].fill(20);
+        }
+    }
+    for (name, width, height) in [("large", 1536., 2500.), ("tiny", 5.39815, 8.78606)] {
+        let pdf = build_image_and_text_pdf(&rgb, w as u32, h as u32, width, height, None, None);
+        for split in [false, true] {
+            let dir = std::env::temp_dir().join(format!("odd-scan-{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir)?;
+            let host = Files {
+                src: dir.join("input.pdf"),
+                dir,
+            };
+            fs::write(&host.src, &pdf)?;
+            let mut settings = serde_json::json!({"layoutMode":"force-single","outputMode":"grayscale",
+            "crop":split,"matchPageSize":false,"pageOverrides":{}});
+            if split {
+                let crop = serde_json::json!({"rotationDegrees":0,"xNormalized":0.125,"yNormalized":0.25,
+                "widthNormalized":0.25,"heightNormalized":0.5});
+                settings["layoutMode"] = "force-two-page".into();
+                settings["marginsMm"] =
+                    serde_json::json!({"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0});
+                settings["pageOverrides"]["1"] = serde_json::json!({"manualSplit":{"xNormalized":0.5,"rotationDegrees":0},
+                "manualContentBoxes":{"left":crop,"right":crop}});
+            }
+            detect(
+                &host,
+                &DetectOptions {
+                    settings: settings.clone(),
+                },
+            )?;
+            host.rename("output", "records")?;
+            let report = convert(
+                &host,
+                &ConvertOptions {
+                    settings,
+                    detection: Some(true),
+                    ..Default::default()
+                },
+            )?;
+            let out = host.scratch("output")?.unwrap();
+            let pages = evb_pdf_page_ops::ScanSource::open(&out)?.outline()?;
+            assert_eq!(pages.len(), if split { 2 } else { 1 });
+            assert_eq!(report.summary.unwrap().output_pages as usize, pages.len());
+            let (width, height) = if split {
+                (width / 4., height / 2.)
+            } else {
+                (width, height)
+            };
+            for page in pages {
+                for (key, expected) in [("widthPoints", width), ("heightPoints", height)] {
+                    assert!(
+                        (page[key].as_f64().unwrap() / expected - 1.).abs() < 0.002,
+                        "{name} split={split} {page}"
+                    );
+                }
+            }
+            fs::remove_dir_all(host.dir)?;
+        }
+    }
+    Ok(())
+}
