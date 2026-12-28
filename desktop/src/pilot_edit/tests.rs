@@ -2184,7 +2184,7 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
                 "{case}"
             );
             // The edits stay on the opened pages, or say that these are gone.
-            match edits.document.base(directory) {
+            match edits.document.base(directory, None) {
                 Ok(base) => assert_eq!(std::fs::read(&base.path).unwrap(), opened, "{case}"),
                 Err(error) => assert!(
                     copy == Copy::Absent && !matches!(other, Other::Renamed | Other::Deleted),
@@ -2214,6 +2214,80 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn save_reuses_only_a_lasting_read() {
+    use store::{drill::testing, witness::first_look};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("proof.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    testing::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    let missing = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    testing::slow_clock();
+    let recent = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    testing::let_time_pass();
+    let stable = first_look(&path).unwrap().still_at(&path);
+    testing::clear();
+    assert!(missing.is_none(), "missing change time");
+    assert!(recent.is_none(), "still within the clock step");
+    assert_eq!(
+        stable,
+        Some(content(&mut File::open(&path).unwrap()).unwrap())
+    );
+}
+
+#[test]
+fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
+    use std::sync::mpsc::sync_channel;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    let target = root.path().join("saved.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(
+        source.clone(),
+        Some(Store::open(&root.path().join("store")).unwrap()),
+    );
+    edits.import(vec![], &revision).unwrap();
+    store::fsio::NO_CLONE.set(true);
+    ensure_directory(
+        &mut edits.document.hold(),
+        &edits.document,
+        &source,
+        &revision,
+    )
+    .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    let ticket = edits
+        .begin_save(Some(&target), &revision, Arc::from([]), false)
+        .unwrap();
+    let (started, reading) = sync_channel(0);
+    let (resume, paused) = sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        store::drill::testing::let_time_pass();
+        let mut first = true;
+        store::drill::testing::on("whole-read", move || {
+            if std::mem::take(&mut first) {
+                started.send(()).unwrap();
+                paused.recv().unwrap();
+            }
+            Ok(())
+        });
+        ticket.run()
+    });
+    reading.recv().expect("Save did not read the original");
+    let available = edits.document.directory.try_lock().is_ok();
+    resume.send(()).unwrap();
+    let done = worker.join().unwrap();
+    edits.finish_save(done).unwrap();
+    assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    assert!(available, "Save held the directory during the source read");
+}
+
 /// Where the disk cannot share blocks no copy of the opened bytes is left once they are replaced. The store
 /// still knows them, also after a restart, so Save keeps what another program wrote with the same time.
 #[test]
@@ -2229,7 +2303,7 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
         let id = edits.directory_id().unwrap();
         let mut slot = edits.document.directory.lock().unwrap();
         let directory = slot.as_mut().unwrap();
-        drop(edits.document.base(directory).unwrap());
+        drop(edits.document.base(directory, None).unwrap());
         directory
             .mutate(
                 None,
@@ -2414,7 +2488,7 @@ fn a_first_edit_after_a_replacement_keeps_the_opened_bytes() {
     std::fs::rename(&next, &source).unwrap();
     let mut slot = edits.document.directory.lock().unwrap();
     let directory = ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
-    let base = edits.document.base(directory).unwrap();
+    let base = edits.document.base(directory, None).unwrap();
     assert_eq!(std::fs::read(&base.path).unwrap(), b"%PDF-1.7\nopened\n");
     assert!(directory.snapshot().destination.is_some());
     assert!(!directory.snapshot().needs_publication());
@@ -2474,7 +2548,7 @@ fn a_crash_recovers_the_edits_with_their_own_pages() {
             edits.document.destination(directory).unwrap().is_some(),
             touched
         );
-        let base = edits.document.base(directory).unwrap();
+        let base = edits.document.base(directory, None).unwrap();
         assert_eq!(std::fs::read(&base.path).unwrap(), opened);
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -4971,6 +5045,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
     let mut slot = edits.document.directory.lock().unwrap();
     let (_, result, _) = publish(
         slot.as_mut().unwrap(),
+        None,
         (&edits.document, &history),
         save_as,
         Expected::Any,

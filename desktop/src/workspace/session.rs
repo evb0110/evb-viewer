@@ -291,7 +291,7 @@ pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
     documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
-    tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
+    tabs: BTreeMap<String, Vec<crate::pilot_edit::NoteDraft>>,
 }
 
 impl WorkSnapshot {

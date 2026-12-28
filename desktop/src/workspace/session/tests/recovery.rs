@@ -60,7 +60,7 @@ impl Disk {
         shared.update(cx, |shared, cx| shared.set_note(&tab, note.clone(), cx));
         seed.tab.tab_id = Some(tab);
         seed.tab.shared = Some(shared);
-        seed.tab.note = note;
+        seed.tab.notes = note.into_iter().collect();
         seed
     }
 
@@ -817,6 +817,7 @@ fn wait_until_kept_beside_save(
 fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
     use crate::workspace::{close::Scope, document::FailedSave};
     for (case, point, closing) in [
+        ("proof", "whole-read", None),
         ("early", "s2a-committed", None),
         ("late", "s3-copied", None),
         ("answered", "s3-copied", Some(Scope::Quit)),
@@ -830,6 +831,11 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let file = root.join("Book.pdf");
         let original = crate::whiteboard::build_blank_pdf(2);
         std::fs::write(&file, &original).unwrap();
+        if case == "proof" {
+            crate::store::fsio::NO_CLONE.set(true);
+            crate::store::ROOM.set(Some(false));
+            drill::on("whole-read", || Err(io::ErrorKind::Other.into()));
+        }
         let shared = cx.update(|cx| {
             let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
             let shared = seed.tab.shared.clone().unwrap();
@@ -838,6 +844,11 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
             shared
         });
         disk.settle(cx);
+        if case == "proof" {
+            drill::clear();
+            crate::store::ROOM.set(None);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
         let intent = FailedSave::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
@@ -853,6 +864,9 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let (hangs, hung) = mpsc::channel();
         let (answer, answered) = mpsc::channel::<()>();
         let save = std::thread::spawn(move || {
+            if case == "proof" {
+                drill::let_time_pass();
+            }
             drill::on(point, move || {
                 hangs.send(()).unwrap();
                 let _ = answered.recv();
@@ -884,6 +898,23 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         };
         assert!(!says(cx), "{case}");
         wait_until_kept_beside_save(&shared, case, cx);
+        if case == "proof" {
+            let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+            let dir = disk
+                .store
+                .root()
+                .join(crate::store::manifest::DOCUMENTS_DIR)
+                .join(id);
+            assert!(std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("drafts-meanwhile-")
+                    && std::fs::read_to_string(entry.path())
+                        .unwrap()
+                        .contains("During the Save")
+            }));
+        }
         assert!(!says(cx), "{case}");
         cx.update(|cx| shared.update(cx, |shared, _| shared.age_save_for_test()));
         assert!(says(cx), "{case}");
@@ -2984,7 +3015,7 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     // The reader chose not to keep the note: only the tabs are left to lose.
     let mut answers = Confirmations::default();
     answers.record(&close::Changes {
-        note: Some((tab, note)),
+        notes: vec![(tab, note)],
         ..Default::default()
     });
     let (title, _) = held_on_a_full_disk(answers, cx);
@@ -3420,4 +3451,27 @@ fn an_unclassified_extensionless_jpeg_is_converted_on_open(cx: &mut TestAppConte
     cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
     disk.settle(cx);
     end(cx);
+}
+
+#[gpui::test]
+fn one_restored_tab_reopens_all_three_stored_cards_once(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("three-stored-cards");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let mut seed = disk.seed("Book.pdf", Some(written("first")), cx);
+        seed.tab.notes.extend([written("second"), written("third")]);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let mut texts = tabs[0].3.read(cx).open_note_texts(cx);
+        texts.sort();
+        assert_eq!(texts, ["first", "second", "third"]);
+    });
+    std::fs::remove_dir_all(root).unwrap();
 }

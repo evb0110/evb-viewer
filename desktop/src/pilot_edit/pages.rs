@@ -746,7 +746,7 @@ impl PageTicket {
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
-        let input = document.base(directory)?;
+        let input = document.base(directory, None)?;
         let (_edited, base) = with_edits(
             (&document, &history),
             &input.path,

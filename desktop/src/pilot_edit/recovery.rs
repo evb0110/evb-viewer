@@ -19,7 +19,7 @@ use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, btree_map},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -530,27 +530,54 @@ fn portable(entity: Entity) -> Entity {
     entity
 }
 
+pub(super) fn recoverable(
+    notes: &NoteDrafts,
+    prior: impl FnOnce() -> std::io::Result<Option<(String, Value)>>,
+) -> Result<(std::borrow::Cow<'_, NoteDrafts>, Option<Error>), Error> {
+    if !notes.values().any(is_too_long) {
+        return Ok((std::borrow::Cow::Borrowed(notes), None));
+    }
+    let old = prior().map_err(|e| super::store_error(crate::store::StoreError::Io(e)))?;
+    let mut kept = notes.clone();
+    kept.0.retain_mut(|(_, n)| {
+        if !is_too_long(n) {
+            return true;
+        }
+        let Some(text) = old
+            .as_ref()
+            .and_then(|(_, record)| stored_text(record, n.id()))
+        else {
+            return false;
+        };
+        n.text = text.to_owned();
+        true
+    });
+    Ok((
+        std::borrow::Cow::Owned(kept),
+        Some(
+            Error::new("drafts", "The open note is too long to recover")
+                .with_reason(crate::engine::UserReason::RecoveryNoteTooLong),
+        ),
+    ))
+}
+
 pub(super) fn is_too_long(note: &NoteDraft) -> bool {
     note.text.encode_utf16().count() > MAX_TEXT
 }
 
 /// Whether the `record` holds the text of an open editor of one of the annotations `ids`.
 pub(super) fn holds_note(record: &Value, ids: &[String]) -> bool {
+    ids.iter().any(|id| stored_text(record, id).is_some())
+}
+
+fn stored_text<'a>(record: &'a Value, id: &str) -> Option<&'a str> {
     let payload = &record["annotationRecovery"]["payload"];
-    let is_one = |id: &Value| {
-        id.as_str()
-            .is_some_and(|id| ids.iter().any(|one| one == id))
-    };
-    let any = |list: &str, holds: &dyn Fn(&Value) -> bool| {
-        payload[list]
-            .as_array()
-            .is_some_and(|list| list.iter().any(holds))
-    };
-    any("drafts", &|draft| is_one(&draft["annotationId"]))
-        || any("entities", &|entity| {
-            let identity = &entity["identity"];
-            is_one(&identity["id"]) && identity.get(DRAFT_EDITOR).is_some()
-        })
+    let list = |key: &str| payload[key].as_array().into_iter().flatten();
+    let folded = list("entities").map(|e| &e["identity"][DRAFT_EDITOR]["draft"]);
+    list("drafts")
+        .chain(folded)
+        .find(|draft| draft["annotationId"] == id)?["text"]
+        .as_str()
 }
 
 /// The record a crash leaves of the edits the working bytes lack.
@@ -573,7 +600,7 @@ pub(super) fn encode(
         entities.push(json!(portable(entity.clone())));
     }
     let committed: BTreeSet<String> = changes.keys().cloned().collect();
-    for (tab, note) in notes {
+    for (tab, note) in notes.iter() {
         if is_too_long(note) {
             return Err(Error::new("drafts", "The open note is too long to recover")
                 .with_reason(crate::engine::UserReason::RecoveryNoteTooLong));
@@ -1331,8 +1358,7 @@ impl Reader<'_> {
         Some(())
     }
 
-    /// Gives each tab one open editor. The predecessor names no tab and can have several notes open; `tab`
-    /// takes a label first, and the others become edits.
+    /// Only a second inline label needs to wait for import.
     fn into_recovered(self, tab: &str) -> Recovered {
         let mut recovered = self.recovered;
         let mut open = self.open;
@@ -1341,11 +1367,8 @@ impl Reader<'_> {
         });
         for (owner, note) in open {
             let owner = owner.unwrap_or_else(|| tab.to_owned());
-            match recovered.notes.entry(owner) {
-                btree_map::Entry::Vacant(place) => {
-                    place.insert(note);
-                }
-                btree_map::Entry::Occupied(_) => recovered.late.extend(LateEdit::of_note(note)),
+            if let Some(label) = recovered.notes.seat(owner, note) {
+                recovered.late.extend(LateEdit::of_note(label));
             }
         }
         recovered
@@ -1496,13 +1519,15 @@ pub(crate) fn decode(
     // Match identities before decoding an editor, so that one with a malformed
     // field does not cost its committed annotation.
     let mut editors = BTreeMap::new();
-    for draft in payload.drafts {
+    let mut order = BTreeMap::new();
+    for (index, draft) in payload.drafts.into_iter().enumerate() {
         let Value::Object(mut fields) = draft else {
             unread = true;
             continue;
         };
         match fields.remove("annotationId") {
             Some(Value::String(id)) if !editors.contains_key(&id) => {
+                order.insert(id.clone(), index);
                 editors.insert(id, fields);
             }
             _ => unread = true,
@@ -1560,7 +1585,14 @@ pub(crate) fn decode(
     Ok(if earlier {
         reader.into_earlier(&payload.held_fields)
     } else {
-        reader.into_recovered(tab)
+        // The last restored card takes focus. Pending history entries come first in
+        // entities, regardless of where their editors were in the recorded drafts.
+        let mut recovered = reader.into_recovered(tab);
+        recovered
+            .notes
+            .0
+            .sort_by_key(|(_, note)| order.get(note.id()).copied());
+        recovered
     })
 }
 
