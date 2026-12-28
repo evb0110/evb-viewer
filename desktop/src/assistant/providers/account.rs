@@ -82,6 +82,7 @@ pub fn version(driver: Driver, launch: &Launch, cwd: &Path, within: &Children) -
     let (lines, received) = mpsc::channel();
     let mut cli = Provider::spawn(
         Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args: vec!["--version".into()],
             env: launch.env.clone(),
@@ -249,6 +250,7 @@ mod tests {
 
     fn launch(env: &[(&str, &str)]) -> Launch {
         Launch {
+            diagnostics: Default::default(),
             program: "cli".into(),
             env: env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
             launch_args: Vec::new(),

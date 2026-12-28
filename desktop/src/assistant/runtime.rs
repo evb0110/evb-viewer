@@ -1078,8 +1078,6 @@ pub fn shutdown(cx: &mut App) {
     assistant.probing.end();
     assistant.close_external();
     assistant.embedded.lock().unwrap().take();
-    #[cfg(not(test))]
-    super::clear_secrets();
 }
 
 /// The lanes' view of the conversations, on the workspace trace of Next
@@ -1941,6 +1939,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
                         status.program = Some(launch.program.clone());
                         status.version = account::version(driver, &launch, &cwd, &children);
                         status.home = account::home(&instance, &launch);
+                        let diagnostics = launch.diagnostics.clone();
                         match providers::probe(driver, launch, &cwd, &children) {
                             Ok(report) => {
                                 status.email = report.email;
@@ -1951,7 +1950,14 @@ pub fn probe(instance: &Instance, cx: &mut App) {
                                 if account::is_signed_out(driver, &error) {
                                     status.auth = Auth::SignedOut;
                                 }
-                                Catalog::Failed(super::sanitize(&error))
+                                let detail = diagnostics.filter(&error);
+                                if detail.is_empty() {
+                                    Catalog::Blocked(providers::Blocked::Refused(
+                                        "dialogs.agentAssistant.providerFailureFallback",
+                                    ))
+                                } else {
+                                    Catalog::Failed(detail)
+                                }
                             }
                         }
                     }

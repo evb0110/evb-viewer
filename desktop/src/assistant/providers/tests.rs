@@ -924,6 +924,7 @@ fn configured_secrets_are_redacted_in_provider_diagnostics() {
     let (lines, received) = std::sync::mpsc::channel();
     let provider = crate::assistant::process::Provider::spawn(
         crate::assistant::process::Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args: Vec::new(),
             env: launch.env.clone(),
@@ -947,4 +948,51 @@ fn configured_secrets_are_redacted_in_provider_diagnostics() {
         "expected [redacted] in diagnostic, got: {}",
         finished.stderr
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_tail_never_starts_inside_a_configured_secret() {
+    use crate::assistant::process::{Provider, Spec};
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("long-diagnostic");
+    double::script(
+        &script,
+        "#!/bin/sh\nprintf '%s%4088s' \"$PRIVATE_VALUE\" x >&2\n",
+    );
+    let mut instance = Instance::slot(Driver::Codex, "codex");
+    instance.binary_path = Some(script);
+    instance.environment.push(EnvEntry {
+        name: "PRIVATE_VALUE".into(),
+        value: None,
+        secret: true,
+        legacy_blob: false,
+    });
+    let secrets = Store::open(dir.path(), Box::new(Memory::new()));
+    secrets
+        .set("codex", "env:PRIVATE_VALUE", "synthetic-tailpart")
+        .unwrap();
+    let shell = ShellEnvironment::new(vec![("TERM".into(), "xterm".into())]);
+    let launch = prepare(&instance, &secrets, &shell, dir.path()).unwrap();
+    let (lines, received) = std::sync::mpsc::channel();
+    let provider = Provider::spawn(
+        Spec {
+            diagnostics: launch.diagnostics,
+            program: &launch.program,
+            args: Vec::new(),
+            env: launch.env,
+            cwd: dir.path(),
+            within: None,
+        },
+        lines,
+    )
+    .unwrap();
+    let output = provider
+        .finish(
+            &received,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(!output.stderr.contains("tailpart"));
+    assert!(output.stderr.contains("[redacted]"));
 }
