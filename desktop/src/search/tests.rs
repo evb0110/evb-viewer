@@ -796,7 +796,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     };
     let index = Index {
         source: source.clone(),
-        revision: "text-10:rev:parity".into(),
+        revision: "text-11:rev:parity".into(),
         scratch: crate::engine::Scratch::create().unwrap(),
         engine: engine.clone(),
         next_output: std::sync::atomic::AtomicU64::new(0),
@@ -1402,4 +1402,14 @@ fn cancelling_during_a_silent_djvu_page_interrupts_the_wait() {
         rx.recv_timeout(timeout).ok()
     });
     assert!(matches!(answer, Err(error) if error.code == "cancelled"));
+}
+
+#[test]
+fn printed_repetitions_without_geometry_keep_both_copies() {
+    let raw = "ACGT".repeat(80);
+    assert_eq!(text::ocr_lines_text([raw.as_str()].into_iter()), raw);
+    assert_eq!(
+        text::djvu_search_text(&raw, &[(160, 320)]),
+        (raw, vec![(160, 320)])
+    );
 }

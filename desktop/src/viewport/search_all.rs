@@ -7,7 +7,7 @@
 //! activates that document's window and tab, jumps to the hit's page, paints its
 //! marks, and scrolls the match into view (including cold tabs that wake on demand).
 use super::{
-    Source, Viewer,
+    Source, Status, Viewer,
     find::resolve,
     results::{self, OVERSCAN},
     tab::Panel,
@@ -93,6 +93,7 @@ impl PendingAllJump {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DocState {
+    Opening,
     Deferred,
     Queued,
     Searching,
@@ -103,7 +104,7 @@ pub(super) enum DocState {
 pub(super) struct DocEntry {
     pub key: DocKey,
     pub title: String,
-    pub source: search::Source,
+    pub source: Option<search::Source>,
     pub revision: String,
     pub shared: Option<WeakEntity<SharedDocument>>,
     pub viewer: WeakEntity<Viewer>,
@@ -120,6 +121,10 @@ pub(super) struct DocEntry {
 }
 
 impl DocEntry {
+    fn show_status(&self) -> bool {
+        matches!(self.state, DocState::Opening | DocState::Failed(_)) && self.results.is_empty()
+    }
+
     fn is_alive(&self) -> bool {
         self.shared
             .as_ref()
@@ -185,7 +190,7 @@ pub(super) fn total_height(entries: &[DocEntry]) -> f32 {
         }
     }
     for entry in entries {
-        if matches!(entry.state, DocState::Failed(_)) && entry.results.is_empty() {
+        if entry.show_status() {
             total += ERROR_ROW;
         }
     }
@@ -253,7 +258,7 @@ pub(super) fn visible_rows(
         }
     }
     for (doc_idx, entry) in entries.iter().enumerate() {
-        if matches!(entry.state, DocState::Failed(_)) && entry.results.is_empty() {
+        if entry.show_status() {
             let err_bottom = top + ERROR_ROW;
             if err_bottom * scale >= min_px && top * scale <= max_px {
                 rows.push((AllRow::DocError { doc_idx }, top));
@@ -292,7 +297,7 @@ fn row_vertical_span(
         }
     }
     for entry in entries {
-        if matches!(entry.state, DocState::Failed(_)) && entry.results.is_empty() {
+        if entry.show_status() {
             top += ERROR_ROW;
         }
     }
@@ -515,7 +520,7 @@ pub(super) fn all_rows(entries: &[DocEntry]) -> (Vec<(AllRow, f32)>, f32) {
         }
     }
     for (doc_idx, entry) in entries.iter().enumerate() {
-        if matches!(entry.state, DocState::Failed(_)) && entry.results.is_empty() {
+        if entry.show_status() {
             push(AllRow::DocError { doc_idx });
         }
     }
@@ -550,9 +555,10 @@ pub(super) struct AllSearch {
 }
 
 struct DocCandidate {
+    state: DocState,
     key: DocKey,
     title: String,
-    source: search::Source,
+    source: Option<search::Source>,
     revision: String,
     shared: Option<WeakEntity<SharedDocument>>,
     viewer: WeakEntity<Viewer>,
@@ -586,66 +592,55 @@ fn candidate_from_viewer(
     cx: &App,
 ) -> Option<DocCandidate> {
     let viewer = viewer_entity.read(cx);
-    if viewer.keeping_start_while_opening(cx) || viewer.has_password_dialog() {
-        return None;
-    }
     let key = viewer.doc_key(cx)?;
-    let shared = viewer.owner().cloned();
-    let protected = shared.as_ref().is_some_and(|s| s.read(cx).protected);
-    let title = {
-        let shown = viewer.shown_title(cx);
-        if !shown.is_empty() {
-            shown
-        } else if let Some(shared) = &shared {
-            shared.read(cx).name()
-        } else {
-            String::new()
-        }
-    };
-    if let Some(doc) = &viewer.document {
-        let source = match &doc.source {
-            Source::Pdf(_) => search::Source::Pdf {
-                grant: doc.grant.clone(),
-                pages: doc.pages.len() as u32,
-            },
-            Source::Djvu(djvu) => search::Source::Djvu {
-                grant: doc.grant.clone(),
-                components: djvu.components.clone(),
-                revision: doc.revision.to_string(),
-            },
-        };
-        let fallback_title = if title.is_empty() {
-            doc.path
+    let shared = viewer.owner();
+    let locked = viewer.has_password_dialog();
+    let mut title = viewer.title(cx);
+    let (source, revision, state) = if !locked && let Some(doc) = &viewer.document {
+        if title.is_empty() {
+            title = doc
+                .path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        (
+            Some(doc.search_source()),
+            doc.revision.to_string(),
+            DocState::Queued,
+        )
+    } else if let Some(cold) = viewer.cold_search_info() {
+        if title.is_empty() {
+            title = cold.title;
+        }
+        (Some(cold.source), cold.revision, DocState::Queued)
+    } else {
+        let state = if !locked && matches!(viewer.status, Status::Opening) {
+            DocState::Opening
         } else {
-            title
+            DocState::Failed(localized_search_error("unavailable", cx))
         };
-        return Some(DocCandidate {
-            key,
-            title: fallback_title,
-            source,
-            revision: doc.revision.to_string(),
-            shared: shared.as_ref().map(Entity::downgrade),
-            viewer: viewer_entity.downgrade(),
-            warm: true,
-            protected,
-            active_pane,
-            is_origin,
-        });
-    }
-    let cold = viewer.cold_search_info()?;
-    let fallback_title = if title.is_empty() { cold.title } else { title };
+        if title.is_empty() {
+            title = viewer
+                .options
+                .file
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        (None, String::new(), state)
+    };
     Some(DocCandidate {
         key,
-        title: fallback_title,
-        source: cold.source,
-        revision: cold.revision,
-        shared: shared.as_ref().map(Entity::downgrade),
+        title,
+        source,
+        revision,
+        state,
+        shared: shared.map(Entity::downgrade),
         viewer: viewer_entity.downgrade(),
-        warm: false,
-        protected,
+        warm: !locked && viewer.document.is_some(),
+        protected: shared.is_some_and(|s| s.read(cx).protected),
         active_pane,
         is_origin,
     })
@@ -679,12 +674,16 @@ fn collect_open_documents(origin: &WeakEntity<Viewer>, cx: &App) -> Vec<DocCandi
     let mut consider = |candidate: DocCandidate| {
         let key = candidate.key;
         if let Some(existing) = by_key.get_mut(&key) {
-            let prefer = candidate.is_origin
-                || (!existing.is_origin
-                    && ((candidate.warm && !existing.warm)
-                        || (candidate.warm == existing.warm
-                            && candidate.active_pane
-                            && !existing.active_pane)));
+            let prefer = if candidate.source.is_some() != existing.source.is_some() {
+                candidate.source.is_some()
+            } else {
+                candidate.is_origin
+                    || (!existing.is_origin
+                        && ((candidate.warm && !existing.warm)
+                            || (candidate.warm == existing.warm
+                                && candidate.active_pane
+                                && !existing.active_pane)))
+            };
             if prefer {
                 *existing = candidate;
             }
@@ -747,10 +746,12 @@ impl AllSearch {
 
     pub(super) fn is_searching(&self) -> bool {
         self.pending_scan
-            || self
-                .entries
-                .iter()
-                .any(|entry| matches!(entry.state, DocState::Queued | DocState::Searching))
+            || self.entries.iter().any(|entry| {
+                matches!(
+                    entry.state,
+                    DocState::Opening | DocState::Queued | DocState::Searching
+                )
+            })
     }
 
     pub(super) fn total_hits(&self) -> usize {
@@ -833,7 +834,10 @@ impl AllSearch {
                     Self::clear_cold_pool(&entry.shared, cx);
                 }
             }
-            if matches!(entry.state, DocState::Queued | DocState::Searching) {
+            if matches!(
+                entry.state,
+                DocState::Opening | DocState::Queued | DocState::Searching
+            ) {
                 entry.state = DocState::Done;
             }
         }
@@ -895,6 +899,7 @@ impl AllSearch {
                     .map(|c| DocEntry {
                         key: c.key,
                         title: c.title,
+                        from_cold: !c.warm && c.source.is_some(),
                         source: c.source,
                         revision: c.revision,
                         shared: c.shared,
@@ -903,9 +908,8 @@ impl AllSearch {
                         visuals: Default::default(),
                         truncated: false,
                         coverage: None,
-                        state: DocState::Queued,
+                        state: c.state,
                         folded: false,
-                        from_cold: !c.warm,
                         protected: c.protected,
                         invalidated: false,
                         worker: None,
@@ -925,6 +929,33 @@ impl AllSearch {
         self.cancel_all_workers(cx);
         cx.notify();
         true
+    }
+
+    fn connect(
+        entry: &DocEntry,
+        source: search::Source,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(Search, gpui::Task<()>), crate::engine::Error> {
+        let key = entry.key;
+        let revision = entry.revision.clone();
+        let shared = entry.shared.as_ref().and_then(WeakEntity::upgrade);
+        let (worker, mut events) = if let Some(shared) = shared {
+            shared.update(cx, |doc, _| doc.search.subscribe(source, &revision))
+        } else {
+            Search::start(source, &revision)
+        }?;
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this
+                    .update(cx, |all, cx| all.on_event(generation, key, event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok((worker, task))
     }
 
     fn pump_queue(&mut self, cx: &mut Context<Self>) {
@@ -948,34 +979,15 @@ impl AllSearch {
             if !matches!(self.entries[idx].state, DocState::Queued) {
                 continue;
             }
-            let key = self.entries[idx].key;
-            let source = self.entries[idx].source.clone();
-            let revision = self.entries[idx].revision.clone();
-            let shared = self.entries[idx]
-                .shared
-                .as_ref()
-                .and_then(WeakEntity::upgrade);
-            let subscribed = if let Some(shared) = shared {
-                shared.update(cx, |doc, _| doc.search.subscribe(source, &revision))
-            } else {
-                Search::start(source, &revision)
+            let Some(source) = self.entries[idx].source.clone() else {
+                continue;
             };
-            match subscribed {
-                Ok((worker, mut events)) => {
+            match Self::connect(&self.entries[idx], source, generation, cx) {
+                Ok((worker, task)) => {
                     worker.query(Request {
                         generation,
                         query: query.clone(),
                         offset: Offset::At(0),
-                    });
-                    let task = cx.spawn(async move |this, cx| {
-                        while let Some(event) = events.next().await {
-                            if this
-                                .update(cx, |all, cx| all.on_event(generation, key, event, cx))
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
                     });
                     self.entries[idx].state = DocState::Searching;
                     self.entries[idx].worker = Some((worker, task));
@@ -1595,7 +1607,12 @@ impl Viewer {
         if let Some(shared) = self.owner() {
             return Some(DocKey::Shared(shared.entity_id()));
         }
-        if self.document.is_some() || self.is_cold() {
+        if self.document.is_some()
+            || self.is_cold()
+            || self.options.file.is_some()
+            || self.has_password_dialog()
+            || matches!(self.status, Status::Opening | Status::Failed(_))
+        {
             return Some(DocKey::Viewer(self.self_entity_id(cx)?));
         }
         None
@@ -1682,17 +1699,17 @@ impl Viewer {
                     .as_ref()
                     .map(|f| (f.query.match_case, f.query.whole_word, f.query.use_regex));
                 let all = self.ensure_all_search_observed(cx);
-                let resolved = resolve(&text);
+                let (match_case, whole_word, use_regex) = current_flags.unwrap_or_else(|| {
+                    let q = &all.read(cx).query;
+                    (q.match_case, q.whole_word, q.use_regex)
+                });
+                let resolved = resolve(&text, use_regex);
                 if resolved.is_empty() {
                     let existing = all.read(cx).raw_query.clone();
                     if !existing.is_empty() {
                         self.sync_query_field_text(&existing, window, cx);
                     }
                 } else {
-                    let (match_case, whole_word, use_regex) = current_flags.unwrap_or_else(|| {
-                        let q = &all.read(cx).query;
-                        (q.match_case, q.whole_word, q.use_regex)
-                    });
                     let already_matches = {
                         let state = all.read(cx);
                         state.query.text == resolved
@@ -1725,7 +1742,7 @@ impl Viewer {
             }
             SearchScope::Current => {
                 self.leave_all_search(cx);
-                let resolved = resolve(&text);
+                let resolved = resolve(&text, self.found().is_some_and(|f| f.query.use_regex));
                 let needs_run = self.found().map_or(!resolved.is_empty(), |found| {
                     found.query.text != resolved || found.error.is_some()
                 });
@@ -1788,6 +1805,23 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(in crate::viewport) fn all_search_open_failed(&self, cx: &mut Context<Self>) {
+        let Some(all) = AllSearch::try_entity(cx) else {
+            return;
+        };
+        let id = cx.entity_id();
+        all.update(cx, |state, cx| {
+            if let Some(entry) = state
+                .entries
+                .iter_mut()
+                .find(|e| e.viewer.entity_id() == id && e.state == DocState::Opening)
+            {
+                entry.state = DocState::Failed(localized_search_error("unavailable", cx));
+                cx.notify();
+            }
+        });
+    }
+
     /// Cancels and clears stale `AllSearch` hits when this tab's document bytes
     /// are changing (reopen after Save / page edit / OCR, or cold tab invalidated).
     pub(super) fn invalidate_all_search_entry(&mut self, cx: &mut Context<Self>) {
@@ -1848,17 +1882,7 @@ impl Viewer {
         let Some(doc) = &self.document else {
             return false;
         };
-        let new_source = match &doc.source {
-            Source::Pdf(_) => search::Source::Pdf {
-                grant: doc.grant.clone(),
-                pages: doc.pages.len() as u32,
-            },
-            Source::Djvu(djvu) => search::Source::Djvu {
-                grant: doc.grant.clone(),
-                components: djvu.components.clone(),
-                revision: doc.revision.to_string(),
-            },
-        };
+        let new_source = doc.search_source();
         let new_revision = doc.revision.to_string();
         let shared = self.owner().cloned();
         let protected = shared.as_ref().is_some_and(|s| s.read(cx).protected);
@@ -1890,6 +1914,11 @@ impl Viewer {
                 .position(|e| e.key == new_key)
                 .or_else(|| {
                     replaced_key.and_then(|old| state.entries.iter().position(|e| e.key == old))
+                })
+                .or_else(|| {
+                    state.entries.iter().position(|e| {
+                        e.source.is_none() && e.viewer.entity_id() == viewer_weak.entity_id()
+                    })
                 });
             let Some(pos) = pos else {
                 return false;
@@ -1899,18 +1928,33 @@ impl Viewer {
             let changed = old_key != new_key
                 || entry.invalidated
                 || entry.revision != new_revision
-                || !same_source(&entry.source, &new_source);
+                || entry
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| !same_source(source, &new_source));
             entry.from_cold = false;
             entry.viewer = viewer_weak;
             entry.title = new_title;
             entry.protected = protected;
             if !changed {
+                // Cold completion releases the index subscription. Reattach only
+                // when the page is warm, without repeating the document query.
+                if entry.worker.is_none()
+                    && !entry.results.is_empty()
+                    && !state.cancelled
+                    && let Ok((worker, task)) =
+                        AllSearch::connect(entry, new_source, state.generation, cx)
+                {
+                    entry.visuals = search::visual::Visuals::connected(&worker);
+                    entry.worker = Some((worker, task));
+                    cx.notify();
+                }
                 return false;
             }
             entry.cancel_worker();
             entry.key = new_key;
             entry.shared = new_shared;
-            entry.source = new_source;
+            entry.source = Some(new_source);
             entry.revision = new_revision;
             entry.results.clear();
             entry.visuals = Default::default();
@@ -1982,7 +2026,7 @@ impl Viewer {
         let options = all.read(cx).query.clone();
         let origin_key = self.doc_key(cx);
         let origin_viewer = cx.entity().downgrade();
-        let resolved = resolve(query);
+        let resolved = resolve(query, options.use_regex);
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.all_reveal = false;
         }
@@ -2009,10 +2053,9 @@ impl Viewer {
             sidebar.text = query.read(cx).text().to_owned();
         }
         let text = sidebar.text.clone();
-        let resolved = resolve(&text);
         let needs_run = AllSearch::try_entity(cx).is_none_or(|all| {
             let state = all.read(cx);
-            state.query.text != resolved
+            state.query.text != resolve(&text, state.query.use_regex)
                 || state.error.is_some()
                 || (state.cancelled && state.total_hits() == 0)
                 || (state.entries.is_empty() && !state.is_searching())
@@ -2073,7 +2116,7 @@ impl Viewer {
             .as_ref()
             .map(|s| s.text.clone())
             .unwrap_or_default();
-        if !resolve(&text).is_empty() {
+        if !text.is_empty() {
             self.run_all_search(&text, cx);
         }
         cx.notify();
@@ -2527,10 +2570,17 @@ impl Viewer {
 
         let summary = if searching && total_hits == 0 {
             strings.text("searchResults.searching").to_owned()
-        } else if (cancelled || any_incomplete) && total_hits == 0 {
+        } else if total_hits == 0
+            && any_errors
+            && all_entity
+                .read(cx)
+                .entries
+                .iter()
+                .all(|entry| matches!(entry.state, DocState::Failed(_)))
+        {
+            strings.text("searchResults.error").to_owned()
+        } else if (cancelled || any_incomplete || any_errors) && total_hits == 0 {
             strings.text("searchResults.noResultsInCoverage").to_owned()
-        } else if total_hits == 0 && any_errors {
-            strings.text("searchResults.noResults").to_owned()
         } else {
             format!(
                 "{} {} {}",
@@ -2971,6 +3021,12 @@ impl Viewer {
         let entry = &state.entries[doc_idx];
         let error = match &entry.state {
             DocState::Failed(msg) => msg.clone(),
+            DocState::Opening => cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("emptyState.openingDocument")
+                .to_owned(),
             _ => String::new(),
         };
         let title = entry.title.clone();
@@ -2987,7 +3043,11 @@ impl Viewer {
             .py(px(tokens::SPACE_2XL * scale))
             .child(
                 svg()
-                    .path("ph:warning")
+                    .path(if entry.state == DocState::Opening {
+                        "ph:magnifying-glass"
+                    } else {
+                        "ph:warning"
+                    })
                     .size(px(tokens::ICON_SIZE_SM * scale))
                     .flex_none()
                     .text_color(theme.muted),
@@ -3341,10 +3401,10 @@ mod tests {
             |key: DocKey, title: &str, results: Vec<Hit>, state: DocState, folded: bool| DocEntry {
                 key,
                 title: title.into(),
-                source: search::Source::Pdf {
+                source: Some(search::Source::Pdf {
                     grant: grant.clone(),
                     pages: 2,
-                },
+                }),
                 revision: "rev".into(),
                 shared: None,
                 viewer: WeakEntity::new_invalid(),
@@ -3968,13 +4028,13 @@ mod tests {
                 state.entries.push(DocEntry {
                     key: stale_key,
                     title: "closed.pdf".into(),
-                    source: search::Source::Pdf {
+                    source: Some(search::Source::Pdf {
                         grant: crate::application::grant::Grant::acquire(
                             dir.path().join("first.pdf"),
                         )
                         .unwrap(),
                         pages: 1,
-                    },
+                    }),
                     revision: "rev".into(),
                     shared: None,
                     viewer: WeakEntity::new_invalid(),
@@ -4438,12 +4498,96 @@ mod tests {
     }
 
     #[gpui::test]
+    fn printed_opening_tab_joins_the_same_search_when_ready(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (first, _first_request, request) = cx.update(|cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+            let options = test_session(cx);
+            let (first, a, first_request) = make_pdf_seed(dir.path(), "first.pdf", 1, cx);
+            let (_, b, request) = make_pdf_seed(dir.path(), "opening.pdf", 1, cx);
+            window::open(options, vec![a, b], None, cx);
+            (first, first_request, request)
+        });
+        cx.run_until_parked();
+        let win = cx.read(|cx| session::workspaces(cx)[0]);
+        let (viewer, doc) = win
+            .update(cx, |ws, window, cx| {
+                let tabs = ws.agent_tabs().1;
+                let viewer = tabs[1].3.clone();
+                let doc = viewer.update(cx, |v, _| {
+                    v.status = Status::Opening;
+                    v.document.take().unwrap()
+                });
+                tabs[0].3.update(cx, |v, cx| {
+                    v.focus_search(window, cx);
+                    v.set_search_scope(SearchScope::All, window, cx);
+                    v.run_search("word", cx);
+                });
+                (viewer, doc)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        deliver_results(DocKey::Shared(first.entity_id()), vec![], false, cx);
+        let generation = cx.read(|cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            let state = all.read(cx);
+            assert_eq!(state.entries.len(), 2);
+            assert!(state.is_searching());
+            state.generation
+        });
+        assert!(request().is_none());
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.document = Some(doc);
+                v.status = Status::Open;
+                assert!(v.notify_all_search_document_ready(None, cx));
+            })
+        });
+        cx.run_until_parked();
+        assert!(request().is_some());
+        let key = cx.read(|cx| viewer.read(cx).doc_key(cx).unwrap());
+        deliver_results(key, vec![hit(1, 0, 0, "word")], false, cx);
+        cx.update(|cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            assert_eq!(all.read(cx).generation, generation);
+            assert_eq!(all.read(cx).total_hits(), 1);
+            // Cold completion releases the subscription. Waking must restore
+            // native placement without rerunning the document search.
+            all.update(cx, |state, _| {
+                let entry = state.entries.iter_mut().find(|e| e.key == key).unwrap();
+                entry.from_cold = true;
+                entry.cancel_worker();
+                entry.visuals = Default::default();
+            });
+            viewer.update(cx, |v, cx| {
+                assert!(!v.notify_all_search_document_ready(None, cx))
+            });
+            assert!(request().is_none());
+            let state = all.read(cx);
+            let entry = state.entries.iter().find(|e| e.key == key).unwrap();
+            let found = &entry.results[0];
+            assert!(
+                entry
+                    .visuals
+                    .range(" word", &state.query, &entry.results, found)
+                    .is_none()
+            );
+            assert!(
+                request().is_some(),
+                "drift was sent to the native placement worker"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn all_documents_search_skips_locked_pdf_and_purges_closed_protected_pdf(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
-        let (plain_shared, _locked_shared, secret_shared, req_plain, req_locked, req_secret) = cx
+        let (plain_shared, locked_shared, secret_shared, req_plain, req_locked, req_secret) = cx
             .update(|cx| {
                 crate::field::install(cx);
                 crate::shell::commands::bind_keys(cx);
@@ -4517,11 +4661,12 @@ mod tests {
             let keys: Vec<DocKey> = all.read(cx).entries.iter().map(|e| e.key).collect();
             assert_eq!(
                 keys,
-                vec![key_plain, key_secret],
-                "password-locked PDF must be skipped while unlocked cold protected PDF stays searchable"
+                vec![key_plain, DocKey::Shared(locked_shared.entity_id()), key_secret],
+                "password-locked PDF must be reported while unlocked cold protected PDF stays searchable"
             );
-            assert!(all.read(cx).entries[1].protected);
-            assert!(all.read(cx).entries[1].from_cold);
+            assert!(matches!(all.read(cx).entries[1].state, DocState::Failed(_)));
+            assert!(all.read(cx).entries[2].protected);
+            assert!(all.read(cx).entries[2].from_cold);
         });
         assert!(
             cx.read(|cx| view_secret.read(cx).document.is_none()),
@@ -4544,7 +4689,7 @@ mod tests {
             let all = AllSearch::try_entity(cx).unwrap();
             let state = all.read(cx);
             assert_eq!(state.total_hits(), 1);
-            assert!(state.entries[1].worker.is_none());
+            assert!(state.entries[2].worker.is_none());
             assert!(
                 !secret_shared.read(cx).search.has_worker(),
                 "cold protected PDF must clear its search scratch pool immediately on completion"
@@ -4568,7 +4713,7 @@ mod tests {
         cx.read(|cx| {
             let all = AllSearch::try_entity(cx).unwrap();
             let state = all.read(cx);
-            assert_eq!(state.entries.len(), 1);
+            assert_eq!(state.entries.len(), 2);
             assert_eq!(state.entries[0].key, key_plain);
             assert_eq!(state.total_hits(), 0);
             assert_eq!(state.current, None);

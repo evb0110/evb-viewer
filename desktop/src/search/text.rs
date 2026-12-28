@@ -684,12 +684,6 @@ fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     (units, origins)
 }
 
-/// `collapseRepeatedPdfSearchPageText` with every copy taken as in place,
-/// as the index's `finishNormalized` does. Returns the kept UTF-16 length.
-fn collapse_repeated(units: &[u16]) -> usize {
-    repeated_length(units, |_| true)
-}
-
 fn repeated_length(units: &[u16], in_place: impl Fn(usize) -> bool) -> usize {
     const MIN_SEGMENT: usize = 48;
     const MIN_TWO_COPY_SEGMENT: usize = 160;
@@ -831,8 +825,7 @@ pub fn ocr_lines_text<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 
 /// `normalizeSearchablePageText` of text read as one item.
 pub fn normalize(text: &str) -> String {
-    let (mut units, _) = join_lines(text);
-    units.truncate(collapse_repeated(&units));
+    let (units, _) = join_lines(text);
     String::from_utf16_lossy(&units)
 }
 
@@ -925,12 +918,12 @@ pub fn djvu_character_text(
 
 /// The text search reads for a DjVu page, with the spans moved into it.
 pub fn djvu_search_text(raw: &str, spans: &[(usize, usize)]) -> (String, Vec<(usize, usize)>) {
-    // Hyphenation and repeated layers move later offsets; DjVu highlights
+    // Hyphenation moves later offsets; DjVu highlights
     // map zones by their spans in the joined text.
-    let (_, origins) = join_lines(raw);
+    let (units, origins) = join_lines(raw);
     let shift = |offset: usize| origins.partition_point(|&origin| origin < offset);
-    let text = normalize(raw);
-    let total = utf16_len(&text);
+    let text = String::from_utf16_lossy(&units);
+    let total = units.len();
     let spans = spans
         .iter()
         .map(|&(s, e)| (shift(s), shift(e).min(total)))

@@ -862,7 +862,7 @@ fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> c
 }
 
 #[test]
-fn drifted_ocr_hits_use_the_page_ordinals_of_the_requested_window() {
+fn drifted_ocr_hits_without_a_worker_do_not_guess_by_page_ordinal() {
     use crate::search::Query;
     for (query, view, examples) in [
         (
@@ -911,12 +911,11 @@ fn drifted_ocr_hits_use_the_page_ordinals_of_the_requested_window() {
             })
             .collect();
         let visuals = crate::search::visual::Visuals::default();
-        for (hit, (_, expected)) in hits.iter().zip(examples) {
-            let range = page.visual_hit_range(&visuals, &query, &hits, hit);
-            let (start, end) = range.unwrap_or_else(|| panic!("lost hit {hit:?} for {query:?}"));
-            let selected = page.select(start, end).unwrap();
-            assert_eq!(selected.text, expected);
-            assert!(!selected.quads.is_empty());
+        for hit in &hits {
+            assert!(
+                page.visual_hit_range(&visuals, &query, &hits, hit)
+                    .is_none()
+            );
         }
     }
 }

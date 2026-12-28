@@ -325,6 +325,7 @@ impl Viewer {
                 let retry = retry_field.is_some();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
                 cx.emit(TabEvent::PasswordQuestion);
+                self.all_search_open_failed(cx);
                 if let Some(field) = retry_field {
                     if let Some(dialog) = &mut self.controls.dialog {
                         dialog.selected = FIELD;
