@@ -509,7 +509,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             quality_profile: Some(quality.as_policy_str().to_owned()),
             page_segmentation_mode: options.page_segmentation_mode,
         };
+        let workers = host.workers().max(1);
         let config = PageRecognizeConfig {
+            raster_bytes: evb_native_support::batch::decoded_batch_budget(host.memory_mb())
+                / workers as u64,
             quality,
             preprocessing_mode: options.preprocessing_mode,
             policy_options,
@@ -540,7 +543,6 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         // Group pages stably by engine recipe key so warm recognizers stay hot.
         let ordered = order_pages_by_recipe(pages_to_recognize);
-        let workers = host.workers().max(1);
 
         // Per-page deterministic diagnostics/errors collected by page order so
         // streaming completion order never affects report ordering.
