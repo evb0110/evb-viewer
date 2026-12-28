@@ -234,7 +234,25 @@ pub(crate) fn reconcile_classification_batch(
             .push(index);
     }
 
-    for readers in sizes.into_values() {
+    // At a single resolution, matching extrema prove every reader has
+    // exactly the same cohort and pixel scale. Keep reader order and the
+    // original vote order. A chain of pairwise matches is insufficient.
+    let one_cohort = sizes.len() > 1 && {
+        let (&(min_width, _, dpi), _) = sizes.first_key_value().unwrap();
+        let (&(max_width, _, _), _) = sizes.last_key_value().unwrap();
+        let min_height = sizes.keys().map(|key| key.1).min().unwrap();
+        let max_height = sizes.keys().map(|key| key.1).max().unwrap();
+        sizes.keys().all(|key| key.2 == dpi)
+            && dimensions_within_tolerance(min_width as f64, max_width as f64)
+            && dimensions_within_tolerance(min_height as f64, max_height as f64)
+    };
+    let groups = if one_cohort {
+        vec![sizes.into_values().flatten().collect()]
+    } else {
+        sizes.into_values().collect::<Vec<_>>()
+    };
+
+    for readers in groups {
         let reader = &results[readers[0]];
         let cluster = eligible
             .iter()
