@@ -1094,3 +1094,52 @@ fn the_automatic_crop_leaves_out_soft_letters_from_the_reverse_side() {
         assert!(left >= 190.0, "{mode:?}: {left}");
     }
 }
+
+#[test]
+fn owned_analysis_planes_match_previous_rotation_bytes() {
+    for stride in [7, 9] {
+        let mut gray = GrayImage::with_stride(7, 5, stride, 191);
+        let mut rgb = RgbImage::new(7, 5, [255; 3]);
+        for y in 0..5 {
+            for x in 0..7 {
+                let value = (y * 37 + x * 9) as u8;
+                gray.set(x, y, value);
+                rgb.set(x, y, [value, 255 - value, 13]);
+            }
+        }
+        for dpi in [150.0, 300.0] {
+            for rotation in [
+                OrthogonalRotation::None,
+                OrthogonalRotation::Clockwise90,
+                OrthogonalRotation::Clockwise180,
+                OrthogonalRotation::Clockwise270,
+            ] {
+                let mut options = CleanupOptions::default();
+                options.dpi = dpi;
+                options.rotation = rotation;
+                let level = build_analysis_level(&gray, dpi, ANALYSIS_DPI_CEILING);
+                let expected_gray = rotate_orthogonal(&level.image, rotation);
+                let expected_rgb = rotate_rgb_orthogonal(
+                    &rgb.resample_to_dimensions(level.image.width(), level.image.height()),
+                    rotation,
+                );
+                let actual = prepare_analysis_plane(AnalysisPlaneInput {
+                    source: &gray,
+                    color_source: Some(&rgb),
+                    options: &options,
+                    timings: &mut PageStageTimings::default(),
+                });
+                assert_eq!(actual.rotated, expected_gray);
+                assert_eq!(actual.analysis_rgb, Some(expected_rgb));
+                assert_eq!(actual.effective_dpi, level.effective_dpi);
+                let full = match rotation {
+                    OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => (7, 5),
+                    _ => (5, 7),
+                };
+                assert_eq!((actual.full_width, actual.full_height), full);
+                assert_eq!(actual.scale_x, expected_gray.width() as f64 / full.0 as f64);
+                assert_eq!(actual.scale_y, expected_gray.height() as f64 / full.1 as f64);
+            }
+        }
+    }
+}

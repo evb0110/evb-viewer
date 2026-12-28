@@ -623,7 +623,12 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
         scale_x: _,
         scale_y: _,
     } = build_analysis_level(source, options.dpi, ANALYSIS_DPI_CEILING);
-    let rotated = rotate_orthogonal(&image, options.rotation);
+    let (analysis_width, analysis_height) = (image.width(), image.height());
+    let rotated = if options.rotation == OrthogonalRotation::None && image.stride() == image.width() {
+        image
+    } else {
+        rotate_orthogonal(&image, options.rotation)
+    };
     let color_has_chroma = color_source.is_some_and(|rgb| {
         rgb.data()
             .chunks_exact(3)
@@ -631,8 +636,11 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
     });
     let analysis_rgb = color_source
         .filter(|_| color_has_chroma)
-        .map(|rgb| rgb.resample_to_dimensions(image.width(), image.height()))
-        .map(|rgb| rotate_rgb_orthogonal(&rgb, options.rotation));
+        .map(|rgb| rgb.resample_to_dimensions(analysis_width, analysis_height))
+        .map(|rgb| match options.rotation {
+            OrthogonalRotation::None => rgb,
+            rotation => rotate_rgb_orthogonal(&rgb, rotation),
+        });
     let (full_width, full_height) = match options.rotation {
         OrthogonalRotation::None | OrthogonalRotation::Clockwise180 => {
             (source.width(), source.height())
