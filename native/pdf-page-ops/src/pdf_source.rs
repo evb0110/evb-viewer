@@ -20,7 +20,7 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
     index_has_object, load_page_geometry_source, object_value_count, open_append_base_index,
     path_first_key, path_index, path_key, sha256_source_hex, verify_written, written_real,
-    ByteSource, IndexedXrefBudget, ObjectHeaders, RangeCacheSource, Reader, RealSpellings,
+    ByteSource, IndexedXrefBudget, RangeCacheSource, ReadPolicy, Reader, RealSpellings,
     ScanCleanupSourceSession, SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
 };
 #[cfg(test)]
@@ -121,6 +121,24 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
             let mut seeds = Vec::new();
             collect_object_references(&fields, &mut seeds);
             target.load_subgraph_stopping_at_pages(seeds)?;
+        }
+    }
+    Ok(())
+}
+
+/// Loads what `conformance::catalog_reads_right_to_left` reads.
+fn load_reading_direction<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) -> Result<()> {
+    let Ok(preferences) = target
+        .document
+        .catalog()?
+        .get(b"ViewerPreferences")
+        .cloned()
+    else {
+        return Ok(());
+    };
+    if let Object::Dictionary(preferences) = target.ensure_resolved_object(preferences)? {
+        if let Ok(direction) = preferences.get(b"Direction") {
+            target.ensure_resolved_object(direction.clone())?;
         }
     }
     Ok(())
@@ -460,6 +478,9 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             }
             // Only what the XFA notice and Extract options read; damaged extras stay quiet.
             let _ = load_xfa_form_hints(&mut target);
+            if !include_bookmarks {
+                let _ = load_reading_direction(&mut target);
+            }
             load_catalog_extras_shallow(&mut target);
             if let Some(names) = names {
                 if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
@@ -777,6 +798,7 @@ impl<'a> MutationLoadPlan<'a> {
         if let Some(markup) = &mutations.markup {
             for hint in &markup.hints {
                 touched_pages.insert(hint.page_index);
+                has_note_recovery |= hint.recovery_data.is_some();
                 if let Some(id) = hint.annotation_id.as_deref().and_then(parse_pdf_object_ref) {
                     addressed_annotations.push(id);
                 }

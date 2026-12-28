@@ -194,13 +194,13 @@ fn paint_dashed_connector(
 impl Editor {
     /// The open sticky note draft (`Kind::Note`), exposed to the live inspector.
     pub(in crate::viewport) fn sticky_draft(&self) -> Option<&NoteDraft> {
-        let draft = self.draft.as_ref()?;
+        let draft = self.active()?;
         (draft.note.annotation().kind == Kind::Note).then_some(&draft.note)
     }
 
     /// The open comment attached to a text markup (`Kind::TextMarkup`).
     pub(in crate::viewport) fn markup_comment_draft(&self) -> Option<&NoteDraft> {
-        let draft = self.draft.as_ref()?;
+        let draft = self.active()?;
         draft.note.markup_comment().then_some(&draft.note)
     }
 }
@@ -213,7 +213,7 @@ impl Viewer {
         if self.editor_busy(cx) || self.note_waits_for_pages(cx) {
             return false;
         }
-        let Some(draft) = &self.editor.draft else {
+        let Some(draft) = self.editor.active() else {
             return false;
         };
         let id = draft.note.id().to_owned();
@@ -227,7 +227,7 @@ impl Viewer {
         if let Some((_, mut edits)) = existing {
             match edits.recolor(&id, color) {
                 Ok(true) => {
-                    if let Some(draft) = &mut self.editor.draft {
+                    if let Some(draft) = self.editor.active_mut() {
                         draft.note.set_color(color);
                         draft.session_undo_key = None;
                     }
@@ -244,7 +244,7 @@ impl Viewer {
                     false
                 }
             }
-        } else if let Some(draft) = &mut self.editor.draft
+        } else if let Some(draft) = self.editor.active_mut()
             && !draft.in_history
         {
             draft.note.set_color(color);
@@ -261,17 +261,25 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let sticky = self.editor.draft.as_ref()?.note.sticky_note();
+        if !self.editor.composing() {
+            return None;
+        }
         let view = cx.entity();
         Some(
             container_query(move |_, window, cx| {
                 view.update(cx, |viewer, cx| {
-                    if sticky {
-                        viewer.floating_note(cx)
-                    } else {
-                        viewer.inline_label(window, cx)
+                    let mut layer = div().absolute().inset_0();
+                    layer = layer.children(viewer.inline_label(window, cx));
+                    let active = viewer.editor.active;
+                    for top in [false, true] {
+                        for index in 0..viewer.editor.cards.len() {
+                            let d = &viewer.editor.cards[index];
+                            if d.note.sticky_note() && (Some(d.id()) == active) == top {
+                                layer = layer.children(viewer.floating_note(index, window, cx));
+                            }
+                        }
                     }
-                    .unwrap_or_else(|| div().into_any_element())
+                    layer.into_any_element()
                 })
             })
             .absolute()
@@ -383,10 +391,7 @@ impl Viewer {
     }
 
     fn note_is_open(&self, id: &str) -> bool {
-        self.editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.note.id() == id)
+        self.editor.cards.iter().any(|draft| draft.note.id() == id)
     }
 
     /// Renders `PdfNoteTooltip` for the hovered or keyboard-focused note marker.
@@ -446,20 +451,45 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        let Some(draft) = &self.editor.draft else {
+        let Some(draft) = self.editor.active() else {
             return;
         };
-        if draft.note.markup_comment() {
+        let comment = draft.note.markup_comment();
+        let id = draft.note.id().to_owned();
+        if !comment
+            && let Some(error) = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .filter(|edits| edits.get(&id).is_some())
+                .and_then(|edits| edits.check_delete(&id).err())
+        {
+            self.editor
+                .feedback_error("errors.annotation.delete", &error);
+            cx.notify();
+            return;
+        }
+        if !self.flush_cards(false, window, cx) {
+            return;
+        }
+        if comment {
+            if let Some(draft) = self.editor.active_mut() {
+                draft.session_undo_key = None;
+            }
             self.finish_note(super::FinishNote::DeleteComment, window, cx);
             return;
         }
-        let id = draft.note.id().to_owned();
         if self.delete_annotations(&[id], cx) {
             self.cancel_note(window, cx);
         }
     }
 
-    fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn floating_note(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let note_notice_key = match self
             .editor
             .feedback_state()
@@ -468,22 +498,38 @@ impl Viewer {
             Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
             _ => None,
         };
-        let locked = self
-            .editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| crate::pilot_edit::locked(draft.note.annotation()));
-        let note_notice_key = note_notice_key.or(locked.then_some("errors.annotation.lockedNote"));
-        // The editor toast speaks the same notice, except while a new note is written.
-        let voice = if self.editor.composing_sticky_note() {
+        let draft = &mut self.editor.cards[index];
+        let active = Some(draft.id()) == self.editor.active;
+        let locked = crate::pilot_edit::locked(draft.note.annotation());
+        let voice = if active && !locked {
             Voice::Status
         } else {
             Voice::Quiet
         };
-        let draft = self.editor.draft.as_mut()?;
+        let note_notice_key = note_notice_key
+            .filter(|_| active)
+            .or(locked.then_some("errors.annotation.lockedNote"));
+        let field_id = draft.id();
+        if draft.blur.is_none() {
+            let id = draft.note.id().to_owned();
+            draft.blur =
+                Some(
+                    cx.on_focus(&draft.field.focus_handle(cx), window, move |v, _, cx| {
+                        if v.editor.raise_card(&id) {
+                            v.editor.select(Some(id.clone()));
+                            cx.notify();
+                        }
+                    }),
+                );
+        }
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
-        let page = doc.text.placement(draft.note.page())?.bounds;
+        let missing = draft.note.page() > doc.pages.len();
+        let page = if missing {
+            pane
+        } else {
+            doc.text.placement(draft.note.page())?.bounds
+        };
         if !page.intersects(&pane) {
             return None;
         }
@@ -503,8 +549,12 @@ impl Viewer {
                 desired.height.min(max_h).max(min_h).round(),
             ),
         };
-        let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
-        let marker_center = a + (c - a) * 0.5;
+        let marker_center = if missing {
+            pane.center()
+        } else {
+            let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
+            a + (c - a) * 0.5
+        };
         let anchor = *draft
             .window
             .anchor
@@ -519,7 +569,10 @@ impl Viewer {
             .as_ref()
             .is_some_and(|edits| edits.get(draft.note.id()).is_some());
         let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
-        let can_delete_header = !locked && (existing_note || draft.note.markup_comment());
+        let can_delete_header = !locked
+            && (existing_note
+                || draft.note.markup_comment()
+                || !draft.field.read(cx).text().trim().is_empty());
 
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
@@ -564,6 +617,10 @@ impl Viewer {
         let view = cx.entity();
         let delete_view = view.clone();
         let minimize_view = view.clone();
+        let delete_id = draft.note.id().to_owned();
+        let minimize_id = delete_id.clone();
+        let grab_id = delete_id.clone();
+        let resize_id = delete_id.clone();
         let header_actions = div()
             .flex()
             .items_center()
@@ -583,7 +640,9 @@ impl Viewer {
                             .hover_fg(note_theme.delete_fg)
                             .on_click(move |_, window, cx| {
                                 delete_view.update(cx, |viewer, cx| {
-                                    viewer.delete_open_note(window, cx);
+                                    if viewer.editor.raise_card(&delete_id) {
+                                        viewer.delete_open_note(window, cx);
+                                    }
                                 });
                             }),
                     ),
@@ -602,7 +661,9 @@ impl Viewer {
                         .hover_fg(note_theme.button_fg)
                         .on_click(move |_, window, cx| {
                             minimize_view.update(cx, |viewer, cx| {
-                                viewer.escape_note(window, cx);
+                                if viewer.editor.raise_card(&minimize_id) {
+                                    viewer.escape_note(window, cx);
+                                }
                             });
                         }),
                 ),
@@ -626,7 +687,9 @@ impl Viewer {
                 MouseButton::Left,
                 cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
-                    if let Some(draft) = &mut viewer.editor.draft {
+                    if viewer.editor.raise_card(&grab_id)
+                        && let Some(draft) = viewer.editor.active_mut()
+                    {
                         draft.window.grab = Some(event.position - origin);
                         cx.notify();
                     }
@@ -710,7 +773,9 @@ impl Viewer {
             cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                if let Some(draft) = &mut viewer.editor.draft {
+                if viewer.editor.raise_card(&resize_id)
+                    && let Some(draft) = viewer.editor.active_mut()
+                {
                     draft.window.grab = None;
                     draft.window.resize = Some(ResizeGrab {
                         origin,
@@ -831,8 +896,9 @@ impl Viewer {
 
         Some(
             div()
-                .size_full()
-                .relative()
+                .id(("note-card", field_id.as_u64()))
+                .absolute()
+                .inset_0()
                 .when(moving || resizing, |overlay| {
                     overlay.occlude().child(
                         canvas(
@@ -850,18 +916,18 @@ impl Viewer {
                     )
                 })
                 .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-                    viewer.drag_note_window(frame, event.position, event.dragging(), cx);
+                    viewer.drag_note_window(field_id, frame, event.position, event.dragging(), cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseUpEvent, _, cx| {
-                        viewer.drag_note_window(frame, event.position, false, cx);
+                        viewer.drag_note_window(field_id, frame, event.position, false, cx);
                     }),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseUpEvent, _, cx| {
-                        viewer.drag_note_window(frame, event.position, false, cx);
+                        viewer.drag_note_window(field_id, frame, event.position, false, cx);
                     }),
                 )
                 .children(connector)
@@ -874,7 +940,7 @@ impl Viewer {
 
     /// Lets go of a held note window. It stays where it is shown.
     pub(in crate::viewport) fn release_note_window(&mut self) {
-        if let Some(draft) = &mut self.editor.draft {
+        if let Some(draft) = self.editor.active_mut() {
             draft.window.grab = None;
             draft.window.resize = None;
         }
@@ -882,14 +948,18 @@ impl Viewer {
 
     fn drag_note_window(
         &mut self,
+        field_id: gpui::EntityId,
         frame: Frame,
         pointer: Point<Pixels>,
         held: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = &mut self.editor.draft else {
+        let Some(draft) = self.editor.active_mut() else {
             return;
         };
+        if draft.id() != field_id {
+            return;
+        }
         if let Some(grab) = draft.window.grab {
             let anchor = frame.anchor(frame.clamp(pointer - grab));
             draft.window.anchor = Some(anchor);
@@ -1021,21 +1091,36 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
-        let card = cx.debug_bounds("note-window").expect("note-window bounds");
-        for name in ["note-header-delete", "note-minimize"] {
-            let bounds = cx.debug_bounds(name).expect("header button bounds");
-            assert!(
-                bounds.bottom() <= card.bottom() + px(1.),
-                "{name} sticks out below card: button bottom {:?} > card bottom {:?}",
-                bounds.bottom(),
-                card.bottom()
-            );
-            assert!(
-                bounds.right() <= card.right() + px(1.),
-                "{name} sticks out past card right: {:?} > {:?}",
-                bounds.right(),
-                card.right()
-            );
+        for (language, dark, scale) in [
+            ("ru", false, 1.),
+            ("de", false, 1.5),
+            ("ru", true, 1.5),
+            ("de", true, 1.),
+        ] {
+            cx.update(|window, cx| {
+                let settings = &mut cx.global_mut::<Settings>().active;
+                settings.strings = catalog::Strings::new(catalog::language(language));
+                settings.dark = dark;
+                settings.set_scale_override_for_test(Some(scale));
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let card = cx.debug_bounds("note-window").expect("note-window bounds");
+            for name in ["note-header-delete", "note-minimize"] {
+                let bounds = cx.debug_bounds(name).expect("header button bounds");
+                assert!(
+                    bounds.bottom() <= card.bottom() + px(1.),
+                    "{name} sticks out below card: button bottom {:?} > card bottom {:?}",
+                    bounds.bottom(),
+                    card.bottom()
+                );
+                assert!(
+                    bounds.right() <= card.right() + px(1.),
+                    "{name} sticks out past card right: {:?} > {:?}",
+                    bounds.right(),
+                    card.right()
+                );
+            }
         }
         let _ = fs::remove_dir_all(dir);
     }
@@ -1059,7 +1144,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let viewer = view.read(cx);
-            let draft = viewer.editor.draft.as_ref().unwrap();
+            let draft = viewer.editor.active().unwrap();
             assert!(
                 viewer
                     .document
@@ -1700,6 +1785,7 @@ mod tests {
                 saved_a.fields["contents"], "Alpha edited",
                 "switching to second note must save half-typed edits on first note"
             );
+            assert_eq!(v.editor.snapshots(cx).count(), 2);
             let draft_b = v.editor.sticky_draft().expect("B should now be open");
             assert_eq!(draft_b.id(), id_b);
             assert_eq!(v.editor.note_draft(cx).unwrap().text, "Beta");
@@ -2360,7 +2446,8 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
-            assert!(!viewer.editor.composing());
+            assert!(viewer.editor.note_draft(cx).is_none());
+            assert!(viewer.editor.snapshots(cx).any(|n| n.id() == first_id));
             assert!(
                 viewer.editor.selected.is_empty(),
                 "closing a note must leave nothing selected that the user did not select"
@@ -2401,7 +2488,7 @@ mod tests {
                 viewer.run_page_op(turn, generation, cx);
                 assert!(viewer.editor.composing(), "a late page change waits");
                 viewer.drop_pages(targets, 2, window, cx);
-                assert!(!viewer.editor.composing());
+                assert!(viewer.editor.composing());
                 let edits = viewer.edit_snapshot().unwrap().1;
                 assert_eq!(edits.get(&id).unwrap().fields["contents"], "On page one");
             });
@@ -2565,7 +2652,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 assert!(viewer.pick_color("#22c55e", cx));
-                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                let field = viewer.editor.active().unwrap().field.clone();
                 field.update(cx, |f, cx| f.set_text("Initial + more", window, cx));
                 viewer.escape_note(window, cx);
             });
@@ -2600,7 +2687,7 @@ mod tests {
                     .unwrap()
                     .clone();
                 viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                let field = viewer.editor.active().unwrap().field.clone();
                 field.update(cx, |f, cx| f.set_text("Saved text", window, cx));
                 viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
             });
@@ -2609,18 +2696,12 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 assert!(
-                    viewer
-                        .editor
-                        .draft
-                        .as_ref()
-                        .unwrap()
-                        .session_undo_key
-                        .is_some(),
+                    viewer.editor.active().unwrap().session_undo_key.is_some(),
                     "Save on open note should establish a text session_undo_key"
                 );
                 assert!(viewer.pick_color("#3b82f6", cx));
                 assert_eq!(
-                    viewer.editor.draft.as_ref().unwrap().session_undo_key,
+                    viewer.editor.active().unwrap().session_undo_key,
                     None,
                     "recolouring must break the text session_undo_key"
                 );
@@ -2715,8 +2796,7 @@ mod tests {
                 viewer.delete_open_note(window, cx);
                 let draft = viewer
                     .editor
-                    .draft
-                    .as_ref()
+                    .active()
                     .expect("refused delete must keep the open note draft intact");
                 assert!(
                     draft.field.read(cx).text().contains("edited"),
@@ -2806,7 +2886,7 @@ mod tests {
 
         cx.update(|_, cx| {
             let viewer = view.read(cx);
-            let draft = viewer.editor.draft.as_ref().expect(
+            let draft = viewer.editor.active().expect(
                 "Action::DeleteAnnotation must keep open draft when locked reply refuses delete",
             );
             assert!(
@@ -2869,7 +2949,7 @@ mod tests {
         let expected_caret = (9, 13);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                let field = viewer.editor.active().unwrap().field.clone();
                 field.update(cx, |field, cx| {
                     field.select_range_for_test(expected_caret.0, expected_caret.1, window, cx);
                 });
@@ -2890,8 +2970,7 @@ mod tests {
             let viewer = view.read(cx);
             let draft = viewer
                 .editor
-                .draft
-                .as_ref()
+                .active()
                 .expect("refused trash delete must keep the note open");
             assert_eq!(
                 draft.field.read(cx).text(),
@@ -2938,8 +3017,7 @@ mod tests {
             let viewer = view.read(cx);
             let draft = viewer
                 .editor
-                .draft
-                .as_ref()
+                .active()
                 .expect("refused Action::DeleteAnnotation must keep the note open");
             assert_eq!(draft.field.read(cx).text(), expected_text);
             assert_eq!(draft.field.read(cx).caret(), expected_caret);
@@ -3007,8 +3085,7 @@ mod tests {
             let viewer = view.read(cx);
             let draft = viewer
                 .editor
-                .draft
-                .as_ref()
+                .active()
                 .expect("sealed handover must keep the open note draft");
             assert_eq!(draft.field.read(cx).text(), "Original note unsaved edit");
             let edits = viewer.edit_snapshot().unwrap().1;
@@ -3055,7 +3132,7 @@ mod tests {
                 .expect("one Undo must bring the deleted note back");
             assert_eq!(
                 restored.fields.get("contents").and_then(|v| v.as_str()),
-                Some("Original note")
+                Some("Original note unsaved edit")
             );
         });
         let _ = fs::remove_dir_all(dir);

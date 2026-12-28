@@ -628,3 +628,123 @@ fn installed_conversion_keeps_page_and_dpi_notices_beside_the_retained_file() {
         assert!(notice.line.contains(part), "{}", notice.line);
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_unreadable_text_is_distinct_from_a_blank_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let reference = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
+    )
+    .unwrap();
+    // Keep only the unmapped run, dropping the three mapped letters without moving the xref.
+    let tail = b"8 0 R 9 0 R 10 0 R";
+    let start = reference
+        .windows(tail.len())
+        .position(|w| w == tail)
+        .unwrap();
+    let mut unmapped = reference;
+    unmapped[start..start + tail.len()].fill(b' ');
+    let target = root.join("old.docx");
+    fs::write(&target, b"previous").unwrap();
+    let strings = Strings::default();
+    for (name, bytes) in [
+        ("blank.pdf", crate::whiteboard::build_blank_pdf(1)),
+        ("unmapped.pdf", unmapped),
+    ] {
+        let path = root.join(name);
+        fs::write(&path, bytes).unwrap();
+        let word = docx::Request {
+            source: local_source(&root, path),
+            pages: Some(vec![1]),
+            reviewed: Default::default(),
+            fallback_rtl: false,
+        };
+        let chosen = word.choose(&target, &strings).unwrap();
+        let outcome = word.run(chosen, &Stop::default(), &strings, &|_, _| {});
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        if name == "blank.pdf" {
+            assert_eq!(outcome.unwrap(), docx::Outcome::NoText);
+        } else {
+            assert_eq!(
+                outcome.unwrap_err().line,
+                strings
+                    .text("errors.copy.unreadable")
+                    .replace("{count}", "1")
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_stop_during_word_visibility() {
+    stop_on_start(
+        "release/packaged-core-smoke.pdf",
+        "pdf-operation ocrTextVisibility",
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_stop_during_word_text_read() {
+    stop_on_start("release/packaged-core-smoke.pdf", "search");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn export_stop_during_djvu_page_verification() {
+    stop_on_start("djvu/sources/mixed-dpi.djvu", "pdf-operation readPageSizes");
+}
+
+fn stop_on_start(fixture: &str, operation: &'static str) {
+    use crate::engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = fixture_source(&root, fixture);
+    let stop = Stop::default();
+    let cancel = stop.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    watch::set(Some(Box::new(move |event| {
+        if event == Seen::Started(operation.into()) {
+            cancel.stop();
+        }
+        seen.borrow_mut().push(event);
+    })));
+    let strings = Strings::default();
+    let target = root.join(if source.components.is_some() {
+        "out.pdf"
+    } else {
+        "out.docx"
+    });
+    fs::write(&target, b"previous").unwrap();
+    if source.components.is_some() {
+        let export = request(Format::Pdf, &[1]);
+        let chosen = export.choose(&source, &target, &strings).unwrap();
+        let result = export.run(&source, chosen, &stop, &strings, &mut |_, _| {});
+        assert!(matches!(result, Outcome::Cancelled));
+    } else {
+        let word = docx::Request {
+            source,
+            pages: Some(vec![1]),
+            reviewed: Default::default(),
+            fallback_rtl: false,
+        };
+        let chosen = word.choose(&target, &strings).unwrap();
+        assert_eq!(
+            word.run(chosen, &stop, &strings, &|_, _| {}).unwrap(),
+            docx::Outcome::Cancelled
+        );
+    }
+    watch::set(None);
+    assert!(stop.stopped(), "{operation}");
+    assert_eq!(fs::read(&target).unwrap(), b"previous");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&Seen::Started(operation.into()))
+    );
+}

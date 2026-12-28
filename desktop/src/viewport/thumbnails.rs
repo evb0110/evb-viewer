@@ -21,54 +21,42 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window,
+    canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-/// Rail content inset around the page list (`--app-sidebar-content-padding: 0.5rem`, 8 px).
+/// Rail content padding at top and bottom of the page grid.
 const RAIL_PADDING: f32 = 8.0;
-const RAIL_INSET_X: f32 = 14.0;
-/// Vertical gap between inline thumbnail rows (`DocumentThumbnailLayout.itemGap`).
-pub(super) const ROW_GAP: f32 = 8.0;
-/// Vertical padding inside each inline row (`--app-space-6xl: 0.625rem`, 10 px).
-const ROW_PAD_Y: f32 = 10.0;
-/// Horizontal padding inside each inline row (`--app-sidebar-content-padding: 0.5rem`, 8 px).
-const ROW_PAD_X: f32 = 8.0;
-/// Transparent row border width (`DocumentThumbnailItem.vue`).
-const ROW_BORDER: f32 = 1.0;
-/// Vertical chrome per inline row (`2 * (10 + 1) = 22 px`).
-const ROW_CHROME_Y: f32 = 2.0 * (ROW_PAD_Y + ROW_BORDER);
-/// Horizontal chrome per inline row (`2 * (8 + 1) = 18 px`).
-const ROW_CHROME_X: f32 = 2.0 * (ROW_PAD_X + ROW_BORDER);
-/// Minimum inline row height (`calc(4rem + 2 * 0.625rem) = 84 px`).
-const ROW_MIN_HEIGHT: f32 = 84.0;
-/// Horizontal gap between thumbnail, label column, and checkbox cell (`--app-space-6xl`).
-const INLINE_COL_GAP: f32 = 10.0;
-/// Reader inline thumbnail width share (`useDocumentThumbnailController.ts::INLINE_FRAME_SHARE`).
-const INLINE_FRAME_SHARE: f64 = 0.38;
-/// Minimum preview width so ultra-narrow rails never collapse to zero.
-const MIN_INLINE_PREVIEW_WIDTH: f64 = 24.0;
-/// Width of the right-aligned checkbox hit target (`--app-control-height-sm: 2rem`).
-const CHECKBOX_TARGET_SIZE: f32 = 32.0;
-/// Width/height of the visible checkbox square (`--app-control-icon-sm`).
-const CHECKBOX_BOX_SIZE: f32 = 16.0;
-/// Stable's `@container (max-width: 4.5rem)` threshold (`DocumentThumbnailList.vue`):
-/// at or below `4.5rem` (72 px at 1x UI scale), hide the localized `"Page "` prefix
-/// so multi-digit ordinals remain distinguishable on narrow rails.
-const NARROW_LABEL_MAX_WIDTH: f32 = 72.0;
-/// Left active indicator width on the current page row (`--app-focus-ring-width`).
+/// Left inset inside the rail bounds before column 0 (keeps room for a leading vertical drop bar).
+const GRID_INSET_LEFT: f32 = 5.0;
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
 pub(super) const SCROLLBAR_WIDTH: f32 = 14.0;
+/// Right inset inside the rail bounds, keeping cards and trailing drop bars clear of the
+/// scrollbar hit zone so scrollbar visibility never shifts column count or card sizes.
+const GRID_INSET_RIGHT: f32 = SCROLLBAR_WIDTH + 5.0;
+/// Leave a gap between cards for the insertion bar.
+pub(super) const ROW_GAP: f32 = 8.0;
+/// Minimum picture width to place pages side by side in multiple columns (at 1x UI scale).
+const MIN_GRID_THUMB_WIDTH: f64 = 96.0;
+/// Minimum picture height to place pages side by side in multiple columns (at 1x UI scale).
+const MIN_GRID_THUMB_HEIGHT: f64 = 72.0;
+/// Minimum card height (at 1x UI scale).
+const CELL_MIN_HEIGHT: f32 = 84.0;
+/// Width/height of the tick-box click target overlaid on the picture corner.
+const CHECKBOX_TARGET_SIZE: f32 = 32.0;
+/// Width/height of the visible tick-box square.
+const CHECKBOX_BOX_SIZE: f32 = 16.0;
+/// Thickness of the drop bar showing where dragged pages land.
+const DROP_BAR_THICKNESS: f32 = 3.0;
 const MIN_THUMB: f64 = 24.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
-const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
+const RAIL_MIN_HEIGHT: f32 = CELL_MIN_HEIGHT + 2.0 * RAIL_PADDING;
 /// Default A4 portrait aspect ratio cap (`DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
 const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 /// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
@@ -350,43 +338,51 @@ impl RailBar {
     }
 }
 
-/// Resolves Stable's compact horizontal inline thumbnail preview width
-/// (`useDocumentThumbnailController.ts::INLINE_FRAME_SHARE = 0.38`).
-pub(super) fn inline_preview_width(rail_width: f64, rail_height: f64, aspect_ratio: f64) -> f64 {
-    let available = (rail_width - f64::from(2.0 * RAIL_INSET_X + ROW_CHROME_X)).max(1.0);
-    let content_h = (rail_height - 2.0 * f64::from(RAIL_PADDING)).max(f64::from(ROW_MIN_HEIGHT));
-    let width_for_height = (content_h - f64::from(ROW_CHROME_Y)).max(1.0)
-        / aspect_ratio.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO);
-    (available * INLINE_FRAME_SHARE)
-        .min(width_for_height)
-        .floor()
-        .max(MIN_INLINE_PREVIEW_WIDTH)
+/// Reserve the scrollbar even without overflow. Showing the footer must not reflow the grid.
+#[derive(Clone, Copy, Default)]
+struct GridLayout {
+    columns: usize,
+    cell_w: f64,
+    cell_h: f64,
+    gap: f64,
+    pad: f64,
+    label_h: f64,
+    slot_thumb_w: f64,
+    slot_thumb_h: f64,
 }
 
-/// Available width for the middle label column inside a horizontal inline thumbnail row.
-pub(super) fn inline_label_width(row_width: f32, thumb_width: f32) -> f32 {
-    (row_width - ROW_CHROME_X - thumb_width - CHECKBOX_TARGET_SIZE - 2.0 * INLINE_COL_GAP).max(0.0)
-}
-
-/// Whether the inline thumbnail row has enough room to show the localized `"Page "` prefix
-/// alongside the physical page number (`DocumentThumbnailList.vue` `@container (max-width: 4.5rem)`).
-pub(super) fn show_page_prefix(label_width: f32, ui_scale: f32) -> bool {
-    label_width > NARROW_LABEL_MAX_WIDTH * ui_scale
-}
-
-/// Visible text for a thumbnail row's page number, omitting the prefix on narrow rails while
-/// keeping the digits readable.
-pub(super) fn visible_page_label(
-    page_word: &str,
-    page: usize,
-    label_width: f32,
-    ui_scale: f32,
-) -> String {
-    if show_page_prefix(label_width, ui_scale) {
-        format!("{page_word} {page}")
-    } else {
-        page.to_string()
+impl GridLayout {
+    fn compute(rail_width: f64, aspect: f64, ui_scale: f32) -> Self {
+        let scale = f64::from(ui_scale);
+        let available = (rail_width - f64::from(GRID_INSET_LEFT + GRID_INSET_RIGHT)).max(1.);
+        let gap = (f64::from(ROW_GAP) * scale).round();
+        let pad = (6. * scale).round();
+        let label_h = (18. * scale).ceil();
+        // A spread needs extra width to stay tall enough to read.
+        let min_picture = (MIN_GRID_THUMB_WIDTH.max(MIN_GRID_THUMB_HEIGHT / aspect) * scale).ceil();
+        let columns = (((available + gap) / (min_picture + 2. * pad + gap)) as usize).max(1);
+        let cell_w = ((available + gap) / columns as f64 - gap).floor().max(1.);
+        let slot_thumb_w = (cell_w - 2. * pad).max(1.);
+        let slot_thumb_h = (slot_thumb_w * aspect).max(1.);
+        let cell_h = (2. * pad + slot_thumb_h + gap / 2. + label_h)
+            .ceil()
+            .max(f64::from(CELL_MIN_HEIGHT) * scale);
+        Self {
+            columns,
+            cell_w,
+            cell_h,
+            gap,
+            pad,
+            label_h,
+            slot_thumb_w,
+            slot_thumb_h,
+        }
     }
+}
+
+struct DropTarget {
+    slot: u32,
+    bar: Bounds<Pixels>,
 }
 
 /// Cached page-to-section lookup matching Stable's `createDocumentSectionLookup`.
@@ -436,12 +432,14 @@ impl SectionIndex {
 #[derive(Clone)]
 struct Item {
     page: usize,
-    /// Full horizontal inline row bounds in window logical pixels.
+    /// Full page-card bounds in window logical pixels.
     row_bounds: Bounds<Pixels>,
-    /// Thumbnail image bounds inside the row, window logical pixels.
+    /// Thumbnail image bounds inside the card's picture frame, window logical pixels.
     bounds: Bounds<Pixels>,
-    /// Common inline thumbnail frame width shared across every row in the rail.
+    /// Common picture-frame width shared across every card in the grid.
     slot_width: Pixels,
+    /// Common picture-frame height shared across every card in the grid.
+    slot_height: Pixels,
     /// Whether the item intersects the visible rail viewport (vs virtual overscan).
     visible: bool,
     key: Option<TileKey>,
@@ -452,7 +450,9 @@ struct RailLayoutKey {
     document_id: u64,
     pages_generation: u64,
     rotation: u16,
+    columns: usize,
     preview_quarter_px: u32,
+    ui_scale_percent: u32,
 }
 
 #[derive(Default)]
@@ -475,28 +475,27 @@ pub(super) struct Rail {
     programmatic_guard_until: Option<Instant>,
     origin: Point<Pixels>,
     items: Vec<Item>,
-    /// Visible thumbnails ordered by distance from rail centre, then page (SB-T4).
+    /// Visible thumbnails ordered by current page first, then reading order (SB-T4).
     wanted_visible: Vec<TileKey>,
-    /// Render-overscan thumbnails ordered by distance from rail centre, then page (SB-T5).
+    /// Render-overscan thumbnails ordered by distance from rail viewport, then page (SB-T5).
     wanted_overscan: Vec<TileKey>,
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
     pub(super) selection: Selection,
-    /// Uniform slot geometry (Stable `DocumentThumbnailLayout`, R07.5):
-    /// one sampled aspect ratio sets the row height for every page in O(1).
+    /// Uniform grid geometry (R07.5): one sampled aspect ratio sets the card size
+    /// and column count for every page in O(1).
     layout_key: Option<RailLayoutKey>,
     page_count: usize,
-    slot_thumb_h: f64,
-    row_height: f64,
+    layout: GridLayout,
+    /// Page index kept on the same row through successive column changes.
+    resize_anchor: Option<usize>,
     content_height: f64,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
-    /// The row under the pointer.
+    /// The card under the pointer.
     hovered: Option<usize>,
-    /// A drag in progress: the zero-based slot it would drop into.
-    dropping: Option<u32>,
-    /// Last pointer Y during reorder drag, for edge auto-scroll and wheel updates (ED-30).
-    drag_pointer_y: Option<f32>,
+    /// Resolve both the bar and the insertion slot from this pointer and the live scroll offset.
+    drag_pointer: Option<Point<Pixels>>,
     /// 16 ms timer driving edge auto-scroll during reorder drag (ED-30).
     auto_scroll_task: Option<Task<()>>,
     /// One-shot timer waking the rail once A1 wheel motion quiets after a fast viewport fling.
@@ -507,15 +506,15 @@ pub(super) struct Rail {
     dragged: bool,
     /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
     shown: Option<Bounds<Pixels>>,
-    /// The raster width asked for now, for every row.
+    /// The raster width asked for now, for every card.
     raster_w: Option<u32>,
     /// Pictures shown larger than they were drawn, by page, until a sharp one has faded in.
     pub(super) stretched: StretchedPictures<TileKey>,
-    /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
+    /// Visible cards that painted without any thumbnail or stand-in bitmap on the last frame.
     blank_rows: usize,
     /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
     reveal: ThumbnailReveal,
-    /// Cached `(document_id, edits_generation)` and section index for inline thumbnail rows.
+    /// Cached `(document_id, edits_generation)` and section index for thumbnail cards.
     section_cache: Option<((u64, u64), SectionIndex)>,
 }
 
@@ -559,7 +558,8 @@ impl Rail {
     }
 
     pub(super) fn dropping_slot(&self) -> Option<u32> {
-        self.dropping
+        self.drag_pointer
+            .map(|pointer| self.drop_target(pointer).slot)
     }
 
     #[cfg(test)]
@@ -594,14 +594,13 @@ impl Rail {
     }
 
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
-        self.drag_pointer_y = None;
         self.auto_scroll_task = None;
         let press = self.press.take();
-        let dropping = self.dropping.take();
+        let pointer = self.drag_pointer.take();
         let (page, _) = press?;
-        let slot = dropping?;
+        let target = self.drop_target(pointer?);
         self.dragged = true;
-        Some((page, slot))
+        Some((page, target.slot))
     }
 
     /// Ends a held reorder or scrollbar drag; no page moves.
@@ -625,10 +624,12 @@ impl Rail {
         self.manual_cooldown_until = Some(now + AUTO_FOLLOW_COOLDOWN);
     }
 
-    fn row_total_height(thumb_height: f64) -> f64 {
-        (thumb_height + f64::from(ROW_CHROME_Y))
-            .ceil()
-            .max(f64::from(ROW_MIN_HEIGHT))
+    fn columns(&self) -> usize {
+        self.layout.columns.max(1)
+    }
+
+    fn row_count(&self) -> usize {
+        self.page_count.div_ceil(self.columns())
     }
 
     /// Follows the selection footer in and out of the space below a rail now `height` tall.
@@ -655,21 +656,41 @@ impl Rail {
         else {
             return;
         };
-        let top = self.row_top(index) - f64::from(self.scroll);
+        let top = self.page_top(index) - f64::from(self.scroll);
         // A page that was out of sight before stays where it is.
         if top >= f64::from(height + self.bar_height) {
             return;
         }
-        let covered = top + self.row_height - f64::from(height);
+        let covered = top + self.layout.cell_h - f64::from(height);
         self.scroll += covered.min(top).max(0.0) as f32;
     }
 
     fn stride(&self) -> f64 {
-        self.row_height + f64::from(ROW_GAP)
+        self.layout.cell_h + self.layout.gap
     }
 
-    fn row_top(&self, index: usize) -> f64 {
-        f64::from(RAIL_PADDING) + (index as f64) * self.stride()
+    fn row_top(&self, row: usize) -> f64 {
+        f64::from(RAIL_PADDING) + (row as f64) * self.stride()
+    }
+
+    fn page_top(&self, index: usize) -> f64 {
+        self.row_top(index / self.columns())
+    }
+
+    fn page_left(&self, index: usize) -> f64 {
+        f64::from(GRID_INSET_LEFT)
+            + (index % self.columns()) as f64 * (self.layout.cell_w + self.layout.gap)
+    }
+
+    fn page_step(&self) -> usize {
+        let cols = self.columns();
+        let rows = self
+            .shown
+            .filter(|_| self.stride() > 0.0)
+            .map(|shown| (f64::from(f32::from(shown.size.height)) / self.stride()).floor() as usize)
+            .unwrap_or(5)
+            .max(1);
+        rows * cols
     }
 
     fn bar(&self) -> Option<RailBar> {
@@ -681,32 +702,82 @@ impl Rail {
         )
     }
 
-    /// The slot before which a drop at rail content height `y` lands, zero-based (O(1)).
-    pub(super) fn slot_at(&self, y: f64) -> u32 {
-        if self.page_count == 0 || self.row_height <= 0.0 {
-            return 0;
+    /// A wrapped slot can be reached at either end of a row. Paint on the side under the pointer.
+    fn drop_target(&self, pointer: Point<Pixels>) -> DropTarget {
+        let grid = self.layout;
+        let cols = self.columns();
+        let height = self
+            .shown
+            .map_or(0., |b| f64::from(f32::from(b.size.height)));
+        let limit = (self.content_height - height).max(f64::from(self.held));
+        let scroll = f64::from(self.scroll).clamp(0., limit);
+        let local = pointer - self.origin;
+        let y = f64::from(f32::from(local.y)) + scroll - f64::from(RAIL_PADDING);
+        let thickness = f64::from(DROP_BAR_THICKNESS);
+        let offset = (grid.gap + thickness) / 2.;
+        let (slot, x, y, w, h) = if cols == 1 {
+            let slot =
+                (((y + grid.gap / 2.) / self.stride()).round() as usize).min(self.page_count);
+            (
+                slot,
+                self.page_left(0),
+                self.row_top(slot) - offset,
+                grid.cell_w,
+                thickness,
+            )
+        } else {
+            let row = (y / self.stride()) as usize;
+            let first = row.min(self.row_count().saturating_sub(1)) * cols;
+            let last = (first + cols).min(self.page_count);
+            let stride = grid.cell_w + grid.gap;
+            let x = f64::from(f32::from(local.x) - GRID_INSET_LEFT);
+            let col = ((x + grid.gap / 2.) / stride).round() as usize;
+            let slot = if y < 0. {
+                0
+            } else if row >= self.row_count() {
+                last
+            } else {
+                (first + col).min(last)
+            };
+            let left = f64::from(GRID_INSET_LEFT) + (slot - first) as f64 * stride - offset;
+            let right = f64::from(GRID_INSET_LEFT) + cols as f64 * stride - grid.gap + 1.;
+            (
+                slot,
+                left.clamp(1., right),
+                self.page_top(first),
+                thickness,
+                grid.cell_h,
+            )
+        };
+        DropTarget {
+            slot: slot as u32,
+            bar: Bounds::new(
+                self.origin + point(px(x as f32), px((y - scroll) as f32)),
+                size(px(w as f32), px(h as f32)),
+            ),
         }
-        let rel = y - f64::from(RAIL_PADDING) - self.row_height / 2.0;
-        if rel < 0.0 {
-            return 0;
-        }
-        (((rel / self.stride()).floor() as usize) + 1).min(self.page_count) as u32
     }
 
-    /// Half-open index range of rows intersecting `[min_y, max_y]` (O(1)).
+    /// Half-open page-index range of cards in rows intersecting `[min_y, max_y]` (O(1)).
     fn range_for_band(&self, min_y: f64, max_y: f64) -> std::ops::Range<usize> {
-        if self.page_count == 0 || self.row_height <= 0.0 || max_y < f64::from(RAIL_PADDING) {
+        let row_count = self.row_count();
+        if row_count == 0 || self.layout.cell_h <= 0.0 || max_y < f64::from(RAIL_PADDING) {
             return 0..0;
         }
         let stride = self.stride();
         let pad = f64::from(RAIL_PADDING);
-        let start = if min_y <= pad + self.row_height {
+        let start_row = if min_y <= pad + self.layout.cell_h {
             0
         } else {
-            (((min_y - pad - self.row_height) / stride).ceil().max(0.0) as usize)
-                .min(self.page_count)
+            (((min_y - pad - self.layout.cell_h) / stride)
+                .ceil()
+                .max(0.0) as usize)
+                .min(row_count)
         };
-        let end = ((((max_y - pad) / stride).floor().max(0.0) as usize) + 1).min(self.page_count);
+        let end_row = ((((max_y - pad) / stride).floor().max(0.0) as usize) + 1).min(row_count);
+        let cols = self.columns();
+        let start = (start_row * cols).min(self.page_count);
+        let end = (end_row * cols).min(self.page_count);
         start..end.max(start)
     }
 }
@@ -721,15 +792,6 @@ impl Viewer {
         self.rail
             .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
-        // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
-        if self.rail.dropping.is_some()
-            && let (Some(py), Some(shown)) = (self.rail.drag_pointer_y, self.rail.shown)
-        {
-            let limit = (self.rail.content_height - f64::from(f32::from(shown.size.height)))
-                .max(f64::from(self.rail.held)) as f32;
-            let y = drag_content_y(py, self.rail.origin.y.into(), self.rail.scroll, limit);
-            self.rail.dropping = Some(self.rail.slot_at(y.into()));
-        }
     }
     fn sample_rail_aspect_ratio(&self) -> f64 {
         let pages = self.pages();
@@ -764,24 +826,28 @@ impl Viewer {
         ratios[ratios.len() / 2].clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)
     }
 
-    fn ensure_rail_layout(&mut self, preview_w: f64, aspect: f64) {
+    fn ensure_rail_layout(&mut self, layout: GridLayout, ui_scale: f32) {
         let (doc_id, pages_gen) = self.layout_identity();
         let count = self.pages().len();
         let key = RailLayoutKey {
             document_id: doc_id,
             pages_generation: pages_gen,
             rotation: self.rotation,
-            preview_quarter_px: (preview_w * 4.0).round().max(1.0) as u32,
+            columns: layout.columns,
+            preview_quarter_px: (layout.slot_thumb_w * 4.0).round().max(1.0) as u32,
+            ui_scale_percent: (ui_scale * 100.0).round().max(1.0) as u32,
         };
         if self.rail.layout_key == Some(key) && self.rail.page_count == count {
             return;
         }
-        // A width change keeps the current page in place, or the first visible row without it.
+        // A width or column-count change keeps the current page in place, or the first visible
+        // page in the top visible row when the current page is scrolled out of sight.
         let height = self
             .rail
             .shown
             .map_or(0.0, |shown| f64::from(f32::from(shown.size.height)));
-        let old_height = self.rail.row_height;
+        let old_height = self.rail.layout.cell_h;
+        let old_cols = self.rail.columns();
         let scroll_anchor = self
             .rail
             .layout_key
@@ -796,28 +862,32 @@ impl Viewer {
             .map(|_| {
                 let scroll = f64::from(self.rail.scroll);
                 let current = self.page.saturating_sub(1).min(count - 1);
-                let top = self.rail.row_top(current) - scroll;
+                let top = self.rail.page_top(current) - scroll;
                 if top < height && top + old_height > 0.0 {
                     return (current, top);
                 }
-                let first = ((scroll - f64::from(RAIL_PADDING)) / self.rail.stride()).max(0.0);
-                let first = (first as usize).min(count - 1);
-                (first, self.rail.row_top(first) - scroll)
+                let first_row = (((scroll - f64::from(RAIL_PADDING) + old_height * 0.5)
+                    / self.rail.stride())
+                .max(0.0) as usize)
+                    .min(self.rail.row_count().saturating_sub(1));
+                let anchor_page = self
+                    .rail
+                    .resize_anchor
+                    .filter(|index| *index / old_cols == first_row)
+                    .unwrap_or(first_row * old_cols);
+                (anchor_page, self.rail.row_top(first_row) - scroll)
             });
-        let slot_thumb_h =
-            (preview_w * aspect.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)).max(1.0);
-        let row_height = Rail::row_total_height(slot_thumb_h);
+        self.rail.resize_anchor = scroll_anchor.map(|(index, _)| index);
         self.rail.page_count = count;
-        self.rail.slot_thumb_h = slot_thumb_h;
-        self.rail.row_height = row_height;
+        self.rail.layout = layout;
         self.rail.content_height = if count == 0 {
             0.0
         } else {
-            self.rail.row_top(count - 1) + row_height + f64::from(RAIL_PADDING)
+            self.rail.row_top(self.rail.row_count() - 1) + layout.cell_h + f64::from(RAIL_PADDING)
         };
         if let Some((index, top)) = scroll_anchor {
-            let top = adjust_resize_anchor_top(top, old_height, row_height, height);
-            self.rail.scroll = (self.rail.row_top(index) - top) as f32;
+            let top = adjust_resize_anchor_top(top, old_height, layout.cell_h, height);
+            self.rail.scroll = (self.rail.page_top(index) - top) as f32;
         }
         self.rail.layout_key = Some(key);
     }
@@ -853,8 +923,8 @@ impl Viewer {
             .and_then(|rect| self.key(&placed, *rect))
     }
 
-    /// Lays out the virtualized rail in `bounds` with tier-derived virtual and
-    /// render overscan, distance-ordered demand, and SB-T6 auto-follow.
+    /// Lays out the virtualized multi-column page grid in `bounds` with tier-derived
+    /// virtual and render overscan, reading-order demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
     pub(super) fn prepare_rail(
         &mut self,
@@ -869,26 +939,19 @@ impl Viewer {
             .map(|shown| f32::from(shown.size.height));
         let rail_w = f64::from(f32::from(bounds.size.width));
         let rail_h = f64::from(f32::from(bounds.size.height));
-        // The selection footer changes neither the size of the rows nor their width.
-        let bar_height = if self.rail.selection.pages.is_empty() {
-            0.0
-        } else if self.rail.bar_shown {
-            f64::from(self.rail.bar_height)
-        } else {
-            previous.map_or(0.0, |previous| (f64::from(previous) - rail_h).max(0.0))
-        };
-        let full_h = rail_h + bar_height;
+        let ui_scale = cx.global::<Settings>().active.scale();
         let aspect = self.sample_rail_aspect_ratio();
-        let preview_w = inline_preview_width(rail_w, full_h, aspect);
+        let layout = GridLayout::compute(rail_w, aspect, ui_scale);
         let prev_layout_key = self.rail.layout_key;
-        self.ensure_rail_layout(preview_w, aspect);
+        self.ensure_rail_layout(layout, ui_scale);
         if prev_layout_key != self.rail.layout_key {
             self.rail.held = 0.0;
         }
         self.rail
             .settle_footer(f32::from(bounds.size.height), previous);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
-        let live_bucket_w = raster_width_bucket(preview_w, f64::from(scale_factor)).min(max_w);
+        let live_bucket_w =
+            raster_width_bucket(layout.slot_thumb_w, f64::from(scale_factor)).min(max_w);
         let resizing = self.sidebar_dragging(cx);
         let widening = prev_layout_key
             .zip(self.rail.layout_key)
@@ -901,13 +964,6 @@ impl Viewer {
         }
         let content = self.rail.content_height;
         let visible = rail_h;
-        let scrollbar_reserve = if content > full_h {
-            f64::from(SCROLLBAR_WIDTH)
-        } else {
-            0.0
-        };
-        let row_w = (rail_w - f64::from(RAIL_INSET_X + RAIL_PADDING) - scrollbar_reserve).max(1.0);
-        let thumb_inset_x = f64::from(ROW_PAD_X + ROW_BORDER);
         let now = cx.background_executor().now();
 
         // SB-T6: follow the current page with 700 ms manual cooldown, 160 ms
@@ -928,8 +984,8 @@ impl Viewer {
                         f64::from(self.rail.scroll),
                         visible,
                         content,
-                        self.rail.row_top(page_idx),
-                        self.rail.row_height,
+                        self.rail.page_top(page_idx),
+                        layout.cell_h,
                     )
                     && (next_scroll as f32 - self.rail.scroll).abs() > 0.5
                 {
@@ -969,13 +1025,14 @@ impl Viewer {
             .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
 
         let mut items = Vec::with_capacity(virtual_range.len());
-        // Visible demand: current page first, then visible rows in top-to-bottom reading order.
+        // Visible demand: current page first, then visible pages in reading order.
         let mut visible_demand: Vec<(bool, usize, TileKey)> = Vec::new();
-        // Overscan demand: closest offscreen rows to the visible band first, strictly after visible.
+        // Overscan demand: closest offscreen pages to the visible band first, strictly after visible.
         let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
 
-        let total_h = self.rail.row_height;
-        let slot_h = self.rail.slot_thumb_h;
+        let total_h = layout.cell_h;
+        let slot_w = layout.slot_thumb_w;
+        let slot_h = layout.slot_thumb_h;
         for index in virtual_range {
             let Some(page_box) = self.pages().get(index) else {
                 continue;
@@ -984,7 +1041,8 @@ impl Viewer {
             if pw <= 0.0 || ph <= 0.0 {
                 continue;
             }
-            let top = self.rail.row_top(index);
+            let top = self.rail.page_top(index);
+            let left = self.rail.page_left(index);
             let is_visible = top + total_h >= scroll && top <= scroll + visible;
             let in_render_band = render_range.contains(&index);
             let key = if in_render_band {
@@ -1005,19 +1063,19 @@ impl Viewer {
                     overscan_demand.push((dist, index, tile_key.clone()));
                 }
             }
-            let row_y = top - scroll;
-            // Fit each page inside the uniform slot preserving aspect ratio (Stable contain fit).
-            let contain = (preview_w / pw).min(slot_h / ph);
+            let card_y = top - scroll;
+            // Fit each page inside the uniform picture frame preserving aspect ratio.
+            let contain = (slot_w / pw).min(slot_h / ph);
             let thumb_w = (pw * contain).max(1.0);
             let thumb_h = (ph * contain).max(1.0);
-            let thumb_offset_x = thumb_inset_x + ((preview_w - thumb_w) / 2.0).max(0.0);
-            let thumb_offset_y = ((total_h - thumb_h) / 2.0).max(0.0);
+            let thumb_offset_x = layout.pad + ((slot_w - thumb_w) / 2.0).max(0.0);
+            let thumb_offset_y = layout.pad + ((slot_h - thumb_h) / 2.0).max(0.0);
             let row_bounds = Bounds::new(
                 point(
-                    bounds.origin.x + px(RAIL_INSET_X),
-                    bounds.origin.y + px(row_y as f32),
+                    bounds.origin.x + px(left as f32),
+                    bounds.origin.y + px(card_y as f32),
                 ),
-                size(px(row_w as f32), px(total_h as f32)),
+                size(px(layout.cell_w as f32), px(total_h as f32)),
             );
             let thumb_bounds = Bounds::new(
                 point(
@@ -1030,7 +1088,8 @@ impl Viewer {
                 page: index + 1,
                 row_bounds,
                 bounds: thumb_bounds,
-                slot_width: px(preview_w as f32),
+                slot_width: px(slot_w as f32),
+                slot_height: px(slot_h as f32),
                 visible: is_visible,
                 key,
             });
@@ -1206,11 +1265,14 @@ impl Viewer {
     fn sync_rail_auto_scroll(&mut self, cx: &mut Context<Self>) {
         let active_step = self
             .rail
-            .dropping
-            .and(self.rail.drag_pointer_y)
+            .drag_pointer
             .zip(self.rail.shown)
-            .map(|(py, shown)| {
-                drag_edge_delta(py, f32::from(shown.origin.y), f32::from(shown.size.height))
+            .map(|(pointer, shown)| {
+                drag_edge_delta(
+                    f32::from(pointer.y),
+                    f32::from(shown.origin.y),
+                    f32::from(shown.size.height),
+                )
             })
             .unwrap_or(0.0);
         if active_step == 0.0 {
@@ -1234,16 +1296,12 @@ impl Viewer {
     }
 
     fn tick_rail_auto_scroll(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some(_), Some(pointer_y), Some(shown)) = (
-            self.rail.dropping,
-            self.rail.drag_pointer_y,
-            self.rail.shown,
-        ) else {
+        let (Some(pointer), Some(shown)) = (self.rail.drag_pointer, self.rail.shown) else {
             self.rail.auto_scroll_task = None;
             return false;
         };
         let step = drag_edge_delta(
-            pointer_y,
+            f32::from(pointer.y),
             f32::from(shown.origin.y),
             f32::from(shown.size.height),
         );
@@ -1257,26 +1315,8 @@ impl Viewer {
         self.rail
             .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
-        let content_y =
-            f64::from(pointer_y - f32::from(self.rail.origin.y)) + f64::from(self.rail.scroll);
-        self.rail.dropping = Some(self.rail.slot_at(content_y));
         cx.notify();
         true
-    }
-
-    /// Files dropped on the thumbnail rail at window logical `y` go in at the hovered page slot
-    /// (ED-31, SB-T9).
-    pub(super) fn drop_external_files_at_y(
-        &mut self,
-        y: Pixels,
-        paths: Vec<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let content_y = f64::from(f32::from(y - self.rail.origin.y)) + f64::from(self.rail.scroll);
-        let slot = self.rail.slot_at(content_y);
-        let generation = self.shown_generation();
-        self.insert_files_at(slot, paths, generation, window, cx);
     }
 
     fn rail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1290,24 +1330,20 @@ impl Viewer {
         } else {
             m.control && !m.platform && !m.alt
         };
-        // C3: Shift+F10 or Menu key opens the page context menu for the focused thumbnail.
+        // C3: Shift+F10 or Menu key opens the page context menu anchored on the current page card.
         if super::context_menu::is_context_menu_key(event) && count > 0 {
             let page = self.page.clamp(1, count);
             let anchor = self
                 .rail
-                .shown
-                .map(|bounds| {
-                    let y = if page <= self.rail.page_count {
-                        let row_y = self.rail.row_top(page - 1) as f32 - self.rail.scroll
-                            + self.rail.row_height as f32 * 0.5;
-                        let clamped =
-                            row_y.clamp(24.0, (f32::from(bounds.size.height) - 24.0).max(24.0));
-                        bounds.origin.y + px(clamped)
-                    } else {
-                        bounds.center().y
-                    };
-                    gpui::point(bounds.center().x, y)
+                .items
+                .iter()
+                .find(|item| item.page == page && item.visible)
+                .and_then(|item| {
+                    self.rail
+                        .shown
+                        .map(|bounds| item.row_bounds.intersect(&bounds).center())
                 })
+                .or_else(|| self.rail.shown.map(|bounds| bounds.center()))
                 .unwrap_or_else(|| window.mouse_position());
             self.thumbnail_menu(page, anchor, window, cx);
             cx.stop_propagation();
@@ -1324,7 +1360,7 @@ impl Viewer {
         }
         if key == "escape"
             && !m.modified()
-            && (self.rail.dropping.is_some() || !self.rail.selection.pages.is_empty())
+            && (self.rail.drag_pointer.is_some() || !self.rail.selection.pages.is_empty())
         {
             if self.rail.finish_reorder().is_none() {
                 self.rail.selection.clear();
@@ -1351,15 +1387,25 @@ impl Viewer {
         }
         use super::pages::{RailKey::*, rail_key};
         let page = self.page.clamp(1, count);
+        let cols = self.rail.columns();
+        let arrow = |page: usize, forward| match (key, forward) {
+            ("down", _) if (page - 1) / cols < (count - 1) / cols => (page + cols).min(count),
+            ("up", _) if page > cols => page - cols,
+            ("down" | "up", _) => page,
+            (_, true) => (page + 1).min(count),
+            (_, false) => page.saturating_sub(1).max(1),
+        };
         let target = match rail_key(key, m) {
-            Some(Move(step)) => page.saturating_add_signed(step).clamp(1, count),
-            Some(First) => 1,
-            Some(Last) => count,
             Some(Extend(forward)) => {
-                let end = self.rail.selection.extend(page, forward, count);
+                let end = self
+                    .rail
+                    .selection
+                    .extend(page, count, |p| arrow(p, forward));
                 self.rail.ticked = Some(end);
                 self.rested = false;
-                end
+                self.sidebar_jump(end, cx);
+                cx.stop_propagation();
+                return;
             }
             Some(Toggle) => {
                 self.rail.selection.toggle(page);
@@ -1369,8 +1415,14 @@ impl Viewer {
                 cx.stop_propagation();
                 return;
             }
+            Some(Move(step @ (1 | -1))) => arrow(page, step > 0),
+            Some(Move(step)) if step > 0 => (page + self.rail.page_step()).min(count),
+            Some(Move(_)) => page.saturating_sub(self.rail.page_step()).max(1),
+            Some(First) => 1,
+            Some(Last) => count,
             None => return,
         };
+        self.rail.selection.move_cursor(target);
         self.sidebar_jump(target, cx);
         cx.stop_propagation();
     }
@@ -1476,6 +1528,7 @@ impl Viewer {
         Some(
             column
                 .element()
+                .max_w_full()
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
@@ -1626,6 +1679,17 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn current_card_visible_for_test(&self) -> bool {
+        self.rail.shown.is_some_and(|panel| {
+            self.rail.items.iter().any(|item| {
+                item.page == self.page
+                    && panel.contains(&item.row_bounds.origin)
+                    && panel.contains(&item.row_bounds.bottom_right())
+            })
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn rail_scroll_for_test(&self) -> f32 {
         self.rail.scroll
     }
@@ -1662,22 +1726,27 @@ impl Viewer {
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
         let selection_bar = self.selection_bar_element(column, cx);
-        let drag_targets = self
+        // Only the mounted cards need a drag style, even with the entire book selected.
+        let drag = self
             .rail
-            .dropping
-            .zip(self.rail.press)
-            .map(|(_, (page, _))| self.page_targets_at(page).pages);
+            .drag_pointer
+            .and(self.rail.press)
+            .map(|(page, _)| (page, self.rail.selection.pages.contains(&page)));
+        let dragged = move |page, selected| {
+            drag.is_some_and(|(source, group)| source == page || (group && selected))
+        };
 
-        // One accessible, clickable compact horizontal inline row per virtualized page
-        // matching Stable's DocumentThumbnailItem.vue (.is-inline) + PdfThumbnails.css. Built once the
-        // rail has its bounds, so the rows are in the frame it changes in.
-        let row_drag_targets = drag_targets.clone();
         let row_focus = focus.clone();
-        let rows = move |viewer: &Viewer, cx: &mut Context<Viewer>| -> Vec<AnyElement> {
+        let rows = move |viewer: &Viewer,
+                         window: &Window,
+                         cx: &mut Context<Viewer>|
+              -> Vec<AnyElement> {
             let Some(document) = viewer.document.as_ref() else {
                 return Vec::new();
             };
-            let drag_targets = &row_drag_targets;
+            let layout = viewer.rail.layout;
+            let any_selected = !viewer.rail.selection.pages.is_empty();
+            let rail_focused = row_focus.is_focused(window);
             viewer
                 .rail
                 .items
@@ -1687,24 +1756,26 @@ impl Viewer {
                     let is_selected = viewer.rail.selection.pages.contains(&page);
                     let is_current = page == viewer.page;
                     let is_opening = opening_page == Some(page);
-                    let printed_detail = document
+                    let printed_label = document
                         .labels
                         .label(page)
-                        .filter(|printed| *printed != page.to_string())
-                        .map(|printed| page_label_tpl.replace("{label}", &printed));
-                    let section_detail = viewer.rail_section_title(page).map(str::to_owned);
-                    let label_width = inline_label_width(
-                        f32::from(item.row_bounds.size.width),
-                        f32::from(item.slot_width),
-                    );
+                        .filter(|printed| *printed != page.to_string());
+                    let number = if printed_label.is_some() {
+                        format!("({page})")
+                    } else {
+                        page.to_string()
+                    };
+                    let printed_detail = printed_label
+                        .as_deref()
+                        .map(|printed| page_label_tpl.replace("{label}", printed));
+                    let section_detail = viewer.rail_section_title(page);
                     let accessible_page = format!("{page_word} {page}");
-                    let visible_page = visible_page_label(&page_word, page, label_width, ui_scale);
                     let name = match &printed_detail {
                         Some(detail) => format!("{accessible_page}, {detail}"),
                         None => accessible_page,
                     };
                     let mut desc_parts: Vec<&str> = Vec::new();
-                    if let Some(section) = section_detail.as_deref() {
+                    if let Some(section) = section_detail {
                         desc_parts.push(section);
                     }
                     if is_opening {
@@ -1714,6 +1785,12 @@ impl Viewer {
                         desc_parts.push(selected_word.as_str());
                     }
                     let description = desc_parts.join(", ");
+                    let label_tooltip = match (printed_detail, section_detail) {
+                        (Some(printed), Some(section)) => Some(format!("{printed} - {section}")),
+                        (Some(printed), None) => Some(printed),
+                        (None, Some(section)) => Some(section.to_owned()),
+                        (None, None) => None,
+                    };
                     let at = item.row_bounds.origin - viewer.rail.origin;
                     let failed = item
                         .key
@@ -1724,11 +1801,13 @@ impl Viewer {
                     } else {
                         selected_word.clone()
                     };
-                    let row_group = SharedString::from(format!("thumb-row-{page}"));
-                    let show_check = is_current || is_selected;
+                    let show_check = any_selected
+                        || (is_current && rail_focused)
+                        || (viewer.rail.hovered == Some(page) && drag.is_none());
+                    let check_target = CHECKBOX_TARGET_SIZE * ui_scale;
+                    let check_box = CHECKBOX_BOX_SIZE * ui_scale;
                     div()
                         .id(("thumbnail", page))
-                        .group(row_group.clone())
                         .role(Role::ListItem)
                         .aria_label(name)
                         .aria_selected(is_current)
@@ -1741,31 +1820,29 @@ impl Viewer {
                         .top(at.y)
                         .w(item.row_bounds.size.width)
                         .h(item.row_bounds.size.height)
-                        .px(px(ROW_PAD_X + ROW_BORDER))
-                        .py(px(ROW_PAD_Y + ROW_BORDER))
+                        .p(px(layout.pad as f32))
                         .rounded(px(tokens::CONTROL_RADIUS))
                         .flex()
-                        .flex_row()
+                        .flex_col()
                         .items_center()
-                        .gap(px(INLINE_COL_GAP))
+                        .gap(px(layout.gap as f32 / 2.))
                         .map(crate::ui::navigation_cursor)
-                        .when(
-                            drag_targets
-                                .as_ref()
-                                .is_some_and(|targets| targets.contains(&(page as u32 - 1))),
-                            |row| row.opacity(DRAG_SOURCE_OPACITY),
-                        )
-                        .when(drag_targets.is_none(), |row| {
-                            // Drawn under the picture, with the rest of the row's fill.
-                            row.on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
-                                let hovered = &mut viewer.rail.hovered;
-                                if *entered {
-                                    *hovered = Some(page);
-                                } else if *hovered == Some(page) {
-                                    *hovered = None;
-                                }
-                                cx.notify();
-                            }))
+                        .when(dragged(page, is_selected), |row| {
+                            row.opacity(DRAG_SOURCE_OPACITY)
+                        })
+                        .when(drag.is_none(), |row| {
+                            // Drawn under the picture, with the rest of the card's fill; also
+                            // gate hover and card tooltip so drags never flash tick boxes.
+                            row.when_some(label_tooltip, |row, tip| row.app_tooltip(tip, ""))
+                                .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                                    let hovered = &mut viewer.rail.hovered;
+                                    if *entered {
+                                        *hovered = Some(page);
+                                    } else if *hovered == Some(page) {
+                                        *hovered = None;
+                                    }
+                                    cx.notify();
+                                }))
                         })
                         .aria_description(description)
                         // The rail takes the keys after a click.
@@ -1800,17 +1877,120 @@ impl Viewer {
                             }
                             cx.notify();
                         }))
-                        // Left column: fixed-width slot frame where the canvas paints the thumbnail image.
+                        // Top: uniform picture frame where the canvas paints the page sheet and thumbnail.
                         .child(
                             div()
                                 .relative()
                                 .flex_none()
                                 .w(item.slot_width)
-                                .h(item.bounds.size.height)
+                                .h(item.slot_height)
+                                // Opening-page badge on the top-left of the picture frame.
+                                .when(is_opening, |el| {
+                                    el.child(
+                                        div()
+                                            .id(("thumb-opening", page))
+                                            .role(Role::Image)
+                                            .aria_label(opening_badge_label.clone())
+                                            .app_tooltip(opening_badge_label.clone(), "")
+                                            .absolute()
+                                            .top(px(tokens::SPACE_SM))
+                                            .left(px(tokens::SPACE_SM))
+                                            .size(px(tokens::CONTROL_HEIGHT_XS * ui_scale))
+                                            .rounded(px(tokens::RADIUS_XS))
+                                            .border_1()
+                                            .border_color(theme.primary)
+                                            .bg(theme.primary)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                svg()
+                                                    .path("ph:book-open")
+                                                    .size(px(tokens::ICON_SIZE_SM * ui_scale))
+                                                    .text_color(primary_fg),
+                                            ),
+                                    )
+                                })
+                                // Opaque tick box overlaid in the top-right corner of the picture frame.
+                                .child(
+                                    div()
+                                        .id(("thumb-check", page))
+                                        .debug_selector(move || format!("thumb-check-{page}"))
+                                        .role(Role::CheckBox)
+                                        .aria_label(check_label)
+                                        .aria_selected(is_selected)
+                                        .aria_toggled(if is_selected {
+                                            accesskit::Toggled::True
+                                        } else {
+                                            accesskit::Toggled::False
+                                        })
+                                        .absolute()
+                                        .top(px(2.0 * ui_scale))
+                                        .right(px(2.0 * ui_scale))
+                                        .size(px(check_target))
+                                        .rounded(px(tokens::CONTROL_RADIUS))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_default()
+                                        .when(!show_check, |el| el.opacity(0.0))
+                                        .control_states(theme.row, false)
+                                        .on_mouse_down(MouseButton::Left, {
+                                            let check_focus = row_focus.clone();
+                                            cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                                                window.focus(&check_focus, cx);
+                                                cx.stop_propagation();
+                                            })
+                                        })
+                                        .on_click(cx.listener(
+                                            move |viewer, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                viewer.rail.selection.toggle(page);
+                                                viewer.rail.ticked = Some(page);
+                                                viewer.rested = false;
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("thumb-check-box-{page}")
+                                                })
+                                                .size(px(check_box))
+                                                .rounded(px(tokens::RADIUS_XS))
+                                                .border_1()
+                                                .border_color(if is_selected {
+                                                    theme.primary
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .bg(if is_selected {
+                                                    theme.primary
+                                                } else {
+                                                    theme.elevated
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(is_selected, |el| {
+                                                    el.child(
+                                                        svg()
+                                                            .path("ph:check")
+                                                            .size(px(12.0 * ui_scale))
+                                                            .text_color(primary_fg),
+                                                    )
+                                                }),
+                                        ),
+                                )
                                 // SB-T4: surface retry control inside the picture's offset after 3 consecutive failures.
                                 .when(failed, |el| {
                                     let retry_right = ((f32::from(item.slot_width)
                                         - f32::from(item.bounds.size.width))
+                                        / 2.0)
+                                        .max(0.0)
+                                        + 2.0;
+                                    let retry_bottom = ((f32::from(item.slot_height)
+                                        - f32::from(item.bounds.size.height))
                                         / 2.0)
                                         .max(0.0)
                                         + 2.0;
@@ -1821,7 +2001,7 @@ impl Viewer {
                                             .role(Role::Button)
                                             .aria_label(retry_word.clone())
                                             .absolute()
-                                            .bottom(px(2.0))
+                                            .bottom(px(retry_bottom))
                                             .right(px(retry_right))
                                             .px_1()
                                             .py_0p5()
@@ -1853,143 +2033,35 @@ impl Viewer {
                                     )
                                 }),
                         )
-                        // Middle column: localized "Page N" (or digits-only on narrow rails)
-                        // plus optional printed label and outline section name.
+                        // Bottom: centered page number below the picture. Long printed labels
+                        // truncate while keeping the physical `({page})` suffix visible.
                         .child(
                             div()
                                 .id(("thumb-label", page))
                                 .debug_selector(move || format!("thumb-label-{page}"))
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(if is_current {
-                                            gpui::FontWeight::BOLD
-                                        } else {
-                                            gpui::FontWeight::MEDIUM
-                                        })
-                                        .text_color(if is_current {
-                                            theme.primary
-                                        } else {
-                                            theme.text
-                                        })
-                                        .truncate()
-                                        .child(visible_page),
-                                )
-                                .when_some(printed_detail, |el, detail| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted)
-                                            .truncate()
-                                            .child(detail),
-                                    )
-                                })
-                                .when_some(section_detail, |el, section| {
-                                    el.child(
-                                        div()
-                                            .id(("thumb-section", page))
-                                            .text_xs()
-                                            .text_color(theme.muted)
-                                            .truncate()
-                                            .child(format!("\u{2068}{section}\u{2069}")),
-                                    )
-                                }),
-                        )
-                        // Right column: dedicated selection checkbox cell (PdfThumbnails.css).
-                        .child(
-                            div()
-                                .id(("thumb-check", page))
-                                .role(Role::CheckBox)
-                                .aria_label(check_label)
-                                .aria_selected(is_selected)
-                                .aria_toggled(if is_selected {
-                                    accesskit::Toggled::True
-                                } else {
-                                    accesskit::Toggled::False
-                                })
-                                .flex_none()
-                                .size(px(CHECKBOX_TARGET_SIZE))
-                                .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
+                                .w_full()
+                                .h(px(layout.label_h as f32))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .cursor_default()
-                                .when(!show_check, |el| {
-                                    el.opacity(0.0)
-                                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                .gap(px(2.0 * ui_scale))
+                                .text_size(px(tokens::TEXT_SIZE_META * ui_scale))
+                                .line_height(px(layout.label_h as f32))
+                                .font_weight(if is_current {
+                                    gpui::FontWeight::BOLD
+                                } else {
+                                    gpui::FontWeight::MEDIUM
                                 })
-                                .control_states(theme.row, false)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    viewer.rail.selection.toggle(page);
-                                    viewer.rail.ticked = Some(page);
-                                    viewer.rested = false;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .size(px(CHECKBOX_BOX_SIZE))
-                                        .rounded(px(2.0))
-                                        .border_1()
-                                        .border_color(theme.primary)
-                                        .bg(if is_selected {
-                                            theme.primary
-                                        } else {
-                                            theme.chrome
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(is_selected, |el| {
-                                            el.child(
-                                                svg()
-                                                    .path("ph:check")
-                                                    .size(px(12.0))
-                                                    .text_color(theme.chrome),
-                                            )
-                                        }),
-                                ),
+                                .text_color(if is_current {
+                                    theme.bar.on_ink
+                                } else {
+                                    theme.text
+                                })
+                                .when_some(printed_label, |row, printed| {
+                                    row.child(div().min_w_0().truncate().child(printed))
+                                })
+                                .child(div().flex_none().whitespace_nowrap().child(number)),
                         )
-                        // Opening-page badge (PdfThumbnails.vue + PdfThumbnails.css):
-                        // shown on the configured opening page independently of the current page.
-                        .when(is_opening, |row| {
-                            row.child(
-                                div()
-                                    .id(("thumb-opening", page))
-                                    .role(Role::Image)
-                                    .aria_label(opening_badge_label.clone())
-                                    .app_tooltip(opening_badge_label.clone(), "")
-                                    .absolute()
-                                    .top(px(tokens::SPACE_SM))
-                                    .left(px(tokens::SPACE_SM))
-                                    .size(px(tokens::CONTROL_HEIGHT_XS))
-                                    .rounded(px(tokens::RADIUS_XS))
-                                    .border_1()
-                                    .border_color(theme.primary)
-                                    .bg(theme.primary)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        svg()
-                                            .path("ph:book-open")
-                                            .size(px(tokens::ICON_SIZE_SM))
-                                            .text_color(primary_fg),
-                                    ),
-                            )
-                        })
                         .into_any_element()
                 })
                 .collect()
@@ -2011,9 +2083,11 @@ impl Viewer {
             .on_drop(
                 cx.listener(|viewer, paths: &gpui::ExternalPaths, window, cx| {
                     cx.stop_propagation();
-                    viewer.drop_external_files_at_y(
-                        window.mouse_position().y,
+                    let slot = viewer.rail.drop_target(window.mouse_position()).slot;
+                    viewer.insert_files_at(
+                        slot,
                         paths.paths().to_vec(),
+                        viewer.shown_generation(),
                         window,
                         cx,
                     );
@@ -2090,16 +2164,12 @@ impl Viewer {
                     return;
                 }
                 let moved = event.position - start;
-                if viewer.rail.dropping.is_none()
+                if viewer.rail.drag_pointer.is_none()
                     && f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START
                 {
                     return;
                 }
-                let py = f32::from(event.position.y);
-                viewer.rail.drag_pointer_y = Some(py);
-                let y =
-                    f64::from(py - f32::from(viewer.rail.origin.y)) + f64::from(viewer.rail.scroll);
-                viewer.rail.dropping = Some(viewer.rail.slot_at(y));
+                viewer.rail.drag_pointer = Some(event.position);
                 viewer.sync_rail_auto_scroll(cx);
                 cx.notify();
             }))
@@ -2157,7 +2227,7 @@ impl Viewer {
                             if !fading.is_empty() {
                                 window.request_animation_frame();
                             }
-                            let rows = entity.update(cx, |viewer, cx| rows(viewer, cx));
+                            let rows = entity.update(cx, |viewer, cx| rows(viewer, window, cx));
                             (rows_layer(rows, bounds, window, cx), fading)
                         }
                     },
@@ -2207,7 +2277,7 @@ impl Viewer {
                         let Some(document) = &viewer.document else {
                             return;
                         };
-                        let dropping = viewer.rail.dropping;
+                        let dropping = viewer.rail.drag_pointer;
                         let page_shadow = [BoxShadow {
                             color: hsla(0.0, 0.0, 0.0, 0.14),
                             offset: point(px(0.0), px(1.0)),
@@ -2225,13 +2295,41 @@ impl Viewer {
                             let is_selected = viewer.rail.selection.pages.contains(&item.page);
                             let hovered =
                                 viewer.rail.hovered == Some(item.page) && dropping.is_none();
+                            // Current page carries the soft "on" fill; selected pages carry a
+                            // crisp primary outline + checked box so both states stay distinct.
                             theme.bar.paint(
                                 item.row_bounds,
                                 row_radius,
-                                (is_current || is_selected).into(),
+                                is_current.into(),
                                 hovered,
                                 window,
                             );
+                            if is_selected {
+                                // In high-contrast themes `theme.bar.paint` draws a 1 px solid
+                                // primary border on `row_bounds` for the current page, so selected
+                                // pages draw an inset 2 px dashed outline that stays distinct even
+                                // when a page is both current and selected.
+                                let (outline_bounds, outline_radius, border_style) =
+                                    if crate::ui::contrast::active() {
+                                        (
+                                            item.row_bounds.inset(px(2.0)),
+                                            Corners::all(px((crate::ui::tokens::CONTROL_RADIUS
+                                                - 2.0)
+                                                .max(0.0))),
+                                            gpui::BorderStyle::Dashed,
+                                        )
+                                    } else {
+                                        (item.row_bounds, row_radius, gpui::BorderStyle::Solid)
+                                    };
+                                window.paint_quad(gpui::quad(
+                                    outline_bounds,
+                                    outline_radius,
+                                    gpui::transparent_black(),
+                                    px(2.0),
+                                    theme.primary,
+                                    border_style,
+                                ));
+                            }
                             // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
                             // revealed; while loading, draw Stable's muted accented placeholder.
                             if show_set.contains(&item.page)
@@ -2261,38 +2359,11 @@ impl Viewer {
                                 );
                                 blank_rows += 1;
                             }
-                            // The raster and its row fill are painted on the rail canvas.
-                            if drag_targets
-                                .as_ref()
-                                .is_some_and(|targets| targets.contains(&(item.page as u32 - 1)))
-                            {
+                            // The raster and its card fill are painted on the rail canvas.
+                            if dragged(item.page, is_selected) {
                                 window.paint_quad(fill(
                                     item.row_bounds,
                                     theme.chrome.opacity(1.0 - DRAG_SOURCE_OPACITY),
-                                ));
-                            }
-                            // The slot a drop lands in: a 2 px bar inset inside the row's top or bottom edge.
-                            let drop_bar = |y: Pixels| {
-                                Bounds::new(
-                                    point(item.row_bounds.origin.x + px(ROW_PAD_X), y),
-                                    size(
-                                        (item.row_bounds.size.width - px(2.0 * ROW_PAD_X))
-                                            .max(px(1.0)),
-                                        px(2.0),
-                                    ),
-                                )
-                            };
-                            if dropping == Some(item.page as u32 - 1) {
-                                window.paint_quad(fill(
-                                    drop_bar(item.row_bounds.origin.y),
-                                    theme.primary,
-                                ));
-                            } else if dropping == Some(item.page as u32)
-                                && item.page == viewer.rail.page_count
-                            {
-                                window.paint_quad(fill(
-                                    drop_bar(item.row_bounds.bottom() - px(2.0)),
-                                    theme.primary,
                                 ));
                             }
                         }
@@ -2313,6 +2384,7 @@ impl Viewer {
                             window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
                             window.paint_quad(fill(thumb, color).corner_radii(px(3.0)));
                         }
+                        let drop_bar = dropping.map(|pointer| viewer.rail.drop_target(pointer).bar);
                         for mut picture in fading {
                             picture.paint(window, cx);
                         }
@@ -2321,6 +2393,11 @@ impl Viewer {
                             viewer.rail.blank_rows = blank_rows;
                         });
                         rows.paint(window, cx);
+                        if let Some(bar) = drop_bar {
+                            window.paint_quad(
+                                fill(bar, theme.primary).corner_radii(px(DROP_BAR_THICKNESS / 2.0)),
+                            );
+                        }
                     },
                 )
                 .absolute()
@@ -2380,14 +2457,24 @@ mod tests {
     }
 
     #[test]
-    fn letter_thumbnail_at_default_rail_width_matches_the_compact_preview() {
-        let width = inline_preview_width(255.0, 540.0, 792.0 / 612.0);
-        assert_eq!(width, 79.0);
-        assert_eq!(
-            Rail::row_total_height(width * 792.0 / 612.0) + f64::from(ROW_GAP),
-            133.0
-        );
-        assert!(inline_preview_width(375.0, 540.0, 792.0 / 612.0) > width);
+    fn grid_layout_places_portrait_pages_side_by_side_and_falls_back_to_one_column() {
+        for (width, aspect, scale, columns) in [
+            (256., 792. / 612., 1., 2),
+            (204., 1.41, 1., 1),
+            (256., 0.5, 1., 1),
+            (364., 0.5, 1., 2),
+            (259., 1.41, 1.25, 1),
+            (324., 1.41, 1.25, 2),
+            (24., 1.41, 1.25, 1),
+        ] {
+            let grid = GridLayout::compute(width, aspect, scale);
+            assert_eq!(grid.columns, columns, "{width} at {scale}");
+            assert!(grid.slot_thumb_w <= grid.cell_w);
+            if columns > 1 {
+                assert!(grid.slot_thumb_w >= 96. * f64::from(scale));
+                assert!(grid.slot_thumb_h >= 72. * f64::from(scale));
+            }
+        }
     }
 
     /// SB-T4 / §7 Second review: thumbnail raster width rounds up to 32 px buckets.
@@ -2501,8 +2588,8 @@ mod tests {
         view.update(cx, |viewer, cx| {
             viewer.page = 500;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
-            let top500 = viewer.rail.row_top(499);
-            let h500 = viewer.rail.row_height;
+            let top500 = viewer.rail.page_top(499);
+            let h500 = viewer.rail.layout.cell_h;
             let mid500 = top500 + h500 / 2.0;
             let rail_mid = f64::from(viewer.rail.scroll) + 300.0;
             assert!(
@@ -2510,15 +2597,18 @@ mod tests {
                 "distant page 500 should be centred in rail (page mid {mid500}, rail mid {rail_mid})"
             );
 
-            // ED-31: slot_at maps pointer Y + scroll to exact insertion slot across scrolled rail.
-            assert_eq!(viewer.rail.slot_at(top500 + 2.0), 499);
-            assert_eq!(viewer.rail.slot_at(top500 + h500 - 2.0), 500);
+            let rail = &viewer.rail;
+            let card = rail.items.iter().find(|i| i.page == 500).unwrap().row_bounds;
+            let before = rail.drop_target(card.origin);
+            let after = rail.drop_target(card.bottom_right());
+            assert_eq!((before.slot, after.slot), (499, 500));
+            assert!(before.bar.bottom() <= card.top() && after.bar.top() >= card.bottom());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// R07.5: uniform slot geometry matching Stable `DocumentThumbnailLayout` — a tall
-    /// foldout insert never blows up its row height or shifts downstream scroll geometry.
+    /// R07.5: uniform slot geometry keeps a tall foldout insert the same height as
+    /// ordinary rows so it never shifts downstream scroll geometry in the grid.
     #[gpui::test]
     fn uniform_rail_slot_keeps_tall_insert_same_height_as_ordinary_rows(
         cx: &mut gpui::TestAppContext,
@@ -2542,25 +2632,28 @@ mod tests {
             let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(500.)));
             viewer.prepare_rail(rail_bounds, 1.0, cx);
 
-            let row_h = viewer.rail.row_height;
+            assert_eq!(viewer.rail.columns(), 2);
+            let row_h = viewer.rail.layout.cell_h;
             assert!(
                 row_h < 220.0,
                 "uniform row height must match ordinary pages, not 830px tall insert (got {row_h})"
             );
-            let p1_top = viewer.rail.row_top(0);
-            let p3_top = viewer.rail.row_top(2);
-            let p4_top = viewer.rail.row_top(3);
-            assert!((p4_top - p3_top - (p3_top - p1_top) / 2.0).abs() < 1e-6);
-            // Every visible row has identical row_bounds height, while page 3's image fits inside.
+            let row0_top = viewer.rail.row_top(0);
+            let row1_top = viewer.rail.row_top(1);
+            let row2_top = viewer.rail.row_top(2);
+            assert!((row2_top - row1_top - (row1_top - row0_top)).abs() < 1e-6);
+            assert_eq!(viewer.rail.page_top(2), viewer.rail.page_top(3));
+            // Every visible card has identical height, while page 3's image fits inside the slot.
             for item in &viewer.rail.items {
                 assert!((f64::from(f32::from(item.row_bounds.size.height)) - row_h).abs() < 1.0);
                 assert!(
-                    f64::from(f32::from(item.bounds.size.height)) <= viewer.rail.slot_thumb_h + 1.0
+                    f64::from(f32::from(item.bounds.size.height))
+                        <= viewer.rail.layout.slot_thumb_h + 1.0
                 );
             }
-            // Pages intersecting 320..820 include pages 2..=5 (0-based 1..5), not collapsed by p3.
+            // Band covering rows 1..=3 includes pages 3..=7 (0-based 2..7), not collapsed by p3.
             let band = viewer.rail.range_for_band(320.0, 820.0);
-            assert!(band.len() >= 3, "band should cover >=3 rows, got {band:?}");
+            assert!(band.len() >= 4, "band should cover >=4 pages, got {band:?}");
         });
     }
 
@@ -2581,21 +2674,10 @@ mod tests {
 
     #[gpui::test]
     fn space_toggles_separate_pages_and_speaks_the_count(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-space", cx);
+        let (dir, view, cx) = grid_tab("rail-space", cx);
         cx.simulate_accessibility_activation();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![doc.pages[0]; 5];
-                doc.pages_generation += 1;
-                viewer.toggle_sidebar(window, cx);
-                viewer.sidebar_jump(2, cx);
-                window.focus(&viewer.tab.sidebar.as_ref().unwrap().focuses.rail, cx);
-            });
-        });
-        cx.run_until_parked();
         for (keys, pages) in [
-            ("space", vec![2]),
+            ("right space", vec![2]),
             ("end space", vec![2, 5]),
             ("space", vec![2]),
         ] {
@@ -2676,12 +2758,14 @@ mod tests {
             window.focus(&focus, cx);
         });
         settle(cx);
+        // Default 272 px sidebar lays out 6 A4 pages in 2 columns: [1,2], [3,4], [5,6].
+        assert_eq!(cx.update(|_, cx| view.read(cx).rail.columns()), 2);
         for (key, pages) in [
-            ("shift-down", vec![3, 4]),
-            ("shift-right", vec![3, 4, 5]),
+            ("shift-right", vec![3, 4]),
+            ("shift-down", vec![3, 4, 5, 6]),
             ("shift-up", vec![3, 4]),
             ("shift-left", vec![3]),
-            ("shift-up", vec![2, 3]),
+            ("shift-up", vec![1, 2, 3]),
         ] {
             cx.simulate_keystrokes(key);
             settle(cx);
@@ -2691,7 +2775,7 @@ mod tests {
         }
         assert_eq!(
             cx.update(|_, cx| view.read(cx).page),
-            2,
+            1,
             "the list goes along"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -2781,7 +2865,8 @@ mod tests {
     }
 
     /// The moving sidebar edge asks for sharper pictures in a few steps ahead of the shown
-    /// width, never for rows out of sight, and keeps the current page in its place.
+    /// width, never for cards out of sight, and keeps the current page in its place across
+    /// width and column-count changes.
     #[gpui::test]
     fn a_sash_drag_keeps_visible_thumbnails_sharp_in_a_few_steps(cx: &mut gpui::TestAppContext) {
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
@@ -2794,7 +2879,8 @@ mod tests {
                 item.unwrap().row_bounds
             };
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
-            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 192);
+            assert_eq!(viewer.rail.columns(), 2);
+            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 224);
             assert_eq!(viewer.rail.wanted_visible[0].page, 40);
             deliver_rail(viewer, usize::MAX);
 
@@ -2802,9 +2888,10 @@ mod tests {
             let win_id = window.window_handle().window_id();
             crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(272.0), win_id, cx);
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
-            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 192, "only pressed");
+            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 224, "only pressed");
 
             let mut steps = Vec::new();
+            let mut max_cols = viewer.rail.columns();
             let mut top = current(viewer).top();
             for width in (276..=552).step_by(4) {
                 crate::ui::Sash::set_dragging_for_test(
@@ -2815,8 +2902,10 @@ mod tests {
                 );
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
                 assert!(viewer.rail.wanted_overscan.is_empty());
+                max_cols = max_cols.max(viewer.rail.columns());
                 let sent = deliver_rail(viewer, usize::MAX);
-                if let Some(first) = sent.first() {
+                if sent.iter().any(|key| key.page == 40) {
+                    let first = &sent[0];
                     assert_eq!(first.page, 40, "the current page comes first");
                     steps.push(first.raster.0);
                 }
@@ -2829,13 +2918,10 @@ mod tests {
                 assert!((row.top() - top.min(lowest)).abs() < px(0.5));
                 top = row.top();
             }
-            assert_eq!(steps, [256, 352, 480]);
+            assert_eq!(max_cols, 4, "widening to 552 px reaches 4 columns");
+            assert_eq!(steps, [288, 384]);
 
-            // Letting go changes nothing on screen, and narrowing asks for nothing.
-            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), None, win_id, cx);
-            viewer.prepare_rail(bounds_for(552.0), 2.0, cx);
-            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 480);
-            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(552.0), win_id, cx);
+            // Narrowing back while dragging asks for nothing and keeps page 40 anchored.
             for width in (272..=548).rev().step_by(4) {
                 crate::ui::Sash::set_dragging_for_test(
                     sash_id.clone(),
@@ -2844,22 +2930,35 @@ mod tests {
                     cx,
                 );
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
-                assert_eq!(viewer.rail.wanted_visible[0].raster.0, 480);
+                assert_eq!(viewer.rail.wanted_visible[0].raster.0, 384);
+                let row = current(viewer);
+                let lowest = px(700.0) - row.size.height;
+                assert!((row.top() - top.min(lowest)).abs() < px(0.5));
+                top = row.top();
             }
             // At rest a picture far too large gives way to one that fits.
-            crate::ui::Sash::set_dragging_for_test(sash_id, None, win_id, cx);
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), None, win_id, cx);
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
             deliver_rail(viewer, usize::MAX);
             for item in viewer.rail.items.iter().filter(|item| item.visible) {
-                assert_eq!(raster_shown(viewer, item), 192);
+                assert_eq!(raster_shown(viewer, item), 224);
             }
+
+            // Letting go while the held raster still fits changes nothing on screen.
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(272.0), win_id, cx);
+            viewer.prepare_rail(bounds_for(352.0), 2.0, cx);
+            deliver_rail(viewer, usize::MAX);
+            let held = viewer.rail.wanted_visible[0].raster.0;
+            crate::ui::Sash::set_dragging_for_test(sash_id, None, win_id, cx);
+            viewer.prepare_rail(bounds_for(352.0), 2.0, cx);
+            assert_eq!(viewer.rail.wanted_visible[0].raster.0, held);
 
             // Below the dock threshold the overlay fits thumbnails the same way.
             viewer.set_pane(size(px(500.), px(700.)));
             assert!(super::super::tab::sidebar_is_overlay(500.0));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let aspect = viewer.sample_rail_aspect_ratio();
-            let expected = inline_preview_width(392.0, 600.0, aspect) as f32;
+            let expected = GridLayout::compute(392.0, aspect, 1.0).slot_thumb_w as f32;
             let width = f32::from(viewer.rail.items[0].bounds.size.width);
             assert!((width - expected).abs() < 1.0);
         });
@@ -2871,17 +2970,17 @@ mod tests {
             viewer.toggle_sidebar(window, cx);
             rail_of_300_at_page_40(viewer);
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
-            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
+            viewer.prepare_rail(bounds_for(248.0), 2.0, cx);
             deliver_rail(viewer, usize::MAX);
             let sash_id = viewer.sidebar_sash_id();
             let win_id = window.window_handle().window_id();
-            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(272.0), win_id, cx);
-            viewer.prepare_rail(bounds_for(290.0), 2.0, cx);
-            assert_eq!(deliver_rail(viewer, 1)[0].raster.0, 256);
-            viewer.prepare_rail(bounds_for(400.0), 2.0, cx);
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(248.0), win_id, cx);
+            viewer.prepare_rail(bounds_for(264.0), 2.0, cx);
+            let first_step = deliver_rail(viewer, 1)[0].raster.0;
+            viewer.prepare_rail(bounds_for(348.0), 2.0, cx);
             let sent = deliver_rail(viewer, usize::MAX);
             assert_eq!(sent.len(), viewer.rail.wanted_visible.len());
-            assert!(sent.iter().all(|key| key.raster.0 > 256));
+            assert!(sent.iter().all(|key| key.raster.0 > first_step));
             crate::ui::Sash::set_dragging_for_test(sash_id, None, win_id, cx);
         });
     }
@@ -2902,7 +3001,7 @@ mod tests {
             let widen = |viewer: &mut Viewer, width: f32, cx: &mut Context<Viewer>| {
                 viewer.prepare_rail(bounds_for(width), 2.0, cx);
             };
-            widen(viewer, 272.0, cx);
+            widen(viewer, 248.0, cx);
             deliver_rail(viewer, usize::MAX);
             assert!(fade(viewer, cx).is_empty());
             assert!(
@@ -2910,7 +3009,8 @@ mod tests {
                 "a sharp picture is not held"
             );
 
-            widen(viewer, 400.0, cx);
+            // Widen within 2 columns so every visible picture grows and needs a sharper raster.
+            widen(viewer, 316.0, cx);
             assert!(fade(viewer, cx).is_empty(), "nothing sharp to fade to yet");
             let rows = viewer.rail.items.iter().filter(|item| item.visible).count();
             let old = &viewer.rail.stretched.get_mut(40).unwrap().images[0].1;
@@ -2948,7 +3048,7 @@ mod tests {
             assert_eq!(released(viewer), 1);
 
             // A hidden list gives back what it still holds.
-            widen(viewer, 552.0, cx);
+            widen(viewer, 352.0, cx);
             fade(viewer, cx);
             assert!(!viewer.rail.stretched.is_empty());
             viewer.rail.hide();
@@ -2957,7 +3057,7 @@ mod tests {
 
             // Reduced motion swaps at once and holds nothing.
             cx.set_reduce_motion(true);
-            widen(viewer, 552.0, cx);
+            widen(viewer, 352.0, cx);
             assert!(fade(viewer, cx).is_empty());
             assert!(viewer.rail.stretched.is_empty());
         });
@@ -3021,14 +3121,14 @@ mod tests {
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let rail = &mut viewer.rail;
             rail.page_count = 10;
-            rail.row_height = 100.0;
-            rail.content_height = 10.0 * rail.stride();
-            rail.shown = Some(Bounds::new(rail.origin, size(px(120.), px(500.))));
-            rail.drag_pointer_y = Some(f32::from(rail.origin.y) + 50.0);
-            rail.dropping = Some(0);
-            let expected = rail.slot_at(rail.content_height - 450.0);
+            rail.layout = GridLayout::compute(256.0, DEFAULT_ASPECT_RATIO, 1.0);
+            rail.content_height =
+                rail.row_top(rail.row_count() - 1) + rail.layout.cell_h + f64::from(RAIL_PADDING);
+            rail.shown = Some(Bounds::new(rail.origin, size(px(256.), px(300.))));
+            let pointer = point(rail.origin.x + px(40.), rail.origin.y + px(50.));
+            rail.drag_pointer = Some(pointer);
             viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))), cx);
-            assert_eq!(viewer.rail.dropping, Some(expected));
+            assert_eq!(viewer.rail.dropping_slot(), Some(6));
         });
     }
 
@@ -3075,11 +3175,10 @@ mod tests {
         });
     }
 
-    /// B4 visual parity (Track F macOS comparison): Pages rail uses Stable's compact
-    /// horizontal inline rows (38% thumbnail share) so both pages of a 2-page A4 document
-    /// fit cleanly without clipping or a scrollbar, and the header reads "2 pages".
+    /// Two A4 pages sit side by side in the default rail width with large clear pictures,
+    /// fit without a scrollbar, and report "2 pages" / "1 page" in the panel summary.
     #[gpui::test]
-    fn inline_rail_rows_match_stable_density_and_header_page_count(cx: &mut gpui::TestAppContext) {
+    fn two_page_grid_fits_both_pictures_and_keeps_header_page_count(cx: &mut gpui::TestAppContext) {
         use crate::{layout::PageBox, shell::catalog::Strings, viewport::tab::Panel};
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let a4 = PageBox {
@@ -3093,21 +3192,26 @@ mod tests {
 
             let rail_bounds = Bounds::new(point(px(8.), px(163.)), size(px(255.), px(443.)));
             viewer.prepare_rail(rail_bounds, 1.0, cx);
+            assert_eq!(viewer.rail.columns(), 2);
             assert_eq!(viewer.rail.items.len(), 2);
-            let row1 = &viewer.rail.items[0];
-            let row2 = &viewer.rail.items[1];
-            assert!(row1.visible && row2.visible);
+            let card1 = &viewer.rail.items[0];
+            let card2 = &viewer.rail.items[1];
+            assert!(card1.visible && card2.visible);
             assert!(
-                f32::from(row1.bounds.size.width) < 100.0,
-                "inline thumbnail width should be compact (~83 px), got {}",
-                f32::from(row1.bounds.size.width)
+                f64::from(f32::from(card1.bounds.size.width)) >= MIN_GRID_THUMB_WIDTH,
+                "grid picture width should be at least {MIN_GRID_THUMB_WIDTH} px, got {}",
+                f32::from(card1.bounds.size.width)
+            );
+            assert_eq!(
+                card1.row_bounds.origin.y, card2.row_bounds.origin.y,
+                "pages 1 and 2 must sit side by side on the first row"
             );
             assert!(
-                row1.row_bounds.size.width > row1.bounds.size.width * 2.0,
-                "horizontal row must leave room beside the thumbnail for label and checkbox"
+                card2.row_bounds.origin.x > card1.row_bounds.right(),
+                "page 2 must sit to the right of page 1"
             );
             assert!(
-                row2.row_bounds.bottom() <= rail_bounds.bottom(),
+                card2.row_bounds.bottom() <= rail_bounds.bottom(),
                 "both pages of a 2-page A4 PDF must fit completely inside a 443 px rail"
             );
             assert!(
@@ -3129,35 +3233,17 @@ mod tests {
         });
     }
 
-    /// R19.2: on narrow Pages rails (`<= 4.5rem` label width), hide the localized `"Page "`
-    /// prefix so multi-digit ordinals remain distinguishable while preserving the full
-    /// `"Page N"` accessible name.
+    /// On narrow Pages rails (220 px), the grid falls back to 1 column while preserving
+    /// the full `"Page N"` accessible name for multi-digit ordinals.
     #[gpui::test]
-    fn narrow_rail_drops_page_prefix_while_keeping_full_accessible_name(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn narrow_rail_keeps_full_accessible_name(cx: &mut gpui::TestAppContext) {
         use crate::{
             layout::PageBox,
             shell::settings::{PreferenceEdit, Settings},
             viewport::tab::tests::editable_tab,
         };
 
-        // Concrete 220 px sidebar scrolling geometry: 177 px row, 64 px thumb -> 43 px label.
-        let narrow_w = inline_label_width(177.0, 64.0);
-        assert!((narrow_w - 43.0).abs() < 0.01);
-        assert!(!show_page_prefix(narrow_w, 1.0));
-        assert_eq!(visible_page_label("Page", 127, narrow_w, 1.0), "127");
-
-        // Wide 272 px sidebar non-scrolling row: 239 px row, 83 px thumb -> 86 px label.
-        let wide_w = inline_label_width(239.0, 83.0);
-        assert!((wide_w - 86.0).abs() < 0.01);
-        assert!(show_page_prefix(wide_w, 1.0));
-        assert_eq!(visible_page_label("Page", 127, wide_w, 1.0), "Page 127");
-        // At 1.25x UI scale (`4.5rem` = 90 px), 86 px also switches to digits-only.
-        assert!(!show_page_prefix(wide_w, 1.25));
-        assert_eq!(visible_page_label("Page", 127, wide_w, 1.25), "127");
-
-        let (_dir, view, cx) = editable_tab("narrow-rail-prefix", cx);
+        let (dir, view, cx) = editable_tab("narrow-rail-prefix", cx);
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             Settings::set_preference(PreferenceEdit::SidebarWidth(220.0), cx);
@@ -3189,23 +3275,14 @@ mod tests {
             window.refresh();
             let _ = window.draw(cx);
             let viewer = view.read(cx);
-            let item127 = viewer
-                .rail
-                .items
-                .iter()
-                .find(|item| item.page == 127)
-                .expect("page 127 should be mounted after auto-follow");
-            let label_w = inline_label_width(
-                f32::from(item127.row_bounds.size.width),
-                f32::from(item127.slot_width),
+            assert_eq!(
+                viewer.rail.columns(),
+                1,
+                "220 px narrow sidebar must fall back to 1 column"
             );
             assert!(
-                !show_page_prefix(label_w, cx.global::<Settings>().active.scale()),
-                "220 px narrow scrolling rail should omit prefix (label width {label_w})"
-            );
-            assert_eq!(
-                visible_page_label("Page", 127, label_w, cx.global::<Settings>().active.scale()),
-                "127"
+                viewer.rail.items.iter().any(|item| item.page == 127),
+                "page 127 should be mounted after auto-follow"
             );
             let nodes = crate::ui::a11y_nodes(window);
             let has_page_127 = nodes
@@ -3216,6 +3293,7 @@ mod tests {
                 "narrow rail must keep full 'Page 127' accessible name: {nodes:#?}"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// R19.3: `SectionIndex` matches Stable's `createDocumentSectionLookup` rules.
@@ -3636,8 +3714,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Ticking the last page opens the footer under the list. The list scrolls only as far as
-    /// that page needs, and keeps its place when the footer leaves.
+    /// Ticking the last page opens the footer under the grid. The grid scrolls only as far as
+    /// that row needs, and keeps its place when the footer leaves.
     #[gpui::test]
     fn the_selection_footer_covers_no_ticked_page_and_moves_nothing_on_leaving(
         cx: &mut gpui::TestAppContext,
@@ -3654,7 +3732,7 @@ mod tests {
                     user_unit: 1.0,
                 };
                 let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![page; 6];
+                doc.pages = vec![page; 10];
                 doc.pages_generation = doc.pages_generation.wrapping_add(1);
                 viewer.toggle_sidebar(window, cx);
                 cx.notify();
@@ -3669,11 +3747,11 @@ mod tests {
                 cx.run_until_parked();
             }
         };
-        // Window bounds of the last page's row and of the list.
+        // Window bounds of the last page's card and of the grid.
         let last = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
                 let rail = &view.read(cx).rail;
-                let item = rail.items.iter().find(|item| item.page == 6).unwrap();
+                let item = rail.items.iter().find(|item| item.page == 10).unwrap();
                 (item.row_bounds, rail.shown.unwrap())
             })
         };
@@ -3696,13 +3774,10 @@ mod tests {
             });
             settle(cx);
             let (row, list) = last(cx);
-            let checkbox = |row: Bounds<Pixels>| {
-                point(
-                    row.right() - px(ROW_PAD_X + ROW_BORDER + CHECKBOX_TARGET_SIZE / 2.0),
-                    row.center().y,
-                )
-            };
-            cx.simulate_click(checkbox(row), gpui::Modifiers::none());
+            let check = cx
+                .debug_bounds("thumb-check-10")
+                .expect("last page tick box bounds");
+            cx.simulate_click(check.center(), gpui::Modifiers::none());
             settle(cx);
             let (ticked, shorter) = last(cx);
             assert!(
@@ -3713,9 +3788,12 @@ mod tests {
                 (ticked.bottom() - shorter.bottom()).abs() < px(1.),
                 "{scale}: the ticked page ends where the list does: {ticked:?} {shorter:?}"
             );
-            assert_eq!(ticked.size, row.size, "{scale}: the row keeps its size");
+            assert_eq!(ticked.size, row.size, "{scale}: the card keeps its size");
 
-            cx.simulate_click(checkbox(ticked), gpui::Modifiers::none());
+            let check_after = cx
+                .debug_bounds("thumb-check-10")
+                .expect("ticked page tick box bounds");
+            cx.simulate_click(check_after.center(), gpui::Modifiers::none());
             settle(cx);
             let (unticked, whole) = last(cx);
             assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
@@ -3728,7 +3806,7 @@ mod tests {
             // Select All and Escape from the keyboard, with the last page current.
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
-                    viewer.sidebar_jump(6, cx);
+                    viewer.sidebar_jump(10, cx);
                 });
             });
             settle(cx);
@@ -3736,7 +3814,7 @@ mod tests {
                 view.update(cx, |viewer, cx| {
                     let focus = viewer.tab.sidebar.as_ref().unwrap().focuses.rail.clone();
                     window.focus(&focus, cx);
-                    assert_eq!(viewer.page, 6);
+                    assert_eq!(viewer.page, 10);
                     viewer.rail.held = 0.0;
                     viewer.rail.scroll = f32::MAX;
                     cx.notify();
@@ -3755,7 +3833,7 @@ mod tests {
                 selected.bottom() <= shorter.bottom() + px(1.),
                 "{scale}: keyboard"
             );
-            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.len() == 6));
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.len() == 10));
             assert!(selected.origin.y < row.origin.y, "{scale}: keyboard");
             cx.simulate_keystrokes("escape");
             settle(cx);
@@ -3818,6 +3896,7 @@ mod tests {
         }
         let (slot_w, wide_bounds, portrait_bounds, narrow_bounds) = cx.update(|_, cx| {
             let viewer = view.read(cx);
+            assert_eq!(viewer.rail.columns(), 2);
             assert_eq!(viewer.rail.items.len(), 5);
             let slot_w = viewer.rail.items[0].slot_width;
             for item in &viewer.rail.items {
@@ -3839,24 +3918,22 @@ mod tests {
             (slot_w, wide.bounds, portrait.bounds, narrow.bounds)
         });
         let label_1 = cx.debug_bounds("thumb-label-1").expect("label 1 bounds");
+        let label_3 = cx.debug_bounds("thumb-label-3").expect("label 3 bounds");
         let label_4 = cx.debug_bounds("thumb-label-4").expect("label 4 bounds");
         let label_5 = cx.debug_bounds("thumb-label-5").expect("label 5 bounds");
+        // Pages 3 (landscape) and 4 (portrait) share row 1: their numbers sit on the same baseline.
         assert!(
-            (label_1.origin.x - label_4.origin.x).abs() < px(0.5),
-            "portrait label x ({:?}) must align with landscape label x ({:?})",
-            label_4.origin.x,
-            label_1.origin.x
+            (label_3.origin.y - label_4.origin.y).abs() < px(0.5),
+            "portrait label y ({:?}) must align with landscape label y ({:?}) on the same row",
+            label_4.origin.y,
+            label_3.origin.y
         );
+        // Pages 1 (col 0) and 5 (col 0) share the same column x and label width.
         assert!(
-            (label_1.origin.x - label_5.origin.x).abs() < px(0.5),
-            "narrow label x ({:?}) must align with landscape label x ({:?})",
-            label_5.origin.x,
-            label_1.origin.x
-        );
-        assert!(
-            (label_1.size.width - label_4.size.width).abs() < px(0.5)
+            (label_1.origin.x - label_5.origin.x).abs() < px(0.5)
+                && (label_1.size.width - label_4.size.width).abs() < px(0.5)
                 && (label_1.size.width - label_5.size.width).abs() < px(0.5),
-            "all labels must share the same width: {label_1:?} {label_4:?} {label_5:?}"
+            "cards must share uniform label width and column alignment: {label_1:?} {label_4:?} {label_5:?}"
         );
         assert!(
             (wide_bounds.size.width - slot_w).abs() < px(0.5),
@@ -3869,10 +3946,10 @@ mod tests {
             (5usize, narrow_bounds, label_5),
         ] {
             assert!(
-                label.origin.x >= item_bounds.right() + px(INLINE_COL_GAP) - px(0.5),
-                "page {page} label ({:?}) overlaps picture right edge ({:?})",
-                label.origin.x,
-                item_bounds.right()
+                label.origin.y >= item_bounds.bottom() + px(4.) - px(0.5),
+                "page {page} label ({:?}) overlaps picture bottom edge ({:?})",
+                label.origin.y,
+                item_bounds.bottom()
             );
         }
         cx.update(|window, cx| {
@@ -3947,10 +4024,10 @@ mod tests {
             portrait_bounds.right()
         );
         assert!(
-            retry_4.right() < label_4.origin.x,
-            "retry button ({:?}) must not overlap label ({:?})",
-            retry_4.right(),
-            label_4.origin.x
+            retry_4.bottom() < label_4.origin.y,
+            "retry button ({:?}) must not overlap label below ({:?})",
+            retry_4.bottom(),
+            label_4.origin.y
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4229,6 +4306,238 @@ mod tests {
             let key = viewer.thumbnail_key_for(0, 128).unwrap();
             assert!(doc.tiles.has_exact_or_larger_thumbnail(&key));
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn grid_keeps_the_browsed_page_in_a_long_book(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![
+                crate::layout::PageBox {
+                    view_box: [0., 0., 595., 842.],
+                    rotation: 0,
+                    user_unit: 1.,
+                };
+                5000
+            ];
+            doc.pages_generation += 1;
+            let bounds = |width| Bounds::new(point(px(10.), px(20.)), size(px(width), px(600.)));
+            viewer.prepare_rail(bounds(200.), 1., cx);
+            viewer.rail.scroll = (viewer.rail.page_top(2499) - 12.) as f32;
+            for (width, columns) in [(200., 1), (256., 2), (480., 4), (364., 3), (200., 1)] {
+                viewer.prepare_rail(bounds(width), 1., cx);
+                let items = &viewer.rail.items;
+                assert!(
+                    items.len() < 100,
+                    "only the visible band and overscan are mounted"
+                );
+                let browsed = items.iter().find(|i| i.page == 2500).unwrap();
+                assert!(
+                    (browsed.row_bounds.top() - px(32.)).abs() < px(1.),
+                    "width {width}"
+                );
+                assert_eq!(
+                    items
+                        .iter()
+                        .take_while(|i| i.bounds.top() == items[0].bounds.top())
+                        .count(),
+                    columns
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn grid_keyboard_range_starts_at_the_last_plain_move(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = grid_tab("grid-range", cx);
+        for (key, page, selected) in [
+            ("space", 1, vec![1]),
+            ("right", 2, vec![1]),
+            ("down", 4, vec![1]),
+            ("shift-down", 5, vec![4, 5]),
+            ("shift-up", 3, vec![3, 4]),
+            ("escape", 3, vec![]),
+            ("home", 1, vec![]),
+            ("end", 5, vec![]),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, page, "{key}");
+                assert_eq!(
+                    viewer
+                        .rail
+                        .selection
+                        .pages
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    selected,
+                    "{key}"
+                );
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn grid_drag_across_the_row_points_after_the_second_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = grid_tab("grid-drop", cx);
+        let (start, end) = cx.read(|cx| {
+            let items = &view.read(cx).rail.items;
+            let second = items[1].row_bounds;
+            (
+                items[0].row_bounds.center(),
+                point(second.right() - px(10.), second.top() + px(40.)),
+            )
+        });
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let rail = &view.read(cx).rail;
+            assert_eq!(rail.dropping_slot(), Some(2));
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let second = rail.items[1].row_bounds;
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    let card = second.scale(window.scale_factor());
+                    q.background == gpui::solid_background(theme.primary)
+                        && q.bounds.left() >= card.right()
+                        && (q.bounds.top().0 - card.top().0).abs() < 1.5
+                        && (q.bounds.size.height.0 - card.size.height.0).abs() < 1.5
+                }),
+                "insertion bar after page two"
+            );
+            let next = rail.drop_target(rail.items[2].row_bounds.origin);
+            assert_eq!(next.slot, 2);
+            assert!(next.bar.right() <= rail.items[2].row_bounds.left());
+            assert_eq!(
+                rail.drop_target(rail.items[4].row_bounds.bottom_right())
+                    .slot,
+                5
+            );
+        });
+        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+        cx.read(|cx| assert_eq!(view.read(cx).rail.dropping_slot(), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn grid_tab<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab(name, cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 595., 842.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    5
+                ];
+                doc.pages_generation += 1;
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn grid_captions_and_ticks_fit_at_large_size_in_both_themes(cx: &mut gpui::TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+        let (dir, view, cx) = grid_tab("grid-themes", cx);
+        let painted = |window: &Window, bounds: Bounds<Pixels>, color: Hsla| {
+            let target = bounds.scale(window.scale_factor());
+            window.painted_quads().iter().any(|q| {
+                (q.bounds.origin.x - target.origin.x).0.abs() < 1.5
+                    && (q.bounds.origin.y - target.origin.y).0.abs() < 1.5
+                    && (q.bounds.size.width - target.size.width).0.abs() < 1.5
+                    && (q.bounds.size.height - target.size.height).0.abs() < 1.5
+                    && q.background == gpui::solid_background(color)
+            })
+        };
+        for dark in [false, true] {
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::Dark(dark), cx);
+                Settings::set_preference(PreferenceEdit::UiScale(4), cx);
+                Settings::set_preference(PreferenceEdit::SidebarWidth(440.), cx);
+                view.update(cx, |_, cx| cx.notify());
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let label = cx.debug_bounds("thumb-label-1").unwrap();
+            let tick = cx.debug_bounds("thumb-check-box-1").unwrap();
+            let other = cx.debug_bounds("thumb-check-box-2").unwrap();
+            let theme = Theme::new(dark);
+            cx.update(|window, cx| {
+                assert!(painted(window, tick, theme.elevated));
+                assert!(!painted(window, other, theme.elevated));
+                window.focus(&view.read(cx).focus.clone(), cx);
+            });
+            cx.simulate_mouse_move(other.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(!painted(window, tick, theme.elevated));
+                assert!(painted(window, other, theme.elevated));
+            });
+            cx.simulate_click(other.center(), gpui::Modifiers::none());
+            cx.simulate_mouse_move(point(px(1100.), px(700.)), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 1);
+                assert!(viewer.rail.selection.pages.contains(&2));
+                assert!(
+                    viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .unwrap()
+                        .focuses
+                        .rail
+                        .is_focused(window)
+                );
+                assert!(painted(window, tick, theme.elevated));
+                assert!(painted(window, other, theme.primary));
+                assert!(painted(
+                    window,
+                    viewer.rail.items[0].row_bounds,
+                    theme.bar.on
+                ));
+                assert!(!painted(
+                    window,
+                    viewer.rail.items[1].row_bounds,
+                    theme.bar.on
+                ));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let first = &view.read(cx).rail.items[0];
+                assert_eq!(cx.global::<Settings>().active.scale(), 1.25);
+                assert!(view.read(cx).rail.items[1].row_bounds.left() > first.row_bounds.right());
+                assert!(label.top() >= first.bounds.bottom());
+                assert!(label.bottom() <= first.row_bounds.bottom());
+                assert!(first.row_bounds.contains(&tick.center()));
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

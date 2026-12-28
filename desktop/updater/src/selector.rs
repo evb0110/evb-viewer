@@ -52,13 +52,18 @@ const SETUP: &str = "-EVB-setup.exe";
 pub struct CheckRequest<'a> {
     pub running: &'a ReleaseTag,
     pub channel: Channel,
+    /// None follows the installed build. This never changes the product.
+    pub native_nightly: Option<bool>,
     pub cohort: Option<&'a str>,
 }
 
 impl CheckRequest<'_> {
     /// EVB Viewer with a dated version keeps its own identity, distinct from Next.
     fn follows_native_nightly(&self) -> bool {
-        self.channel == Channel::Stable && self.running.channel() == Channel::Nightly
+        self.channel == Channel::Stable
+            && self
+                .native_nightly
+                .unwrap_or(self.running.channel() == Channel::Nightly)
     }
 
     /// A Stable offered to Next belongs to its successor, a different install.
@@ -729,7 +734,19 @@ impl Updater {
     ) -> Result<Option<Selected>, Refusal> {
         let native_url;
         let (url, prefix) = match (self.channel, channel) {
-            (_, Channel::Stable) => (&self.endpoints.landing_latest, ""),
+            (_, Channel::Stable) => {
+                let os = match self.target.os {
+                    crate::Os::MacOs => "macos",
+                    crate::Os::Windows => "windows",
+                    crate::Os::Linux => "linux",
+                };
+                native_url = format!(
+                    "{}?os={os}&arch={}",
+                    self.endpoints.landing_latest,
+                    self.target.arch.token()
+                );
+                (&native_url, "")
+            }
             (Channel::Nightly, Channel::Nightly) => (&self.endpoints.landing_next, "next-"),
             (Channel::Stable, Channel::Nightly) => {
                 let platform = if self.target.os == crate::Os::MacOs {

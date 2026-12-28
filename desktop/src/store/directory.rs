@@ -241,6 +241,7 @@ struct OpeningDrafts {
 }
 
 pub struct DocumentDirectory {
+    first_copy: bool,
     id: String,
     root: PathBuf,
     dir: PathBuf,
@@ -308,6 +309,7 @@ impl DocumentDirectory {
             meanwhile: None,
             opening: None,
             running: None,
+            first_copy: false,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
@@ -354,16 +356,7 @@ impl DocumentDirectory {
 
     /// The drafts a start would take now, those written during a Save included, and the file they are in.
     pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
-        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
-        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
-            (found.manifest.drafts, found.drafts)
-        });
-        let Some(name) = name else { return Ok(None) };
-        let drafts = match drafts {
-            Some(drafts) => drafts,
-            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
-        };
-        Ok(Some((name, drafts)))
+        meanwhile::next_drafts(&self.dir, &self.manifest)
     }
 
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
@@ -426,7 +419,11 @@ impl DocumentDirectory {
         }
         let base = Manifest::new(ext.clone(), file_name);
         let mut doc = Self::blank(store, id, base.clone());
-        if !fsio::list(&doc.dir)?.is_empty() {
+        doc.first_copy = true;
+        if (doc.id.starts_with("finished-")
+            && (doc.dir.try_exists()? || store.root().join(format!(".{}", doc.id)).try_exists()?))
+            || !fsio::list(&doc.dir)?.is_empty()
+        {
             return Err(StoreError::Invalid(format!(
                 "document directory {} already exists",
                 doc.id
@@ -507,7 +504,13 @@ impl DocumentDirectory {
             open_only: false,
             destination: None,
         };
-        Self::create(store, Name::File(file), id, init)
+        let dir = store.root().join(DOCUMENTS_DIR);
+        let made = Self::create(store, Name::File(file), id, init)?;
+        if made.id.starts_with("finished-") {
+            drill::point("generated-parent")?;
+            fsio::where_able(fsio::sync_dir(&dir))?;
+        }
+        Ok(made)
     }
 
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.
@@ -1515,7 +1518,10 @@ impl DocumentDirectory {
 
     /// Gives the document a private copy of its destination where the disk can share the bytes.
     /// Fails where it cannot, and when the destination no longer holds the baseline.
-    pub fn clone_destination(&mut self) -> Result<(), StoreError> {
+    pub fn clone_destination(
+        &mut self,
+        verify: impl FnOnce(&Path) -> bool,
+    ) -> Result<(), StoreError> {
         self.admit()?;
         if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
@@ -1524,6 +1530,10 @@ impl DocumentDirectory {
         let created = self
             .create_from_destination(&name, false, true)?
             .ok_or_else(|| StoreError::Invalid("the destination changed".into()))?;
+        if !verify(&self.dir.join(&name)) {
+            self.discard_copy(&name);
+            return Err(StoreError::Invalid("the destination changed".into()));
+        }
         self.commit_first(name, created).map(drop)
     }
 
@@ -1539,6 +1549,11 @@ impl DocumentDirectory {
             ..self.create_revision_file(&name, Source::Move(copy), false)?
         };
         self.commit_first(name, created).map(drop)
+    }
+
+    /// Only a newly opened document can try once without an opening hash.
+    pub fn take_first_copy(&mut self) -> bool {
+        std::mem::take(&mut self.first_copy)
     }
 
     /// A name in the directory for a copy still being written, one that recovery removes.
