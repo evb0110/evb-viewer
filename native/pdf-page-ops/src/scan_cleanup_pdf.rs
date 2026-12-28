@@ -17,7 +17,7 @@ use crate::page_sizes::{
     dominant_full_page_image_with_limit, object_number, page_size_entry, resolved_dictionary,
     Matrix, PageSizeEntry,
 };
-use crate::pdf_source::written_real;
+use crate::pdf_source::{written_real, Reader, TargetedLoader};
 #[cfg(test)]
 use crate::PageTreeResolver;
 use crate::{
@@ -1715,10 +1715,11 @@ fn marked_annotation_rects(
         .collect()
 }
 
-// An indirect /AF may not have been read by inspection; keep the sheet
-// until the attachment writer can resolve and report the association.
-fn page_has_associated_files(page: &Dictionary) -> bool {
+// An unreadable or malformed /AF must keep the sheet for the attachment writer.
+fn page_has_af(page: &Dictionary, resolve: impl FnOnce(ObjectId) -> Option<Object>) -> bool {
     page.get(b"AF").is_ok_and(|value| {
+        let resolved = value.as_reference().ok().and_then(resolve);
+        let value = resolved.as_ref().unwrap_or(value);
         !matches!(value, Object::Null) && !matches!(value, Object::Array(items) if items.is_empty())
     })
 }
@@ -1799,7 +1800,10 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            has_associated_files: page_has_associated_files(document.get_dictionary(page_id)?),
+            has_associated_files: page_has_af(
+                document.get_dictionary(page_id)?,
+                |id| document.get_object(id).ok().cloned(),
+            ),
             annotation_rects: marked_annotation_rects(&document, annotations, false),
             hidden_answers: marked_annotation_rects(&document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
@@ -1836,6 +1840,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
     let page_count = session.page_count();
     let source = session.source();
     let document = &source.document;
+    let af_index = std::cell::OnceCell::new();
+    let mut af_loader = None;
     let mut pages = Vec::with_capacity(resolved.len());
     for (page_number, page_id, ancestors) in resolved {
         let ancestors_ref = ancestors.as_deref();
@@ -1877,7 +1883,21 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            has_associated_files: page_has_associated_files(document.get_dictionary(page_id)?),
+            has_associated_files: page_has_af(
+                document.get_dictionary(page_id)?,
+                |id| {
+                    let opened = af_index.get_or_init(|| {
+                        let reader = Reader::new(source.bytes_ref(), source.len_bytes())?;
+                        let index = reader.index()?;
+                        Ok::<_, Box<dyn std::error::Error>>((reader, index))
+                    });
+                    let (reader, index) = opened.as_ref().ok()?;
+                    af_loader
+                        .get_or_insert_with(|| TargetedLoader::new(reader, index))
+                        .ensure_resolved_object(Object::Reference(id))
+                        .ok()
+                },
+            ),
             annotation_rects: marked_annotation_rects(document, annotations, false),
             hidden_answers: marked_annotation_rects(document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
