@@ -695,15 +695,17 @@ where
     let mut entry_count = 0_u64;
     let mut locked_reply_parents = Vec::new();
     let mut existing_names = HashSet::new();
-    // One document scan shares the existing raw graph cap (hex output is twice that size).
-    let mut remaining_recovery_bytes = MAX_RECOVERY_BYTES;
+    // Independent document allowances in raw bytes. Hex doubles the side-file cost.
+    let mut text_box_bytes = MAX_RECOVERY_BYTES;
+    let mut markup_bytes = 16 * 1024 * 1024;
     let mut visited_replies = HashSet::new();
     for page in &readable_pages {
         scan_page_annotations(
             document,
             page,
             &mut on_entry,
-            &mut remaining_recovery_bytes,
+            &mut text_box_bytes,
+            &mut markup_bytes,
             &mut entry_count,
             &mut locked_reply_parents,
             &mut existing_names,
@@ -1055,7 +1057,8 @@ fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
     page: &ReadablePage,
     on_entry: &mut F,
-    remaining: &mut usize,
+    text_box_bytes: &mut usize,
+    markup_bytes: &mut usize,
     entry_count: &mut u64,
     locked_reply_parents: &mut Vec<String>,
     existing_names: &mut HashSet<String>,
@@ -1271,7 +1274,7 @@ where
                 PdfAnnotationParseEntry::TextBox(parent) => {
                     if !parent.read_only {
                         parent.recovery_data =
-                            capture_text_box_recovery(document, object_id, remaining).ok();
+                            capture_text_box_recovery(document, object_id, text_box_bytes).ok();
                     }
                     &mut parent.replies
                 }
@@ -1282,7 +1285,7 @@ where
                             (object_id, page_index),
                             &reply_refs,
                             &relationship_index.shared_popups,
-                            remaining,
+                            markup_bytes,
                         )
                         .ok();
                         has_locked_reply |= parent.recovery_data.is_none();

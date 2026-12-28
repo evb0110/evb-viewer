@@ -27,7 +27,7 @@ pub(crate) fn capture_markup_thread(
     remaining: &mut usize,
 ) -> Result<String> {
     if *remaining == 0 {
-        return Err("Inline recovery budget exhausted".into());
+        return Err("Markup recovery budget exhausted".into());
     }
     for id in std::iter::once(root).chain(replies.keys().copied()) {
         if let Some(popup) = annotation_related_ref(source.dictionary(id)?, b"Popup") {
@@ -42,7 +42,12 @@ pub(crate) fn capture_markup_thread(
             }
         }
     }
-    let data = capture_note_recovery(source, (root, page), replies, *remaining)?;
+    let data = capture_note_recovery(
+        source,
+        (root, page),
+        replies,
+        (*remaining).min(MAX_RECOVERY_BYTES),
+    )?;
     decode_recovery(&data, true)?;
     *remaining -= data.len() / 2;
     Ok(data)

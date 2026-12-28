@@ -2017,30 +2017,86 @@ fn comment_thread_indirect_subtypes_and_an_identical_survivor_restore_separately
     }
 }
 
+fn reviewed_highlights(count: usize, paint_bytes: usize, shared_popup: bool) -> Document {
+    let (mut doc, page) = create_test_document();
+    let paint = doc.add_object(Stream::new(dictionary! {
+        "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),20.into(),20.into()],
+    }, vec![b' '; paint_bytes]));
+    let popup = doc.add_object(dictionary! {"Subtype" => "Popup"});
+    let mut ids = Vec::new();
+    for index in 0..count {
+        let root = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight", "NM" => Object::string_literal(format!("mark-{index}")),
+            "Rect" => vec![20.into(),20.into(),100.into(),50.into()], "C" => vec![1.into(),1.into(),0.into()],
+        });
+        if shared_popup {
+            doc.get_dictionary_mut(root).unwrap().set("Popup", popup);
+            doc.get_dictionary_mut(popup).unwrap().set("Parent", root);
+        }
+        let reply = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "IRT" => root, "Contents" => Object::string_literal(format!("answer-{index}")),
+            "Rect" => vec![10.into(),10.into(),20.into(),20.into()], "AP" => dictionary!{"N" => paint},
+        });
+        ids.extend([root, reply]);
+    }
+    set_annots(&mut doc, page, &ids);
+    doc
+}
+
 #[test]
 fn comment_thread_unrecoverable_graphs_remain_readable_and_protected() {
-    for shared in [false,true] {
-        let (mut doc,page,first) = create_test_markup_pdf("Highlight");
-        let other = doc.add_object(doc.get_dictionary(first).unwrap().clone());
-        let popup = doc.add_object(dictionary! {"Subtype"=>"Popup","Parent"=>other});
-        let paint = doc.add_object(Stream::new(dictionary!{},vec![7; MAX_RECOVERY_BYTES * 3 / 5]));
-        let mut ids = Vec::new();
-        for root in [first,other] {
-            if shared { doc.get_dictionary_mut(root).unwrap().set("Popup",popup); }
-            let reply = doc.add_object(dictionary! {"Subtype"=>"Text","IRT"=>root,"Contents"=>Object::string_literal("answer"),
-                "Rect"=>vec![10.into(),10.into(),20.into(),20.into()],"AP"=>dictionary!{"N"=>paint}});
-            ids.extend([root,reply]);
-        }
-        set_annots(&mut doc,page,&ids);
+    // Sixteen 1000 KiB appearances fit, the seventeenth crosses the document limit.
+    for (count, bytes, shared, admitted) in [(17, 1000 * 1024, false, 16), (1, 1024 * 1024, false, 0), (2, 64, true, 0)] {
+        let doc = reviewed_highlights(count, bytes, shared);
         let mut seen = 0;
-        let scan = scan_parsed_annotations(&doc,"",None,|entry| {
-            let PdfAnnotationParseEntry::Highlight(mark) = entry else {panic!("thread disappeared")};
-            assert_eq!(mark.replies[0].contents,"answer");
-            assert_eq!(mark.recovery_data.is_some(), !shared && seen == 0);
+        let scan = scan_parsed_annotations(&doc, "", None, |entry| {
+            let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("thread disappeared") };
+            assert_eq!(mark.replies[0].contents, format!("answer-{seen}"));
+            assert_eq!(mark.recovery_data.is_some(), seen < admitted);
             seen += 1;
             Ok(())
         }).unwrap();
-        assert_eq!(seen,2);
-        assert_eq!(scan.locked_reply_parents.len(), if shared {2} else {1});
+        assert_eq!(seen, count);
+        assert!(scan.unreadable_pages.is_empty());
+        assert_eq!(scan.locked_reply_parents.len(), count - admitted);
+    }
+}
+
+#[test]
+fn comment_thread_six_hundred_reviewed_highlights_delete_and_restore() {
+    let mut doc = reviewed_highlights(600, 2400, false);
+    let bytes = saved_bytes(&mut doc);
+    let side = annotation_parse_from_source(&bytes[..], bytes.len() as u64, 256 << 20).unwrap();
+    assert_eq!(std::str::from_utf8(&side).unwrap().matches("\"recoveryData\"").count(), 600);
+    let mut deletes = Vec::new();
+    let mut hints = Vec::new();
+    let scan = scan_parsed_annotations(&doc, "", None, |entry| {
+        let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("missing highlight") };
+        let data = mark.recovery_data.unwrap();
+        assert!((2700..3600).contains(&(data.len()/2)));
+        deletes.push(AnnotationDelete {
+            page_index: 0, object_number: Some(mark.object_number as u32),
+            generation_number: Some(mark.generation_number as u16), stable_key: None, created_at: None,
+        });
+        hints.push(serde_json::from_value(serde_json::json!({
+            "subtype":"Highlight", "pageIndex":0, "appAnnotationId":mark.name, "source":"editor",
+            "markerRect":mark.quad_points[0], "markupGeometry":mark.quad_points,
+            "color":mark.color, "opacity":mark.opacity, "contents":mark.contents, "recoveryData":data,
+        })).unwrap());
+        Ok(())
+    }).unwrap();
+    assert_eq!(deletes.len(), 600);
+    assert!(scan.locked_reply_parents.is_empty());
+    let deleted = recovery_save(doc, &NativeMutationsFile { deletes, ..Default::default() }, false);
+    assert!(collect_parsed_annotations(&deleted, "").unwrap().is_empty());
+    let restored = recovery_save(deleted, &NativeMutationsFile {
+        markup: Some(MarkupMutation { hints }), ..Default::default()
+    }, false);
+    let entries = collect_parsed_annotations(&restored, "").unwrap();
+    assert_eq!(entries.len(), 600);
+    for (index, entry) in entries.iter().enumerate() {
+        let PdfAnnotationParseEntry::Highlight(mark) = entry else { panic!("missing restored highlight") };
+        assert_eq!(mark.name, format!("mark-{index}"));
+        assert_eq!(mark.replies[0].contents, format!("answer-{index}"));
     }
 }
