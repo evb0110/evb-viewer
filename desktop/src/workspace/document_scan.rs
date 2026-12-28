@@ -1828,6 +1828,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn checkpoint_choices_follow_the_reviewed_bytes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, b"%PDF-1.4 original").unwrap();
+        let working = working_copy(dir.path(), &pdf);
+        let (saved, edited) = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            opened(&pdf, cx).update(cx, |doc, _| {
+                doc.scan.options.edit_page(2, |p| p.excluded = true);
+                doc.scan.on_disk.as_mut().unwrap().sha256 =
+                    Some(crate::preview_cache::hash_file(&pdf).unwrap());
+                let saved = doc.scan_checkpoint().unwrap();
+                doc.working = Some(working.clone());
+                (saved, doc.scan_checkpoint().unwrap())
+            })
+        });
+        fs::File::open(&pdf)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100000))
+            .unwrap();
+        for (checkpoint, replace, lease, expected) in [
+            (saved.clone(), false, None, true),
+            (saved, true, None, false),
+            (edited, false, Some(working), true),
+        ] {
+            if replace {
+                fs::write(&pdf, b"%PDF-1.4 replaced").unwrap();
+            }
+            let doc = cx.update(|cx| {
+                let doc = opened(&pdf, cx);
+                doc.update(cx, |doc, cx| {
+                    doc.working = lease;
+                    doc.start_scan_review(Some(checkpoint));
+                    doc.open_scan(3, cx);
+                });
+                doc
+            });
+            cx.run_until_parked();
+            cx.update(|cx| assert_eq!(doc.read(cx).scan.options.page(2).excluded, expected));
+        }
+    }
+
+    #[gpui::test]
     fn edit_during_load_merges_and_the_document_keeps_its_own_choices(
         cx: &mut gpui::TestAppContext,
     ) {
