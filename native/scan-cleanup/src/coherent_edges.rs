@@ -351,12 +351,27 @@ pub(crate) fn has_unexplained_source_mark(
     // acquisition mask above or a strip physically attached to the frame.
     // Subtract only its body so a touching numeral can still veto blankness.
     let map = ComponentMap::from_binary(&dark);
+    let paper = crate::mode_select::grayscale_percentile(image, 0.7);
+    // On a wide black bed the outer tiles are themselves black. The local
+    // contrast map then starts partway into the bed. Check the original
+    // pixels all the way to the frame, never bridge a gap of paper.
+    let solid = |xs: std::ops::Range<usize>, mut ys: std::ops::Range<usize>| {
+        ys.all(|y| {
+            image.row(y)[xs.clone()]
+                .iter()
+                .all(|&v| paper.saturating_sub(v) >= contrast_floor)
+        })
+    };
     let mut body = None;
     for c in map.components() {
         let cw = c.right + 1 - c.left;
         let ch = c.bottom + 1 - c.top;
-        let horizontal = (c.top == 0 || c.bottom + 1 == height) && ch <= inset_y && cw >= 4 * ch;
-        let vertical = (c.left == 0 || c.right + 1 == width) && cw <= inset_x && ch >= 4 * cw;
+        let horizontal = cw >= 4 * ch
+            && ((c.bottom < inset_y && solid(c.left..c.right + 1, 0..c.top))
+                || (c.top >= height - inset_y && solid(c.left..c.right + 1, c.bottom + 1..height)));
+        let vertical = ch >= 4 * cw
+            && ((c.right < inset_x && solid(0..c.left, c.top..c.bottom + 1))
+                || (c.left >= width - inset_x && solid(c.right + 1..width, c.top..c.bottom + 1)));
         if horizontal || vertical {
             crate::engine::edge_band::mark_rail_body(
                 &map,
@@ -371,7 +386,6 @@ pub(crate) fn has_unexplained_source_mark(
     };
     let maximum_height = (height / 5).max(1);
     let min_short_rule = (width / 36).max(24);
-    let paper = crate::mode_select::grayscale_percentile(image, 0.7);
     let is_vertical_line = |component: &Component| {
         let cw = component.right - component.left + 1;
         let ch = component.bottom - component.top + 1;
