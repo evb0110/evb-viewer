@@ -2604,7 +2604,6 @@ impl Viewer {
                                 {
                                     return;
                                 }
-                                clear(viewer, cx);
                             }
                             viewer.history(false, cx);
                             if !viewer.current_undo_notice(notice, cx) {

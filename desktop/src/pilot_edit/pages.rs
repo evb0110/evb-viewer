@@ -49,7 +49,7 @@ pub struct Margins {
 
 impl Margins {
     /// Order edges clockwise, turn from PDF to display coordinates, then back for the target.
-    fn facing(self, reference: u16, target: u16, opposite: bool) -> Self {
+    pub(crate) fn facing(self, reference: u16, target: u16, opposite: bool) -> Self {
         let mut edges = [self.top, self.right, self.bottom, self.left];
         edges.rotate_right(usize::from(reference / 90) % 4);
         if opposite {

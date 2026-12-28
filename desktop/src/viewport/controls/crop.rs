@@ -87,8 +87,7 @@ pub(in crate::viewport) struct CropDialog {
     range: String,
     range_touched: bool,
     current: usize,
-    /// Unrotated physical sizes. The page we draw on gets its full MediaBox from the engine.
-    sizes: Vec<(f64, f64)>,
+    count: usize,
     error: bool,
     fields: Option<Box<CropEditFields>>,
 }
@@ -127,16 +126,7 @@ impl CropDialog {
             range: String::new(),
             range_touched: false,
             current,
-            sizes: pages
-                .iter()
-                .map(|page| {
-                    let [x0, y0, x1, y1] = page.view_box;
-                    (
-                        (x1 - x0).abs() * page.user_unit,
-                        (y1 - y0).abs() * page.user_unit,
-                    )
-                })
-                .collect(),
+            count: pages.len(),
             error: false,
             fields: None,
         };
@@ -170,7 +160,7 @@ impl CropDialog {
     }
 
     fn scope_supports_mirror(&self, scope: Scope) -> bool {
-        if self.sizes.len() < 2 {
+        if self.count < 2 {
             return false;
         }
         match scope {
@@ -180,7 +170,7 @@ impl CropDialog {
                 .pages
                 .windows(2)
                 .any(|pair| pair[0] % 2 != pair[1] % 2),
-            Scope::Range => page_range::span(&self.range, self.sizes.len() as u32)
+            Scope::Range => page_range::span(&self.range, self.count as u32)
                 .is_some_and(|(first, last)| last > first),
             Scope::Current | Scope::Even | Scope::Odd => false,
         }
@@ -189,8 +179,7 @@ impl CropDialog {
     /// Enabled whenever mirroring applies to the active scope, or on `Current` in a multi-page PDF
     /// where checking it switches scope to `All` in one click.
     fn can_toggle_mirror(&self) -> bool {
-        self.sizes.len() >= 2
-            && (self.scope == Scope::Current || self.scope_supports_mirror(self.scope))
+        self.count >= 2 && (self.scope == Scope::Current || self.scope_supports_mirror(self.scope))
     }
 
     fn mirror_effective(&self) -> bool {
@@ -225,7 +214,7 @@ impl CropDialog {
     }
 
     fn pages(&self) -> Vec<u32> {
-        let total = self.sizes.len() as u32;
+        let total = self.count as u32;
         if total == 0 {
             return Vec::new();
         }
@@ -256,21 +245,14 @@ impl CropDialog {
             left: self.value(2),
             right: self.value(3),
         };
-        let (w, h) = self
-            .geometry
-            .as_deref()
-            .map(|geometry| {
-                let unit = if geometry.user_unit > 0.0 {
-                    geometry.user_unit
-                } else {
-                    1.0
-                };
-                (
-                    geometry.media_box.width * unit,
-                    geometry.media_box.height * unit,
-                )
-            })
-            .or_else(|| self.sizes.get(self.current.saturating_sub(1)).copied())?;
+        let geometry = self.geometry.as_ref()?;
+        let unit = if geometry.user_unit > 0.0 {
+            geometry.user_unit
+        } else {
+            1.0
+        };
+        let w = geometry.media_box.width * unit;
+        let h = geometry.media_box.height * unit;
         let fits = margins.left + margins.right < w && margins.top + margins.bottom < h;
         (margins.valid() && fits).then_some(margins)
     }
@@ -285,7 +267,7 @@ impl CropDialog {
         match scope {
             Scope::All => strings
                 .text("crop.scopeAll")
-                .replace("{count}", &strings.format_uint(self.sizes.len() as u64)),
+                .replace("{count}", &strings.format_uint(self.count as u64)),
             Scope::Current => strings
                 .text("crop.scopeCurrent")
                 .replace("{page}", &strings.format_uint(self.current as u64)),
@@ -507,12 +489,6 @@ impl Viewer {
         let Some((selected, crop)) = self.crop_dialog() else {
             return;
         };
-        if let Some(slot) = crop.sizes.get_mut(page.saturating_sub(1)) {
-            *slot = (
-                geometry.media_box.width * geometry.user_unit,
-                geometry.media_box.height * geometry.user_unit,
-            );
-        }
         crop.current = page;
         crop.scope = crop.first_scope();
         crop.geometry = Some(Box::new(geometry));
@@ -1005,7 +981,8 @@ impl Viewer {
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();
 
-        let has_usable_margins = crop.margins().is_some();
+        let margins = crop.margins();
+        let has_usable_margins = margins.is_some();
         let selected_pages = crop.pages();
         let has_pages = !selected_pages.is_empty();
         let is_valid = has_usable_margins && has_pages;
@@ -1047,10 +1024,14 @@ impl Viewer {
                 height: 1.0,
             });
         let mirror_effective = crop.mirror_effective();
-        let mirrored_rect = NormalizedRect {
-            x: 1.0 - area_rect.x - area_rect.width,
-            ..area_rect
-        };
+        let opposite = mirror_effective
+            .then_some(selected_pages)
+            .into_iter()
+            .flatten()
+            .find(|&i| (i as usize + 1) % 2 != crop.current % 2)
+            .and_then(|i| self.pages().get(i as usize))
+            .zip(crop.geometry.as_deref())
+            .zip(margins);
         let dash_color: Hsla = Hsla::from(rgba(palette.text_muted)).opacity(0.6);
         let current_fill: Hsla = Hsla::from(rgba(palette.bg_muted)).opacity(0.65);
 
@@ -1115,24 +1096,25 @@ impl Viewer {
 
         let pair_w = (preview_w * 0.75).round();
         let pair_gap = tokens::SPACE_3XL * scale;
-        let preview_col_w = if mirror_effective {
+        let preview_col_w = if opposite.is_some() {
             pair_w * 2.0 + pair_gap
         } else {
             preview_w
         };
-        let preview_container = if mirror_effective {
-            let pair_raw_h = if aspect.is_finite() && aspect > 0.0 {
-                pair_w / aspect as f32
-            } else {
-                pair_w * (297.0 / 210.0)
-            };
-            let pair_h = pair_raw_h.clamp(48.0 * scale, 196.0 * scale);
+        let preview_container = if let Some(((page, reference), margins)) = opposite {
+            let other = Geometry::from_page_box(page);
+            let m = margins.facing(
+                selection::normalize_crop_rotation(reference.rotation),
+                page.rotation,
+                true,
+            );
+            let pair_h = |ratio: f64| (pair_w / ratio as f32).clamp(48.0 * scale, 196.0 * scale);
             let drawn_is_even = crop.current.is_multiple_of(2);
             let drawn = render_preview_page(
                 "crop-preview-page",
                 "crop-preview-area",
                 pair_w,
-                pair_h,
+                pair_h(aspect),
                 true,
                 area_rect,
             );
@@ -1140,9 +1122,9 @@ impl Viewer {
                 "crop-preview-mirror-page",
                 "crop-preview-mirror-area",
                 pair_w,
-                pair_h,
+                pair_h(other.display_aspect_ratio()),
                 false,
-                mirrored_rect,
+                other.margins_preview([m.top, m.bottom, m.left, m.right]),
             );
             let (even_page, odd_page) = if drawn_is_even {
                 (drawn, other)
@@ -1396,7 +1378,7 @@ impl Viewer {
         if range_invalid {
             let msg = strings
                 .text("crop.invalidRange")
-                .replace("{total}", &strings.format_uint(crop.sizes.len() as u64));
+                .replace("{total}", &strings.format_uint(crop.count as u64));
             scope_section = scope_section.child(
                 div()
                     .id("crop-range-error")
@@ -2294,6 +2276,8 @@ mod tests {
         };
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
+                // The selected even sheet displays at 100 by 200 points, half the drawn width.
+                viewer.document.as_mut().unwrap().pages[1] = page(90);
                 open_edit(
                     viewer,
                     Targets {
@@ -2363,6 +2347,13 @@ mod tests {
         assert!(
             even_right_inset > even_left_inset,
             "even page swaps to larger right margin ({even_right_inset:?} vs {even_left_inset:?})"
+        );
+
+        let fraction =
+            f32::from(even_right_inset - px(1.)) / (f32::from(even_page.size.width) - 2.);
+        assert!(
+            (fraction - 0.60).abs() < 0.02,
+            "60 points on a 100-point page: {fraction}"
         );
 
         // Switching to Even clears and disables mirroring; returning to All re-enables it unchecked.
@@ -2441,6 +2432,7 @@ mod tests {
             };
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
+                    viewer.document.as_mut().unwrap().pages[1].view_box = [0., 0., 200., 300.];
                     open_edit(
                         viewer,
                         Targets {

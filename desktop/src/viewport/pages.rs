@@ -2009,6 +2009,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failed_page_undo_keeps_the_action(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("retry-undo", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                // The inert reader has history but no stored revision to restore.
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.record_rotation_for_test(viewer.pages(), Default::default());
+                let content = edits.content();
+                assert!(viewer.commit_edits(edits, cx));
+                viewer.record_undo_notice(content, Some(("pageOps.rotatedDone", 1)));
+            })
+        });
+        let action = |cx: &gpui::App| {
+            view.read(cx)
+                .collect_toasts("retry", &view, cx)
+                .into_iter()
+                .find(|t| t.title.as_ref() == "Rotated 1 page")
+                .and_then(|t| t.actions.into_iter().next())
+        };
+        cx.update(|window, cx| (action(cx).unwrap().on_click)(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(view.read(cx).editor.feedback_detail().is_some());
+            assert!(action(cx).is_some());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     #[ignore = "requires matching evb-engine beside the test executable"]
     fn page_edits_offer_undo_for_the_committed_change(cx: &mut gpui::TestAppContext) {
         use crate::viewport::tab::tests::{install, test_options};
