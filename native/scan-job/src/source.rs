@@ -17,6 +17,7 @@ pub struct Sheet {
     /// hold their defaults until it is.
     pub inspected: bool,
     pub annotated: bool,
+    pub has_associated_files: bool,
     /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
     pub annotations: Vec<[f64; 4]>,
     pub hidden_answers: Vec<[f64; 4]>,
@@ -286,6 +287,7 @@ impl Sheet {
         for k in [
             "rasterUses",
             "hasAnnotations",
+            "hasAssociatedFiles",
             "annotationRects",
             "hiddenAnswers",
             "hasVisibleTextOutsideImages",
@@ -324,6 +326,7 @@ impl Sheet {
             media,
             inspected,
             annotated: p["hasAnnotations"] == true,
+            has_associated_files: p["hasAssociatedFiles"] == true,
             hidden_answers: serde_json::from_value::<Option<_>>(p["hiddenAnswers"].clone())?
                 .unwrap_or_default(),
             annotations: match &p["annotationRects"] {
@@ -546,6 +549,8 @@ impl Sheet {
         let mut options: evb_scan_cleanup::CleanupOptions =
             serde_json::from_value(effective(&input))?;
         options.measure_paper = detect;
+        // A sheet with its own files must survive automatic blank-page removal.
+        options.skip_blank_pages &= !self.has_associated_files;
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();

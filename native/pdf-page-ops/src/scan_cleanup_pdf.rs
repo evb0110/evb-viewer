@@ -1681,16 +1681,24 @@ fn marked_annotation_rects(
         .iter()
         .take(MAX_ANNOTATIONS_PER_PAGE)
         .filter_map(|annotation| resolved_dictionary(document, annotation))
-        .filter(|annotation| {
-            if annotation_hidden(document, annotation) != hidden {
-                return false;
-            }
+        .filter_map(|annotation| {
             let kind = crate::annotation_parse::annotation_subtype_name(document, annotation);
+            let filled = kind == "Widget" && has_field_value(document, annotation);
+            let is_hidden = annotation_hidden(document, annotation);
+            let rect = crate::annotation_parse::read_annotation_rect(document, annotation)
+                .ok()
+                .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
+                .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1);
             if hidden {
-                return kind == "Widget" && has_field_value(document, annotation);
+                // An unplaced answer may be lost even without a Hidden or NoView flag.
+                return (filled && (is_hidden || rect.is_none()))
+                    .then_some(rect.unwrap_or([0.; 4]));
             }
-            !matches!(kind.as_str(), "" | "Link" | "Widget" | "Popup")
-                || (kind == "Widget" && has_field_value(document, annotation))
+            if is_hidden {
+                return None;
+            }
+            let marked = !matches!(kind.as_str(), "" | "Link" | "Widget" | "Popup")
+                || filled
                 || annotation
                     .get_deref(b"Contents", document)
                     .and_then(Object::as_str)
@@ -1701,17 +1709,19 @@ fn marked_annotation_rects(
                             s.dict.get_deref(b"Length", document),
                             Ok(Object::Integer(0))
                         )
-                    })
-        })
-        .filter_map(|annotation| {
-            crate::annotation_parse::read_annotation_rect(document, annotation)
-                .ok()
-                .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
-                .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1)
-                // A hidden answer need not have a position on the page.
-                .or_else(|| hidden.then_some([0.; 4]))
+                    });
+            rect.filter(|_| marked)
         })
         .collect()
+}
+
+// An indirect /AF may not have been read by inspection; keep the sheet
+// until the attachment writer can resolve and report the association.
+fn page_has_associated_files(page: &Dictionary) -> bool {
+    page.get(b"AF").is_ok_and(|value| {
+        !matches!(value, Object::Null)
+            && !matches!(value, Object::Array(items) if items.is_empty())
+    })
 }
 
 #[derive(Serialize)]
@@ -1724,6 +1734,8 @@ struct InspectedPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     raster_inventory_incomplete_reason: Option<&'static str>,
     has_annotations: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_associated_files: bool,
     /// `[x1, y1, x2, y2]` of each annotation that `marked_annotation_rects` reports.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     annotation_rects: Vec<[f64; 4]>,
@@ -1788,6 +1800,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
+            has_associated_files: page_has_associated_files(document.get_dictionary(page_id)?),
             annotation_rects: marked_annotation_rects(&document, annotations, false),
             hidden_answers: marked_annotation_rects(&document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
@@ -1865,6 +1878,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
+            has_associated_files: page_has_associated_files(document.get_dictionary(page_id)?),
             annotation_rects: marked_annotation_rects(document, annotations, false),
             hidden_answers: marked_annotation_rects(document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,

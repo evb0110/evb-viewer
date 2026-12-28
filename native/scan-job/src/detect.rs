@@ -81,7 +81,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
                 && t * h < y + num(&region["heightPx"])
                 && b * h > y
         });
-        let verdict = if annotated {
+        let verdict = if annotated || s.has_associated_files {
             "kept"
         } else if !boxes {
             "unknown"
@@ -409,6 +409,7 @@ mod tests {
             media: None,
             inspected: true,
             annotated: true,
+            has_associated_files: false,
             hidden_answers: Vec::new(),
             annotations: vec![[400., 300., 430., 320.]],
             complete: true,
