@@ -1167,8 +1167,7 @@ impl WorkspaceWindow {
             .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
-                v.reconcile_search_visibility(shown, cx);
-                v.set_pane_visible(shown);
+                v.reconcile_visibility(shown, cx);
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
@@ -6778,6 +6777,7 @@ impl Render for WorkspaceWindow {
             commands::Print => Action::Reader(Command::Print),
             commands::PrintCurrentPage => Action::Reader(Command::PrintCurrentPage),
             commands::ExportDocx => Action::Reader(Command::ExportDocx),
+            commands::ExportPdf => Action::ExportPdf,
             commands::ExportImages => Action::ExportImages,
             commands::ExportTiff => Action::ExportTiff,
             commands::ConvertDjvu => Action::ConvertDjvu,

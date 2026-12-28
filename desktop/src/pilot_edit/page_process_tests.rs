@@ -785,6 +785,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
 fn output_source(check: &Check) -> crate::output::Source {
     let pages = boxes(check);
     crate::output::Source {
+        preview: None,
         originals: Vec::new(),
         grant: crate::application::grant::Grant::acquire(current(check)).unwrap(),
         destination: check.edits.source(),
@@ -1239,7 +1240,7 @@ fn image_export_active_job_summary_names_the_actual_document() {
         };
         let mut saw_active = false;
         let result = export.run(
-            &source,
+            source.clone(),
             export
                 .choose(
                     &source,
@@ -1505,6 +1506,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
         let fixture = "../tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu";
         fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), &djvu).unwrap();
         let source = output::Source {
+            preview: None,
             originals: Vec::new(),
             grant: Grant::acquire(djvu.clone()).unwrap(),
             destination: djvu,
@@ -1524,7 +1526,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
         let strings = crate::shell::catalog::Strings::default();
         let chosen = export.choose(&source, pdf, &strings).unwrap();
         let stop = crate::jobs::Stop::default();
-        let made = export.run(&source, chosen, &stop, &strings, &mut |_, _| {});
+        let made = export.run(source, chosen, &stop, &strings, &mut |_, _| {});
         assert!(matches!(made, output::Outcome::Saved { .. }));
         // The conversion itself is done with the file when it opens.
         let opened = Grant::acquire(pdf.to_owned()).unwrap();

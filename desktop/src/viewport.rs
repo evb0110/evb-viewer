@@ -1391,9 +1391,14 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
+        }
+        self.set_pane_visible(shown);
+        if resumed {
+            self.refresh_pdf(false, cx);
         }
     }
 
@@ -1403,6 +1408,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();

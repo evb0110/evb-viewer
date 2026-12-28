@@ -37,7 +37,7 @@ pub(super) mod annotations;
 
 static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn next_export_outcome_seq() -> u64 {
+pub(super) fn next_export_outcome_seq() -> u64 {
     EXPORT_OUTCOME_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -658,8 +658,8 @@ impl Viewer {
             );
         }
         if let Some(path) = reveal.clone() {
-            // A converted DjVu is already open here.
-            if path.extension().is_none_or(|extension| extension != "pdf") {
+            // Offer to open the saved file alongside the source.
+            if !self.extraction_notice() {
                 let open_path = path.clone();
                 item = item.action(
                     ToastAction::new(
@@ -1105,7 +1105,7 @@ impl Viewer {
 
     /// The text catalog follows the working PDF and the review drafts. Visual
     /// annotation edits are applied separately only when rendering a page.
-    fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
+    pub(super) fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
         let shared = self.shared()?.read(cx);
         if shared.saving
             || shared.paging
@@ -1139,6 +1139,7 @@ impl Viewer {
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
+            preview: None,
             originals: shared.originals(),
             grant,
             destination: shared
@@ -1181,19 +1182,56 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.choose_layout(request, None, generation, window, cx)
+    }
+
+    pub(super) fn choose_layout(
+        &mut self,
+        request: output::Export,
+        clicked: Option<(output::PdfLayout, output::Source)>,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.targets_current(generation, cx) {
             return;
         }
-        let Some(source) = self.output_source(cx) else {
-            self.open_error("errors.export.writeFailed", None, cx);
-            return;
+        let (layout, source) = match clicked {
+            Some((layout, source)) => (Some(layout), source),
+            None => {
+                let Some(source) = self.output_source(cx) else {
+                    self.open_error("errors.export.writeFailed", None, cx);
+                    return;
+                };
+                (None, source)
+            }
         };
+        let revision = self.pdf_revision(cx);
         let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
+        let stem = if let Some(layout) = layout
+            && (source.components.is_none() || layout.imposed())
+        {
+            let key = if layout.print.layout != crate::layout::ViewMode::Single {
+                "print.layoutFacing"
+            } else if layout.imposed() || layout.marks {
+                "print.layoutLabel"
+            } else if request.pages.len() < source.total as usize {
+                "menu.pages"
+            } else {
+                "menu.copy"
+            };
+            format!(
+                "{stem} - {}",
+                cx.global::<Settings>().active.strings.text(key)
+            )
+        } else {
+            stem.into_owned()
+        };
         let suffix = request.format.suffix();
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
@@ -1210,10 +1248,17 @@ impl Viewer {
                 Ok(Ok(Some(path))) => {
                     // The drive can take its time to tell what is there.
                     let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        let chosen = request.choose(&source, &path, &strings);
-                        let chosen = chosen.and_then(|chosen| {
-                            output::in_time(&path, closed, &strings).map(|()| chosen)
-                        });
+                        let chosen = if let Some(layout) = layout {
+                            source
+                                .choose_copy(closed, path, &strings)
+                                .map(|copy| output::Chosen::Layout(copy, layout))
+                                .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
+                        } else {
+                            let chosen = request.choose(&source, &path, &strings);
+                            chosen.and_then(|chosen| {
+                                output::in_time(&path, closed, &strings).map(|()| chosen)
+                            })
+                        };
                         (chosen, source, request)
                     });
                     let (chosen, source, request) = chosen.await;
@@ -1231,6 +1276,10 @@ impl Viewer {
                             .shared()
                             .is_some_and(|s| s.read(cx).key == source.owner) =>
                     {
+                        if layout.is_some() && revision != viewer.pdf_revision(cx) {
+                            viewer.refresh_pdf(false, cx);
+                            return;
+                        }
                         if !viewer.targets_current(generation, cx) {
                             return;
                         }
@@ -1239,7 +1288,7 @@ impl Viewer {
                         if request.format == output::Format::Pdf && window.focused(cx) == previous {
                             window.focus(&viewer.focus, cx);
                         }
-                        viewer.run_output(source, request, chosen, cx);
+                        viewer.run_output(source, request, chosen, window, cx);
                     }
                     Ok(_) => {}
                     Err(()) => viewer.open_error("errors.export.writeFailed", None, cx),
@@ -1253,11 +1302,15 @@ impl Viewer {
         source: output::Source,
         request: output::Export,
         chosen: Result<output::Chosen, output::OutputNotice>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
         let stop = Stop::default();
         let count = request.pages.len() as u32;
+        let attempt = matches!(&chosen, Ok(output::Chosen::Layout(..)))
+            .then(|| self.suspend_pdf(None, window, cx))
+            .flatten();
         let pages = request.pages.clone();
         let format = request.format;
         let readers = cx
@@ -1274,7 +1327,7 @@ impl Viewer {
         self.record(
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
-        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+        self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
@@ -1282,9 +1335,10 @@ impl Viewer {
                 source.destination.clone(),
                 cx.background_executor(),
                 move || {
+                    let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
-                            request.run(&source, chosen, &stop, &strings, &mut |done, total| {
+                            request.run(source, chosen, &stop, &strings, &mut |done, total| {
                                 let _ = tx.unbounded_send((done, total));
                             })
                         }
@@ -1292,7 +1346,9 @@ impl Viewer {
                     };
                     drop(tx);
                     let opened = match &result {
-                        output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => {
+                        output::Outcome::Saved { paths, .. }
+                            if format == output::Format::Pdf && open_conversion =>
+                        {
                             Some(
                                 super::Opened::open(paths[0].clone(), None, readers, None)
                                     .map_err(|_| paths[0].clone()),
@@ -1305,8 +1361,14 @@ impl Viewer {
             );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let ((result, opened), ()) = futures::join!(work, progress);
-            let _ = viewer.update(cx, |viewer, cx| {
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
+                viewer.finish_pdf(
+                    attempt,
+                    !matches!(&result, output::Outcome::Saved { .. }),
+                    window,
+                    cx,
+                );
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     cx.notify();
                     return;
@@ -1326,6 +1388,7 @@ impl Viewer {
                 let mut detail = None;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
+                        signature_warning,
                         paths,
                         text_lost,
                         dpi_clamped,
@@ -1342,6 +1405,10 @@ impl Viewer {
                         {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
+                        }
+                        if signature_warning {
+                            summary.push_str(" · ");
+                            summary.push_str(strings.text("pageOps.rewrittenSignatures"));
                         }
                         output::append_conversion_notes(
                             &mut summary,
@@ -1370,7 +1437,7 @@ impl Viewer {
                         ));
                         detail = message.detail;
                         let retry = match format {
-                            output::Format::Pdf => Action::ConvertDjvu,
+                            output::Format::Pdf => Action::ExportPdf,
                             output::Format::MultipageTiff => Action::ExportTiff,
                             _ => Action::ExportImages,
                         };
@@ -1415,7 +1482,7 @@ impl Viewer {
         );
     }
 
-    fn prepare_print(
+    pub(super) fn prepare_print(
         &mut self,
         pages: Vec<u32>,
         generation: u64,
@@ -1433,11 +1500,12 @@ impl Viewer {
         if !self.targets_current(generation, cx) {
             return;
         }
-        let Some(source) = self.output_source(cx) else {
+        let Some(mut source) = self.output_source(cx) else {
             self.open_error("print.failed", None, cx);
             return;
         };
         let owner = source.owner;
+        let attempt = self.suspend_pdf(Some(&mut source), window, cx);
         let count = pages.len() as u32;
         let stop = Stop::default();
         self.export.outcome = None;
@@ -1475,11 +1543,13 @@ impl Viewer {
                     || !viewer.accepts_input()
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
+                    viewer.finish_pdf(attempt, true, window, cx);
                     viewer.print_cancelled(cx);
                     return;
                 }
                 match result {
-                    Ok((prepared, queues)) => {
+                    Ok((mut prepared, queues)) => {
+                        prepared.attempt = attempt;
                         let warning_pages: Vec<u32> =
                             prepared.warnings.iter().map(|w| w.page).collect();
                         viewer.record(serde_json::json!({
@@ -1495,7 +1565,10 @@ impl Viewer {
                             viewer.deliver_print(prepared, None, window, cx);
                         }
                     }
-                    Err(error) => viewer.print_failure(error, cx),
+                    Err(error) => {
+                        viewer.finish_pdf(attempt, true, window, cx);
+                        viewer.print_failure(error, cx)
+                    }
                 }
             });
         }));
@@ -1537,13 +1610,15 @@ impl Viewer {
         let running = Running::SystemPrint(Some(stop.clone()));
         #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
+        let attempt = prepared.attempt;
         self.export.running = Some((running, 0, prepared.sheets));
-        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+        self.export._task = Some(cx.spawn_in(_window,async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
                 prepared.deliver(printer, #[cfg(any(target_os="linux", windows))] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
-            let _ = viewer.update(cx, |viewer, cx| {
+            let _ = viewer.update_in(cx, |viewer,window, cx| {
                 viewer.export.running = None;
+                viewer.finish_pdf(attempt,result.is_err(),window,cx);
                 match result {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
@@ -1603,6 +1678,9 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let message = match error.code.as_str() {
             "no-service" => strings.text("print.noService").to_owned(),
+            "omitted" => strings
+                .text("print.missing")
+                .replace("{page}", &error.message),
             "denied" => strings.text("print.denied").to_owned(),
             _ => strings.text("print.failed").to_owned(),
         };
