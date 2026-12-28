@@ -92,18 +92,19 @@ if [ -n "$6" ]; then run_open "$6"; fi
 
 const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
 image_probe=yes
-observed=no
 probe() {
   remaining=$((deadline - SECONDS))
   cap=$(((patience + 1) / 2))
   [ "$remaining" -le "$cap" ] || remaining=$cap
-  [ "$remaining" -gt 0 ] && bounded "$remaining" "$@" 3<&0
+  [ "$remaining" -gt 0 ] || return 124
+  bounded "$remaining" "$@" 3<&0
 }
 query() {
   printf '%s' "$plist" | probe /usr/bin/xmllint --nonet --xpath "$1" -
 }
 opened() {
-  [ "$observed" = yes ] || failed="Could not confirm that macOS opened the image"
+  [ "$SECONDS" -lt "$deadline" ] || return 1
+  failed="Could not confirm that macOS opened the image"
   plist=$(probe hdiutil info -plist </dev/null) || return 1
   images='/plist/dict/key[.="images"]/following-sibling::*[1][self::array]'
   mounted="$images/dict[key[.='system-entities']/following-sibling::*[1]/dict/key[.='mount-point']/following-sibling::*[1][self::string and string-length(.)>0]]"
@@ -113,10 +114,10 @@ opened() {
   index=1
   while [ "$index" -le "$count" ]; do
     path=$(query "string(($paths)[$index])") || return 1
-    [ "$path" -ef "$1" ] && return 0
+    probe /bin/test "$path" -ef "$1"
+    case $? in 0) return 0 ;; 1) ;; *) return 1 ;; esac
     index=$((index + 1))
   done
-  observed=yes
   failed=$missing
   return 1
 }
