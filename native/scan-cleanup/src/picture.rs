@@ -8,15 +8,18 @@ use scan_primitives::{
         close, dilate, dilate_gray, erode_gray, fill_gray_holes, reconstruct_gray_by_erosion,
     },
     threshold::{
-        mokji_threshold, otsu_threshold, threshold_global, threshold_local, LocalThreshold, DEFAULT_MOKJI_MAX_EDGE_WIDTH,
-        DEFAULT_MOKJI_MIN_EDGE_MAGNITUDE,
+        mokji_threshold, otsu_threshold, threshold_global, threshold_local, LocalThreshold,
+        DEFAULT_MOKJI_MAX_EDGE_WIDTH, DEFAULT_MOKJI_MIN_EDGE_MAGNITUDE,
     },
     BinaryImage, ComponentMap, GrayImage,
 };
 
 use std::cell::OnceCell;
 
-pub(crate) fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'a BinaryImage {
+pub(crate) fn resolve_wolf_25<'a>(
+    cell: &'a OnceCell<BinaryImage>,
+    image: &GrayImage,
+) -> &'a BinaryImage {
     cell.get_or_init(|| {
         threshold_local(
             image,
@@ -46,15 +49,26 @@ pub(crate) struct LeafPictureEvidence<'a> {
 impl<'a> LeafPictureEvidence<'a> {
     pub(crate) fn new(source: &'a GrayImage, wolf: &'a OnceCell<BinaryImage>) -> Self {
         Self {
-            source, wolf, borders: OnceCell::new(), gutter: OnceCell::new(),
+            source,
+            wolf,
+            borders: OnceCell::new(),
+            gutter: OnceCell::new(),
             #[cfg(test)]
             border_passes: std::cell::Cell::new(0),
         }
     }
 
-    pub(crate) fn detect(&self, dpi: f64, calibration: PageCalibration, tone: &BinaryImage) -> BinaryImage {
+    pub(crate) fn detect(
+        &self,
+        dpi: f64,
+        calibration: PageCalibration,
+        tone: &BinaryImage,
+    ) -> BinaryImage {
         detect_picture_mask_with_continuous_tone_using(
-            self.source, dpi, calibration, tone,
+            self.source,
+            dpi,
+            calibration,
+            tone,
             |candidate| self.qualify(candidate, None, None),
         )
     }
@@ -65,7 +79,10 @@ impl<'a> LeafPictureEvidence<'a> {
         text: Option<(&BinaryImage, &BinaryImage, &BinaryImage)>,
         fold: Option<LeafFoldContext<'_>>,
     ) -> BinaryImage {
-        debug_assert_eq!((self.source.width(), self.source.height()), (candidate.width(), candidate.height()));
+        debug_assert_eq!(
+            (self.source.width(), self.source.height()),
+            (candidate.width(), candidate.height())
+        );
         if candidate.count_black() == 0 {
             return BinaryImage::new(candidate.width(), candidate.height());
         }
@@ -73,7 +90,8 @@ impl<'a> LeafPictureEvidence<'a> {
             #[cfg(test)]
             self.border_passes.set(self.border_passes.get() + 1);
             crate::edge_artifacts::border_artifact_mask_from_binary(
-                self.source, resolve_wolf_25(self.wolf, self.source),
+                self.source,
+                resolve_wolf_25(self.wolf, self.source),
             )
         });
         let gutter = *self.gutter.get_or_init(|| gutter_shadow(self.source));
@@ -147,7 +165,10 @@ pub(crate) fn detect_picture_mask_with_continuous_tone_with_wolf(
     precomputed_wolf: Option<&BinaryImage>,
 ) -> BinaryImage {
     detect_picture_mask_with_continuous_tone_using(
-        source, raster_dpi, calibration, continuous_tone,
+        source,
+        raster_dpi,
+        calibration,
+        continuous_tone,
         |candidate| qualify_picture_owner_with_wolf(source, candidate, None, precomputed_wolf),
     )
 }
@@ -1383,7 +1404,12 @@ pub(crate) fn qualify_picture_owner_for_leaf(
     };
     let measured_gutter = gutter_shadow(source);
     qualify_picture_owner_using_edges(
-        source, candidate, text_evidence, leaf_fold, &border_artifacts, measured_gutter,
+        source,
+        candidate,
+        text_evidence,
+        leaf_fold,
+        &border_artifacts,
+        measured_gutter,
     )
 }
 
@@ -2336,9 +2362,16 @@ mod tests {
         let raw = LeafPictureEvidence::new(&page, &wolf);
         let old_wolf = resolve_wolf_25(&wolf, &page);
         let automatic = raw.detect(300.0, calibration, &tone);
-        assert_eq!(automatic, detect_picture_mask_with_continuous_tone_with_wolf(
-            &page, 300.0, calibration, &tone, Some(old_wolf),
-        ));
+        assert_eq!(
+            automatic,
+            detect_picture_mask_with_continuous_tone_with_wolf(
+                &page,
+                300.0,
+                calibration,
+                &tone,
+                Some(old_wolf),
+            )
+        );
         let candidate = BinaryImage::from_fn_parallel(page.width(), page.height(), |x, y| {
             (15..105).contains(&x) && (18..116).contains(&y)
                 || (185..250).contains(&x) && (35..155).contains(&y)

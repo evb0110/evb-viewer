@@ -3,8 +3,8 @@
 use super::*;
 use crate::background::IlluminationPreparation;
 use crate::edge_artifacts::drop_acquisition_owned_components;
-use crate::protocol::manifest_v3::ContentBlockEvidence;
 use crate::picture::{resolve_wolf_25, LeafPictureEvidence};
+use crate::protocol::manifest_v3::ContentBlockEvidence;
 use std::cell::OnceCell;
 
 pub(crate) struct PageAnalysisInput<'a, 'p> {

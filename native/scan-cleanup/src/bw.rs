@@ -6508,7 +6508,10 @@ fn despeckle_connected_impl_with_map(
     DespeckleOutcome {
         image: components.retain(|component| keep[component.label as usize]),
         fallback,
-        all_kept: components.components().iter().all(|component| keep[component.label as usize]),
+        all_kept: components
+            .components()
+            .iter()
+            .all(|component| keep[component.label as usize]),
     }
 }
 
@@ -8069,8 +8072,7 @@ mod tests {
         assert!(black_count(&outcome.image) > 0);
         // Historical content fallback is the unmodified input. Its first
         // component map is exactly the map the old semantic pass relabelled.
-        let (cleaned, map) =
-            despeckle_connected_calibrated_with_map(&image, 300.0, calibration);
+        let (cleaned, map) = despeckle_connected_calibrated_with_map(&image, 300.0, calibration);
         assert_eq!(cleaned, image);
         let map = map.expect("fallback must hand on the existing component map");
         let relabelled = ComponentMap::from_binary(&cleaned);
@@ -8104,9 +8106,18 @@ mod tests {
             let calibration =
                 PageCalibration::estimate_from_binary(&image, 300.0, CalibrationConfig::default());
             let old = despeckle_connected_impl(
-                &image, None, 300.0, calibration, DespeckleLevel::Normal, true,
+                &image,
+                None,
+                300.0,
+                calibration,
+                DespeckleLevel::Normal,
+                true,
             );
-            let expected = if old.fallback { image.clone() } else { old.image };
+            let expected = if old.fallback {
+                image.clone()
+            } else {
+                old.image
+            };
             let (cleaned, map) =
                 despeckle_connected_calibrated_with_map(&image, 300.0, calibration);
             assert_eq!(cleaned, expected);

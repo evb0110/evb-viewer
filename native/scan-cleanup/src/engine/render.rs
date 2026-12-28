@@ -53,8 +53,7 @@ use crate::{
     io::png::RgbImage,
     mrc::derive_halftone_zones_with_wolf,
     picture::{
-        apply_manual_zones, detect_continuous_tone_mask,
-        extend_picture_mask_for_content,
+        apply_manual_zones, detect_continuous_tone_mask, extend_picture_mask_for_content,
         flat_graphic_tone_preservation_alpha, photo_tone_preservation_alpha,
         qualify_picture_owner_for_leaf, rectangularize_corroborated_photos,
         refine_line_art_preservation_alpha, refine_tone_preservation_alpha,

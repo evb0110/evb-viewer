@@ -201,7 +201,12 @@ fn detect_content_at_analysis_scale(
     precomputed_wolf: Option<&BinaryImage>,
 ) -> ContentScan {
     detect_content_at_analysis_scale_with_reuse(
-        working, picture_mask, purpose, calibration, precomputed_wolf, true,
+        working,
+        picture_mask,
+        purpose,
+        calibration,
+        precomputed_wolf,
+        true,
     )
 }
 
@@ -647,22 +652,23 @@ fn detect_content_at_analysis_scale_with_reuse(
     if let Some(qualification) = early_picture_qualification.as_ref() {
         artifact_free_binary = artifact_free_binary.or(&qualification.structured_text);
     }
-    let (despeckled, semantic_map) = if reuse_semantic_map && matches!(purpose, ContentAnalysisPurpose::Semantic) {
-        despeckle_connected_calibrated_with_map(
-            &artifact_free_binary,
-            calibration.content_despeckle_dpi(),
-            calibration,
-        )
-    } else {
-        (
-            despeckle_connected_calibrated(
+    let (despeckled, semantic_map) =
+        if reuse_semantic_map && matches!(purpose, ContentAnalysisPurpose::Semantic) {
+            despeckle_connected_calibrated_with_map(
                 &artifact_free_binary,
                 calibration.content_despeckle_dpi(),
                 calibration,
-            ),
-            None,
-        )
-    };
+            )
+        } else {
+            (
+                despeckle_connected_calibrated(
+                    &artifact_free_binary,
+                    calibration.content_despeckle_dpi(),
+                    calibration,
+                ),
+                None,
+            )
+        };
     let cleaned = match purpose {
         ContentAnalysisPurpose::Semantic => despeckled,
         ContentAnalysisPurpose::Crop { .. } => {
@@ -7282,7 +7288,12 @@ mod tests {
             let calibration = PageCalibration::estimate(&page, 300.0, CalibrationConfig::default());
             let scan = |reuse| {
                 let ContentScan::Semantic(evidence) = detect_content_at_analysis_scale_with_reuse(
-                    &page, None, ContentAnalysisPurpose::Semantic, calibration, None, reuse,
+                    &page,
+                    None,
+                    ContentAnalysisPurpose::Semantic,
+                    calibration,
+                    None,
+                    reuse,
                 ) else {
                     unreachable!()
                 };
@@ -7294,7 +7305,10 @@ mod tests {
             assert_eq!(old.median_line_height, new.median_line_height);
             assert_eq!(old.text_mask, new.text_mask);
             assert_eq!(old.text_vicinity_mask, new.text_vicinity_mask);
-            assert_eq!(format!("{:?}", old.protected_blocks), format!("{:?}", new.protected_blocks));
+            assert_eq!(
+                format!("{:?}", old.protected_blocks),
+                format!("{:?}", new.protected_blocks)
+            );
         }
     }
 
