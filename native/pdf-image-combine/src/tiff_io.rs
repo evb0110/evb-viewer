@@ -296,33 +296,32 @@ fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn probe_tiff_decoded_bytes(bytes: &[u8], max_tiff_frames: usize) -> (u64, u64) {
-    if verify_tiff_ifd_chain(&mut Cursor::new(bytes), "in-memory TIFF", max_tiff_frames).is_err() {
-        return (bytes.len() as u64, 0);
-    }
-    let Ok(mut decoder) = Decoder::new(BufReader::new(Cursor::new(bytes))) else {
-        return (bytes.len() as u64, 0);
-    };
-    let mut max_frame = bytes.len() as u64;
-    let mut profile_total = 0u64;
-    let mut frames = 0usize;
-    while frames < max_tiff_frames {
-        let Ok((width, height)) = decoder.dimensions() else {
-            break;
-        };
+pub(crate) fn probe_tiff_weight(bytes: &[u8], budget: u64) -> Option<u64> {
+    let mut decoder = Decoder::new(BufReader::new(Cursor::new(bytes))).ok()?;
+    let mut weight = bytes.len() as u64;
+    // Workers keep the entire book until its turn in the ordered writer.
+    for _ in 0..DEFAULT_MAX_TIFF_FRAMES {
+        let (w, h) = decoder.dimensions().ok()?;
         let orientation = read_tiff_orientation(&mut decoder);
-        let Ok(color_type) = resolve_tiff_pdf_color_type(&mut decoder) else {
-            break;
-        };
-        let decoded = estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
-        max_frame = max_frame.max(decoded);
-        profile_total = profile_total.saturating_add(tiff_profile_len(&mut decoder));
-        frames += 1;
-        if !decoder.more_images() || decoder.next_image().is_err() {
-            break;
+        let color = resolve_tiff_pdf_color_type(&mut decoder).ok()?;
+        weight = weight
+            .checked_add(estimate_tiff_frame_decode_bytes(w, h, color, orientation))?
+            .checked_add(estimate_tiff_pdf_encoded_stream_upper_bound(
+                w,
+                h,
+                color,
+                orientation,
+            ))?
+            .checked_add(tiff_profile_len(&mut decoder))?;
+        if weight > budget {
+            return None;
         }
+        if !decoder.more_images() {
+            return Some(weight);
+        }
+        decoder.next_image().ok()?;
     }
-    (max_frame.saturating_add(profile_total), profile_total)
+    None
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -662,10 +661,9 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
 
         let (width, height) = decoder.dimensions().map_err(|err| failed(err.into()))?;
         let orientation = read_tiff_orientation(&mut decoder);
-        let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder, orientation).unwrap_or_else(|| {
-            let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
-            (dpi, dpi)
-        });
+        let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
+        let (dpi_x, dpi_y) =
+            read_tiff_dpi_axes(&mut decoder, orientation, dpi).unwrap_or((dpi, dpi));
         let color_type = resolve_tiff_pdf_color_type(&mut decoder).map_err(failed)?;
         assert_pixel_limit(width, height, frame_pixel_limit(color_type, max_pixels))
             .map_err(failed)?;
@@ -1681,15 +1679,13 @@ fn orient_tiff_pixels(
 fn read_tiff_dpi_axes<R: Read + Seek>(
     decoder: &mut Decoder<R>,
     orientation: u16,
+    nominal: f64,
 ) -> Option<(f64, f64)> {
-    let scale = match decoder
-        .find_tag_unsigned::<u16>(Tag::ResolutionUnit)
-        .ok()
-        .flatten()
-        .unwrap_or(2)
-    {
-        2 => 1.0,
-        3 => CM_PER_INCH,
+    // TIFF 6.0 defaults an omitted ResolutionUnit to inches.
+    let unit = decoder.find_tag_unsigned::<u16>(Tag::ResolutionUnit).ok()?;
+    let scale = match unit {
+        Some(1 | 2) | None => 1.0,
+        Some(3) => CM_PER_INCH,
         _ => return None,
     };
     let mut resolution = |tag| {
@@ -1698,14 +1694,24 @@ fn read_tiff_dpi_axes<R: Read + Seek>(
             .ok()
             .flatten()
             .and_then(tiff_resolution_value_to_f64)
-            .map(|value| value * scale)
-            .filter(|dpi| (0.5..=f64::from(u32::MAX)).contains(dpi))
+            .map(|v| v * scale)
+            .filter(|v| *v > 0.0 && (unit == Some(1) || (0.5..=f64::from(u32::MAX)).contains(v)))
     };
-    match (resolution(Tag::XResolution), resolution(Tag::YResolution)) {
-        (Some(x), Some(y)) if swaps_tiff_axes(orientation) => Some((y, x)),
-        (Some(x), Some(y)) => Some((x, y)),
-        (Some(dpi), None) | (None, Some(dpi)) => Some((dpi, dpi)),
-        (None, None) => None,
+    let x = resolution(Tag::XResolution);
+    let y = resolution(Tag::YResolution);
+    let (x, y) = if unit == Some(1) {
+        let ratio = x? / y?;
+        if !(0.05..=20.0).contains(&ratio) {
+            return None;
+        }
+        (nominal * ratio, nominal)
+    } else {
+        (x.or(y)?, y.or(x)?)
+    };
+    if swaps_tiff_axes(orientation) {
+        Some((y, x))
+    } else {
+        Some((x, y))
     }
 }
 

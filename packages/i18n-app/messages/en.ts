@@ -461,6 +461,7 @@ export default {
         singlePage: 'Single Page',
         facingPages: 'Facing Pages',
         facingWithFirstSingle: 'Facing (First Page Single)',
+        rightToLeftPages: 'Right-to-Left Pages',
         continuousScroll: 'Continuous Scroll',
         handTool: 'Hand Tool',
         textSelect: 'Text Select',
@@ -1421,6 +1422,7 @@ export default {
             failed: 'These settings could not be saved. They apply until you close the document.',
         },
         notSavedYet: 'Not saved yet.',
+        waitingCopyKept: 'The waiting copy is kept until it can be verified.',
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',
@@ -2651,6 +2653,7 @@ export default {
         channel: 'Update channel',
         stable: 'Stable',
         nightly: 'Nightly',
+        getNightly: 'Get Nightly versions',
         channelHelp: 'Nightly builds get the latest changes first but may be less reliable.',
         androidChannelHelp: 'Switching channels keeps your files and settings. Nightly includes changes still being tested.',
         waitForStable: 'You’ll stay on {version} until a newer stable version is available.',

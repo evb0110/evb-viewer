@@ -533,6 +533,7 @@ export default {
             failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
+        waitingCopyKept: 'La copie en attente est conservée jusqu’à sa vérification.',
         openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
@@ -1107,6 +1108,7 @@ export default {
         singlePage: 'Page unique',
         facingPages: 'Pages en vis-à-vis',
         facingWithFirstSingle: 'Vis-à-vis (première page seule)',
+        rightToLeftPages: 'Pages de droite à gauche',
         continuousScroll: 'Défilement continu',
         handTool: 'Outil main',
         textSelect: 'Sélection de texte',
@@ -2701,6 +2703,7 @@ export default {
         channel: 'Canal de mise à jour',
         stable: 'Stable',
         nightly: 'Nightly',
+        getNightly: 'Recevoir les versions Nightly',
         channelHelp: 'Les versions Nightly intègrent les dernières nouveautés, mais peuvent être moins fiables.',
         androidChannelHelp:
             'Changer de canal conserve vos fichiers et paramètres. Nightly contient des nouveautés encore en cours de test.',

@@ -535,6 +535,7 @@ export default {
             failed: 'Non è stato possibile salvare queste impostazioni. Valgono finché non chiudi il documento.',
         },
         notSavedYet: 'Non ancora salvato.',
+        waitingCopyKept: 'La copia in attesa viene conservata finché non sarà possibile verificarla.',
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',
         outputClosedBeforeSaveAs:
             'Salva con nome non è più disponibile da questa notifica. Usa Salva con nome nella scheda del PDF pulito oppure riapri il PDF.',
@@ -1102,6 +1103,7 @@ export default {
         singlePage: 'Pagina singola',
         facingPages: 'Pagine affiancate',
         facingWithFirstSingle: 'Affiancate (prima pagina singola)',
+        rightToLeftPages: 'Pagine da destra a sinistra',
         continuousScroll: 'Scorrimento continuo',
         handTool: 'Strumento mano',
         textSelect: 'Selezione testo',
@@ -2688,6 +2690,7 @@ export default {
         channel: 'Canale di aggiornamento',
         stable: 'Stabile',
         nightly: 'Nightly',
+        getNightly: 'Ricevi le versioni Nightly',
         channelHelp: 'Le versioni Nightly includono le ultime novità, ma possono essere meno affidabili.',
         androidChannelHelp: 'Cambiando canale, conservi file e impostazioni. Nightly include modifiche ancora in fase di prova.',
         waitForStable: 'La versione {version} resterà installata finché non sarà disponibile una versione stabile più recente.',

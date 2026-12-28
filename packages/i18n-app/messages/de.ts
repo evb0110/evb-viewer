@@ -540,6 +540,7 @@ export default {
             failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
+        waitingCopyKept: 'Die wartende Kopie bleibt erhalten, bis sie geprüft werden kann.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
             '„Speichern unter“ ist über diese Benachrichtigung nicht mehr verfügbar. Verwenden Sie „Speichern unter“ im Tab des bereinigten PDFs oder öffnen Sie das PDF erneut.',
@@ -1109,6 +1110,7 @@ export default {
         singlePage: 'Einzelseite',
         facingPages: 'Doppelseiten',
         facingWithFirstSingle: 'Doppelseiten (erste Seite einzeln)',
+        rightToLeftPages: 'Seiten von rechts nach links',
         continuousScroll: 'Fortlaufend scrollen',
         handTool: 'Hand-Werkzeug',
         textSelect: 'Textauswahl',
@@ -2707,6 +2709,7 @@ export default {
         channel: 'Update-Kanal',
         stable: 'Stabil',
         nightly: 'Nightly',
+        getNightly: 'Nightly-Versionen erhalten',
         channelHelp: 'Nightly-Versionen enthalten die neuesten Änderungen, können aber weniger zuverlässig sein.',
         androidChannelHelp:
             'Beim Kanalwechsel bleiben Dateien und Einstellungen erhalten. Nightly enthält Änderungen, die noch getestet werden.',

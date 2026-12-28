@@ -533,6 +533,7 @@ export default {
             failed: 'No se pudieron guardar estos ajustes. Se aplican hasta que cierres el documento.',
         },
         notSavedYet: 'Aún sin guardar.',
+        waitingCopyKept: 'La copia pendiente se conserva hasta que se pueda verificar.',
         openResultFailed: 'El PDF limpio no se pudo abrir',
         outputClosedBeforeSaveAs:
             'Guardar como ya no está disponible desde esta notificación. Usa Guardar como en la pestaña del PDF limpio o vuelve a abrir el PDF.',
@@ -1100,6 +1101,7 @@ export default {
         singlePage: 'Página única',
         facingPages: 'Páginas enfrentadas',
         facingWithFirstSingle: 'Enfrentadas (primera página sola)',
+        rightToLeftPages: 'Páginas de derecha a izquierda',
         continuousScroll: 'Desplazamiento continuo',
         handTool: 'Herramienta de mano',
         textSelect: 'Seleccionar texto',
@@ -2681,6 +2683,7 @@ export default {
         channel: 'Canal de actualizaciones',
         stable: 'Estable',
         nightly: 'Nightly',
+        getNightly: 'Recibir versiones Nightly',
         channelHelp: 'Las versiones Nightly incluyen los últimos cambios, pero pueden ser menos fiables.',
         androidChannelHelp: 'Cambiar de canal conserva tus archivos y ajustes. Nightly incluye cambios que aún se están probando.',
         waitForStable: 'Seguirás usando la versión {version} hasta que haya una versión estable más reciente.',

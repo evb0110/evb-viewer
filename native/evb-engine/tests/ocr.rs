@@ -1631,6 +1631,130 @@ fn ocr_reports_every_page_without_recognized_text_including_empty_pages() {
     }
 }
 
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[test]
+fn ocr_search_and_selection_follow_the_print_after_reopening() {
+    use evb_pdf_reader::{
+        pdf_source::viewer::{ReaderQuery, ViewerSourceSession},
+        viewer_text::TextOptions,
+    };
+    let Some(eng) = read_model("eng") else {
+        return;
+    };
+    for degrees in [7.0_f64, -7., 100., 0., 4.] {
+        let (s, c) = (-degrees).to_radians().sin_cos();
+        let (x, y) = if degrees == 100. {
+            (500., 720.)
+        } else {
+            (40., 520.)
+        };
+        let mut options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+        let (inputs, word) = if degrees == 4. {
+            let (Some(ell), Some(grc)) = (read_model("ell"), read_model("grc")) else {
+                continue;
+            };
+            let png =
+                read_fixture("tests/fixtures/electron/greek-sublanguage/ell-registry-200ppi.png");
+            let image = evb_raster_io::decode_png_gray(
+                &png[..],
+                evb_raster_io::DecodeLimits {
+                    max_pixels: 1_000_000,
+                    max_dimension: 2000,
+                    max_compressed_bytes: 1_000_000,
+                },
+            )
+            .unwrap();
+            let mut content = format!("q {c} {s} {} {c} {x} {y} cm 540 0 0 144 0 -144 cm BI /W 1654 /H 440 /BPC 8 /CS /G /F /AHx ID\n", -s);
+            for byte in image.data() {
+                write!(content, "{byte:02x}").unwrap();
+            }
+            content.push_str(">\nEI Q");
+            options.models = vec!["ell".into(), "grc".into()];
+            options.pages = OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["ell".into()],
+            };
+            (
+                vec![letters_without_unicode(content.as_bytes()), ell, grc],
+                "σελίδα",
+            )
+        } else {
+            let content = format!(
+                "BT /F2 16 Tf {c} {s} {} {c} {x} {y} Tm 32 TL \
+                (the quiet archive records each measurement) Tj T* \
+                (a reader can follow the numbered route) Tj T* \
+                (clear pages keep every line in order) Tj T* \
+                (tilted scans need accurate word boxes) Tj T* \
+                (every rotated line stays readable now) Tj T* \
+                (accurate coordinates survive turn and tilt) Tj ET",
+                -s
+            );
+            (
+                vec![letters_without_unicode(content.as_bytes()), eng.clone()],
+                "archive",
+            )
+        };
+        let host = MemoryHost::new(inputs, 1);
+        let report = run(&host, &options).unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written, "{degrees}° {report:?}");
+        let pdf = host.output().unwrap();
+        let mut reader =
+            ViewerSourceSession::persistent_decrypting(&pdf[..], pdf.len() as u64).unwrap();
+        let bytes = reader
+            .execute_reader_query(
+                ReaderQuery::Text {
+                    page_number: 1,
+                    options: TextOptions {
+                        omit_unmapped_text: true,
+                        include_char_metrics: true,
+                        ..TextOptions::default()
+                    },
+                },
+                Some(""),
+            )
+            .unwrap();
+        let text: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let items = text["content"]["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| {
+                let value = item["str"].as_str().unwrap_or_default();
+                evb_pdf_search::match_page_window(value, word, false, true, false, 1, None)
+                    .unwrap()
+                    .match_count
+                    == 1
+            })
+            .unwrap_or_else(|| panic!("missing {word} at {degrees}°"));
+        let [a, b, _, _, left, bottom]: [f64; 6] =
+            serde_json::from_value(item["transform"].clone()).unwrap();
+        let width = item["width"].as_f64().unwrap();
+        let along = (left - x) * c + (bottom - y) * s;
+        let across = (bottom - y) * c - (left - x) * s;
+        assert!(
+            (b.atan2(a).to_degrees() + degrees).abs() < 1.,
+            "{degrees}° {item}"
+        );
+        // The Greek second word spans x=215..313 on the 1654 px scan.
+        // The English positions use the printed 16 pt Helvetica advances.
+        let (start, end, baseline) = if degrees == 4. {
+            (70., 102., -32.)
+        } else {
+            (66., 117., 0.)
+        };
+        assert!(
+            (along - start).abs() < 5.
+                && (along + width - end).abs() < 6.
+                && (across - baseline).abs() < 4.,
+            "{degrees}° {item} along={along} across={across}"
+        );
+        if degrees == 0. {
+            let checkpoint: OcrCheckpoint =
+                serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+            assert_eq!(checkpoint.layer.unwrap().preprocess_inverse, None);
+        }
+    }
+}
+
 #[test]
 fn a_scanned_letter_beside_long_typed_notes_is_selected() {
     use OcrSupersessionPolicy::{MissingOnly, ReplaceAll};
