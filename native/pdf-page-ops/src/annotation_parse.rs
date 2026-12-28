@@ -145,6 +145,8 @@ pub(crate) enum AnnotationRelationship {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PdfAnnotationParseHighlight {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u64,
     pub(crate) object_number: u64,
     pub(crate) generation_number: u64,
@@ -1015,11 +1017,13 @@ fn parse_note_entry(
     if annotation_is_hidden(document, dict)? {
         return Err("Note is hidden".to_string());
     }
-    let read_only = force_read_only || annotation_is_restricted(document, dict)?;
+    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    let read_only = force_read_only
+        || annotation_is_restricted(document, dict)?
+        || rich_only(document, dict, &contents)?;
     let rect = read_annotation_rect(document, dict)?;
     let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
         .map_err(|error| error.to_string())?;
-    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
     let color = read_annotation_color(document, dict);
     let open = read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
@@ -1259,7 +1263,15 @@ where
             let replies = replies?;
             let target = match &mut entry {
                 PdfAnnotationParseEntry::TextBox(parent) => &mut parent.replies,
-                PdfAnnotationParseEntry::Highlight(parent) => &mut parent.replies,
+                PdfAnnotationParseEntry::Highlight(parent) => {
+                    if !reply_refs.is_empty() {
+                        parent.recovery_data = Some(
+                            capture_note_recovery(document, (object_id, page_index), &reply_refs)
+                                .map_err(|error| error.to_string())?,
+                        );
+                    }
+                    &mut parent.replies
+                }
                 PdfAnnotationParseEntry::Stamp(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Shape(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) if parent.read_only => &mut parent.replies,
@@ -1551,7 +1563,12 @@ fn parse_highlight_entry(
         .to_string()
     });
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
+    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    if rich_only(document, dict, &contents)? {
+        return Err("Text markup has rich text without plain text contents".into());
+    }
     Ok(PdfAnnotationParseHighlight {
+        recovery_data: None,
         replies: Vec::new(),
         page_index,
         object_number: u64::from(object_id.0),
@@ -1565,8 +1582,25 @@ fn parse_highlight_entry(
         quad_points,
         color,
         opacity: read_shape_opacity(document, dict),
-        contents: read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default(),
+        contents,
     })
+}
+
+pub(crate) fn rich_only(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+    text: &str,
+) -> std::result::Result<bool, String> {
+    if !text.is_empty() {
+        return Ok(false);
+    }
+    if resolve_optional(document, dict, b"RC")?.is_some() {
+        return Ok(true);
+    }
+    let Some(Object::Dictionary(popup)) = resolve_optional(document, dict, b"Popup")? else {
+        return Ok(false);
+    };
+    Ok(resolve_optional(document, popup, b"RC")?.is_some())
 }
 
 fn parse_highlight_quad_points(
@@ -3993,6 +4027,7 @@ mod tests {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    recovery_data: None,
                     subtype: "Highlight".to_string(),
                     page_index: 0,
                     marker_rect: MarkerRect {

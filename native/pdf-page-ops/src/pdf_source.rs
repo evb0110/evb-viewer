@@ -777,6 +777,7 @@ impl<'a> MutationLoadPlan<'a> {
         if let Some(markup) = &mutations.markup {
             for hint in &markup.hints {
                 touched_pages.insert(hint.page_index);
+                has_note_recovery |= hint.recovery_data.is_some();
                 if let Some(id) = hint.annotation_id.as_deref().and_then(parse_pdf_object_ref) {
                     addressed_annotations.push(id);
                 }

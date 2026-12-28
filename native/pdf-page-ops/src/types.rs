@@ -569,6 +569,8 @@ pub(crate) struct PlacedImage {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MarkupSubtypeHint {
+    #[serde(default)]
+    pub(crate) recovery_data: Option<String>,
     pub(crate) subtype: String,
     pub(crate) page_index: u32,
     #[serde(deserialize_with = "deserialize_mark_on_page")]

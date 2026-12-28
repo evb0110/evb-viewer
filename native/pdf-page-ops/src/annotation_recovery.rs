@@ -119,6 +119,13 @@ fn capture_annotation_graph(
             }
             if annotation_seen.contains(&reference) {
                 dict.remove(b"P");
+                if let Ok(Object::Dictionary(popup)) = dict.get_mut(b"Popup") {
+                    popup.remove(b"P");
+                }
+                // Markup always receives fresh paint for its current quads and colour.
+                if reference == root && canonical_markup_subtype(dict).is_some() {
+                    dict.remove(b"AP");
+                }
             }
             if appearance_only && reference == root {
                 for key in TEXT_BOX_METADATA_FIELDS {
@@ -404,6 +411,10 @@ fn inspect_recovery_object_with_limit(
 }
 
 pub(crate) fn decode_note_recovery(data: &str) -> Result<Document> {
+    decode_recovery(data, false)
+}
+
+fn decode_recovery(data: &str, markup: bool) -> Result<Document> {
     if data.is_empty() || data.len() > MAX_RECOVERY_BYTES * 2 || !data.len().is_multiple_of(2) {
         return Err("Invalid note recovery graph size".into());
     }
@@ -428,10 +439,12 @@ pub(crate) fn decode_note_recovery(data: &str) -> Result<Document> {
         return Err("Note recovery graph exceeds the object ceiling".into());
     }
     let root = graph.trailer.get(b"Root")?.as_reference()?;
-    if !matches!(
-        annotation_subtype(graph.get_dictionary(root)?).as_str(),
-        "text" | "freetext"
-    ) {
+    let dict = graph.get_dictionary(root)?;
+    if markup {
+        if canonical_markup_subtype(dict).is_none() {
+            return Err("Markup recovery root is not text markup".into());
+        }
+    } else if !matches!(annotation_subtype(dict).as_str(), "text" | "freetext") {
         return Err("Note recovery root is not a note".into());
     }
     let members = recovery_members(&graph)?;
@@ -485,24 +498,18 @@ fn remap_recovery_object(object: &mut Object, refs: &HashMap<ObjectId, ObjectId>
 /// /Parent links. Retired PDF references are never resurrected as identities.
 /// Each annotation returns to its own page, as far from the note's page as it
 /// was, found through `pages` in the document being written.
-pub(crate) fn restore_note_recovery<S: PdfObjectStore>(
+pub(crate) fn restore_thread<S: PdfObjectStore>(
     document: &mut S,
     data: &str,
-    (root, popup): (ObjectId, ObjectId),
+    (root, popup): (ObjectId, Option<ObjectId>),
     page_number: u32,
     pages: &PageLookup<'_>,
 ) -> Result<Vec<(ObjectId, ObjectId)>> {
-    let graph = decode_note_recovery(data)?;
-    restore_recovery_graph(
-        document,
-        &graph,
-        root,
-        Some(popup),
-        |document: &S, offset| {
-            let number = u32::try_from(i64::from(page_number) + offset).unwrap_or(0);
-            pages.page_id(document, number)
-        },
-    )
+    let graph = decode_recovery(data, popup.is_none())?;
+    restore_recovery_graph(document, &graph, root, popup, |document: &S, offset| {
+        let number = u32::try_from(i64::from(page_number) + offset).unwrap_or(0);
+        pages.page_id(document, number)
+    })
 }
 
 fn restore_recovery_graph<S: PdfObjectStore>(

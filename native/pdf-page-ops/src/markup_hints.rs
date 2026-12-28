@@ -437,6 +437,10 @@ pub(crate) fn merge_subtype_hints(
     incoming: &MarkupSubtypeHint,
 ) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
+        recovery_data: existing
+            .recovery_data
+            .clone()
+            .or_else(|| incoming.recovery_data.clone()),
         subtype: existing.subtype.clone(),
         page_index: existing.page_index,
         marker_rect: existing.marker_rect,
