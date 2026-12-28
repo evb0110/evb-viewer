@@ -688,7 +688,14 @@ mod tests {
             if label == "left-edge-40-black-cols" {
                 assert!(!is_effectively_blank(&gray, dpi));
                 assert!(leaf_interior_is_blank(&gray, dpi));
-                assert!(policy.effectively_blank);
+                // The empty interior nominates this leaf. Only independent
+                // acquisition evidence can dismiss the solid edge mark.
+                assert!(!policy.effectively_blank);
+                let measured = BinaryImage::from_fn_parallel(1200, 1600, |x, _| x < 40);
+                assert!(matches!(
+                    leaf_kind(&gray, dpi, force_clean_blank, Some(&measured)),
+                    LeafKind::Blank
+                ));
             }
         }
     }
