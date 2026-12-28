@@ -136,22 +136,20 @@ fn text_without_its_font_is_drawn_or_reported() {
 fn shared_han_character_uses_the_regional_outline_on_screen_and_in_output() {
     let home = Scratch(std::env::temp_dir().join(format!("evb-regions-{}", std::process::id())));
     fs::create_dir_all(home.0.join(".fonts")).unwrap();
-    // One synthetic collection, installed under both names. U+65E5 is a
+    // Use names separate from system Noto collections. U+65E5 is a
     // 200 by 800 bar at x=100 (SC), 400 (JP) or 700 (TC) in a 1000-unit em.
-    for file in ["songti.ttc", "notosanscjk-regular.ttc"] {
-        fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/regional-bars.ttc"),
-            home.0.join(".fonts").join(file),
-        )
-        .unwrap();
-    }
+    let mut bars = include_bytes!("fixtures/regional-bars.ttc").to_vec();
+    fs::write(home.0.join(".fonts/songti.ttc"), &bars).unwrap();
+    // MS Mincho selects the first face. Put the Japanese bar first in its copy.
+    bars.copy_within(20..24, 12);
+    fs::write(home.0.join(".fonts/msmincho.ttc"), &bars).unwrap();
 
     for (name, ordering, encoding, left) in [
         ("STSongti-TC-Regular", "CNS1", "UniCNS-UTF16-H", 55),
         ("STSongti-SC-Regular", "CNS1", "UniCNS-UTF16-H", 55),
-        ("SourceHanSansSC-Regular", "GB1", "UniGB-UTF16-H", 25),
-        ("SourceHanSansJP-Regular", "GB1", "UniGB-UTF16-H", 25),
-        ("SourceHanSansJP-Regular", "Japan1", "UniJIS-UTF16-H", 40),
+        ("STSongti-SC-Regular", "GB1", "UniGB-UTF16-H", 25),
+        ("STSongti-TC-Regular", "GB1", "UniGB-UTF16-H", 25),
+        ("MS-Mincho", "Japan1", "UniJIS-UTF16-H", 40),
     ] {
         let font = format!(
             "<</Type/Font/Subtype/Type0/BaseFont/{name}/Encoding/{encoding}/DescendantFonts[\
