@@ -1503,6 +1503,41 @@ Per"
     }
 
     #[test]
+    fn recognition_cannot_overwrite_a_recoverable_correction() {
+        let original = ocr_page_numbered(1, &[ocr_line(0, "Hello world", 20., 200., 200.)]);
+        let new = Arc::new(ocr_page_numbered(
+            1,
+            &[ocr_line(0, "New text", 20., 200., 200.)],
+        ));
+        let mut drafts = Drafts::default();
+        let mut edited = Draft::new(&original);
+        edited.edit(0, "Fixed world".into(), Choice::Auto);
+        drafts.put(&original, edited);
+        let generation = drafts.pending();
+        for shared in [false, true] {
+            let mut pane = drafts.snapshot();
+            if shared {
+                pane.edit_shared(&new, &Arc::new(Draft::new(&new)), |draft| {
+                    draft.edit(0, "Other text".into(), Choice::Auto);
+                });
+            } else {
+                pane.put(&new, Draft::new(&new));
+            }
+            assert_eq!(pane.pending(), generation);
+            let mut restored = Drafts::default();
+            restored
+                .restore_page(&serde_json::to_value(&pane.records()[0]).unwrap())
+                .unwrap();
+            assert!(restored.correction(&new).is_none());
+            assert_eq!(
+                crate::output::docx::to_docx(&new, &restored).text,
+                "New text"
+            );
+            assert_eq!(restored.get(&original).paragraphs[0].text, "Fixed world");
+        }
+    }
+
+    #[test]
     fn drafts_follow_page_moves_restore_on_undo_and_refuse_unknown_maps_and_changed_geometry() {
         let line_a = [ocr_line(0, "Hello world", 20.0, 200.0, 200.0)];
         // Two distinct scans with identical OCR text and layout.
