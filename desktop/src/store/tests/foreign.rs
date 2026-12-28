@@ -790,6 +790,28 @@ fn a_change_while_a_start_reads_the_new_file_is_no_save() {
     }
 }
 
+/// An outside write in the same clock tick as our swap shares its stamp even much later.
+#[test]
+fn a_second_save_refuses_an_outside_write_in_the_tick_of_the_first_swap() {
+    let fixture = Fixture::new("same-tick");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-checked", || {
+        hooks::stop_clock();
+        Ok(())
+    });
+    assert_saved(&save(&mut doc));
+    let other = change_in_place(&book).unwrap();
+    hooks::let_time_pass();
+    append(&mut doc, EDIT_B);
+    let result = save(&mut doc);
+    hooks::clear();
+    assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+    assert_eq!(fs::read(&book).unwrap(), other);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+}
+
 #[test]
 fn a_save_nothing_disturbs_does_not_read_the_new_file() {
     for exchange in [true, false] {
