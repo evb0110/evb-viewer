@@ -1666,7 +1666,7 @@ impl Viewer {
                 "-".to_owned()
             };
             let dpi_text = if let Some(range) = dpi_range {
-                dpi_label(s, range, 1)
+                dpi_label(&s, range, 1)
             } else if d.djvu_info.waiting_shown() {
                 s.text("common.loading").to_owned()
             } else {
@@ -2033,7 +2033,7 @@ impl Viewer {
                         .description(desc)
                         .disabled(disabled);
                     if let Some(range) = dpi_range {
-                        card = card.title_meta(dpi_label(s, range, sub));
+                        card = card.title_meta(dpi_label(&s, range, sub));
                     }
                     if allowed && sub == recommended_direct {
                         card = card.badge(
