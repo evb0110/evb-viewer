@@ -1234,11 +1234,9 @@ pub fn run(
         let (prepared, exports, warnings) = work();
         let _ = done.send((Ok(prepared?), exports, warnings));
     } else {
-        std::thread::Builder::new()
-            .name("evb-startup-store".into())
-            .spawn(move || {
-                let _ = done.send(work());
-            })?;
+        startup::start_worker(move || {
+            let _ = done.send(work());
+        })?;
     }
     #[cfg(target_os = "macos")]
     if let Some(log) = &options.log

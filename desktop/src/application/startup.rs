@@ -497,6 +497,19 @@ use crate::shell::settings::Settings;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, Global, WindowHandle};
 
+/// Give a quick store the CPU before GPUI starts, without waiting on a slow disk.
+pub(super) fn start_worker(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let (finished, wait) = std::sync::mpsc::channel();
+    thread::Builder::new()
+        .name("evb-startup-store".into())
+        .spawn(move || {
+            work();
+            let _ = finished.send(());
+        })?;
+    let _ = wait.recv_timeout(Duration::from_millis(50));
+    Ok(())
+}
+
 /// Only a successful import and verified store can supply live settings.
 /// A failed start still owns the notices for exports it already settled.
 pub(crate) fn prepare<T>(

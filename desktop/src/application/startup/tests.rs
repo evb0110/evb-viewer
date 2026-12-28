@@ -160,3 +160,19 @@ fn initial_files_get_a_choice_and_accepted_quit_refuses_further_deliveries(
         );
     });
 }
+
+#[test]
+fn a_stalled_store_gets_only_a_bounded_head_start() {
+    use std::{sync::mpsc, time::Instant};
+    let (release, gate) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let start = Instant::now();
+    start_worker(move || {
+        let _ = done.send(gate.recv_timeout(Duration::from_secs(2)));
+    })
+    .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(50));
+    assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Empty));
+    release.send(42).unwrap();
+    assert_eq!(result.recv().unwrap(), Ok(42));
+}
