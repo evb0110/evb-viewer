@@ -2392,3 +2392,73 @@ fn divider_native_edge_stems_keep_their_rows() {
         }
     }
 }
+
+#[test]
+fn divider_native_color_survives_subcell_reduction() {
+    let mut lost = Vec::new();
+    for factor in [2, 3, 4] {
+        let (w, h) = (1200 * factor, 800 * factor);
+        let mut image = newspaper();
+        for y in 0..800 {
+            image.row_mut(y)[605..640].fill(255);
+        }
+        let source = sheet(w, h, |y, row| {
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = image.get(x / factor, y / factor);
+            }
+        });
+        let mut rgb = scan_primitives::RgbImage::new(w, h, [255; 3]);
+        for y in 0..h {
+            for x in 0..w {
+                let p = source.get(x, y);
+                rgb.set(x, y, [p.saturating_add(2), p, p.saturating_add(1)]);
+            }
+        }
+        let x = 604 * factor - 1;
+        let strokes = [(210, [42, 0, 0]), (510, [0, 0, 42])];
+        for (y, ink) in strokes {
+            for row in y * factor..(y + 8) * factor {
+                rgb.set(x, row, ink);
+            }
+        }
+        let color = rgb.resample_to_dimensions(1200, 800);
+        let mut split = observed_spread_at(w, h, (611 * factor) as f64, 0.9);
+        let out = super::resolve(
+            super::Input {
+                rotated: &image,
+                color: Some(&color),
+                raw_color: Some(&rgb),
+                layout_plane: &image,
+                threshold: Some(160),
+                raw_source: &source,
+                prepare_quality_raster: false,
+                effective_dpi: 150.,
+                calibration: super::PageCalibration::estimate(&image, 150., Default::default()),
+                scale_x: 1. / factor as f64,
+                full_width: w,
+                full_height: h,
+                options: &options(None, None),
+                document_prior: None,
+                manual_protected: None,
+            },
+            &mut split,
+        );
+        assert_eq!(split.cutter_x, Some((611 * factor) as f64));
+        let mask = rasterize_ribbons(&out.geometry.unwrap().ribbons(), w, h);
+
+        assert!(
+            mask.get(x, 100 * factor),
+            "tinted bar retained at {factor}x"
+        );
+        for (y, ink) in strokes {
+            let [r, g, b] = color.get(x / factor, y);
+            assert!(r.max(g).max(b) - r.min(g).min(b) < 24);
+            if (y * factor..(y + 8) * factor)
+                .any(|row| mask.get(x, row) || mask.get(600 * factor, row))
+            {
+                lost.push((factor, ink));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "removed native color rows {lost:?}");
+}
