@@ -3363,10 +3363,23 @@ mod tests {
                 std::fs::rename(&file, dir.path().join("saved")).unwrap();
                 std::fs::create_dir(&file).unwrap();
                 Settings::reload(cx);
-                choices.push((nightly_choice(cx), Command::Check.enabled(cx)));
+                let unreadable = (nightly_choice(cx), Command::Check.enabled(cx));
+                std::fs::remove_dir(&file).unwrap();
+                std::fs::write(&file, b"{").unwrap();
+                Settings::reload(cx);
+                let recovered = Settings::load(Some(dir.path())).native_nightly();
+                choices.push((
+                    unreadable,
+                    nightly_choice(cx),
+                    Command::Check.enabled(cx),
+                    recovered,
+                ));
             });
         }
-        assert_eq!(choices, [(Some(false), true), (Some(true), true)]);
+        assert_eq!(
+            choices,
+            [false, true].map(|on| ((Some(on), true), Some(on), true, Some(on)))
+        );
     }
 
     #[gpui::test]
