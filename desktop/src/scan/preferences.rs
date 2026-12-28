@@ -812,12 +812,9 @@ fn archive(profile: &Path, hash: &str, raw: &RawValue) -> std::io::Result<()> {
 // Serde accepts unknown fields. A later write must preserve even nested ones.
 fn omitted(raw: &Value, known: &Value) -> bool {
     match raw {
-        Value::Object(fields) => fields.iter().any(|(k, v)| match known.get(k) {
-            Some(field) => omitted(v, field),
-            None => true,
-        }),
+        Value::Object(fields) => fields.iter().any(|(k, v)| omitted(v, &known[k])),
         Value::Array(items) => items.iter().enumerate().any(|(i, v)| omitted(v, &known[i])),
-        _ => false,
+        _ => !raw.is_null() && known.is_null(),
     }
 }
 
@@ -841,25 +838,9 @@ impl Saved {
             },
         };
         strip_legacy_detections(&mut entries);
-        let mut entry = entries
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
-            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw.get()).ok())
-            .and_then(|entry| match entry {
-                Value::Object(entry) => Some(entry),
-                _ => None,
-            })
-            .unwrap_or_default();
-        if entries
-            .keys()
-            .filter(|key| key.eq_ignore_ascii_case(sha256))
-            .nth(1)
-            .is_some()
-        {
-            return false;
-        }
+        // Unknown choices are preserved in the archive, not copied into the repaired entry.
+        let mut entry = serde_json::Map::new();
         entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
-        let mut own = false;
         for (key, value) in [
             ("overrides", (!pages.is_empty()).then(|| json!(pages))),
             (
@@ -880,17 +861,11 @@ impl Saved {
                 (options.output_mode != OutputMode::Auto).then(|| json!(options.output_mode)),
             ),
         ] {
-            match value {
-                Some(value) => {
-                    own = true;
-                    entry.insert(key.into(), value);
-                }
-                None => {
-                    entry.remove(key);
-                }
+            if let Some(value) = value {
+                entry.insert(key.into(), value);
             }
         }
-        if own {
+        if !entry.is_empty() {
             // Later than every other entry even if the clock went back, so the times keep the order.
             let used = entries
                 .values()
@@ -940,18 +915,33 @@ impl Saved {
         }
     }
 
-    fn raw_entry(&self, sha256: &str) -> Option<Box<RawValue>> {
-        let entries: Unknown =
-            serde_json::from_str(self.other_blocks.get(DOCUMENTS)?.get()).ok()?;
-        entries
+    fn matching(&self, hash: &str) -> Vec<Box<RawValue>> {
+        self.other_blocks
+            .get(DOCUMENTS)
+            .and_then(|block| serde_json::from_str::<Unknown>(block.get()).ok())
+            .unwrap_or_default()
             .into_iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
-            .map(|(_, raw)| raw)
+            .filter_map(|(key, raw)| key.eq_ignore_ascii_case(hash).then_some(raw))
+            .collect()
+    }
+
+    fn preferred(&self, entries: &[Box<RawValue>]) -> Choices {
+        entries
+            .iter()
+            .map(|raw| (self.choices(raw), raw))
+            .max_by(|(a, x), (b, y)| {
+                let rank = |c: &Choices| (c.options.is_some(), !c.unreadable);
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| last_used(x).partial_cmp(&last_used(y)).unwrap())
+            })
+            .map(|(read, _)| read)
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
     fn document_entry(&self, sha256: &str) -> Option<Value> {
-        serde_json::from_str(self.raw_entry(sha256)?.get()).ok()
+        serde_json::from_str(self.matching(sha256).first()?.get()).ok()
     }
 
     /// Whether the old app left choices for any document, so that hashing one can find something.
@@ -968,9 +958,7 @@ impl Saved {
     }
 
     pub fn read_choices(&self, hash: &str) -> Choices {
-        self.raw_entry(hash)
-            .map(|raw| self.choices(&raw))
-            .unwrap_or_default()
+        self.preferred(&self.matching(hash))
     }
 
     fn choices(&self, raw: &RawValue) -> Choices {
@@ -980,47 +968,38 @@ impl Saved {
         }
         let mut options = self.preferences.clone();
         let mut good = false;
+        let fields = [
+            "overrides",
+            "pageOverrideDefaults",
+            "marginsMm",
+            "layoutMode",
+            "outputMode",
+            "lastUsedAtMs",
+            LEGACY_DETECTION,
+        ];
         let mut bad = entry["lastUsedAtMs"].as_f64().is_none_or(|v| v < 0.0)
-            || entry.as_object().is_some_and(|fields| {
-                fields.keys().any(|key| {
-                    !matches!(
-                        key.as_str(),
-                        "lastUsedAtMs"
-                            | "overrides"
-                            | "pageOverrideDefaults"
-                            | "marginsMm"
-                            | "layoutMode"
-                            | "outputMode"
-                            | LEGACY_DETECTION
-                    )
-                })
-            });
+            || entry
+                .as_object()
+                .is_some_and(|map| map.keys().any(|key| !fields.contains(&key.as_str())));
         if let Some(value) = entry.get("marginsMm") {
             options.margins_mm = margins(value, Margins::default());
             good |= value.is_object();
-            bad |= serde_json::from_value::<Margins>(value.clone()).ok()
-                != Some(options.margins_mm)
+            bad |= serde_json::from_value::<Margins>(value.clone()).is_err()
                 || omitted(value, &json!(options.margins_mm));
         }
         if let Some(value) = entry.get("layoutMode") {
-            match serde_json::from_value(value.clone()) {
-                Ok(mode) => {
-                    options.layout_mode = mode;
-                    good = true;
-                }
-                Err(_) => bad = true,
-            }
+            let mode = serde_json::from_value(value.clone()).ok();
+            good |= mode.is_some();
+            bad |= mode.is_none();
+            options.layout_mode = mode.unwrap_or(LayoutMode::Auto);
         }
         if let Some(value) = entry.get("outputMode") {
-            match serde_json::from_value(value.clone()) {
-                Ok(mode) => {
-                    good = true;
-                    if mode != OutputMode::Mixed {
-                        options.output_mode = mode;
-                    }
-                }
-                Err(_) => bad = true,
-            }
+            let mode = serde_json::from_value(value.clone()).ok();
+            good |= mode.is_some();
+            bad |= mode.is_none();
+            options.output_mode = mode
+                .filter(|m| *m != OutputMode::Mixed)
+                .unwrap_or(OutputMode::Auto);
         }
         let mut page = |value: &Value| {
             let decoded = stored_page(value);
@@ -1306,14 +1285,11 @@ pub fn write_document_with<T>(
         Ok(saved) => saved,
         Err(error) => return DocumentWriteOutcome::Failed(error),
     };
-    let raw = saved.raw_entry(&sha256);
+    let entries = saved.matching(&sha256);
     let Choices {
         options: previous,
         unreadable,
-    } = raw
-        .as_deref()
-        .map(|raw| saved.choices(raw))
-        .unwrap_or_default();
+    } = saved.preferred(&entries);
     let (prepared, context) = prepare(previous.as_ref(), unreadable);
     let options = match (&prepared.base, &previous) {
         (Some(base), Some(stored)) => {
@@ -1332,9 +1308,10 @@ pub fn write_document_with<T>(
         settle(context, &outcome);
         return outcome;
     }
-    if unreadable
-        && let Some(raw) = raw
-        && archive(profile, &sha256, &raw).is_err()
+    if (unreadable || entries.len() > 1)
+        && entries
+            .iter()
+            .any(|raw| archive(profile, &sha256, raw).is_err())
     {
         let outcome = DocumentWriteOutcome::Refused(NotStored::ArchiveFailed);
         settle(context, &outcome);
@@ -1952,6 +1929,28 @@ mod tests {
     }
 
     #[test]
+    fn released_writers_leave_readable_choices() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/scan-settings.json")).unwrap();
+        for case in cases {
+            let settings = &case["settings"];
+            let mut entry = json!({"lastUsedAtMs":1,"overrides":settings["pageOverrides"],
+                "marginsMm":settings["marginsMm"],"layoutMode":settings["layoutMode"],
+                "outputMode":settings["outputMode"]});
+            for page in entry["overrides"].as_object_mut().unwrap().values_mut() {
+                page["manualZones"] = json!({"picture":[],"fill":[]});
+                page["manualSkewDegrees"] = Value::Null;
+                page["placementOverrides"] = json!({});
+            }
+            let mut saved = saved_with(entry);
+            let read = saved.read_choices(BOOK);
+            assert!(!read.unreadable, "{case}");
+            assert!(saved.record_document(BOOK, &read.options.unwrap(), 2.0));
+            assert!(!saved.read_choices(BOOK).unreadable);
+        }
+    }
+
+    #[test]
     fn unreadable_choices_do_not_bury_good_pages() {
         let page = json!(PageOverride {
             excluded: true,
@@ -2003,11 +2002,34 @@ mod tests {
             base: None,
         };
         let before = std::fs::read(path(dir)).unwrap();
-        let stored = matches!(write_document(dir, &document, 1.0), Ok(Ok(_)));
-        if !stored {
+        let result = write_document(dir, &document, 1.0).unwrap();
+        if let Ok(written) = result {
+            if let Some(previous) = written.previous {
+                assert_eq!(previous.layout_mode, LayoutMode::ForceSingle);
+            }
+            let archive = dir.join("scan-choices-archive");
+            let count = || std::fs::read_dir(&archive).unwrap().count();
+            let archived = count();
+            write_document(dir, &document, 2.0).unwrap().unwrap();
+            assert_eq!(count(), archived);
+            true
+        } else {
             assert_eq!(std::fs::read(path(dir)).unwrap(), before);
+            false
         }
-        stored
+    }
+
+    #[test]
+    fn case_variants_keep_the_best_choices_and_archive_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = crate::preview_cache::hash_reader(&b"book"[..]).unwrap();
+        let upper = hash.to_uppercase();
+        let newer = r#"{"lastUsedAtMs":2,"layoutMode":"force-single"}"#;
+        let older = r#"{"lastUsedAtMs":1,"outputMode":"grayscale"}"#;
+        let raw = format!(r#"{newer},"{upper}":{older}"#);
+        assert!(replace_damaged(dir.path(), &raw));
+        let archive = dir.path().join("scan-choices-archive");
+        assert_eq!(std::fs::read_dir(archive).unwrap().count(), 2);
     }
 
     #[test]
@@ -2386,6 +2408,7 @@ mod tests {
         };
         let stored: Value = serde_json::from_str(written).unwrap();
         let saved = load_with(Some(stored["settings"].clone()));
+        assert!(!saved.read_choices(BOOK).unreadable);
         assert_eq!(saved.preferences.binarization, Binarization::Wolf);
         for odd in [
             None,
@@ -2419,6 +2442,7 @@ mod tests {
                 {"xNormalized": 1.0000000001, "yNormalized": 0.0},
                 {"xNormalized": 1.0, "yNormalized": 1.0}]}]}});
         let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": page}});
+        assert!(!saved_with(entry.clone()).read_choices(BOOK).unreadable);
         let options = saved_with(entry).document_options(BOOK);
         assert!(options.is_some());
         let page = options.unwrap().page(1);
