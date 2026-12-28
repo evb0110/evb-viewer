@@ -332,14 +332,31 @@ where
     }
 
     let listing = std::cell::OnceCell::new();
+    let mut reserved = HashMap::new();
     for (note, page_id) in notes.iter().zip(note_pages) {
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let pdf_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
-        let note_name = replayable_free_text_note_name(note);
-        let existing = annotation_indexes
-            .get(&page_id)
-            .and_then(|index| index.first_text_note_named(&note_name));
+        let mut note_name = replayable_free_text_note_name(note);
+        let index = &annotation_indexes[&page_id];
+        let existing = if note.create_only {
+            let used = reserved.entry(page_id).or_insert_with(|| {
+                let name = |obj: &Object| {
+                    read_annotation_name(document.resolved(obj).ok()?.as_dict().ok()?)
+                };
+                index.annots.iter().filter_map(name).collect::<Vec<_>>()
+            });
+            let mut suffix = 0;
+            while used.iter().any(|n| text_note_names_match(n, &note_name)) {
+                suffix += 1;
+                note_name = format!("{}-{suffix}", note.stable_key);
+            }
+            used.push(note_name.clone());
+            note.written_name.replace(Some(note_name.clone()));
+            None
+        } else {
+            index.first_text_note_named(&note_name)
+        };
 
         if let Some(annot_id) = existing {
             listing
@@ -361,6 +378,7 @@ where
                 Some(popup_ref) => popup_ref,
                 None => document.new_object_id(),
             };
+            set_thread_text(document, annot_id, Some(popup_ref), &note.text, modified_at)?;
             let note_fields = (*note, note_name.as_str(), pdf_rect, modified_at);
             rewrite_text_note(
                 document.dictionary_mut(annot_id)?,
@@ -393,8 +411,15 @@ where
         let popup_ref = document.new_object_id();
         if let Some(data) = note.recovery_data.as_deref() {
             let number = mutation_page_number(note.page_index)?;
-            let notes = (annot_ref, popup_ref);
-            let members = restore_note_recovery(document, data, notes, number, &page_resolver)?;
+            let notes = (annot_ref, Some(popup_ref));
+            let members = restore_thread(document, data, notes, number, &page_resolver)?;
+            set_thread_text(
+                document,
+                annot_ref,
+                Some(popup_ref),
+                &note.text,
+                modified_at,
+            )?;
             for (member, page) in members {
                 page_index(&mut annotation_indexes, document, page, annotation_visits)?
                     .append_missing_refs(&[member]);
@@ -446,6 +471,7 @@ fn page_index<'a>(
 pub(crate) fn upsert_text_boxes_with_counter(
     document: &mut impl PdfObjectStore,
     editors: &[TextBoxMutation],
+    translations: &HashSet<usize>,
     modified_at: &str,
     annotation_visits: &mut usize,
     identity_bindings: &mut Option<&mut Vec<AnnotationIdentityBinding>>,
@@ -458,7 +484,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
     let mut annotation_indexes = HashMap::new();
     let listing = std::cell::OnceCell::new();
     let mut fonts = crate::text_box_font::SharedFonts::default();
-    for editor in editors {
+    for (index, editor) in editors.iter().enumerate() {
         let page_number = mutation_page_number(editor.page_index)?;
         let page_id = page_resolver.page_id(document, page_number)?;
         page_index(
@@ -480,6 +506,17 @@ pub(crate) fn upsert_text_boxes_with_counter(
             listing
                 .get_or_init(|| AnnotationListing::new(document))
                 .ensure_annotation_editable(document, annotation_ref)?;
+            if translations.contains(&index) {
+                place_text_box(
+                    document,
+                    annotation_ref,
+                    page_rotation,
+                    rect,
+                    editor,
+                    modified_at,
+                )?;
+                continue;
+            }
         }
         if let Some(original) = &editor.original_appearance {
             let current = target
@@ -524,12 +561,12 @@ pub(crate) fn upsert_text_boxes_with_counter(
         let appearance =
             build_text_box_appearance(document, editor, rect, page_rotation, &mut fonts, frame)?;
         if let Some(annotation_ref) = target {
-            take_in_contents(document, annotation_ref)?;
+            // A label's popup can contain a separate comment.
+            set_root_text(document, annotation_ref, &editor.text, modified_at)?;
             let dict = document.dictionary_mut(annotation_ref)?;
             set_text_box_fields(
                 dict,
                 editor,
-                &name,
                 rect,
                 modified_at,
                 appearance,
@@ -547,7 +584,6 @@ pub(crate) fn upsert_text_boxes_with_counter(
         set_text_box_fields(
             &mut dict,
             editor,
-            &name,
             rect,
             modified_at,
             appearance,
@@ -573,8 +609,6 @@ pub(crate) fn text_box_name(editor: &TextBoxMutation) -> String {
     editor.stable_key.trim().to_string()
 }
 
-/// Classify existing targets before any same-save geometry or text updates.
-/// Those updates can temporarily leave canonical layout metadata stale.
 /// The 1-based page number of a mutation's 0-based page index.
 pub(crate) fn mutation_page_number(page_index: u32) -> Result<u32> {
     Ok(page_index
@@ -582,17 +616,19 @@ pub(crate) fn mutation_page_number(page_index: u32) -> Result<u32> {
         .ok_or("Invalid annotation page index")?)
 }
 
+/// Identify translations before same-save geometry changes can alter the source page.
 pub(crate) fn validate_text_box_targets(
     document: &impl PdfObjectSource,
     mutations: &NativeMutationsFile,
-) -> Result<()> {
+) -> Result<HashSet<usize>> {
+    let mut translations = HashSet::new();
     if mutations.text_boxes.is_empty() {
-        return Ok(());
+        return Ok(translations);
     }
     let pages = PageLookup::new(document, document.located_pages())?;
     let listing = std::cell::OnceCell::new();
     let mut indexes = HashMap::new();
-    for editor in &mutations.text_boxes {
+    for (position, editor) in mutations.text_boxes.iter().enumerate() {
         let page_id = pages.page_id(document, mutation_page_number(editor.page_index)?)?;
         if let Entry::Vacant(entry) = indexes.entry(page_id) {
             entry.insert(build_page_annotation_index(document, page_id)?.0);
@@ -636,18 +672,37 @@ pub(crate) fn validate_text_box_targets(
         listing
             .get_or_init(|| AnnotationListing::new(document))
             .ensure_annotation_editable(document, id)?;
+        let page_view = resolve_page_view(document, source_page)?;
         crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
             id,
             u64::from(editor.page_index),
-            resolve_page_view(document, source_page)?,
+            page_view,
             resolve_page_rotation(document, source_page)?,
             &name,
         )
         .and_then(|entry| {
             if entry.read_only {
                 return Err("its border style is not editable".to_string());
+            }
+            if source_page == page_id
+                && editor.annotation_id.is_some()
+                && editor.original_appearance.is_none()
+            {
+                let old = crate::annotation_parse::read_annotation_rect(document, dict)?;
+                let new = validate_text_box_rect(editor, page_view).map_err(|e| e.to_string())?;
+                let [r, g, b] = editor.color;
+                if entry.text == editor.text
+                    && entry.rotation == i64::from(editor.rotation)
+                    && (entry.font_size - editor.font_size).abs() <= 0.0001
+                    && entry.color == format!("#{r:02x}{g:02x}{b:02x}")
+                    && (old.width() - new.width()).abs() <= 0.001
+                    && (old.height() - new.height()).abs() <= 0.001
+                    && has_valid_normal_appearance(document, dict)
+                {
+                    translations.insert(position);
+                }
             }
             // A horizontal foreign form inherits the source page's turn.
             // Only regenerate it at a different angle if the editor used
@@ -665,7 +720,7 @@ pub(crate) fn validate_text_box_targets(
         })
         .map_err(|reason| format!("FreeText target {}R{} is read-only: {reason}", id.0, id.1))?;
     }
-    Ok(())
+    Ok(translations)
 }
 
 fn resolve_text_box_target(
@@ -731,7 +786,6 @@ pub(crate) fn validate_text_box_rect(
 pub(crate) fn set_text_box_fields(
     dict: &mut Dictionary,
     editor: &TextBoxMutation,
-    name: &str,
     rect: PdfRect,
     modified_at: &str,
     appearance: TextBoxAppearance,
@@ -752,16 +806,7 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
-    drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
-    let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
-    dict.set(
-        "M",
-        Object::string_literal(effective_modified_at.into_bytes()),
-    );
-    if read_annotation_name(dict).is_none() {
-        write_annotation_name(dict, name);
-    }
     if is_new && editor.source.is_none() {
         dict.set("Border", vec![0.into(), 0.into(), 0.into()]);
     }
@@ -774,14 +819,25 @@ pub(crate) fn set_text_box_fields(
     let mut appearance = existing_appearance.unwrap_or_default();
     appearance.set("N", Object::Reference(appearance_ref));
     dict.set("AP", appearance);
+    set_text_box_metadata(dict, editor, modified_at, is_new);
+}
+
+pub(crate) fn set_text_box_metadata(
+    dict: &mut Dictionary,
+    editor: &TextBoxMutation,
+    modified_at: &str,
+    is_new: bool,
+) {
+    let date = |at| Object::string_literal(shape_pdf_date(at, modified_at));
+    dict.set("M", date(editor.modified_at));
+    if read_annotation_name(dict).is_none() {
+        write_annotation_name(dict, editor.stable_key.trim());
+    }
     if is_new || editor.author.is_some() {
         dict.set("T", text_object(editor.author.as_deref().unwrap_or("")));
     }
     if is_new || editor.created_at.is_some() {
-        dict.set(
-            "CreationDate",
-            Object::string_literal(shape_pdf_date(editor.created_at, modified_at).into_bytes()),
-        );
+        dict.set("CreationDate", date(editor.created_at));
     }
 }
 
@@ -1007,7 +1063,7 @@ pub(crate) fn set_text_note_annotation_fields(
             Object::string_literal(created_at.into_bytes()),
         );
     }
-    if read_annotation_name(dict).is_none() {
+    if note.create_only || read_annotation_name(dict).is_none() {
         write_annotation_name(dict, note_name);
     }
     set_rgb_color(dict, "C", note.color.as_deref());
@@ -1414,84 +1470,85 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
         }
     }
 
-    if target.target_is_popup {
-        set_annotation_object_contents(document, target.annotation_id, text, modified_at)?;
-    }
-    take_in_contents(document, target_id)?;
-    {
-        let target_dict = document.dictionary_mut(target_id)?;
-        set_annotation_dict_contents(target_dict, text, modified_at);
-        if let Ok(Object::Dictionary(popup_dict)) = target_dict.get_mut(b"Popup") {
-            set_annotation_dict_contents(popup_dict, text, modified_at);
-        }
-    }
-    if let Some(popup_id) = target.popup_ref {
-        if popup_id != target_id {
-            set_annotation_object_contents(document, popup_id, text, modified_at)?;
-        }
-    }
+    set_thread_text(
+        document,
+        target.annotation_id,
+        target.popup_ref,
+        text,
+        modified_at,
+    )?;
     if converted_legacy_marker {
         attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
     }
     Ok(true)
 }
 
-/// Sets the text of the annotation stored as `object_id`, when that object is
-/// a dictionary.
-pub(crate) fn set_annotation_object_contents(
+/// A popup often omits Contents. Its formatting describes the parent, so
+/// decide once from the parent's resolved text, before replacing either copy.
+pub(crate) fn set_thread_text(
     document: &mut impl PdfObjectStore,
-    object_id: ObjectId,
+    root: ObjectId,
+    popup: Option<ObjectId>,
     text: &str,
     modified_at: &str,
 ) -> Result<()> {
-    if matches!(
-        document.stored_object(object_id),
-        Some(Object::Dictionary(_))
-    ) {
-        take_in_contents(document, object_id)?;
-        set_annotation_dict_contents(document.dictionary_mut(object_id)?, text, modified_at);
+    let changed = set_root_text(document, root, text, modified_at)?;
+    let dict = document.dictionary_mut(root)?;
+    let update = |popup: &mut Dictionary| {
+        if changed {
+            popup.remove(b"RC");
+        }
+        popup.set("Contents", note_contents(text));
+        set_annotation_modified_at(popup, modified_at);
+    };
+    if let Ok(Object::Dictionary(inline)) = dict.get_mut(b"Popup") {
+        update(inline);
+        if let Some(id) = popup {
+            let copy = inline.clone();
+            if document.stored_object(id).is_none() {
+                document.put_object(id, Object::Dictionary(copy));
+                return Ok(());
+            }
+        }
+    }
+    if let Some(id) = popup {
+        if matches!(document.stored_object(id), Some(Object::Dictionary(_))) {
+            update(document.dictionary_mut(id)?);
+        }
     }
     Ok(())
 }
 
-pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
-    drop_stale_rich_text(dict, text);
-    dict.set("Contents", note_contents(text));
-    set_annotation_modified_at(dict, modified_at);
-}
-
-/// Replaces the reference to a `/Contents` stored as an object of its own by the text there, so that a
-/// new text can be compared with it; also in a popup the annotation holds inline. The object itself
-/// stays as it is. A reference to a text that cannot be read stays, one to nothing becomes null.
-fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> Result<()> {
-    let taken_in = |dict: &Dictionary| {
-        dict.get(b"Contents").and_then(Object::as_reference).ok()?;
-        let text = resolve_optional(document, dict, b"Contents").ok()?;
-        Some(text.cloned().unwrap_or(Object::Null))
+fn set_root_text(
+    document: &mut impl PdfObjectStore,
+    root: ObjectId,
+    text: &str,
+    modified_at: &str,
+) -> Result<bool> {
+    let dict = document.dictionary(root)?;
+    let indirect = dict.get(b"Contents").and_then(Object::as_reference).is_ok();
+    let old = if indirect {
+        resolve_optional(document, dict, b"Contents")
+            .ok()
+            .map(|v| v.cloned().unwrap_or(Object::Null))
+    } else {
+        None
     };
-    let dict = document.dictionary(object_id)?;
-    let own = taken_in(dict);
-    let popup = match dict.get(b"Popup") {
-        Ok(Object::Dictionary(popup)) => taken_in(popup),
-        _ => None,
-    };
-    if own.is_none() && popup.is_none() {
-        return Ok(());
+    let dict = document.dictionary_mut(root)?;
+    if let Some(old) = old {
+        dict.set("Contents", old);
     }
-    let dict = document.dictionary_mut(object_id)?;
-    if let Some(contents) = own {
-        dict.set("Contents", contents);
-    }
-    if let (Some(contents), Ok(Object::Dictionary(inline))) = (popup, dict.get_mut(b"Popup")) {
-        inline.set("Contents", contents);
-    }
-    Ok(())
+    Ok(set_annotation_dict_contents(dict, text, modified_at))
 }
 
 /// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
 /// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
 /// formatting. A text that cannot be read counts as another one.
-fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+pub(crate) fn set_annotation_dict_contents(
+    dict: &mut Dictionary,
+    text: &str,
+    modified_at: &str,
+) -> bool {
     let old = match dict.get(b"Contents") {
         Err(_) | Ok(Object::Null) => Some(String::new()),
         Ok(contents) => pdf_string_to_text(contents),
@@ -1501,9 +1558,13 @@ fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
             .replace("\r\n", "\n")
             .replace('\r', "\n")
     };
-    if old.is_none_or(|old| lines(&old) != lines(text)) {
+    let changed = old.is_none_or(|old| lines(&old) != lines(text));
+    if changed {
         dict.remove(b"RC");
     }
+    dict.set("Contents", note_contents(text));
+    set_annotation_modified_at(dict, modified_at);
+    changed
 }
 
 pub(crate) fn parse_hex_digit(value: u8) -> Option<u8> {

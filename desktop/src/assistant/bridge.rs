@@ -282,6 +282,9 @@ fn run(
     if let Some(guard) = &guard {
         guard.check(Some(&tab), &command)?;
     }
+    if turn.over() {
+        return Err("The turn has ended. Nothing was saved or changed.".into());
+    }
     if tab.reopening || (tab.saving && command.edits()) {
         return Ok(None);
     }
@@ -301,9 +304,6 @@ fn run(
         .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
     let active = view.active_tab.as_deref() == Some(id.as_str());
     if command.saves_over() {
-        if turn.over() {
-            return Err("The turn has ended. Nothing was saved.".into());
-        }
         let writes = tab.dirty || !matches!(command, Command::Save { .. });
         if writes && viewer.read(cx).ocr_reading(cx) {
             return Err(format!(
@@ -510,7 +510,7 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
     let Some(content) = data
         .filter(|d| d.get("kind").and_then(Value::as_str) != Some("unsupported"))
         .and_then(|d| d.get("content"))
-        .and_then(Value::as_object)
+        .filter(|content| content.is_object())
     else {
         return PageTextRead {
             page,
@@ -533,16 +533,15 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
             text.push('\n');
         }
     }
-    let has_unmapped = content
-        .get("hasUnmappedText")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let text_unavailable = has_unmapped && text.trim().is_empty();
+    use serde::Deserialize;
+    let incomplete =
+        crate::selection::TextFlags::deserialize(content).is_ok_and(|flags| flags.incomplete());
+    let text_unavailable = incomplete && text.trim().is_empty();
     PageTextRead {
         page,
         text,
         text_unavailable,
-        incomplete_text: has_unmapped && !text_unavailable,
+        incomplete_text: incomplete && !text_unavailable,
     }
 }
 
@@ -1010,6 +1009,23 @@ mod tests {
             }
         );
         assert!(super::has_readable_page_content(&unmapped));
+
+        for flag in [
+            "hasUnsupportedActualText",
+            "hasUncountedText",
+            "unmappedGlyphs",
+        ] {
+            let mut partial = data.clone();
+            partial["content"][flag] = if flag == "unmappedGlyphs" {
+                1.into()
+            } else {
+                true.into()
+            };
+            assert!(
+                super::parse_page_text(3, Some(&partial)).incomplete_text,
+                "{flag}"
+            );
+        }
 
         let all_unmapped_empty = serde_json::json!({"kind": "text", "content": {
             "items": [{"str": "  ", "hasEOL": true}],

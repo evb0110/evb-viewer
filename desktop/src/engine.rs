@@ -87,6 +87,7 @@ pub enum UserReason {
     HistoryAfterSave,
     HistoryFileChanged,
     SaveReadingAnnotations,
+    SignedOriginal,
     AnnotationsUnreadable,
     SaveApplyingOcr,
     BookmarkDepth(usize),
@@ -189,6 +190,8 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    #[serde(default)]
+    pub right_to_left: bool,
     /// Whether the document carries document-wide attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`).
     #[serde(default)]
     pub has_attachments: bool,

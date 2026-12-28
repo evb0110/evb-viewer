@@ -293,9 +293,9 @@ impl Viewer {
             "The Save did not complete; re-read the document before reporting it saved.",
         );
         self.commit_inline_editors(window, cx);
-        if self.finish_image(true, cx) {
-            self.save_with_receipt(Some(receipt), cx);
-        }
+        self.keep_note_open_then(window, cx, move |viewer, _, cx| {
+            viewer.save_with_receipt(Some(receipt), cx)
+        });
         wait
     }
 
@@ -655,7 +655,7 @@ impl Viewer {
                 crate::assistant::mcp::bookmarks::parse(id, input)?;
             }
             id if id.starts_with("annotation.") => annotations::parse(id, input)?,
-            _ => jobs::parse(id, input, total)?,
+            _ => jobs::parse(self, id, input, cx)?,
         }
         Ok(())
     }

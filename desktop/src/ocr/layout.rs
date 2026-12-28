@@ -630,8 +630,16 @@ fn table_region_of(blocks: &[&Block]) -> (Region, WordMap) {
     if rows == 0 || cols == 0 || rows > MAX_TABLE_ROWS || cols > MAX_TABLE_COLS {
         return region_of(vec![blocks.to_vec()], None);
     }
-    // Stable, as `Array.prototype.sort`: equal keys keep their first-seen order.
-    grouped.sort_by_key(|(cell, _)| (cell.row, cell.col));
+    // The stored line endpoints can run left to right even for Hebrew.
+    // Only reverse the reading order when all letters agree, as in OCR.
+    let mut letters = blocks
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| line.text.chars())
+        .filter(|&c| is_letter(c))
+        .peekable();
+    let rtl = letters.peek().is_some() && letters.all(is_rtl_strong);
+    grouped.sort_by_key(|(cell, _)| (cell.row, if rtl { !cell.col } else { cell.col }));
     let mut cells = Vec::new();
     let mut word_map = Vec::new();
     let mut fallback: BTreeMap<u32, Vec<String>> = BTreeMap::new();

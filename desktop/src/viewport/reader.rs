@@ -192,7 +192,7 @@ impl Readers {
     }
 
     #[cfg(test)]
-    fn inert(
+    pub(super) fn inert(
         &self,
         path: std::path::PathBuf,
         pages: Vec<PageBox>,

@@ -7,6 +7,7 @@
 //! `CheckpointStore` is the seam for M12: the store can back it later with
 //! its own records. `DirCheckpoints` keeps the BASE layout, one directory
 //! per key under `engine-checkpoints`.
+pub(crate) mod waiting;
 use super::scratch::{OWNER_FILE, clear, lock_owner, private_dir, release};
 use crate::store::witness;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ use std::{
 /// The bytes read from each end of an input for its fingerprint, as at BASE.
 const SAMPLE_BYTES: u64 = 64 * 1024;
 /// The record that makes a slot resumable.
+pub(super) const RETIRED: &str = ".evb-retired";
 const RECORD_FILE: &str = ".evb-checkpoint.json";
 /// The directory name of the slots, as at BASE.
 pub const CHECKPOINTS_DIR: &str = "engine-checkpoints";
@@ -171,10 +173,6 @@ struct Seen {
 }
 
 impl Seen {
-    fn now(dir: &Path, age: Duration) -> Self {
-        Self::now_at(dir, age, Instant::now())
-    }
-
     fn now_at(dir: &Path, age: Duration, since: Instant) -> Self {
         Self {
             touched: DirCheckpoints::touched(dir),
@@ -192,7 +190,7 @@ impl DirCheckpoints {
         }
     }
 
-    fn lock(dir: &Path) -> io::Result<Option<File>> {
+    fn lock(dir: &Path, waiting: bool) -> io::Result<Option<File>> {
         let Some(owner) = lock_owner(dir)? else {
             return Ok(None);
         };
@@ -202,7 +200,8 @@ impl DirCheckpoints {
         let current = witness::path_stat(&dir.join(OWNER_FILE))?;
         Ok(current
             .is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino))
-            .then_some(owner))
+            .then_some(owner)
+            .filter(|_| waiting || !Slot::waiting(dir)))
     }
 
     /// Discard the contents and unlink the owner while still holding it.
@@ -218,17 +217,22 @@ impl DirCheckpoints {
     /// When a slot was last used by the clock of that moment.
     fn touched(dir: &Path) -> Option<SystemTime> {
         fs::metadata(dir.join(RECORD_FILE))
-            .or_else(|_| fs::metadata(dir))
             .and_then(|metadata| metadata.modified())
+            .or_else(|_| fs::metadata(dir)?.modified())
             .ok()
+    }
+
+    // Rewriting a valid receipt could truncate it on a full disk or crash.
+    fn touch(dir: &Path, now: SystemTime) {
+        let record = File::options().write(true).open(dir.join(RECORD_FILE));
+        let _ = record.and_then(|record| record.set_modified(now));
     }
 
     /// How old a slot last used at `touched` is by the clock. One from the
     /// future was used before the clock was set back, so its age starts now.
     fn age(dir: &Path, touched: SystemTime, now: SystemTime) -> Duration {
         now.duration_since(touched).unwrap_or_else(|_| {
-            let record = File::options().write(true).open(dir.join(RECORD_FILE));
-            let _ = record.and_then(|record| record.set_modified(now));
+            Self::touch(dir, now);
             Duration::ZERO
         })
     }
@@ -257,7 +261,7 @@ impl DirCheckpoints {
             if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            let Ok(Some(owner)) = Self::lock(&dir) else {
+            let Ok(Some(owner)) = Self::lock(&dir, false) else {
                 continue;
             };
             // A finished slot can outlive the cleanup worker at shutdown.
@@ -265,8 +269,10 @@ impl DirCheckpoints {
             let record = dir.join(RECORD_FILE);
             match fs::symlink_metadata(&record) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    removed += usize::from(Self::discard(&dir, owner).is_ok());
-                    continue;
+                    if dir.join(RETIRED).is_file() {
+                        removed += usize::from(Self::discard(&dir, owner).is_ok());
+                        continue;
+                    }
                 }
                 Ok(meta) if meta.is_file() && File::open(record).is_ok() => {}
                 _ => {
@@ -274,8 +280,11 @@ impl DirCheckpoints {
                     continue;
                 }
             }
-            let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
-            // Read again: the age of one from the future was written anew.
+            let Some(touched) = Self::touched(&dir) else {
+                continue;
+            };
+            let age = Self::age(&dir, touched, now);
+            // Read again: a future timestamp may have been adjusted.
             let found = Seen::now_at(&dir, if is_first { age } else { Duration::ZERO }, monotonic);
             let slot = match slots.remove(&dir) {
                 Some(slot) if slot.touched == found.touched => slot,
@@ -302,23 +311,26 @@ impl CheckpointStore for DirCheckpoints {
         let dir = self.root.join(&identity.key);
         private_dir(&self.root)?;
         private_dir(&dir)?;
-        let Some(owner) = Self::lock(&dir)? else {
+        let Some(owner) = Self::lock(&dir, false)? else {
             return Ok(None);
         };
-        let previous = fs::read(dir.join(RECORD_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
-        let resumed = previous.is_some_and(|record| record.identity == *identity);
-        if !resumed {
-            clear(&dir)?;
-        }
-        let record = Record {
-            identity: identity.clone(),
-            attempt,
+        let path = dir.join(RECORD_FILE);
+        let resumed = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Record>(&bytes)
+                .is_ok_and(|record| record.identity == *identity),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
         };
-        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-        // Written whole before the engine starts; it also refreshes the age.
-        fs::write(dir.join(RECORD_FILE), bytes)?;
+        if resumed {
+            Self::touch(&dir, SystemTime::now());
+        } else {
+            clear(&dir)?;
+            let record = Record {
+                identity: identity.clone(),
+                attempt,
+            };
+            fs::write(path, serde_json::to_vec(&record).map_err(io::Error::other)?)?;
+        }
         Ok(Some(Slot {
             dir,
             resumed,
@@ -327,13 +339,13 @@ impl CheckpointStore for DirCheckpoints {
     }
 
     fn settle(&self, mut slot: Slot, keep: bool) {
+        if Slot::waiting(&slot.dir) {
+            return;
+        }
         if keep {
-            // Touch the record so the sweep counts the age from now.
-            if let Ok(bytes) = fs::read(slot.dir.join(RECORD_FILE)) {
-                let _ = fs::write(slot.dir.join(RECORD_FILE), bytes);
-            }
+            Self::touch(&slot.dir, SystemTime::now());
             let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
-            let seen = Seen::now(&slot.dir, Duration::ZERO);
+            let seen = Seen::now_at(&slot.dir, Duration::ZERO, Instant::now());
             known.slots.insert(slot.dir.clone(), seen);
             return;
         }
@@ -355,9 +367,11 @@ static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 impl Slot {
     pub(super) fn prune(&self, output: &Path) {
         // No surviving receipt may advertise payload we are about to delete.
-        if fs::remove_file(self.dir.join(RECORD_FILE))
-            .and_then(|()| crate::store::fsio::sync_dir(&self.dir))
-            .is_ok()
+        let record = self.dir.join(RECORD_FILE);
+        if record.is_file()
+            && fs::rename(record, self.dir.join(RETIRED))
+                .and_then(|()| crate::store::fsio::sync_dir(&self.dir))
+                .is_ok()
         {
             super::scratch::keep_result(&self.dir, output);
         }
@@ -498,12 +512,33 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_slot_without_a_record_uses_the_directory_age() {
+        let root = root("unrecorded-age");
+        let store = DirCheckpoints::new(&root);
+        let dir = store.root.join("a".repeat(64));
+        fs::create_dir_all(&dir).unwrap();
+        let owner = DirCheckpoints::lock(&dir, false).unwrap().unwrap();
+        fs::write(dir.join("payload"), b"work").unwrap();
+        release(owner);
+        let now = fs::metadata(&dir).unwrap().modified().unwrap();
+        let tick = Instant::now();
+        assert_eq!(store.sweep_at_with(MAX_AGE, now, tick), 0);
+        assert!(dir.join("payload").is_file());
+        assert_eq!(
+            store.sweep_at_with(MAX_AGE, now + MAX_AGE, tick + MAX_AGE),
+            1
+        );
+        assert!(!dir.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn sweep_spares_live_unrecorded_and_unreadable_slots() {
         let root = root("unrecorded");
         let store = DirCheckpoints::new(&root);
         let dir = store.root.join("a".repeat(64));
         fs::create_dir_all(&dir).unwrap();
-        let owner = DirCheckpoints::lock(&dir).unwrap().unwrap();
+        let owner = DirCheckpoints::lock(&dir, false).unwrap().unwrap();
         assert_eq!(store.sweep(Duration::ZERO), 0);
         assert!(dir.exists());
         fs::create_dir(dir.join(RECORD_FILE)).unwrap();
@@ -612,6 +647,42 @@ mod tests {
         assert!(!dir.exists());
         assert!(!root.join(CHECKPOINTS_DIR).exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_resumed_checkpoint_refreshes_its_age_without_replacing_its_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let store = DirCheckpoints::new(root.path());
+        let id = identity(&"a".repeat(64), "engine");
+        let slot = store.claim(&id, 1).unwrap().unwrap();
+        let record = slot.dir.join(RECORD_FILE);
+        let page = slot.dir.join("page-400.json");
+        fs::write(&page, b"finished").unwrap();
+        let receipt = fs::read(&record).unwrap();
+        let age = || {
+            File::options()
+                .write(true)
+                .open(&record)
+                .unwrap()
+                .set_modified(SystemTime::now() - 2 * MAX_AGE)
+                .unwrap();
+        };
+        age();
+        drop(slot); // The process exited without settling.
+        let resumed = store.claim(&id, 2).unwrap().unwrap();
+        assert!(resumed.resumed);
+        assert_eq!(fs::read(&record).unwrap(), receipt);
+        assert!(fs::metadata(&record).unwrap().modified().unwrap() > SystemTime::now() - MAX_AGE);
+        age();
+        store.settle(resumed, true);
+        assert_eq!(DirCheckpoints::new(root.path()).sweep(MAX_AGE), 0);
+        assert_eq!(fs::read(&record).unwrap(), receipt);
+
+        // A read error is not evidence that this slot is stale.
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        assert!(store.claim(&id, 3).is_err());
+        assert_eq!(fs::read(page).unwrap(), b"finished");
     }
 
     #[test]

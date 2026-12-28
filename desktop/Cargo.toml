@@ -39,6 +39,7 @@ rehearsal-feed = ["evb-updater/rehearsal-feed"]
 evb-pointer = { path = "vendor/evb_pointer" }
 evb-updater = { path = "updater" }
 accesskit = "0.24"
+aho-corasick = "1"
 base64 = "0.23"
 dirs = "6"
 flate2 = "1"

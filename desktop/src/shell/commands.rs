@@ -63,6 +63,7 @@ actions!(
         FitWidth,
         FitHeight,
         EqualizePageWidths,
+        RightToLeftPages,
         ZoomToArea,
         ContinuousScroll,
         CycleViewMode,
@@ -91,6 +92,7 @@ actions!(
         DeleteAnnotation,
         InsertPagesBefore,
         InsertPagesAfter,
+        InsertBlankPage,
         AddWhiteboardPage,
         RotatePagesClockwise,
         RotatePagesCounterclockwise,
@@ -146,6 +148,7 @@ pub enum Action {
     ViewModeSingle,
     ViewModeFacing,
     ViewModeFacingFirstSingle,
+    RightToLeftPages,
     EqualizePageWidths,
     Highlight,
     /// Text markups over the selected text (M17).
@@ -193,6 +196,7 @@ pub enum Action {
     ConvertDjvu,
     InsertPagesBefore,
     InsertPagesAfter,
+    InsertBlankPage,
     AddWhiteboardPage,
     /// Moves the selected pages one place up or down (the page list's keyboard move).
     MovePagesUp,
@@ -275,6 +279,7 @@ pub struct Focus {
     pub fit_height: bool,
     pub equalize_widths: bool,
     pub view_mode: ViewMode,
+    pub right_to_left: bool,
     /// The hand tool pans instead of selecting text.
     pub hand: bool,
     /// Pages pair in rows (facing or facing with a single first page).
@@ -369,6 +374,11 @@ impl Action {
                 "menu.facingWithFirstSingle",
                 "ph:book-open",
             ),
+            Self::RightToLeftPages => (
+                "right-to-left-pages",
+                "zoom.rightToLeftPages",
+                "ph:book-open",
+            ),
             Self::EqualizePageWidths => (
                 "equalize-page-widths",
                 "zoom.equalizePageWidths",
@@ -434,6 +444,11 @@ impl Action {
                 "ph:file-plus",
             ),
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
+            Self::InsertBlankPage => (
+                "insert-blank-page",
+                "pageOps.insertBlankPage",
+                "ph:file-plus",
+            ),
             Self::AddWhiteboardPage => (
                 "add-whiteboard-page",
                 "annotations.addWhiteboardPage",
@@ -690,6 +705,7 @@ impl Action {
                 | ViewModeSingle
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
+                | RightToLeftPages
                 | RotateLeft
                 | RotateRight
                 | Find
@@ -717,6 +733,7 @@ impl Action {
                 | ConvertDjvu
                 | InsertPagesBefore
                 | InsertPagesAfter
+                | InsertBlankPage
                 | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown
@@ -748,6 +765,7 @@ impl Action {
                 | ViewModeSingle
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
+                | RightToLeftPages
                 | RotateLeft
                 | RotateRight
                 | Find
@@ -788,6 +806,7 @@ impl Action {
             ViewModeFacingFirstSingle => {
                 Some(focus.view_mode == crate::layout::ViewMode::FacingFirstSingle)
             }
+            RightToLeftPages => Some(focus.right_to_left),
             EqualizePageWidths => Some(focus.equalize_widths),
             ZoomToArea => Some(focus.zoom_area),
             Reader(ToggleSidebar) => Some(focus.sidebar),
@@ -825,6 +844,8 @@ impl Action {
             | ZoomToArea
             | RotateLeft
             | RotateRight => (open, !composing),
+            // A page alone in its row has no left or right neighbour.
+            RightToLeftPages => (open, focus.facing && !composing),
             Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
             | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
                 (focus.pdf, annotating)
@@ -852,6 +873,7 @@ impl Action {
             | DeletePages
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
+            InsertBlankPage => (focus.pdf && !focus.whiteboard, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
             ExtractPages => (focus.pdf, editing && !focus.exporting),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
@@ -960,6 +982,7 @@ impl Action {
             Self::ViewModeSingle => Box::new(ViewModeSingle),
             Self::ViewModeFacing => Box::new(ViewModeFacing),
             Self::ViewModeFacingFirstSingle => Box::new(ViewModeFacingFirstSingle),
+            Self::RightToLeftPages => Box::new(RightToLeftPages),
             Self::EqualizePageWidths => Box::new(EqualizePageWidths),
             Self::Highlight => Box::new(Highlight),
             Self::Underline => Box::new(Underline),
@@ -995,6 +1018,7 @@ impl Action {
             Self::ConvertDjvu => Box::new(ConvertDjvu),
             Self::InsertPagesBefore => Box::new(InsertPagesBefore),
             Self::InsertPagesAfter => Box::new(InsertPagesAfter),
+            Self::InsertBlankPage => Box::new(InsertBlankPage),
             Self::AddWhiteboardPage => Box::new(AddWhiteboardPage),
             Self::EqualizePageSizes => Box::new(EqualizePageSizes),
             Self::NumberPages => Box::new(NumberPages),
@@ -1108,6 +1132,8 @@ impl Action {
             Some(Self::ViewModeFacing)
         } else if any.is::<ViewModeFacingFirstSingle>() {
             Some(Self::ViewModeFacingFirstSingle)
+        } else if any.is::<RightToLeftPages>() {
+            Some(Self::RightToLeftPages)
         } else if any.is::<EqualizePageWidths>() {
             Some(Self::EqualizePageWidths)
         } else if any.is::<Highlight>() {
@@ -1178,6 +1204,8 @@ impl Action {
             Some(Self::InsertPagesBefore)
         } else if any.is::<InsertPagesAfter>() {
             Some(Self::InsertPagesAfter)
+        } else if any.is::<InsertBlankPage>() {
+            Some(Self::InsertBlankPage)
         } else if any.is::<AddWhiteboardPage>() {
             Some(Self::AddWhiteboardPage)
         } else if any.is::<EqualizePageSizes>() {
@@ -1518,6 +1546,14 @@ mod tests {
                 })
                 .enabled
         );
+        assert!(Action::InsertBlankPage.state(pdf).enabled);
+        assert!(!Action::InsertBlankPage.state(board).visible);
+        assert!(!Action::InsertBlankPage.state(board).enabled);
+        assert!(
+            !Action::InsertBlankPage
+                .state(Focus { pdf: false, ..pdf })
+                .visible
+        );
     }
 
     #[test]
@@ -1678,6 +1714,20 @@ mod tests {
     }
 
     #[test]
+    fn the_page_order_can_be_switched_only_where_pages_stand_in_pairs() {
+        let focus = |facing| Focus {
+            document: Some(7),
+            facing,
+            right_to_left: facing,
+            ..Focus::default()
+        };
+        let pairs = Action::RightToLeftPages.state(focus(true));
+        assert!(pairs.enabled && pairs.selected);
+        let single = Action::RightToLeftPages.state(focus(false));
+        assert!(!single.enabled && !single.selected);
+    }
+
+    #[test]
     fn saving_disables_only_conflicting_commands_and_keeps_reading_working() {
         use Action::*;
         use Command::*;
@@ -1722,6 +1772,7 @@ mod tests {
             DeletePages,
             InsertPagesBefore,
             InsertPagesAfter,
+            InsertBlankPage,
             AddWhiteboardPage,
             MovePagesUp,
             MovePagesDown,
@@ -2188,6 +2239,7 @@ mod tests {
             ViewModeSingle,
             ViewModeFacing,
             ViewModeFacingFirstSingle,
+            RightToLeftPages,
             EqualizePageWidths,
             Highlight,
             Underline,
@@ -2223,6 +2275,7 @@ mod tests {
             ConvertDjvu,
             InsertPagesBefore,
             InsertPagesAfter,
+            InsertBlankPage,
             AddWhiteboardPage,
             MovePagesUp,
             MovePagesDown,
@@ -2263,6 +2316,7 @@ mod tests {
                 | ViewModeSingle
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
+                | RightToLeftPages
                 | EqualizePageWidths
                 | Highlight
                 | Underline
@@ -2298,6 +2352,7 @@ mod tests {
                 | ConvertDjvu
                 | InsertPagesBefore
                 | InsertPagesAfter
+                | InsertBlankPage
                 | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown

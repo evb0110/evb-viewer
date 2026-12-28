@@ -241,6 +241,7 @@ struct OpeningDrafts {
 }
 
 pub struct DocumentDirectory {
+    first_copy: bool,
     id: String,
     root: PathBuf,
     dir: PathBuf,
@@ -308,6 +309,7 @@ impl DocumentDirectory {
             meanwhile: None,
             opening: None,
             running: None,
+            first_copy: false,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
@@ -354,16 +356,7 @@ impl DocumentDirectory {
 
     /// The drafts a start would take now, those written during a Save included, and the file they are in.
     pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
-        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
-        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
-            (found.manifest.drafts, found.drafts)
-        });
-        let Some(name) = name else { return Ok(None) };
-        let drafts = match drafts {
-            Some(drafts) => drafts,
-            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
-        };
-        Ok(Some((name, drafts)))
+        meanwhile::next_drafts(&self.dir, &self.manifest)
     }
 
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
@@ -426,7 +419,11 @@ impl DocumentDirectory {
         }
         let base = Manifest::new(ext.clone(), file_name);
         let mut doc = Self::blank(store, id, base.clone());
-        if !fsio::list(&doc.dir)?.is_empty() {
+        doc.first_copy = true;
+        if (doc.id.starts_with("finished-")
+            && (doc.dir.try_exists()? || store.root().join(format!(".{}", doc.id)).try_exists()?))
+            || !fsio::list(&doc.dir)?.is_empty()
+        {
             return Err(StoreError::Invalid(format!(
                 "document directory {} already exists",
                 doc.id
@@ -507,7 +504,13 @@ impl DocumentDirectory {
             open_only: false,
             destination: None,
         };
-        Self::create(store, Name::File(file), id, init)
+        let dir = store.root().join(DOCUMENTS_DIR);
+        let made = Self::create(store, Name::File(file), id, init)?;
+        if made.id.starts_with("finished-") {
+            drill::point("generated-parent")?;
+            fsio::where_able(fsio::sync_dir(&dir))?;
+        }
+        Ok(made)
     }
 
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.
@@ -651,7 +654,7 @@ impl DocumentDirectory {
             self.drafts_seen = self.check_drafts(&self.manifest)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending()
+        self.resolve_pending().map(drop)
     }
 
     fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
@@ -1464,10 +1467,10 @@ impl DocumentDirectory {
     /// replace the file: a Save compares the bytes itself.
     pub fn judge_destination_to_show(
         &self,
-    ) -> io::Result<(publication::Destination, Option<String>)> {
+    ) -> io::Result<(publication::Destination, Option<String>, bool)> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
-            return Ok((publication::Destination::Missing, None));
+            return Ok((publication::Destination::Missing, None, false));
         };
         if self.is_away() {
             return Err(io::ErrorKind::TimedOut.into());
@@ -1478,7 +1481,7 @@ impl DocumentDirectory {
             && witness::proves_unchanged(&found, noted)
             && let Some(fact) = witness::approved_fact(&found)
         {
-            return Ok((publication::Destination::Same(fact.into()), None));
+            return Ok((publication::Destination::Same(fact.into()), None, false));
         }
         publication::judge_to_show(path, baseline, self.original().as_ref())
     }
@@ -1515,7 +1518,10 @@ impl DocumentDirectory {
 
     /// Gives the document a private copy of its destination where the disk can share the bytes.
     /// Fails where it cannot, and when the destination no longer holds the baseline.
-    pub fn clone_destination(&mut self) -> Result<(), StoreError> {
+    pub fn clone_destination(
+        &mut self,
+        verify: impl FnOnce(&Path) -> bool,
+    ) -> Result<(), StoreError> {
         self.admit()?;
         if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
@@ -1524,6 +1530,10 @@ impl DocumentDirectory {
         let created = self
             .create_from_destination(&name, false, true)?
             .ok_or_else(|| StoreError::Invalid("the destination changed".into()))?;
+        if !verify(&self.dir.join(&name)) {
+            self.discard_copy(&name);
+            return Err(StoreError::Invalid("the destination changed".into()));
+        }
         self.commit_first(name, created).map(drop)
     }
 
@@ -1539,6 +1549,11 @@ impl DocumentDirectory {
             ..self.create_revision_file(&name, Source::Move(copy), false)?
         };
         self.commit_first(name, created).map(drop)
+    }
+
+    /// Only a newly opened document can try once without an opening hash.
+    pub fn take_first_copy(&mut self) -> bool {
+        std::mem::take(&mut self.first_copy)
     }
 
     /// A name in the directory for a copy still being written, one that recovery removes.
@@ -1557,7 +1572,7 @@ impl DocumentDirectory {
     )]
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        let protected = signed::capture(path);
+        let protected = signed::capture_opened(path, self.manifest.baseline.as_deref());
         // On a volume without file ids it can equal a record that ended.
         if self.manifest.has_ended_protection(&protected) {
             let mut next = self.manifest.clone();
@@ -1779,7 +1794,12 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        self.resolve_pending()?;
+        if let Some(error) = self.resolve_pending()?
+            && save_as.is_none()
+            && let Some(pending) = self.manifest.pending_publish.clone()
+        {
+            return Err(StoreError::publication(error.into(), None, Some(pending)));
+        }
         let saved = self.manifest.destination.clone();
         let baseline = self.manifest.baseline.clone();
         let destination = save_as
@@ -2518,12 +2538,13 @@ impl DocumentDirectory {
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
-    fn resolve_pending(&mut self) -> Result<(), StoreError> {
+    /// A failed installation flush is reported on Save, but must not prevent opening the edits.
+    fn resolve_pending(&mut self) -> Result<Option<io::Error>, StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
         if pending.is_none() && unsettled.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let pending_witness = pending.as_ref().and_then(|pending| pending.witness.clone());
         let current_matches_pending = pending.is_some()
@@ -2565,6 +2586,8 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
+        let mut pending_sync_error = None;
+        let mut next = manifest.clone();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             if reach::is_known_silent(Path::new(&record.destination))
                 || publication::owed_files(record)
@@ -2590,6 +2613,20 @@ impl DocumentDirectory {
                 }
             };
             kept_originals.extend(settled.kept_originals);
+            if let Some(error) = settled.sync_error {
+                if is_pending {
+                    pending_sync_error = Some(error);
+                    // Save As may leave this record behind. Keep the verified bytes
+                    // with the original stage identity, without acknowledging the Save.
+                    if let (Some(proof), Some(old)) = (settled.witness, &mut next.pending_publish)
+                        && witness::content_fact(&proof).is_some()
+                        && witness::same(Some(&proof), record.witness.as_deref())
+                    {
+                        old.witness = Some(proof);
+                    }
+                }
+                return None;
+            }
             Some(settled.witness)
         };
         let mut left = Vec::new();
@@ -2610,7 +2647,6 @@ impl DocumentDirectory {
             && found.as_deref().and_then(witness::content_fact).is_some()
             && expected_source.is_some()
             && witness::same(found.as_deref(), expected_content().ok().as_deref());
-        let mut next = manifest.clone();
         if let (Some(pending), Some(found)) = (&pending, &found)
             && (direct || verified)
         {
@@ -2658,10 +2694,9 @@ impl DocumentDirectory {
             current.witness = None;
         }
         // A destination that could not be read keeps its record for later.
-        next.pending_publish = match settled {
-            Some(None) => pending,
-            _ => None,
-        };
+        if !matches!(settled, Some(None)) {
+            next.pending_publish = None;
+        }
         next.unsettled = (!left.is_empty()).then_some(left);
         // A Save As created the document's file, and the app ended before it could remove the record.
         let created = next
@@ -2678,7 +2713,7 @@ impl DocumentDirectory {
             signed::clear(&self.root, &self.id);
             self.protected = None;
         }
-        Ok(())
+        Ok(pending_sync_error)
     }
 
     fn longer_than_current(&self) -> Vec<Revision> {
