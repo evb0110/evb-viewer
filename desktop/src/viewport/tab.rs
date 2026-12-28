@@ -2691,6 +2691,7 @@ impl Viewer {
         Some(
             column
                 .element()
+                .max_w_full()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
