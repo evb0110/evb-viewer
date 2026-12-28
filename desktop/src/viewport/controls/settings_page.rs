@@ -429,12 +429,22 @@ impl SettingsPage {
                 }
             },
         ));
-        subscriptions.push(cx.observe_global::<Settings>(|viewer, cx| {
-            if let Some(page) = viewer.controls.settings_page.as_mut() {
-                page.sync_from_settings(cx);
-            }
-            cx.notify();
-        }));
+        subscriptions.push(
+            cx.on_blur(&author.focus_handle(cx), window, |viewer, window, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                    page.sync_author_from_settings(window, cx);
+                }
+            }),
+        );
+        subscriptions.push(
+            cx.observe_global_in::<Settings>(window, |viewer, window, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                    page.sync_from_settings(cx);
+                    page.sync_author_from_settings(window, cx);
+                }
+                cx.notify();
+            }),
+        );
 
         if cx.global::<Settings>().error.is_none() {
             window.focus(&search.focus_handle(cx), cx);
@@ -468,14 +478,19 @@ impl SettingsPage {
         }
     }
 
-    /// Syncs the author text field from `Settings` after a profile reload.
+    /// A change in another window waits for an unfinished local edit.
     fn sync_author_from_settings(&mut self, window: &mut Window, cx: &mut Context<Viewer>) {
-        let author_text = cx.global::<Settings>().active.author_name.clone();
-        if author_text != self.last_author {
-            self.last_author = author_text.clone();
-            self.author
-                .update(cx, |field, cx| field.set_text(&author_text, window, cx));
+        let author_text = &cx.global::<Settings>().active.author_name;
+        if *author_text == self.last_author
+            || self.author.read(cx).is_composing()
+            || (window.is_window_active() && self.author.focus_handle(cx).is_focused(window))
+        {
+            return;
         }
+        self.last_author.clone_from(author_text);
+        self.author.update(cx, |field, cx| {
+            field.set_text(&self.last_author, window, cx)
+        });
     }
 
     /// Projects external `Settings` changes (locale switches, profile reload, etc.) into the
@@ -1346,11 +1361,10 @@ impl Viewer {
                             )
                             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 Settings::reload(cx);
-                                if let Some(page) = viewer.controls.settings_page.as_mut() {
-                                    page.sync_author_from_settings(window, cx);
-                                    if cx.global::<Settings>().error.is_none() {
-                                        window.focus(&page.search.focus_handle(cx), cx);
-                                    }
+                                if let Some(page) = &viewer.controls.settings_page
+                                    && cx.global::<Settings>().error.is_none()
+                                {
+                                    window.focus(&page.search.focus_handle(cx), cx);
                                 }
                             }))
                             .child(retry_label),
