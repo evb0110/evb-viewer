@@ -1471,7 +1471,7 @@ jobs:
       - shell: bash
         run: |
           root="$RUNNER_TEMP/parts"
-          node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$root/plan" desktop "$root/program/desktop-tests" "$root/receipts/${{ matrix.lane }}.json" "$(jq -r .mainSha256 "$root/plan/meta.json")"
+          node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$root/plan" desktop "$root/program/desktop-tests" "$root/receipts/${{ matrix.lane }}.json" "$(jq -jr .mainSha256 "$root/plan/meta.json")"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: 'desktop-part-result-${{ matrix.target }}-${{ matrix.lane }}', path: '${{ runner.temp }}/parts/receipts/${{ matrix.lane }}.json', if-no-files-found: error, retention-days: 1 }
 
