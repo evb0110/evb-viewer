@@ -306,14 +306,14 @@ pub(crate) fn whiten_unmarked_paper(
     calibration: PageCalibration,
     dpi: f64,
 ) {
-    whiten_unmarked_paper_protected(gray, picture, None, None, None, calibration, dpi);
+    whiten_unmarked_paper_protected(gray, picture, None, [None, None], None, calibration, dpi);
 }
 
 pub(crate) fn whiten_unmarked_paper_protected(
     gray: &mut GrayImage,
     picture: Option<&BinaryImage>,
     faint_writing: Option<&BinaryImage>,
-    manual_protected: Option<&BinaryImage>,
+    [manual_picture, manual_protected]: [Option<&BinaryImage>; 2],
     acquisition_edge: Option<&BinaryImage>,
     calibration: PageCalibration,
     dpi: f64,
@@ -377,16 +377,56 @@ pub(crate) fn whiten_unmarked_paper_protected(
             touches_near_large[label] = true;
         }
     });
-    let mut speck_area_per_group = vec![0usize; groups.components().len() + 1];
-    for component in components.components() {
-        if component.area <= speck_area {
-            speck_area_per_group[group_of[component.label as usize]] += component.area;
-        }
+    // Two aligned dots can be a colon even when their combined area
+    // fits under the dust threshold. Require matching compact marks.
+    #[derive(Clone, Default)]
+    struct SpeckGroup<'a> {
+        area: usize,
+        first: Option<&'a scan_primitives::Component>,
+        colon: bool,
     }
+    let mut speck_groups = vec![SpeckGroup::default(); groups.components().len() + 1];
+    for c in components
+        .components()
+        .iter()
+        .filter(|c| c.area <= speck_area)
+    {
+        let group = &mut speck_groups[group_of[c.label as usize]];
+        if let Some(a) = group.first {
+            let size = a.bottom + 1 - a.top;
+            group.colon = group.area == a.area
+                && size >= 2
+                && (a.right + 1 - a.left).abs_diff(size) <= 1
+                && (c.bottom + 1 - c.top).abs_diff(size) <= 1
+                && a.left.abs_diff(c.left) <= 1
+                && a.right.abs_diff(c.right) <= 1
+                && a.area.min(c.area) * 2 >= a.area.max(c.area)
+                && (2 * size..=6 * size).contains(&a.top.abs_diff(c.top));
+        } else {
+            group.first = Some(c);
+        }
+        group.area += c.area;
+    }
+    // A thin digit can have less ink than a dust spot. Require a dark
+    // upright stem and a projecting stroke to exclude isolated hairs.
+    let minimum_stroke = (dpi / 25.4).round() as usize;
     let keep_ordinary = |component: &scan_primitives::Component| {
         let label = component.label as usize;
         component.area > speck_area
-            || speck_area_per_group[group_of[label]] > speck_area
+            || speck_groups[group_of[label]].area > speck_area
+            || speck_groups[group_of[label]].colon
+            || (component.bottom + 1 - component.top >= minimum_stroke
+                && component.right > component.left
+                && !crate::content::filled_spot(component)
+                && (component.left..=component.right).any(|x| {
+                    (component.top..=component.bottom)
+                        .filter(|&y| {
+                            components.label_at(x, y) == component.label
+                                && gray.get(x, y) <= page_paper / 3
+                        })
+                        .count()
+                        >= minimum_stroke
+                }))
             || touches_near_large[label]
     };
     let ruled_dots = if components
@@ -414,7 +454,7 @@ pub(crate) fn whiten_unmarked_paper_protected(
     let cores = BinaryImage::from_fn_parallel(width, height, |x, y| {
         kept.get(x, y) || page_paper.saturating_sub(gray.get(x, y)) >= MARK_CONTRAST
     });
-    let mut strip = scanner_strip(&marks, stroke);
+    let mut strip = scanner_strip(&marks, gray, stroke);
     if let Some(acquisition_edge) = acquisition_edge {
         strip = strip.or(acquisition_edge);
     }
@@ -439,7 +479,12 @@ pub(crate) fn whiten_unmarked_paper_protected(
         keep = keep.or(&dilate(faint_writing, halo, halo));
     }
     if let Some(manual_protected) = manual_protected {
-        keep = keep.or(manual_protected);
+        // A hand crop protects even a solitary mark, while the plain
+        // paper between marks is still cleaned. Picture zones keep all tones.
+        keep = keep.or(&manual_protected.and(&marks));
+    }
+    if let Some(manual_picture) = manual_picture {
+        keep = keep.or(manual_picture);
     }
     whiten_unkept(gray, &keep, picture, &strip);
 }
