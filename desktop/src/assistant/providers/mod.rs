@@ -410,11 +410,12 @@ pub(crate) fn executable(path: &Path) -> bool {
     }
 }
 
+/// npm also installs a Unix script under the bare name, which Windows cannot run.
 fn bare_names(path: &Path, windows: bool) -> Vec<PathBuf> {
     if !windows || path.extension().is_some() {
         return vec![path.to_owned()];
     }
-    ["", ".exe", ".cmd"]
+    [".exe", ".cmd"]
         .into_iter()
         .map(|ext| OsString::from_iter([path.as_os_str(), std::ffi::OsStr::new(ext)]).into())
         .collect()

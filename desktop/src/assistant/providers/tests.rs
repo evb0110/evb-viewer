@@ -828,11 +828,7 @@ fn only_allowlisted_whole_artifact_writes_produce_settlement_targets() {
 fn bare_names_searches_windows_suffixes_without_changing_explicit_extensions() {
     assert_eq!(
         bare_names(Path::new("codex"), true),
-        vec![
-            PathBuf::from("codex"),
-            PathBuf::from("codex.exe"),
-            PathBuf::from("codex.cmd"),
-        ]
+        vec![PathBuf::from("codex.exe"), PathBuf::from("codex.cmd")]
     );
     assert_eq!(
         bare_names(Path::new("codex.cmd"), true),
