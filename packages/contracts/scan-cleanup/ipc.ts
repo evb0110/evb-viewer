@@ -464,6 +464,8 @@ export const SCAN_CLEANUP_SUMMARY_SCHEMA = v.object({
     flatteningSkipped: v.optional(SCAN_CLEANUP_OMISSION_SCHEMA),
     /** The source structure tree could not safely survive this cleanup. */
     accessibilityTagsRemoved: v.optional(v.boolean()),
+    signedSource: v.optional(v.boolean()),
+    omittedAttachments: v.optional(v.array(v.string())),
     /** Compact source layers desktop would reuse were rebuilt from the page raster. */
     sourceLayersReconstructed: v.optional(v.boolean()),
     warnings: v.array(v.string()),

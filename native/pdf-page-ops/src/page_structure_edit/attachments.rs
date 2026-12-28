@@ -20,7 +20,7 @@ pub(super) fn merge_attachments(
     let mut shown = HashMap::new();
     for &source_index in contributing {
         let source = clone_context.sources[source_index];
-        let (entries, mut whole) = attached_files(source)?;
+        let (entries, files, whole) = attached_files(source, |_| {})?;
         added_names |= source_index != 0 && !entries.is_empty();
         let mut listed = HashMap::new();
         for (key, original) in entries {
@@ -56,26 +56,12 @@ pub(super) fn merge_attachments(
         }
         // A catalog can associate a file with the whole document (e.g. invoice XML).
         // Use the same specification as the name tree, even after a rename.
-        if let Ok(files) = source.catalog()?.get(b"AF") {
-            match deref_local(source, files) {
-                Some(Object::Array(files)) => {
-                    for file in files {
-                        if let Some(copy) = file.as_reference().ok().and_then(|id| listed.get(&id))
-                        {
-                            associated.push(copy.clone());
-                        } else if is_file(source, file) {
-                            associated.push(
-                                clone_context
-                                    .clone_object_references(source_index, file.clone())?,
-                            );
-                        } else {
-                            whole = false;
-                        }
-                    }
-                }
-                Some(Object::Null) => {}
-                _ => whole = false,
-            }
+        for file in files {
+            let copy = file.as_reference().ok().and_then(|id| listed.get(&id));
+            associated.push(match copy {
+                Some(copy) => copy.clone(),
+                None => clone_context.clone_object_references(source_index, file.clone())?,
+            });
         }
         if !whole {
             damaged.push(source_index);
@@ -89,35 +75,54 @@ pub(super) fn merge_attachments(
         return Ok(damaged);
     }
     merged.sort_by(|(left, _), (right, _)| left.as_str().ok().cmp(&right.as_str().ok()));
-    let merged: Vec<Object> = merged
-        .into_iter()
-        .flat_map(|(key, file)| [key, file])
-        .collect();
-    let mut names = catalog
-        .get(b"Names")
-        .and_then(Object::as_dict)
-        .cloned()
-        .unwrap_or_default();
-    names.set("EmbeddedFiles", dictionary! { "Names" => merged });
-    catalog.set("Names", names);
+    set_files(catalog, merged);
     Ok(damaged)
 }
 
-/// The files attached to `source`, and whether its list could be read in full.
-fn attached_files(source: &Document) -> Result<(Vec<Entry<'_>>, bool)> {
+fn set_files(catalog: &mut Dictionary, entries: Vec<(Object, Object)>) {
+    let pairs: Vec<_> = entries.into_iter().flat_map(|(k, f)| [k, f]).collect();
+    let mut names = catalog
+        .remove(b"Names")
+        .and_then(|n| n.as_dict().ok().cloned())
+        .unwrap_or_default();
+    names.set("EmbeddedFiles", dictionary! { "Names" => pairs });
+    catalog.set("Names", names);
+}
+
+/// Collect valid named and associated specifications without reading their streams.
+fn attached_files(
+    source: &Document,
+    mut lost: impl FnMut(String),
+) -> Result<(Vec<Entry<'_>>, Vec<&Object>, bool)> {
     let mut entries = Vec::new();
-    let Some(tree) = source
-        .catalog()?
-        .get(b"Names")
-        .ok()
-        .and_then(|names| deref_local(source, names))
-        .and_then(|names| names.as_dict().ok())
+    let mut associated = Vec::new();
+    let mut whole = true;
+    if let Ok(files) = source.catalog()?.get(b"AF") {
+        match deref_local(source, files) {
+            Some(Object::Array(files)) => {
+                for file in files {
+                    if is_file(source, file) {
+                        associated.push(file);
+                    } else {
+                        whole = false;
+                        if let Ok(dict) = source.dereference(file).and_then(|(_, v)| v.as_dict()) {
+                            if let Some(name) = shown_name(source, dict) {
+                                lost(name);
+                            }
+                        }
+                    }
+                }
+            }
+            Some(Object::Null) => (),
+            _ => whole = false,
+        }
+    }
+    let Some(tree) = action_dictionary(source, source.catalog()?, b"Names")
         .and_then(|names| names.get(b"EmbeddedFiles").ok())
         .filter(|tree| !matches!(tree, Object::Null))
     else {
-        return Ok((entries, true));
+        return Ok((entries, associated, whole));
     };
-    let mut whole = true;
     // A list over the limits is a damaged one: it must not refuse the whole edit.
     let walked = walk_name_tree(source, tree, &mut |key, file| {
         if entries.len() >= MAX_COLLECTION_ITEMS {
@@ -126,12 +131,32 @@ fn attached_files(source: &Document) -> Result<(Vec<Entry<'_>>, bool)> {
         if is_file(source, file) {
             entries.push((key, file));
         } else {
+            lost(text(key));
             whole = false;
         }
         Ok(())
     });
     let walked = matches!(walked, Ok(true));
-    Ok((entries, whole && walked))
+    Ok((entries, associated, whole && walked))
+}
+
+/// Reuse Combine's admission and keep source identities for the final catalog import.
+pub(crate) fn restore_attachments(
+    source: &Document,
+    catalog: &mut Dictionary,
+) -> Result<Option<Vec<String>>> {
+    let mut lost = Vec::new();
+    let (entries, files, whole) = attached_files(source, |name| lost.push(name))?;
+    if !entries.is_empty() {
+        let owned = entries.into_iter().map(|(k, f)| (k.clone(), f.clone()));
+        set_files(catalog, owned.collect());
+    }
+    if !files.is_empty() {
+        catalog.set("AF", files.into_iter().cloned().collect::<Vec<_>>());
+    }
+    lost.sort();
+    lost.dedup();
+    Ok((!whole).then_some(lost))
 }
 
 /// Whether `file` is a file specification with everything it refers to.

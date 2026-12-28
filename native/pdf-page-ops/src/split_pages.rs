@@ -367,7 +367,7 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
     Ok(ReportedBytes {
         page_count,
         data,
-        report: scan_cleanup_page_ops_report(accessibility_tags_removed, &[])?,
+        report: scan_cleanup_page_ops_report(accessibility_tags_removed, &[], None)?,
     })
 }
 
@@ -389,7 +389,7 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         sink.flush().map_err(io_domain_error)?;
         return Ok((
             pages,
-            scan_cleanup_page_ops_report(accessibility_tags_removed, &[])?,
+            scan_cleanup_page_ops_report(accessibility_tags_removed, &[], None)?,
         ));
     }
 
@@ -429,8 +429,12 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
 pub(crate) fn scan_cleanup_page_ops_report(
     accessibility_tags_removed: bool,
     text_omitted_source_pages: &[usize],
+    omitted: Option<Vec<String>>,
 ) -> Result<Vec<u8>> {
     let mut report = serde_json::Map::new();
+    if let Some(names) = omitted {
+        report.insert("omittedAttachments".into(), names.into());
+    }
     if accessibility_tags_removed {
         report.insert("accessibilityTagsRemoved".into(), true.into());
     }

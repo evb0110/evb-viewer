@@ -6,6 +6,7 @@ use crate::internal_destinations::{
 use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
 mod attachments;
+pub(crate) use attachments::restore_attachments;
 mod calculation;
 mod form_actions;
 

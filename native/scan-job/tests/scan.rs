@@ -3457,6 +3457,10 @@ fn annotated_scan_pdf(pages: &[&str]) -> Vec<u8> {
 }
 
 fn annotated_scan_pdf_with_page_extras(pages: &[&str], page_extras: &str) -> Vec<u8> {
+    scan_with_catalog(pages, page_extras, "")
+}
+
+fn scan_with_catalog(pages: &[&str], page_extras: &str, catalog: &str) -> Vec<u8> {
     let (width, height) = (1275usize, 1650usize);
     let mut pixels = vec![250u8; width * height];
     for line in 0..30 {
@@ -3475,7 +3479,10 @@ fn annotated_scan_pdf_with_page_extras(pages: &[&str], page_extras: &str) -> Vec
     image.extend_from_slice(b"\nendstream");
     let content = "q 612 0 0 792 0 0 cm /Im0 Do Q\n";
     let mut objects = vec![
-        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (
+            1,
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        ),
         (3, image),
         (
             4,
@@ -5750,5 +5757,21 @@ fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
     )?;
     assert_eq!(sizes.len(), 2);
     assert_eq!(summary.blank_pages_skipped, 2);
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_copy_warnings_for_signature_and_broken_attachment() -> Checked<()> {
+    let pdf = scan_with_catalog(&[""], "", "/AcroForm << /Fields [<< /FT /Sig /T (signed) /V << /Type /Sig /Contents (sample) /ByteRange [0 1 4 5] >> >>] >> /Names << /EmbeddedFiles << /Names [(missing.csv) << /Type /Filespec /F (missing.csv) /EF << /F 42 >> >>] >> >>");
+    let (_, summary) = cleaned_pdf_sizes(
+        "copy-losses",
+        pdf,
+        serde_json::json!({"preserveOriginalQuality":false}),
+    )?;
+    assert_eq!(summary.signed_source, Some(true));
+    assert_eq!(
+        summary.omitted_attachments,
+        Some(vec!["missing.csv".to_owned()])
+    );
     Ok(())
 }

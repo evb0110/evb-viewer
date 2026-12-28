@@ -5,10 +5,11 @@ use crate::split_pages::PdfMatrix;
 
 #[path = "print_appearances.rs"]
 mod appearances;
+pub(crate) use appearances::annotation_normal_appearance;
+use appearances::normal_appearance_object;
 #[cfg(test)]
 pub(super) use appearances::write_print_appearances_path;
 pub(crate) use appearances::write_print_appearances_to_source;
-use appearances::{annotation_normal_appearance, normal_appearance_object};
 pub(super) use appearances::{materialize_print_appearances_for_layout, PrintFonts, WidgetMode};
 
 /// Standard ISO 32000-1 Table 169 subtypes plus ISO 32000-2 subtypes the

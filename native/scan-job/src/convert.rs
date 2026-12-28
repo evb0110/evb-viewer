@@ -693,6 +693,7 @@ impl<H: Host> Conversion<'_, '_, H> {
         if report["accessibilityTagsRemoved"] == true {
             summary.accessibility_tags_removed = Some(true);
         }
+        summary.omitted_attachments = serde_json::from_value(report["omittedAttachments"].clone())?;
         for n in report["textOmittedSourcePages"]
             .as_array()
             .into_iter()
@@ -1590,6 +1591,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
     }
     warnings.finish(&mut summary);
+    summary.signed_source = conversion.source.signed()?.then_some(true);
     summary.output_pages = leaves.len() as u32;
     let (stamp, digest) =
         crate::stamp::build(host, options, &pages, &conversion.records, &mappings)?;

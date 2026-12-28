@@ -716,6 +716,7 @@ pub(crate) fn overlay_text_bytes(
         report: scan_cleanup_page_ops_report(
             rebind.accessibility_tags_removed,
             &omitted_source_pages(&instructions, &omitted),
+            rebind.omitted_attachments,
         )?,
     })
 }
@@ -1154,8 +1155,15 @@ pub(crate) fn overlay_text_to_sink_with_limit<
         )?;
     }
     let omitted_pages = omitted_source_pages(&parsed, &omitted);
-    let report = if rebind.accessibility_tags_removed || !omitted_pages.is_empty() {
-        scan_cleanup_page_ops_report(rebind.accessibility_tags_removed, &omitted_pages)?
+    let report = if rebind.accessibility_tags_removed
+        || rebind.omitted_attachments.is_some()
+        || !omitted_pages.is_empty()
+    {
+        scan_cleanup_page_ops_report(
+            rebind.accessibility_tags_removed,
+            &omitted_pages,
+            rebind.omitted_attachments,
+        )?
     } else {
         Vec::new()
     };
@@ -1336,6 +1344,7 @@ pub(crate) fn overlay_text_streaming<T: ByteSource, S: ByteSource, B: ByteSource
         scan_cleanup_page_ops_report(
             rebind.accessibility_tags_removed,
             &omitted_source_pages(&parsed, &omitted),
+            rebind.omitted_attachments,
         )?,
     )))
 }
@@ -1386,7 +1395,7 @@ pub(crate) fn write_overlay_text_layers_path(
         };
         let omitted = omitted_source_pages(instructions, &omitted);
         if tags_removed || !omitted.is_empty() {
-            let report = scan_cleanup_page_ops_report(tags_removed, &omitted)?;
+            let report = scan_cleanup_page_ops_report(tags_removed, &omitted, None)?;
             println!("{}", String::from_utf8(report)?);
         }
         Ok(())

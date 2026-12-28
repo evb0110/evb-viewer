@@ -1364,7 +1364,7 @@ where
             let Some(annotation) = resolved_dictionary(document, annotation) else {
                 continue;
             };
-            if annotation_hidden(annotation) {
+            if annotation_hidden(document, annotation) {
                 continue;
             }
             if let Ok(layer) = annotation.get(b"OC") {
@@ -1603,25 +1603,55 @@ fn page_has_annotations(document: &Document, page_id: ObjectId) -> Result<bool> 
     Ok(!crate::page_annotation_array(document, document.get_dictionary(page_id)?)?.is_empty())
 }
 
-fn annotation_hidden(annotation: &Dictionary) -> bool {
-    const HIDDEN: i64 = 2;
-    const NO_VIEW: i64 = 32;
-    annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0) & (HIDDEN | NO_VIEW) != 0
+fn annotation_hidden(document: &Document, annotation: &Dictionary) -> bool {
+    let flags = annotation.get_deref(b"F", document);
+    flags.and_then(Object::as_i64).unwrap_or(0) & (2 | 32) != 0 // Hidden or NoView
 }
 
-/// Where a reader sees something somebody added to the page. A link, a form
-/// field and a pop-up belong to the page or to another annotation.
+fn has_field_value<'a>(document: &'a Document, mut field: &'a Dictionary) -> bool {
+    for _ in 0..64 {
+        match field.get_deref(b"V", document) {
+            Ok(Object::String(bytes, _)) => return !bytes.is_empty(),
+            Ok(Object::Name(name)) => return name != b"Off",
+            Ok(Object::Array(items)) => return !items.is_empty(),
+            Ok(Object::Null) | Err(_) => (),
+            _ => return true,
+        }
+        let Ok(parent) = field.get(b"Parent") else {
+            break;
+        };
+        let Some(parent) = resolved_dictionary(document, parent) else {
+            break;
+        };
+        field = parent;
+    }
+    false
+}
+
+/// Content excluded from the analysis raster still protects its leaf.
 fn marked_annotation_rects(document: &Document, annotations: &[Object]) -> Vec<[f64; 4]> {
     annotations
         .iter()
         .take(MAX_ANNOTATIONS_PER_PAGE)
         .filter_map(|annotation| resolved_dictionary(document, annotation))
         .filter(|annotation| {
-            !annotation_hidden(annotation)
-                && !matches!(
-                    crate::annotation_parse::annotation_subtype_name(document, annotation).as_str(),
-                    "" | "Link" | "Widget" | "Popup"
-                )
+            if annotation_hidden(document, annotation) {
+                return false;
+            }
+            let kind = crate::annotation_parse::annotation_subtype_name(document, annotation);
+            !matches!(kind.as_str(), "" | "Link" | "Widget" | "Popup")
+                || (kind == "Widget" && has_field_value(document, annotation))
+                || annotation
+                    .get_deref(b"Contents", document)
+                    .and_then(Object::as_str)
+                    .is_ok_and(|s| !s.is_empty())
+                || crate::print_layout::annotation_normal_appearance(document, annotation)
+                    .is_some_and(|s| {
+                        !matches!(
+                            s.dict.get_deref(b"Length", document),
+                            Ok(Object::Integer(0))
+                        )
+                    })
         })
         .filter_map(|annotation| {
             crate::annotation_parse::read_annotation_rect(document, annotation).ok()
@@ -5164,6 +5194,31 @@ mod tests {
         collect_page_sizes,
         tests::{create_test_document, create_test_document_with_pages},
     };
+
+    #[test]
+    fn content_in_a_widget_parent_appearance_or_link_protects_its_rectangle() {
+        let mut doc = Document::new();
+        let field = doc.add_object(dictionary! {"FT"=>"Tx", "V"=>Object::string_literal("answer")});
+        let stream = doc.add_object(Stream::new(
+            dictionary! {
+                "Subtype"=>"Form", "BBox"=>vec![0.into(), 0.into(), 10.into(), 10.into()]
+            },
+            b"0 0 5 5 re f".to_vec(),
+        ));
+        for mut annotation in [
+            dictionary! {"Subtype"=>"Widget", "Parent"=>field},
+            dictionary! {"Subtype"=>"Widget", "AP"=>dictionary!{"N"=>stream}},
+            dictionary! {"Subtype"=>"Link", "Contents"=>Object::string_literal("note")},
+        ] {
+            annotation.set("Rect", vec![1.into(), 2.into(), 11.into(), 12.into()]);
+            assert_eq!(
+                marked_annotation_rects(&doc, &[annotation.clone().into()]),
+                [[1., 2., 11., 12.]]
+            );
+            annotation.set("F", 32);
+            assert!(marked_annotation_rects(&doc, &[annotation.into()]).is_empty());
+        }
+    }
 
     #[test]
     fn inspects_the_pages_a_browser_asks_for_as_the_sidecar_records_them() {
@@ -9946,6 +10001,16 @@ impl<'a> ScanSource<'a> {
             len,
             session: ScanCleanupSourceSession::open(data, len)?,
             slices: None,
+        })
+    }
+    pub fn signed(&self) -> Result<bool> {
+        let catalog = self.session.source().document.catalog()?;
+        if !catalog.has(b"AcroForm") && !catalog.has(b"Perms") {
+            return Ok(false);
+        }
+        crate::conformance::signature_only(&self.data, self.len).or_else(|_| {
+            let pdf = crate::SourcePdf::open_plaintext(self.data, self.len)?;
+            Ok(crate::conformance::document_is_signed(&pdf.document))
         })
     }
     pub fn page_count(&self) -> u32 {
