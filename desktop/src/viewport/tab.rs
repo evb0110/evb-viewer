@@ -26,7 +26,7 @@ use crate::{
         close::{Changes, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
-        recent::ReadingView,
+        recent::{ReadingMode, ReadingView},
         session,
     },
 };
@@ -36,7 +36,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, rc::Rc, time::Instant};
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
@@ -74,6 +74,7 @@ pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> 
 /// How a tab starts.
 #[derive(Default)]
 pub struct TabSeed {
+    pub(crate) picture_open: Option<Rc<session::PictureGroup>>,
     pub tab_id: Option<String>,
     /// A document an activation already opened.
     pub initial: Option<Result<Opened, Error>>,
@@ -87,7 +88,7 @@ pub struct TabSeed {
     /// taken from a view. The document can move on before the new view joins it.
     pub generation: Option<u64>,
     pub view: Option<ViewState>,
-    pub note: Option<NoteDraft>,
+    pub notes: Vec<NoteDraft>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
@@ -215,6 +216,7 @@ pub struct ViewState {
     rotation: u16,
     continuous: bool,
     view_mode: ViewMode,
+    right_to_left: Option<bool>,
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
@@ -307,6 +309,7 @@ impl ViewState {
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
             view_mode: view_mode_of(tab.view_mode.as_deref()),
+            right_to_left: None,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -321,7 +324,8 @@ impl ViewState {
             zoom: zoom_of(Some(&view.zoom_mode), Some(view.zoom)).unwrap_or(Zoom::FitWidth),
             rotation: view.view_rotation % 360,
             continuous: view.continuous_scroll,
-            view_mode: view_mode_of(Some(&view.view_mode)),
+            view_mode: view_mode_of(Some(&view.view_mode.name)),
+            right_to_left: view.view_mode.right_to_left,
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
@@ -543,6 +547,7 @@ impl Default for SashKey {
 
 #[derive(Default)]
 pub(super) struct Tab {
+    pub(super) picture_open: Option<Rc<session::PictureGroup>>,
     pub id: String,
     pub(super) viewer_id: Option<gpui::EntityId>,
     pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,
@@ -570,7 +575,7 @@ pub(super) struct Tab {
     /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
     /// and has gone there.
     pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
-    pending_note: Option<NoteDraft>,
+    pending_notes: Vec<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
     /// What the checkpoint keeps of a tab whose document is still opening.
@@ -644,6 +649,89 @@ fn scroll_hint(scroll: gpui::ScrollHandle, color: gpui::Hsla) -> impl IntoElemen
 }
 
 impl Viewer {
+    fn join_picture(&mut self, group: Rc<session::PictureGroup>, cx: &mut Context<Self>) {
+        let tab = cx.weak_entity();
+        self.tab.picture_open = Some(group.clone());
+        group.tabs.borrow_mut().push(tab.clone());
+        if group.result.borrow().is_some() {
+            cx.defer(move |cx| {
+                let _ = tab.update(cx, |v, cx| v.picture_ready(&group, cx));
+            });
+        }
+    }
+
+    pub(super) fn restore_picture(&mut self, cx: &mut Context<Self>) {
+        if self.tab.picture_open.is_none() {
+            self.join_picture(Default::default(), cx);
+        }
+        let group = self.tab.picture_open.as_ref().unwrap();
+        group.work.borrow().get_or_init(|| {
+            group.result.take();
+            let weak = Rc::downgrade(group);
+            let restore: session::ImageRestore = Box::new(move |made, cx| {
+                let Some(group) = weak.upgrade() else {
+                    if let Ok((edits, _)) = made {
+                        session::discard_picture(edits, cx);
+                    }
+                    return;
+                };
+                let result = made
+                    .map(|(edits, name)| document::recovered(name, edits, Default::default(), cx));
+                if result.is_err() {
+                    group.work.borrow_mut().take();
+                }
+                group.result.replace(Some(result));
+                for tab in group.tabs.borrow().iter() {
+                    let _ = tab.update(cx, |v, cx| v.picture_ready(&group, cx));
+                }
+            });
+            session::convert_image(self.options.file.clone()?, None, false, Some(restore), cx)
+        });
+    }
+
+    fn picture_ready(&mut self, group: &Rc<session::PictureGroup>, cx: &mut Context<Self>) {
+        let pending = self.tab.picture_open.as_ref();
+        if !pending.is_some_and(|g| Rc::ptr_eq(g, group)) {
+            return;
+        }
+        let Some(result) = group.result.borrow().clone() else {
+            return;
+        };
+        match result {
+            Ok(owner) => {
+                self.tab.picture_open = None;
+                self.clear_error(cx);
+                let path = owner.read(cx).view_path();
+                self.tab.silent = None;
+                self.bind_owner(owner, cx);
+                if let Some(cold) = &mut self.tab.cold {
+                    cold.path = path;
+                } else {
+                    self.start_open(path, cx);
+                }
+            }
+            Err(error) => {
+                if let Some(cold) = self.tab.cold.take() {
+                    self.options.file = Some(cold.path);
+                    self.tab.pending_view = Some(cold.view);
+                }
+                self.status = Status::Empty;
+                if let Some(error) = error {
+                    let path = self.options.file.clone();
+                    self.open_error(
+                        crate::application::open_error_key(&error.code, path.as_deref()),
+                        path,
+                        cx,
+                    );
+                }
+                let view = self.tab.pending_view.take();
+                self.open_failed(cx);
+                self.tab.pending_view = view;
+                cx.notify();
+            }
+        }
+    }
+
     pub fn tab(
         options: super::Options,
         seed: TabSeed,
@@ -651,6 +739,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Self {
         let TabSeed {
+            picture_open,
             tab_id,
             initial,
             path,
@@ -658,7 +747,7 @@ impl Viewer {
             shared,
             generation,
             mut view,
-            note,
+            notes,
             cold_checkpoint,
             stand_ins,
             preview_seed,
@@ -673,11 +762,15 @@ impl Viewer {
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
+        if let Some(group) = picture_open {
+            viewer.join_picture(group, cx);
+        }
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
         };
-        if super::pool_tier(cx) == Tier::Constrained
+        if (cold_checkpoint.as_ref().is_some_and(|tab| tab.picture)
+            || super::pool_tier(cx) == Tier::Constrained)
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
         {
             viewer.tab.cold = Some(ColdTab {
@@ -718,7 +811,7 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
-        viewer.tab.pending_note = note;
+        viewer.tab.pending_notes = notes;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
         if silent.is_some() {
@@ -1003,7 +1096,7 @@ impl Viewer {
         let path = match &shared {
             Some(shared) => {
                 let shared = shared.read(cx);
-                self.tab.pending_note = shared.note(&self.tab.id).cloned();
+                self.tab.pending_notes = shared.notes_for(&self.tab.id);
                 self.tab.joins_at = Some(shared.generation);
                 self.tab.from_disk = false;
                 self.tab.lost_work = None;
@@ -1209,6 +1302,11 @@ impl Viewer {
         self.rail.thumb_drag_for_test()
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_note_texts(&self, cx: &gpui::App) -> Vec<String> {
+        self.editor.snapshots(cx).map(|n| n.text).collect()
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -1276,6 +1374,7 @@ impl Viewer {
             rotation: self.rotation,
             continuous: self.continuous,
             view_mode: self.view_mode,
+            right_to_left: self.right_to_left,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             history: if history {
                 self.tab.history.clone()
@@ -1304,7 +1403,7 @@ impl Viewer {
 
     /// What a move to another window carries, or `None` while the view is busy.
     pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
-        if !self.movable() {
+        if !self.movable() || self.composing_card(cx).is_some() {
             return None;
         }
         if self.document.is_some() {
@@ -1326,6 +1425,7 @@ impl Viewer {
             (None, None)
         };
         Some(TabSeed {
+            picture_open: self.tab.picture_open.clone(),
             tab_id: Some(self.tab.id.clone()),
             path,
             shared,
@@ -1408,7 +1508,7 @@ impl Viewer {
     /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
-        seed.note = None;
+        seed.notes.clear();
         if let Some(view) = seed.view.as_mut() {
             view.zoom = Zoom::FitWidth;
             if let Some(sidebar) = view.sidebar.as_mut() {
@@ -1428,7 +1528,7 @@ impl Viewer {
                 search: self.search_to_repeat(),
                 ..self.persisted_view(history).0
             }),
-            note: self.editor.note_draft(cx),
+            notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -1452,6 +1552,17 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
+        if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
+            state.picture = true;
+            state.source_ref = Some(path.to_string_lossy().into_owned());
+            state.file_name = Some(self.title(cx));
+            state.requires_save_as_on_first_save = None;
+        }
+        if self.tab.picture_open.is_some()
+            || self.tab.cold.is_some() && self.tab.restoring.as_ref().is_some_and(|tab| tab.picture)
+        {
+            state.picture = true;
+        }
         state.holders = self.tab.holders;
         state.lost_directory = self
             .tab
@@ -1631,8 +1742,8 @@ impl Viewer {
             if !self.tab.attached {
                 // Another pane can take or commit a recovered draft while this tab opens.
                 // Read it at attachment. A moved tab already carries its own editor.
-                if self.tab.pending_note.is_none() {
-                    self.tab.pending_note = shared.read(cx).note(&self.tab.id).cloned();
+                if self.tab.pending_notes.is_empty() {
+                    self.tab.pending_notes = shared.read(cx).notes_for(&self.tab.id);
                 }
                 self.bind_owner(shared, cx);
             }
@@ -1680,6 +1791,7 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.view_mode = view.view_mode;
+            self.right_to_left = view.right_to_left;
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
@@ -1725,8 +1837,10 @@ impl Viewer {
         } else if let Some(pending) = self.tab.pending_all_jump.take() {
             self.apply_pending_all_jump(pending, cx);
         }
-        if let Some(note) = self.tab.pending_note.take() {
-            self.editor.restore_note(note, cx);
+        if !self.tab.pending_notes.is_empty() {
+            for note in std::mem::take(&mut self.tab.pending_notes) {
+                self.editor.restore_note(note, cx);
+            }
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
         }
@@ -2132,6 +2246,7 @@ impl Viewer {
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
+                shared.release_cards(view.entity_id());
                 shared.leave_scan(&view, cx);
                 shared.detach(discarded, cx);
             });
@@ -2178,7 +2293,10 @@ impl Viewer {
                 page_count: self.pages().len().max(1),
                 zoom: zoom_scale,
                 zoom_mode: zoom_mode(v.zoom).into(),
-                view_mode: view_mode_str(v.view_mode).into(),
+                view_mode: ReadingMode {
+                    name: view_mode_str(v.view_mode).into(),
+                    right_to_left: v.right_to_left,
+                },
                 continuous_scroll: v.continuous,
                 view_rotation: v.rotation,
                 anchor: v.anchor,
@@ -2675,6 +2793,7 @@ impl Viewer {
         Some(
             column
                 .element()
+                .max_w_full()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -4099,9 +4218,13 @@ pub(super) mod tests {
             let (_, recovered_notes) =
                 PilotEdit::recover(path.clone(), &store, directory, "zeta", |_| Some(PAGE))
                     .unwrap();
-            assert_eq!(recovered_notes.len(), 1);
+            assert_eq!(recovered_notes.values().count(), 1);
             assert_eq!(
-                recovered_notes["zeta"].text,
+                recovered_notes
+                    .for_tab("zeta")
+                    .find(|n| n.id() == note_id)
+                    .unwrap()
+                    .text,
                 "recovered in alpha -> edited in zeta"
             );
         };
@@ -6159,6 +6282,19 @@ pub(super) mod tests {
         Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
     ) {
+        open_with_catalog(name, None, cx)
+    }
+
+    fn open_with_catalog<'a>(
+        name: &str,
+        catalog: Option<crate::engine::PdfCatalog>,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("book.pdf");
         let page = crate::layout::PageBox {
@@ -6185,7 +6321,7 @@ pub(super) mod tests {
             );
         });
         let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
-        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let _keep = readers.inert(path.clone(), vec![page; 6], catalog, None);
         let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
         let (viewer, cx) = cx.add_window_view(|window, cx| {
             Viewer::tab(
@@ -6205,6 +6341,38 @@ pub(super) mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|_, cx| viewer.update(cx, |v, _| v.viewport = (1000.0, 760.0)));
         (dir, path, viewer, cx)
+    }
+
+    #[gpui::test]
+    fn right_to_left_book_and_reader_choice(cx: &mut gpui::TestAppContext) {
+        let catalog = serde_json::from_value(serde_json::json!({"rightToLeft": true})).unwrap();
+        let (dir, path, viewer, cx) = open_with_catalog("page-order", Some(catalog), cx);
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.set_view_mode(ViewMode::Facing);
+                let order = |v: &mut Viewer, rtl| {
+                    for continuous in [true, false] {
+                        v.continuous = continuous;
+                        let layout = v.layout(v.viewport, v.scale_factor);
+                        let pages = &layout.page_rects;
+                        assert_eq!(pages[0].left > pages[1].left, rtl);
+                    }
+                };
+                order(v, true);
+                let id = v.document.as_ref().map(|doc| doc.id);
+                v.dispatch(Action::RightToLeftPages, Origin::Menu, id, window, cx);
+                order(v, false);
+                v.turn(true);
+                assert_eq!(v.page, 3);
+                v.remember(cx);
+            })
+        });
+        cx.run_until_parked();
+        let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
+        let view = ViewState::from_reading(kept);
+        assert_eq!(view.view_mode, ViewMode::Facing);
+        assert_eq!(view.right_to_left, Some(false));
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// A01.03: another program put a different PDF at the path while the view still shows the old one.
@@ -6235,7 +6403,7 @@ pub(super) mod tests {
         file.set_modified(time).unwrap();
         drop(file);
         let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
-        assert_eq!(kept.view_mode, "facing-first-single");
+        assert_eq!(kept.view_mode.name, "facing-first-single");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -6253,7 +6421,10 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| kept_view(&path, cx)).unwrap().view_mode
+            cx.update(|_, cx| kept_view(&path, cx))
+                .unwrap()
+                .view_mode
+                .name
         };
         assert_eq!(
             remember(ViewMode::FacingFirstSingle, cx),
@@ -6306,7 +6477,7 @@ pub(super) mod tests {
 
         let remembered = cx.update(|_, cx| kept_view(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
-        assert_eq!(remembered.view_mode, "facing-first-single");
+        assert_eq!(remembered.view_mode.name, "facing-first-single");
         assert_eq!(
             ViewState::from_reading(remembered).view_mode,
             ViewMode::FacingFirstSingle
@@ -6624,7 +6795,7 @@ pub(super) mod tests {
         let layout_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
         assert_eq!(layout_closed.view.view_mode, ViewMode::Facing);
         assert_eq!(layout_cp.view_mode.as_deref(), Some("facing"));
-        assert_eq!(layout_kept.view_mode, "facing");
+        assert_eq!(layout_kept.view_mode.name, "facing");
         assert_eq!(layout_seed.view.unwrap().view_mode, ViewMode::Facing);
 
         let _ = fs::remove_dir_all(&dir);

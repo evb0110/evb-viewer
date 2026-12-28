@@ -2,8 +2,9 @@ use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
 
 use crate::Result;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JpxMetadata {
+    pub dpi: Option<(f64, f64)>,
     pub width: u32,
     pub height: u32,
     pub components: u16,
@@ -63,11 +64,26 @@ fn walk_boxes(
     Ok(false)
 }
 
+// JP2 stores vertical then horizontal samples per metre, with signed decimal exponents.
+fn resolution(data: &[u8]) -> Option<(f64, f64)> {
+    let ([vn, vd, hn, hd, exponents], []) = data.as_chunks::<2>() else {
+        return None;
+    };
+    let axis = |n, d, exp: u8| {
+        let dpi = f64::from(u16::from_be_bytes(n)) / f64::from(u16::from_be_bytes(d))
+            * 10f64.powi(i32::from(exp as i8))
+            * 0.0254;
+        (0.5..=f64::from(u32::MAX)).contains(&dpi).then_some(dpi)
+    };
+    Some((axis(*hn, *hd, exponents[1])?, axis(*vn, *vd, exponents[0])?))
+}
+
 pub(crate) fn parse_jpx_metadata(bytes: &[u8]) -> Result<JpxMetadata> {
     if bytes.get(..SIGNATURE_BOX.len()) != Some(SIGNATURE_BOX) {
         return Err("Invalid JPEG 2000 JP2 signature".into());
     }
     let mut metadata = None;
+    let mut dpi = None;
     walk_boxes(
         bytes,
         SIGNATURE_BOX.len(),
@@ -77,6 +93,14 @@ pub(crate) fn parse_jpx_metadata(bytes: &[u8]) -> Result<JpxMetadata> {
                 return Ok(false);
             }
             walk_boxes(bytes, start, end, |child_type, child_start, child_end| {
+                if child_type == b"res " {
+                    walk_boxes(bytes, child_start, child_end, |kind, start, end| {
+                        if kind == b"resc" || (kind == b"resd" && dpi.is_none()) {
+                            dpi = resolution(&bytes[start..end]).or(dpi);
+                        }
+                        Ok(false)
+                    })?;
+                }
                 if child_type != b"ihdr" {
                     return Ok(false);
                 }
@@ -93,16 +117,18 @@ pub(crate) fn parse_jpx_metadata(bytes: &[u8]) -> Result<JpxMetadata> {
                 }
                 let bits_per_component = (encoded_bpc & 0x7f).saturating_add(1);
                 metadata = Some(JpxMetadata {
+                    dpi: None,
                     width,
                     height,
                     components,
                     bits_per_component,
                 });
-                Ok(true)
-            })
+                Ok(false)
+            })?;
+            Ok(metadata.is_some())
         },
     )?;
-    let metadata = metadata.ok_or("JPEG 2000 JP2 image header is missing")?;
+    let mut metadata = metadata.ok_or("JPEG 2000 JP2 image header is missing")?;
     if metadata.width == 0 || metadata.height == 0 {
         return Err("JPEG 2000 dimensions must be positive".into());
     }
@@ -120,10 +146,14 @@ pub(crate) fn parse_jpx_metadata(bytes: &[u8]) -> Result<JpxMetadata> {
         )
         .into());
     }
+    metadata.dpi = dpi;
     Ok(metadata)
 }
 
-pub(crate) fn validate_jpx_codestream(bytes: &[u8], metadata: JpxMetadata) -> Result<()> {
+pub(crate) fn validate_jpx_codestream(
+    bytes: &[u8],
+    metadata: JpxMetadata,
+) -> Result<Option<Vec<u8>>> {
     let settings = DecodeSettings {
         strict: true,
         ..DecodeSettings::default()
@@ -144,7 +174,10 @@ pub(crate) fn validate_jpx_codestream(bytes: &[u8], metadata: JpxMetadata) -> Re
         .map_err(|error| format!("JPEG 2000 payload is not decodable: {error}"))?;
     decoded
         .data_u8()
-        .map(|_| ())
+        .map(|_| match image.color_space() {
+            hayro_jpeg2000::ColorSpace::Icc { profile, .. } => Some(profile.clone()),
+            _ => None,
+        })
         .map_err(|error| format!("JPEG 2000 payload is not decodable: {error}").into())
 }
 

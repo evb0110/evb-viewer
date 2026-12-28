@@ -900,6 +900,8 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    /// Explicit reading order for this view. Otherwise follow the file.
+    right_to_left: Option<bool>,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -1247,6 +1249,7 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            right_to_left: None,
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -1713,6 +1716,12 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        if self.tab.picture_open.is_some()
+            || (self.owner().is_none() && crate::pilot_edit::combine::is_image(&path))
+        {
+            self.restore_picture(cx);
+            return;
+        }
         #[cfg(test)]
         if SLOW_FILES.get() {
             cx.notify();
@@ -1729,7 +1738,15 @@ impl Viewer {
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            let grant = Grant::acquire(path)?;
+            if lease.is_none()
+                && grant
+                    .format
+                    .is_some_and(crate::pilot_edit::combine::image_format)
+            {
+                return Ok(None);
+            }
+            Opened::from_grant(grant, edits, readers, lease).map(Some)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1737,7 +1754,11 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
+                Some(result) => viewer.opened(id, result, cx),
+                None if id == viewer.next_document => viewer.restore_picture(cx),
+                None => {}
+            });
         })
         .detach();
         cx.notify();
@@ -2375,6 +2396,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
@@ -2581,6 +2603,7 @@ impl Viewer {
             self.rotation,
             self.equalize_widths,
             self.view_mode,
+            self.right_to_left(),
             self.continuous,
             self.page,
             scale,
@@ -3294,6 +3317,21 @@ impl Viewer {
         self.relayout_around(centre, false, |viewer| viewer.view_mode = view_mode);
     }
 
+    fn right_to_left(&self) -> bool {
+        self.right_to_left.unwrap_or_else(|| {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.reader.catalog.as_ref())
+                .is_some_and(|catalog| catalog.right_to_left)
+        })
+    }
+
+    fn set_right_to_left(&mut self, rtl: bool) {
+        self.relayout_around(self.centre(), false, |viewer| {
+            viewer.right_to_left = Some(rtl)
+        });
+    }
+
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
         self.wheel.fence();
@@ -3795,7 +3833,7 @@ impl Viewer {
                     || sidebar.focuses.list.is_focused(window)
             });
             if self.document.is_some()
-                && !self.editor.composing()
+                && self.editor.label_draft().is_none()
                 && !self.controls.entering_page()
                 && self.controls.zoom_popover_field().is_none()
                 && !self.controls.menu_open(cx)
@@ -3826,27 +3864,14 @@ impl Viewer {
             return;
         }
         // C3: Shift+F10 or the Menu key opens the canvas context menu at focus.
-        if !self.editor.composing() && context_menu::is_context_menu_key(event) {
+        if self.editor.label_draft().is_none() && context_menu::is_context_menu_key(event) {
             self.canvas_context_menu_from_keyboard(window, cx);
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape"
-            && self.editor.composing_sticky_note()
-            && let Some(note) = self.editor.draft_focus(cx)
-        {
-            // Text beside the open note was selected: Escape leaves it and returns to the note.
-            if let Some(document) = &mut self.document {
-                document.text.clear();
-            }
-            window.focus(&note, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
-        if self.editor.composing()
+        if self.editor.label_draft().is_some()
             || self.document.is_none()
             || modifiers.alt
             || modifiers.control
@@ -4609,6 +4634,7 @@ impl Viewer {
                     self.rotation,
                     self.equalize_widths,
                     self.view_mode,
+                    self.right_to_left(),
                     target_page,
                     target_scale,
                     viewport,
@@ -6860,9 +6886,11 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
+                viewer.target_focused_note(window, cx);
                 viewer.commit_note(window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CancelNote, window, cx| {
+                viewer.target_focused_note(window, cx);
                 viewer.escape_note(window, cx)
             }))
             .size_full()
