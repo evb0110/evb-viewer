@@ -34,7 +34,7 @@ pub(crate) const MANIFEST_RECONCILIATION_POLICY: ReconciliationPolicy = Reconcil
 /// A spread cohort backs cuts on abstaining sheets only with this many
 /// accepted spread anchors, this share of its informative votes, and the
 /// central 80% of its cutters inside this band.
-const CORRIDOR_MIN_ANCHORS: usize = 4;
+pub(crate) const CORRIDOR_MIN_ANCHORS: usize = 4;
 const CORRIDOR_MIN_SPREAD_SHARE: f64 = 0.75;
 const CORRIDOR_MAX_SCATTER: f64 = 0.15;
 /// How far beyond its anchors' p10..p90 band a page's cut may sit, and how
@@ -292,7 +292,8 @@ pub(crate) fn reconcile_classification_batch(
             .iter()
             .filter_map(|&index| {
                 let metadata = results[index];
-                (metadata.tier1_verdict == LayoutClassification::TwoPageSpread)
+                (metadata.tier1_verdict == LayoutClassification::TwoPageSpread
+                    && metadata.tier1_basis == LayoutDecisionBasis::LocalEvidence)
                     .then_some(metadata.cutter_x)
                     .flatten()
                     .map(|cutter| (index, cutter / metadata.rotated_width.max(1) as f64))

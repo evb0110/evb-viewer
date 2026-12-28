@@ -575,6 +575,31 @@ fn document_writer_stops_at_the_output_cap_with_a_typed_error() {
 }
 
 #[test]
+fn conformance_distinguishes_a_single_revision_from_a_saved_edit() {
+    let input = test_pdf_bytes();
+    let edit = save_mutations(
+        &input,
+        br#"{"modifiedAt":"D:20260831150000Z","mutations":{"pageCrops":[{"pageIndex":0,"top":10,"bottom":5,"left":12,"right":8}]}}"#,
+        None,
+    )
+    .unwrap();
+    for (pdf, single) in [(edit.data.as_slice(), false), (input.as_slice(), true)] {
+        for strict in [false, true] {
+            let facts = crate::conformance::pdf_conformance_facts_from_source(
+                &pdf,
+                pdf.len() as u64,
+                strict,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(facts).unwrap()["singleRevision"],
+                single
+            );
+        }
+    }
+}
+
+#[test]
 fn native_mutation_crop_and_remove_crop_append_incrementally() {
     let input = test_pdf_bytes();
     let crop_payload = br#"{"modifiedAt":"D:20260831150000Z","mutations":{"pageCrops":[{"pageIndex":0,"top":10,"bottom":5,"left":12,"right":8}]}}"#;
@@ -1544,4 +1569,121 @@ fn check_opening_book(count: i64, padding: usize) {
             );
         }
     }
+}
+
+#[test]
+fn signature_only_distinguishes_a_reservation_from_a_filled_field() {
+    for (ranges, contents, signed) in [
+        ([0, 0, 0, 0], vec![], false),
+        ([0, 0, 0, 0], vec![0; 512], false),
+        ([0, 1, 2, 3], vec![0], true),
+        ([0, 0, 0, 0], vec![1], true),
+    ] {
+        let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+        let signature = doc.add_object(dictionary! {
+            "Type" => "Sig",
+            "ByteRange" => Object::Array(ranges.into_iter().map(Object::Integer).collect()),
+            "Contents" => Object::String(contents, StringFormat::Hexadecimal),
+        });
+        let field = doc.add_object(dictionary! {"FT" => "Sig", "V" => signature});
+        let parent = doc.add_object(dictionary! {"Kids" => vec![Object::Reference(field)]});
+        doc.catalog_mut().unwrap().set(
+            "AcroForm",
+            dictionary! {
+                "Fields" => vec![Object::Reference(parent)]
+            },
+        );
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let report = FileRequestRunner::new(MemoryHost::new(vec![bytes]))
+            .execute(FileRequest {
+                operation: FileOperation::Conformance,
+                after_page: 8,
+                source_count: 1,
+                pages: &[],
+                payload: &[],
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&report.data).unwrap(),
+            serde_json::json!({"isSigned": signed})
+        );
+    }
+}
+
+#[test]
+fn signature_only_permissions_and_missing_fields() {
+    for form in [
+        None,
+        Some(Object::Null),
+        Some(Object::Dictionary(dictionary! {})),
+    ] {
+        let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+        if let Some(form) = form {
+            doc.catalog_mut().unwrap().set("AcroForm", form);
+        }
+        let sig = doc.add_object(dictionary! {"Type" => "Sig"});
+        for key in ["UR3", "DocMDP"] {
+            let perms = doc.add_object(dictionary! {key => sig});
+            doc.catalog_mut().unwrap().set("Perms", perms);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let answer = crate::signature_only(&bytes.as_slice(), bytes.len() as u64);
+            if key == "UR3" {
+                assert!(!answer.unwrap());
+            } else {
+                assert!(answer.is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn extracting_reports_disabled_named_actions_for_the_saved_copy() {
+    let mut doc = Document::load_mem(include_bytes!(
+        "../../../../tests/fixtures/electron/pdf-preservation/forms.pdf"
+    ))
+    .unwrap();
+    let page = doc.get_pages()[&1];
+    for action in [
+        dictionary! { "S" => "Hide", "T" => Object::string_literal("removed") },
+        dictionary! { "S" => "ResetForm", "Fields" => vec![Object::string_literal("removed")] },
+    ] {
+        let link = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "P" => page,
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "A" => action,
+        });
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .get_mut(b"Annots")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(link.into());
+    }
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let host = MemoryHost::new(vec![bytes]);
+    let report = FileRequestRunner::new(host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::ExtractPages,
+            source_count: 1,
+            after_page: 0,
+            pages: &[1],
+            payload: &[],
+        })
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&report.data).unwrap();
+    let actions = data["disabledActions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2);
+    for action in ["reset", "visibility"] {
+        assert!(actions.contains(&serde_json::json!({"input": 0, "action": action})));
+    }
+    assert_eq!(
+        Document::load_mem(&host.sink_bytes())
+            .unwrap()
+            .get_pages()
+            .len(),
+        1
+    );
 }

@@ -176,7 +176,7 @@ pub enum State {
     Preserving(ReleaseTag),
     Held {
         tag: ReleaseTag,
-        reason: String,
+        reason: &'static str,
     },
     Rechecking(ReleaseTag),
     Exiting(ReleaseTag),
@@ -1544,7 +1544,7 @@ impl Updates {
     pub fn preservation_finished(
         &mut self,
         ticket: PreservationTicket,
-        result: Result<(), String>,
+        result: Result<(), &'static str>,
     ) -> InstallStep {
         let State::Preserving(tag) = &self.state else {
             return InstallStep::Stale;

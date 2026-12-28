@@ -1,6 +1,9 @@
 //! Use lopdf's object serializer with a streaming xref table. Holding an
 //! entire lopdf Document would retain every compressed page until save_to.
-use super::{layers::Page, DrawnFont, DrawnText};
+use super::{
+    layers::{Page, Paint},
+    DrawnFont, DrawnText,
+};
 use crate::{DjVuBookmark, Document, Error, Result};
 use lopdf::{dictionary, text_string, Dictionary, Object, ObjectId, Stream, Writer};
 use std::{
@@ -129,17 +132,24 @@ impl<W: Write> Pdf<W> {
         let [w, h] = page.points;
         let mut images = Dictionary::new();
         let mut content = format!("q\n{w} 0 0 {h} 0 0 cm\n0 g\n");
-        for image in page.images {
+        for (index, image) in page.images.into_iter().enumerate() {
             let mut dict = dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Image",
                 "Width" => image.width,
                 "Height" => image.height,
             };
-            let name = if image.mask {
+            let name = if let Paint::Ink(color, [a, d, e, f]) = image.paint {
                 dict.set("Filter", "JBIG2Decode");
                 dict.set("ImageMask", true);
                 dict.set("BitsPerComponent", 1);
+                if color != [0; 3] {
+                    let [r, g, b] = color.map(|v| f64::from(v) / 255.);
+                    let name = format!("S{index}");
+                    content.push_str(&format!("q {a:.10} 0 0 {d:.10} {e:.10} {f:.10} cm {r:.6} {g:.6} {b:.6} rg /{name} Do Q\n"));
+                    images.set(name.into_bytes(), self.add(Stream::new(dict, image.bytes))?);
+                    continue;
+                }
                 "Mask"
             } else {
                 dict.set("Filter", "DCTDecode");
