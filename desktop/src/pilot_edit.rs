@@ -4106,61 +4106,34 @@ fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
     Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
-/// Default minimum PDF byte size for automatic Save As lossless optimization
-/// when `optimizePdfOnSaveAs` is off (64 MiB, matching Stable `PDF_LOSSLESS_OPTIMIZE_MIN_BYTES`).
-const LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES: u64 = 64 * 1024 * 1024;
-
-fn large_pdf_save_optimize_min_bytes() -> u64 {
-    std::env::var("EVB_LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|&bytes| bytes >= 1)
-        .unwrap_or(LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES)
+fn should_optimize_save_as(save_as: Option<&Path>, repair: bool, enabled: bool) -> bool {
+    enabled && save_as.is_some() && !repair
 }
 
-/// Decides whether Save As runs the lossless-rewrite policy (W25, §7, matching
-/// Stable `optimizePdfForSaveAs`):
-/// - When `optimize_lossless` is `true`, always run (`force: true`).
-/// - When `optimize_lossless` is `false`, still run on non-Low hosts when the
-///   candidate is at least `min_bytes` (64 MiB by default).
-pub(crate) fn should_optimize_save_as(
-    optimize_lossless: bool,
-    tier: crate::jobs::HostTier,
-    source_bytes: u64,
-    min_bytes: u64,
-) -> bool {
-    if optimize_lossless {
-        return true;
-    }
-    tier != crate::jobs::HostTier::Low && source_bytes >= min_bytes
-}
-
-/// Whether conformance facts allow lossless Save As optimization
-/// (matching Stable `getPdfLosslessOptimizationSkipReason`).
-pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
-    facts["isSigned"] != true
+/// A full rewrite discards earlier revisions. Older engines cannot rule them out.
+fn conformance_allows_lossless_save_as(facts: &Value, input: &Path) -> bool {
+    facts["singleRevision"] == true
+        && facts["isSigned"] != true
         && facts["isEncrypted"] != true
         && facts["hasXfa"] != true
         && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
+        && File::open(input).is_ok_and(|file| {
+            // The index can miss broken links and hybrid sections. Require one intact
+            // footer, even if a marker inside a stream costs us a possible saving.
+            let markers = ["startxref", "%%EOF", "/XRefStm"];
+            aho_corasick::AhoCorasick::new(markers).is_ok_and(|scan| {
+                scan.stream_find_iter(file)
+                    .map(|hit| hit.ok().map(|m| m.pattern().as_usize()))
+                    .eq([Some(0), Some(1)])
+            })
+        })
 }
 
 /// Best-effort lossless rewrite for Save As (W25): skips signed, encrypted, XFA,
 /// and PDF/A files, keeps the candidate only if strictly smaller and valid, and
 /// never fails Save As if optimization cannot shrink or validate the file.
-fn try_optimize_save_as(
-    input: &Path,
-    expected_pages: usize,
-    optimize_lossless: bool,
-) -> Option<(Scratch, PathBuf)> {
+fn try_optimize_save_as(input: &Path, expected_pages: usize) -> Option<(Scratch, PathBuf)> {
     let original_bytes = std::fs::metadata(input).ok()?.len();
-    if !should_optimize_save_as(
-        optimize_lossless,
-        crate::jobs::host_tier(),
-        original_bytes,
-        large_pdf_save_optimize_min_bytes(),
-    ) {
-        return None;
-    }
     let preflight_scratch = Scratch::create().ok()?;
     let facts = engine::run(
         &[input],
@@ -4170,7 +4143,7 @@ fn try_optimize_save_as(
     .ok()?
     .report["data"]
         .clone();
-    if !conformance_allows_lossless_save_as(&facts) {
+    if !conformance_allows_lossless_save_as(&facts, input) {
         return None;
     }
     let scratch = Scratch::create().ok()?;
@@ -4369,11 +4342,9 @@ fn publish(
     } else {
         (None, output)
     };
-    // W25 / §7: Save As runs the lossless-rewrite policy (forced when
-    // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
-    let (optimized, output) = if save_as.is_some() && !repair {
+    let (optimized, output) = if should_optimize_save_as(save_as, repair, optimize_lossless) {
         let candidate_source = output.as_deref().unwrap_or(&input);
-        match try_optimize_save_as(candidate_source, pages.len(), optimize_lossless) {
+        match try_optimize_save_as(candidate_source, pages.len()) {
             Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
             None => (None, output),
         }
@@ -5391,47 +5362,100 @@ fn unique_name() -> String {
 #[cfg(test)]
 mod save_as_optimize_tests {
     use super::*;
-    use crate::jobs::HostTier;
 
     #[test]
-    fn save_as_optimization_policy_matches_stable_on_and_off() {
-        let min = LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES;
-        // Setting ON forces lossless optimization regardless of size or host tier.
-        assert!(should_optimize_save_as(true, HostTier::Low, 1024, min));
-        assert!(should_optimize_save_as(true, HostTier::High, 1024, min));
-
-        // Setting OFF still runs for large PDFs on non-Low hosts, and skips on Low or small files.
-        assert!(!should_optimize_save_as(false, HostTier::Low, min * 2, min));
-        assert!(!should_optimize_save_as(
-            false,
-            HostTier::Medium,
-            min - 1,
-            min
-        ));
-        assert!(should_optimize_save_as(false, HostTier::Medium, min, min));
-        assert!(should_optimize_save_as(false, HostTier::High, min * 2, min));
+    fn only_an_enabled_save_as_can_optimize() {
+        let copy = Some(Path::new("copy.pdf"));
+        assert!(!should_optimize_save_as(copy, false, false));
+        assert!(!should_optimize_save_as(None, false, true));
+        assert!(!should_optimize_save_as(copy, true, true));
+        assert!(should_optimize_save_as(copy, false, true));
     }
 
     #[test]
     fn save_as_conformance_preflight_skips_signed_encrypted_xfa_and_pdfa() {
-        assert!(conformance_allows_lossless_save_as(&json!({
+        let facts = json!({
+            "singleRevision": true,
             "isSigned": false,
             "isEncrypted": false,
             "hasXfa": false,
             "pdfaLevel": null
-        })));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isSigned": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isEncrypted": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"hasXfa": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"pdfaLevel": "PDF/A-2b"})
-        ));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain.pdf");
+        let input = path.as_path();
+        super::combine_process_tests::pdf(input, "plain", 1, "", &[]);
+        assert!(conformance_allows_lossless_save_as(&facts, input));
+        for (key, value) in [
+            ("singleRevision", json!(false)),
+            ("singleRevision", Value::Null),
+            ("isSigned", json!(true)),
+            ("isEncrypted", json!(true)),
+            ("hasXfa", json!(true)),
+            ("pdfaLevel", json!("PDF/A-2b")),
+        ] {
+            let mut blocked = facts.clone();
+            blocked[key] = value;
+            assert!(
+                !conformance_allows_lossless_save_as(&blocked, input),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_as_can_optimize_a_single_revision_with_linked_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bookmarks.pdf");
+        super::combine_process_tests::pdf(
+            &path,
+            "bookmarks",
+            1,
+            "/Outlines 6 0 R",
+            &[
+                "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>",
+                "<< /Title (First) /Parent 6 0 R /Next 8 0 R /Dest [4 0 R /Fit] >>",
+                "<< /Title (Second) /Parent 6 0 R /Prev 7 0 R /Dest [4 0 R /Fit] >>",
+            ],
+        );
+        let facts = json!({"singleRevision": true, "isSigned": false});
+        assert!(conformance_allows_lossless_save_as(&facts, &path));
+    }
+
+    #[test]
+    fn save_as_keeps_earlier_bytes_even_when_the_index_reports_one_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.pdf");
+        super::combine_process_tests::pdf(&path, "first", 1, "", &[]);
+        let plain = std::fs::read_to_string(&path).unwrap();
+        let (_, table) = plain.split_once("\nxref\n").unwrap();
+        let (rows, _) = table.split_once("trailer").unwrap();
+        let facts = json!({"singleRevision": true, "isSigned": false});
+        for link in ["/Prev (broken)", "/XRefStm", ""] {
+            let mut pdf = plain.clone();
+            let mut trailer = format!("/Size 6 {link}");
+            let mut table = format!("xref\n{rows}");
+            if link == "/XRefStm" {
+                trailer = format!("/Size 7 /XRefStm {}", pdf.len());
+                table += &format!("6 1\n{:010} 00000 n \n", pdf.len());
+                pdf.push_str("6 0 obj\n<< /Type /XRef /Size 7 /W [1 1 1] /Index [0 1] /Length 3 >>\nstream\n\0\0\0\nendstream\nendobj\n");
+            }
+            let at = pdf.len();
+            pdf +=
+                &format!("{table}trailer\n<< /Root 1 0 R {trailer} >>\nstartxref\n{at}\n%%EOF\n");
+            std::fs::write(&path, pdf).unwrap();
+            assert!(
+                !conformance_allows_lossless_save_as(&facts, &path),
+                "{link}"
+            );
+        }
+        for bytes in [
+            plain.replace("startxref", "damaged"),
+            format!("%%EOF\n{plain}"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(!conformance_allows_lossless_save_as(&facts, &path));
+        }
     }
 
     #[test]
