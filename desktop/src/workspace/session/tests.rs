@@ -616,6 +616,94 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
     });
 }
 
+#[gpui::test]
+fn recovered_export_is_named_until_its_notice_is_dismissed(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let out = root.path().join("out");
+    crate::output::Cut::new(out.clone(), &profile, "export-installed");
+    std::fs::remove_file(out.join("old.tif")).unwrap();
+    std::fs::write(out.join("old.tif"), b"other program").unwrap();
+    // This second journal has a kept original but no missing output. Dismissing
+    // the partial batch must leave that separate receipt alone.
+    let other = root.path().join("other");
+    crate::output::Cut::new(other.clone(), &profile, "export-installed#2");
+    for launch in 0..4 {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            use_profile(Some(profile.clone()), cx);
+            options
+        });
+        app.spawn(async move |mut cx| start(options, None, &mut cx).await)
+            .detach();
+        app.run_until_parked();
+        app.update(|cx| {
+            let window = workspaces(cx)[0];
+            let texts = window.read(cx).unwrap().notice_texts();
+            let index = texts.iter().position(|text| text.contains("new.tif"));
+            assert_eq!(index.is_some(), launch < 2, "launch {launch}: {texts:?}");
+            if let Some(i) = index {
+                assert!(texts[i].contains("old (original).tif"));
+            }
+            let other = texts
+                .iter()
+                .position(|text| text.contains("old (original).tif") && !text.contains("new.tif"));
+            assert_eq!(other.is_some(), launch < 3, "launch {launch}: {texts:?}");
+            if launch == 1 || launch == 2 {
+                let index = if launch == 1 { index } else { other };
+                window
+                    .update(cx, |w, _, cx| w.dismiss_notice(index.unwrap(), cx))
+                    .unwrap();
+            }
+        });
+        app.run_until_parked();
+    }
+    assert_eq!(
+        std::fs::read(other.join("old (original).tif")).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        std::fs::read(out.join("old (original).tif")).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        std::fs::read(out.join("old.tif")).unwrap(),
+        b"other program"
+    );
+}
+
+/// The drive answers as soon as the reader sees the window. The original must
+/// then come back in this session, without asking the reader to restart.
+#[gpui::test]
+fn an_export_drive_that_answers_after_the_window_opens_recovers_in_this_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::reach::drills;
+    let export = crate::output::Interrupted::new();
+    std::fs::remove_file(&export.target).unwrap();
+    let drive = drills::Dead::in_reads(&export.target);
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        use_profile(Some(export.root.clone()), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| {
+        start(options, None, &mut cx).await;
+        assert_eq!(cx.update(|cx| workspaces(cx).len()), 1);
+        drive.answer();
+    })
+    .detach();
+    cx.run_until_parked();
+    drills::next_start(&export.target);
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(
+        std::fs::read(&export.target).ok(),
+        Some(b"old one.png".to_vec()),
+        "{notices:?}"
+    );
+}
+
 /// A diagnostic run can have the store of the real profile, but does not own it. The records of
 /// interrupted exports wait for the app that does.
 #[gpui::test]
@@ -11291,10 +11379,10 @@ fn next_removal_advice_omits_default_hint_when_status_unknown(cx: &mut gpui::Tes
 /// The same words as for an export of this app.
 #[gpui::test]
 fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {
-    let mut exports = crate::output::Recovered::default();
-    exports
-        .problems
-        .push(std::io::Error::other("no drive").into());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("export-recovery"), b"not a directory").unwrap();
+    let mut exports = Exports::default();
+    exports.roots.push(dir.path().to_owned());
     let options = cx.update(|cx| {
         let options = test_session(cx);
         set_next_exports(exports, cx);

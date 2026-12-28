@@ -3080,7 +3080,8 @@ export default {
             fileBusy: 'Um ficheiro nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Liberte espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível escrever os ficheiros. Verifique a pasta e o espaço livre e exporte novamente.',
-            originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
+            partialBatch: 'Exportados: {complete}. Em falta ou por verificar: {missing}.',
+            originalKept: 'O ficheiro {file} foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
                 'O EVB Viewer não conseguiu acabar de verificar os ficheiros de uma exportação incompleta. Certifique-se de que a pasta deles está acessível e reinicie o EVB Viewer. Até lá, conserve as cópias deixadas ao lado dos seus ficheiros.',
             unfinishedFile:

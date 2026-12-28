@@ -732,7 +732,7 @@ pub(super) fn is_missing(path: &Path) -> bool {
 }
 
 pub(super) fn missing_on_disk(path: &Path, error: &io::Error) -> bool {
-    fsio::is_missing(error) && volume_mounted(path)
+    fsio::is_missing(error) && !crate::store::lease::restoring_on_disk(path) && volume_mounted(path)
 }
 
 pub(super) fn availability(path: &Path) -> Availability {

@@ -10,7 +10,6 @@ use crate::{
     assistant::secrets,
     jobs::scratch,
     ocr::registry,
-    output::{Recovered, recover},
     preview_cache, stable_import,
     store::{
         drill, fsio, kept_notices, lease,
@@ -596,8 +595,8 @@ impl Import {
 
 /// Runs under this profile's instance claim, before anything reads its settings or store. Also
 /// answers what became of the exports that Next did not finish.
-pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Recovered) {
-    let mut exports = Recovered::default();
+pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Exports) {
+    let mut exports = Exports::default();
     let moved = next_profile()
         .and_then(|next| run_in(&next, profile, chosen, space::available, &mut exports));
     let import = moved.unwrap_or_else(|error| {
@@ -610,16 +609,17 @@ pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Recovered) {
     (import, exports)
 }
 
-/// Settles the exports that these profiles of Next did not finish, all in one go so that they share
-/// the time a silent drive costs. `exports` outlives a failure of
-/// the import, because the record of a kept original is gone then. A record that cannot be settled
-/// yet stays, goes with the profile when that is set aside, and gets another try at every start.
-fn settle_exports<'a>(profiles: impl IntoIterator<Item = &'a Path>, exports: &mut Recovered) {
-    let roots: Vec<_> = profiles
-        .into_iter()
-        .flat_map(|next| [next.join("document-store"), next.to_owned()])
-        .collect();
-    exports.extend(recover(roots.iter().map(PathBuf::as_path)));
+/// Scan only the final locations. Keep the profile claim through failed takeover.
+#[derive(Default)]
+pub(crate) struct Exports {
+    pub roots: Vec<PathBuf>,
+    claim: Option<ProfileLock>,
+}
+
+impl Exports {
+    fn add(&mut self, profile: PathBuf) {
+        self.roots.extend([profile.join("document-store"), profile]);
+    }
 }
 
 /// Whether this store or profile may still record an export that is not settled.
@@ -637,7 +637,7 @@ pub(super) fn run_in(
     profile: &Path,
     chosen: &mut Chosen,
     free: fn(&Path) -> io::Result<u64>,
-    exports: &mut Recovered,
+    exports: &mut Exports,
 ) -> io::Result<Import> {
     #[cfg(target_os = "macos")]
     if let Some(aside) = previous_removal(profile) {
@@ -655,11 +655,9 @@ pub(super) fn run_in(
             }
         }
     }
-    let asides: Vec<_> = existing
-        .iter()
-        .map(|receipt| aside(next, &receipt.id))
-        .collect();
-    settle_exports(asides.iter().map(PathBuf::as_path), exports);
+    for receipt in &existing {
+        exports.add(aside(next, &receipt.id));
+    }
     let absent = |found: &[Receipt]| {
         let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         untold(
@@ -732,14 +730,43 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Import::postponed(Notice::Shared(path)));
     }
-    settle_exports([next], exports);
     let id = fsio::random_hex(8);
-    let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
-        .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
-        .inspect_err(|_| discard(next, profile, &staging, &id))?;
-    exports.follow(next, &aside(next, &id));
+    let moved = aside(next, &id);
+    exports.claim = Some(lock);
+    let result =
+        prepare(next, profile, &root, &staging.join(&id), id.clone(), free).and_then(|receipt| {
+            // Windows refuses a folder move with an open lock file inside.
+            if cfg!(windows) {
+                exports.claim = None;
+            }
+            drill::point("next-rename")?;
+            fsio::retry_windows(|| fs::rename(next, &moved))?;
+            fsio::sync_parent(next);
+            Ok(receipt)
+        });
+    if let Err(error) = result {
+        // A share can report failure after the move. Preserve its import receipt then.
+        let away = is_folder(&moved)? && token(&moved)?.as_ref() == Some(&id);
+        let here = if away { &moved } else { next };
+        if !away && !is_folder(next)? {
+            return Err(error);
+        }
+        if exports.claim.is_none() {
+            exports.claim = claim(here)?;
+            if exports.claim.is_none() || token(here)?.as_ref() != Some(&id) {
+                return Err(error);
+            }
+        }
+        if !away {
+            discard(next, profile, &staging, &id);
+        }
+        exports.add(here.to_owned());
+        return Err(error);
+    }
+    exports.claim = None;
+    exports.add(moved);
     drill::point("next-committed")?;
-    if !finish(receipt, profile, &staging, &root)? {
+    if !finish(result?, profile, &staging, &root)? {
         return Ok(Import::postponed(Notice::Unfinished(aside(next, &id))));
     }
     // What arrived is told once, what is missing at every start.
@@ -1021,22 +1048,6 @@ fn prepare(
     receipt.write(profile)?;
     drill::point("next-receipt")?;
     Ok(receipt)
-}
-
-fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
-    // Windows does not rename a folder with an open file in it, so Next's own open files
-    // guard this moment there. Elsewhere the lock is held across the rename.
-    let held = if cfg!(windows) {
-        drop(lock);
-        None
-    } else {
-        Some(lock)
-    };
-    drill::point("next-rename")?;
-    fsio::retry_windows(|| fs::rename(next, aside(next, id)))?;
-    fsio::sync_parent(next);
-    drop(held);
-    Ok(())
 }
 
 /// Removes the whiteboards an import has just made, unless something else changed them since.

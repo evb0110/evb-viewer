@@ -3032,7 +3032,8 @@ export default {
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
-            originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
+            partialBatch: 'Exported: {complete}. Missing or unverified: {missing}.',
+            originalKept: '{file} was kept. Its earlier version is beside it as {kept}.',
             restoredOnNextStart:
                 'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
             unfinishedFile: 'An interrupted export left a hidden file at {path}. It may be incomplete. Check it before deleting it.',
