@@ -3148,6 +3148,7 @@ impl Viewer {
     fn set_current_page(&mut self, page: usize) {
         if self.page != page {
             self.clear_active_bookmark();
+            self.jump_landing = None;
             self.page = page;
         }
     }
@@ -4001,7 +4002,12 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.thumb_owns_page() || self.jump_landing == Some(self.page) {
+        let landed = self.jump_landing == Some(self.page)
+            && geometry
+                .page_rects
+                .get(self.geometry_page(self.page) - 1)
+                .is_some_and(|rect| geometry.visible_area(rect, scroll, 0.) > 0.);
+        if self.thumb_owns_page() || landed {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)
@@ -4080,15 +4086,6 @@ impl Viewer {
                 }
                 self.last_scroll = self.scroll;
             }
-        }
-        if self.jump_landing.is_some_and(|page| {
-            page != self.page
-                || geometry
-                    .page_rects
-                    .get(page - 1)
-                    .is_none_or(|rect| geometry.visible_area(rect, self.scroll, 0.) == 0.)
-        }) {
-            self.jump_landing = None;
         }
         if self.continuous {
             self.set_current_page(self.indicated_page(&geometry, self.scroll));
@@ -7886,7 +7883,7 @@ mod tests {
 
     #[gpui::test]
     fn a_jump_to_the_last_page_survives_a_resize_that_fits_the_book(cx: &mut gpui::TestAppContext) {
-        for (focus, expected) in [(560., 3), (340., 2)] {
+        for (focus, expected) in [(Some(560.), 3), (Some(340.), 2), (None, 3)] {
             tab::tests::with_reader(cx, |viewer, _, cx| {
                 let doc = viewer.document.as_mut().unwrap();
                 doc.pages = vec![
@@ -7910,8 +7907,15 @@ mod tests {
                 viewer.prepare(bounds(900.), 1., false, cx);
                 assert_eq!(viewer.scroll.top, 0.);
                 assert_eq!(viewer.page, 3);
-                // The pointer is first over page 3 itself, then over its neighbour.
-                viewer.zoom_to(Zoom::Manual(8.), (400., focus));
+                if let Some(y) = focus {
+                    viewer.zoom_to(Zoom::Manual(8.), (400., y));
+                    // The toolbar reads before the page surface prepares this frame.
+                    assert_eq!(viewer.pending_toolbar_page(), expected);
+                } else {
+                    viewer.set_continuous(false);
+                    viewer.prepare(bounds(900.), 1., false, cx);
+                    viewer.set_continuous(true);
+                }
                 viewer.prepare(bounds(900.), 1., false, cx);
                 assert_eq!(viewer.page, expected);
             });
