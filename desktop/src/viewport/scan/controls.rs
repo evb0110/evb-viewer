@@ -2453,7 +2453,7 @@ impl Viewer {
                     return;
                 }
                 document.scan.retry();
-                document.ensure_scan_detection(pages, cx);
+                document.open_scan(pages, cx);
             });
             cx.notify();
         }
