@@ -673,7 +673,7 @@ struct Frame {
     /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
-    refused: Vec<(u32, Bounds<Pixels>)>,
+    refused: Vec<(TileKey, Bounds<Pixels>)>,
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
@@ -5355,7 +5355,7 @@ impl Viewer {
             let Some(summary) = summary else {
                 all_complete = false;
                 cannot_draw = true;
-                frame.refused.push((probe.page, page_bounds));
+                frame.refused.push((probe.clone(), page_bounds));
                 continue;
             };
             if count_rows {
@@ -6648,7 +6648,7 @@ impl Render for Viewer {
                             let refused = frame
                                 .refused
                                 .iter()
-                                .any(|(page, _)| *page as usize == viewer.page);
+                                .any(|(key, _)| key.page as usize == viewer.page);
                             let dropped = viewer.painted(keys, refused, window, cx);
                             if let Some(picture) = picture {
                                 viewer.observe_painted_page(
@@ -8599,6 +8599,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_retry_follows_the_visible_raster(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("page-retry", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let current = cx.read(|cx| view.read(cx).planned[0].clone());
+        for (old, shown, retry) in [
+            ("too-large", "process-lost", true),
+            ("process-lost", "too-large", false),
+        ] {
+            view.update(cx, |viewer, cx| {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                let mut other = current.clone();
+                other.scale = (f64::from_bits(current.scale) * 2.).to_bits();
+                tiles.refuse(other, Error::new(old, "earlier zoom"));
+                tiles.refuse(current.clone(), Error::new(shown, "current zoom"));
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let card = cx.debug_bounds("page-notice").unwrap();
+            cx.simulate_click(card.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("page-notice").is_none(), retry, "{shown}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8632,7 +8659,7 @@ mod tests {
                 let frame = viewer.prepare(bounds, 1.0, false, cx);
                 assert_eq!(next(viewer, 102), None, "one refusal covers the raster");
                 assert_eq!(frame.refused.len(), 1);
-                assert_eq!(frame.refused[0].0, 1);
+                assert_eq!(frame.refused[0].0.page, 1);
                 assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
             }
             viewer.jump(2);

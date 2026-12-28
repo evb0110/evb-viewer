@@ -687,8 +687,10 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
 
         let (width, height) = decoder.dimensions()?;
         let orientation = read_tiff_orientation(&mut decoder);
-        let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder)
-            .unwrap_or_else(|| default_dpi.map_or((DEFAULT_DPI, DEFAULT_DPI), |dpi| (dpi, dpi)));
+        let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder, orientation).unwrap_or_else(|| {
+            let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
+            (dpi, dpi)
+        });
         let color_type = resolve_tiff_pdf_color_type(&mut decoder)?;
         assert_pixel_limit(width, height, frame_pixel_limit(color_type, max_pixels))
             .map_err(|err| crate::too_large_error(format!("{source_label}: {err}")))?;
@@ -1285,7 +1287,7 @@ pub(super) fn ensure_unsigned_tiff_samples<R: Read + Seek>(
 fn build_tiff_pdf_page(
     width: u32,
     height: u32,
-    dpi: (u32, u32),
+    dpi: (f64, f64),
     color_type: TiffColorType,
     orientation: u16,
     associated_alpha: bool,
@@ -1315,7 +1317,7 @@ fn build_tiff_pdf_page(
 fn build_tiff_pdf_page_from_layout(
     width: u32,
     height: u32,
-    (dpi_x, dpi_y): (u32, u32),
+    (dpi_x, dpi_y): (f64, f64),
     color_type: TiffColorType,
     orientation: u16,
     associated_alpha: bool,
@@ -1693,25 +1695,12 @@ fn orient_tiff_pixels(
     Ok((oriented_width, oriented_height, oriented))
 }
 
-/// Horizontal and vertical DPI of the frame as displayed; an axis without a
-/// resolution that rounds to at least 1 DPI takes the other axis's value.
-fn read_tiff_dpi_axes<R: Read + Seek>(decoder: &mut Decoder<R>) -> Option<(u32, u32)> {
-    let orientation = read_tiff_orientation(decoder);
-    let mut resolution = |tag| {
-        decoder
-            .find_tag(tag)
-            .ok()
-            .flatten()
-            .and_then(tiff_resolution_value_to_f64)
-            .filter(|resolution| *resolution > 0.0)
-    };
-    let (x_resolution, y_resolution) =
-        match (resolution(Tag::XResolution), resolution(Tag::YResolution)) {
-            (Some(x), Some(y)) => (x, y),
-            (Some(both), None) | (None, Some(both)) => (both, both),
-            (None, None) => return None,
-        };
-
+/// Keep fractional density until PDF layout. An axis that would round to zero
+/// still falls back to the other axis, as for a missing resolution tag.
+fn read_tiff_dpi_axes<R: Read + Seek>(
+    decoder: &mut Decoder<R>,
+    orientation: u16,
+) -> Option<(f64, f64)> {
     let scale = match decoder
         .find_tag_unsigned::<u16>(Tag::ResolutionUnit)
         .ok()
@@ -1722,14 +1711,20 @@ fn read_tiff_dpi_axes<R: Read + Seek>(decoder: &mut Decoder<R>) -> Option<(u32, 
         3 => CM_PER_INCH,
         _ => return None,
     };
-    match (
-        (x_resolution * scale).round() as u32,
-        (y_resolution * scale).round() as u32,
-    ) {
-        (0, 0) => None,
-        (0, dpi) | (dpi, 0) => Some((dpi, dpi)),
-        (dpi_x, dpi_y) if swaps_tiff_axes(orientation) => Some((dpi_y, dpi_x)), // rotated frame
-        axes => Some(axes),
+    let mut resolution = |tag| {
+        decoder
+            .find_tag(tag)
+            .ok()
+            .flatten()
+            .and_then(tiff_resolution_value_to_f64)
+            .map(|value| value * scale)
+            .filter(|dpi| (0.5..=f64::from(u32::MAX)).contains(dpi))
+    };
+    match (resolution(Tag::XResolution), resolution(Tag::YResolution)) {
+        (Some(x), Some(y)) if swaps_tiff_axes(orientation) => Some((y, x)),
+        (Some(x), Some(y)) => Some((x, y)),
+        (Some(dpi), None) | (None, Some(dpi)) => Some((dpi, dpi)),
+        (None, None) => None,
     }
 }
 

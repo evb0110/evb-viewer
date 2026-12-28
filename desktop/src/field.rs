@@ -2137,6 +2137,15 @@ impl EntityInputHandler for Field {
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime unmark marked={:?}", self.marked().map(|m| self.range_utf16(m)));
         }
+        // Clicking away can accept the preedit without a final replacement.
+        // Apply the same byte budget and undo semantics as a typed commit.
+        if self.max_bytes.is_some_and(|max| self.text.len() > max)
+            && let Some(marked) = self.marked().cloned()
+        {
+            let value = self.text[marked.clone()].to_owned();
+            self.edit(marked, &value, window, cx);
+            return;
+        }
         self.commit_composition();
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();

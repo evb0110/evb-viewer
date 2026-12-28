@@ -6537,6 +6537,23 @@ mod tests {
             view.update(cx, |viewer, cx| viewer.finish_rename(true, window, cx));
         });
         assert_eq!(title_of(0, cx), "я€".repeat(819));
+        // A click during native preedit unmarks the text before blur.
+        cx.update(|window, cx| {
+            let long = "a".repeat(MAX_TITLE_BYTES - 1);
+            let field = cx.new(|cx| {
+                Field::inline_search(&long, "Name".into(), cx).with_max_bytes(MAX_TITLE_BYTES)
+            });
+            field.update(cx, |field, cx| {
+                let end = long.len();
+                field.replace_and_mark_text_in_range(Some(end..end), "語", None, window, cx);
+                field.unmark_text(window, cx);
+                assert_eq!(field.text().len(), long.len());
+                field.replace_and_mark_text_in_range(Some(end - 1..end), "a語", None, window, cx);
+                field.unmark_text(window, cx);
+                assert_eq!(field.text(), long);
+            });
+        });
+
         // Where nothing more fits, typing over a selection deletes nothing.
         cx.update(|window, cx| {
             let long = "a".repeat(5_000);
