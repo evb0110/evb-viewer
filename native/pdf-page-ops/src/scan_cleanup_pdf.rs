@@ -17,7 +17,7 @@ use crate::page_sizes::{
     dominant_full_page_image_with_limit, object_number, page_size_entry, resolved_dictionary,
     Matrix, PageSizeEntry,
 };
-use crate::pdf_source::written_real;
+use crate::pdf_source::{written_real, Reader, TargetedLoader};
 #[cfg(test)]
 use crate::PageTreeResolver;
 use crate::{
@@ -1397,7 +1397,7 @@ where
             let Some(annotation) = resolved_dictionary(document, annotation) else {
                 continue;
             };
-            if annotation_hidden(annotation) {
+            if annotation_hidden(document, annotation) {
                 continue;
             }
             if let Ok(layer) = annotation.get(b"OC") {
@@ -1646,32 +1646,82 @@ fn page_has_annotations(document: &Document, page_id: ObjectId) -> Result<bool> 
     Ok(!crate::page_annotation_array(document, document.get_dictionary(page_id)?)?.is_empty())
 }
 
-fn annotation_hidden(annotation: &Dictionary) -> bool {
-    const HIDDEN: i64 = 2;
-    const NO_VIEW: i64 = 32;
-    annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0) & (HIDDEN | NO_VIEW) != 0
+fn annotation_hidden(document: &Document, annotation: &Dictionary) -> bool {
+    let flags = annotation.get_deref(b"F", document);
+    flags.and_then(Object::as_i64).unwrap_or(0) & (2 | 32) != 0 // Hidden or NoView
 }
 
-/// Where a reader sees something somebody added to the page. A link, a form
-/// field and a pop-up belong to the page or to another annotation.
-fn marked_annotation_rects(document: &Document, annotations: &[Object]) -> Vec<[f64; 4]> {
+fn has_field_value<'a>(document: &'a Document, mut field: &'a Dictionary) -> bool {
+    for _ in 0..64 {
+        match field.get_deref(b"V", document) {
+            Ok(Object::String(bytes, _)) => return !bytes.is_empty(),
+            Ok(Object::Name(name)) => return name != b"Off",
+            Ok(Object::Array(items)) => return !items.is_empty(),
+            Ok(Object::Null) | Err(_) => (),
+            _ => return true,
+        }
+        let Ok(parent) = field.get(b"Parent") else {
+            break;
+        };
+        let Some(parent) = resolved_dictionary(document, parent) else {
+            break;
+        };
+        field = parent;
+    }
+    false
+}
+
+/// Content excluded from the analysis raster still protects its leaf.
+fn marked_annotation_rects(
+    document: &Document,
+    annotations: &[Object],
+    hidden: bool,
+) -> Vec<[f64; 4]> {
     annotations
         .iter()
         .take(MAX_ANNOTATIONS_PER_PAGE)
         .filter_map(|annotation| resolved_dictionary(document, annotation))
-        .filter(|annotation| {
-            !annotation_hidden(annotation)
-                && !matches!(
-                    crate::annotation_parse::annotation_subtype_name(document, annotation).as_str(),
-                    "" | "Link" | "Widget" | "Popup"
-                )
-        })
         .filter_map(|annotation| {
-            crate::annotation_parse::read_annotation_rect(document, annotation).ok()
+            let kind = crate::annotation_parse::annotation_subtype_name(document, annotation);
+            let filled = kind == "Widget" && has_field_value(document, annotation);
+            let is_hidden = annotation_hidden(document, annotation);
+            let rect = crate::annotation_parse::read_annotation_rect(document, annotation)
+                .ok()
+                .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
+                .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1);
+            if hidden {
+                // An unplaced answer may be lost even without a Hidden or NoView flag.
+                return (filled && (is_hidden || rect.is_none()))
+                    .then_some(rect.unwrap_or([0.; 4]));
+            }
+            if is_hidden {
+                return None;
+            }
+            let marked = !matches!(kind.as_str(), "" | "Link" | "Widget" | "Popup")
+                || filled
+                || annotation
+                    .get_deref(b"Contents", document)
+                    .and_then(Object::as_str)
+                    .is_ok_and(|s| !s.is_empty())
+                || crate::print_layout::annotation_normal_appearance(document, annotation)
+                    .is_some_and(|s| {
+                        !matches!(
+                            s.dict.get_deref(b"Length", document),
+                            Ok(Object::Integer(0))
+                        )
+                    });
+            rect.filter(|_| marked)
         })
-        .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
-        .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1)
         .collect()
+}
+
+// An unreadable or malformed /AF must keep the sheet for the attachment writer.
+fn page_has_af(page: &Dictionary, resolve: impl FnOnce(ObjectId) -> Option<Object>) -> bool {
+    page.get(b"AF").is_ok_and(|value| {
+        let resolved = value.as_reference().ok().and_then(resolve);
+        let value = resolved.as_ref().unwrap_or(value);
+        !matches!(value, Object::Null) && !matches!(value, Object::Array(items) if items.is_empty())
+    })
 }
 
 #[derive(Serialize)]
@@ -1684,9 +1734,13 @@ struct InspectedPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     raster_inventory_incomplete_reason: Option<&'static str>,
     has_annotations: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_associated_files: bool,
     /// `[x1, y1, x2, y2]` of each annotation that `marked_annotation_rects` reports.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     annotation_rects: Vec<[f64; 4]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hidden_answers: Vec<[f64; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     has_visible_text_outside_images: bool,
 }
@@ -1746,7 +1800,11 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            annotation_rects: marked_annotation_rects(&document, annotations),
+            has_associated_files: page_has_af(document.get_dictionary(page_id)?, |id| {
+                document.get_object(id).ok().cloned()
+            }),
+            annotation_rects: marked_annotation_rects(&document, annotations, false),
+            hidden_answers: marked_annotation_rects(&document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1781,6 +1839,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
     let page_count = session.page_count();
     let source = session.source();
     let document = &source.document;
+    let af_index = std::cell::OnceCell::new();
+    let mut af_loader = None;
     let mut pages = Vec::with_capacity(resolved.len());
     for (page_number, page_id, ancestors) in resolved {
         let ancestors_ref = ancestors.as_deref();
@@ -1822,7 +1882,20 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            annotation_rects: marked_annotation_rects(document, annotations),
+            has_associated_files: page_has_af(document.get_dictionary(page_id)?, |id| {
+                let opened = af_index.get_or_init(|| {
+                    let reader = Reader::new(source.bytes_ref(), source.len_bytes())?;
+                    let index = reader.index()?;
+                    Ok::<_, Box<dyn std::error::Error>>((reader, index))
+                });
+                let (reader, index) = opened.as_ref().ok()?;
+                af_loader
+                    .get_or_insert_with(|| TargetedLoader::new(reader, index))
+                    .ensure_resolved_object(Object::Reference(id))
+                    .ok()
+            }),
+            annotation_rects: marked_annotation_rects(document, annotations, false),
+            hidden_answers: marked_annotation_rects(document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }
@@ -5209,6 +5282,75 @@ mod tests {
         collect_page_sizes,
         tests::{create_test_document, create_test_document_with_pages},
     };
+
+    #[test]
+    fn content_in_a_widget_parent_appearance_or_link_protects_its_rectangle() {
+        let mut doc = Document::new();
+        let field = doc.add_object(dictionary! {"FT"=>"Tx", "V"=>Object::string_literal("answer")});
+        let stream = doc.add_object(Stream::new(
+            dictionary! {
+                "Subtype"=>"Form", "BBox"=>vec![0.into(), 0.into(), 10.into(), 10.into()]
+            },
+            b"0 0 5 5 re f".to_vec(),
+        ));
+        for mut annotation in [
+            dictionary! {"Subtype"=>"Widget", "Parent"=>field},
+            dictionary! {"Subtype"=>"Widget", "AP"=>dictionary!{"N"=>stream}},
+            dictionary! {"Subtype"=>"Link", "Contents"=>Object::string_literal("note")},
+        ] {
+            annotation.set("Rect", vec![1.into(), 2.into(), 11.into(), 12.into()]);
+            assert_eq!(
+                marked_annotation_rects(&doc, &[annotation.clone().into()], false),
+                [[1., 2., 11., 12.]]
+            );
+            annotation.set("F", 32);
+            assert!(marked_annotation_rects(&doc, &[annotation.into()], false).is_empty());
+        }
+    }
+
+    #[test]
+    fn associated_files_are_resolved_before_protecting_a_blank_page() {
+        for (value, expected) in [
+            (Some(Object::Array(vec![])), false),
+            (Some(Object::Null), false),
+            (
+                Some(Object::Array(vec![Object::Dictionary(dictionary! {
+                    "Type" => "Filespec",
+                    "F" => Object::string_literal("attachment.txt"),
+                })])),
+                true,
+            ),
+            // A reference to an object that does not exist is null in PDF.
+            (None, false),
+            (Some(Object::Integer(7)), true),
+        ] {
+            let mut document = create_test_document_with_pages(1);
+            let page_id = document.get_pages()[&1];
+            let af_id = match value {
+                Some(value) => document.add_object(value),
+                None => (9999, 0),
+            };
+            document
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("AF", Object::Reference(af_id));
+            let mut bytes = Vec::new();
+            document.save_to(&mut bytes).unwrap();
+
+            let inspected: serde_json::Value = serde_json::from_slice(
+                &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[1])
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                inspected["pages"][0]["hasAssociatedFiles"]
+                    .as_bool()
+                    .unwrap_or(false),
+                expected,
+                "AF object: {af_id:?}",
+            );
+        }
+    }
 
     #[test]
     fn inspects_the_pages_a_browser_asks_for_as_the_sidecar_records_them() {
@@ -9991,6 +10133,16 @@ impl<'a> ScanSource<'a> {
             len,
             session: ScanCleanupSourceSession::open(data, len)?,
             slices: None,
+        })
+    }
+    pub fn signed(&self) -> Result<bool> {
+        let catalog = self.session.source().document.catalog()?;
+        if !catalog.has(b"AcroForm") && !catalog.has(b"Perms") {
+            return Ok(false);
+        }
+        crate::conformance::signature_only(&self.data, self.len).or_else(|_| {
+            let pdf = crate::SourcePdf::open_plaintext(self.data, self.len)?;
+            Ok(crate::conformance::document_is_signed(&pdf.document))
         })
     }
     pub fn page_count(&self) -> u32 {

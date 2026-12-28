@@ -116,6 +116,38 @@ impl LateEdit {
     }
 }
 
+impl super::recovery::Recovered {
+    /// A FreeText write without an object still updates a box by PDF name. On replacement,
+    /// give the pending box and every editor on it one new name before rebuilding history.
+    pub(super) fn separate_labels(&mut self) {
+        let mut names = BTreeMap::new();
+        let mut separate = |entity: &mut Entity| {
+            if entity.kind == Kind::TextBox && !entity.deleted {
+                let old = &mut entity.identity.id;
+                old.clone_from(names.entry(old.clone()).or_insert_with(super::unique_name));
+                entity.identity.pdf_ref = None;
+                entity.persisted_revision = -1;
+            }
+        };
+        for entity in &mut self.entities {
+            separate(entity);
+        }
+        for (_, note) in &mut self.notes.0 {
+            separate(Arc::make_mut(&mut note.base));
+        }
+        for edit in &mut self.late {
+            if edit.earlier.is_none() {
+                separate(&mut edit.base);
+            }
+        }
+        for (old, new) in names {
+            if let Some(fields) = self.changed_fields.remove(&old) {
+                self.changed_fields.insert(new, fields);
+            }
+        }
+    }
+}
+
 impl PilotEdit {
     /// Keep every orphan card and at most one inline label on the fallback tab.
     pub(crate) fn seat_notes(&mut self, notes: &mut NoteDrafts, tab: &str, owners: &[&String]) {
@@ -170,8 +202,8 @@ impl PilotEdit {
                 patch.retain(|key, _| !PLACE.contains(&key.as_str()));
             }
             target
-        } else if edit.base.kind == Kind::Note {
-            self.recovered_sticky(&edit.base)
+        } else if matches!(edit.base.kind, Kind::Note | Kind::TextBox) {
+            self.recovered_editor_entity(&edit.base)
                 .map(|held| held.identity.id.clone())
         } else {
             self.get(&identity.id)

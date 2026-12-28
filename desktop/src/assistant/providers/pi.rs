@@ -170,6 +170,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
     let (lines, received) = mpsc::channel();
     let provider = Provider::spawn(
         Spec {
+            diagnostics: start.launch.diagnostics.clone(),
             program: &start.launch.program,
             args,
             env,
@@ -244,11 +245,10 @@ fn pump(
                     && let Some(waiter) = state.lock().unwrap().pending.remove(id)
                 {
                     let _ = waiter.send(if message["success"] == false {
-                        Err(crate::assistant::sanitize(
-                            message["error"]
-                                .as_str()
-                                .unwrap_or("Pi RPC request failed."),
-                        ))
+                        Err(message["error"]
+                            .as_str()
+                            .unwrap_or("Pi RPC request failed.")
+                            .to_owned())
                     } else {
                         Ok(message["data"].clone())
                     });
@@ -290,16 +290,19 @@ fn pump(
                     _ => continue,
                 }
             }
-            "tool_execution_start" => Event::Tool {
-                call: message["toolCallId"].as_str().map(str::to_owned),
-                name: message["toolName"].as_str().unwrap_or("tool").to_owned(),
-            },
-            "tool_execution_end" => Event::ToolDone {
-                call: message["toolCallId"].as_str().map(str::to_owned),
-                failed: message["isError"]
+            "tool_execution_start" => super::tool_event(
+                message["toolCallId"].as_str(),
+                message["toolName"].as_str().unwrap_or("tool"),
+                &message["args"],
+            ),
+            "tool_execution_end" => super::tool_done_event(
+                message["toolCallId"].as_str(),
+                message["isError"]
                     .as_bool()
                     .or_else(|| message["result"]["isError"].as_bool()),
-            },
+                None,
+                &message["result"],
+            ),
             "message_end" if message["message"]["role"] == "assistant" => {
                 let said = &message["message"];
                 for (index, block) in said["content"].as_array().into_iter().flatten().enumerate() {
@@ -357,7 +360,10 @@ fn pump(
 }
 
 fn model_error(detail: &Value) -> String {
-    crate::assistant::sanitize(detail.as_str().unwrap_or("Pi reported a model error."))
+    detail
+        .as_str()
+        .unwrap_or("Pi reported a model error.")
+        .to_owned()
 }
 
 impl Pi {
@@ -462,6 +468,7 @@ pub fn probe(
     let (lines, received) = mpsc::channel();
     let mut provider = Provider::spawn(
         Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args,
             env: launch.env.clone(),
@@ -487,11 +494,10 @@ pub fn probe(
             };
             if message["type"] == "response" && message["id"] == id {
                 if message["success"] == false {
-                    return Err(crate::assistant::sanitize(
-                        message["error"]
-                            .as_str()
-                            .unwrap_or("Pi RPC request failed."),
-                    ));
+                    return Err(message["error"]
+                        .as_str()
+                        .unwrap_or("Pi RPC request failed.")
+                        .to_owned());
                 }
                 return Ok(message["data"].clone());
             }
@@ -589,7 +595,7 @@ mod tests {
         assert!(
             out.contains(&Event::ToolDone {
                 call: None,
-                failed: None
+                outcome: super::super::ToolOutcome::Unconfirmed,
             }),
             "{out:?}"
         );
@@ -608,19 +614,25 @@ mod tests {
             vec![
                 Event::Tool {
                     call: Some("a".into()),
-                    name: "read".into()
+                    name: "read".into(),
+                    action: None,
+                    target: None,
+                    dry_run: false,
                 },
                 Event::Tool {
                     call: Some("b".into()),
-                    name: "read".into()
+                    name: "read".into(),
+                    action: None,
+                    target: None,
+                    dry_run: false,
                 },
                 Event::ToolDone {
                     call: Some("b".into()),
-                    failed: Some(true)
+                    outcome: super::super::ToolOutcome::Failed,
                 },
                 Event::ToolDone {
                     call: Some("a".into()),
-                    failed: Some(false)
+                    outcome: super::super::ToolOutcome::Completed,
                 },
             ]
         );
@@ -648,5 +660,72 @@ mod tests {
         // A later successful call clears it.
         let recovered = events(&[error, end(json!({"stopReason": "stop"})), settled()]);
         assert_eq!(recovered, vec![Event::Done]);
+    }
+
+    #[test]
+    fn action_tools_verify_semantic_capability_and_resolve_aliases() {
+        use super::super::ToolOutcome;
+        let out = events(&[
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"s","args":{"id":"file.save","tabId":"t1"}}),
+            json!({"type":"tool_execution_start","toolName":"mcp__evb__evb_run_action","toolCallId":"b","args":{"id":"toc.apply_plan"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"x","args":{"id":"shell.exec"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_read_action","toolCallId":"ra","args":{"id":"file.save"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"dry","args":{"id":"file.save","dryRun":true}}),
+            json!({"type":"tool_execution_end","toolCallId":"ocr_refused","isError":false,"result":{"structuredContent":{"ok":false,"error":"already running"}}}),
+            json!({"type":"tool_execution_end","toolCallId":"ocr_stopped","isError":true,"result":{"structuredContent":{"ok":false,"ocr":{"outcome":"cancelled"}}}}),
+            json!({"type":"tool_execution_end","toolCallId":"partial_save","isError":false,"result":{"content":[{"type":"text","text":"{\"pendingChangesAfterSave\":true,\"recoveredChangesNotWritten\":true}"}]}}),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Event::Tool {
+                    call: Some("s".into()),
+                    name: "evb_run_action".into(),
+                    action: Some("file.save".into()),
+                    target: Some("|t1".into()),
+                    dry_run: false,
+                },
+                Event::Tool {
+                    call: Some("b".into()),
+                    name: "evb_run_action".into(),
+                    action: Some("bookmarks.apply_plan".into()),
+                    target: Some("|".into()),
+                    dry_run: false,
+                },
+                Event::Tool {
+                    call: Some("x".into()),
+                    name: "evb_run_action".into(),
+                    action: None,
+                    target: None,
+                    dry_run: false,
+                },
+                Event::Tool {
+                    call: Some("ra".into()),
+                    name: "evb_read_action".into(),
+                    action: None,
+                    target: None,
+                    dry_run: false,
+                },
+                Event::Tool {
+                    call: Some("dry".into()),
+                    name: "evb_run_action".into(),
+                    action: None,
+                    target: None,
+                    dry_run: true,
+                },
+                Event::ToolDone {
+                    call: Some("ocr_refused".into()),
+                    outcome: ToolOutcome::Failed,
+                },
+                Event::ToolDone {
+                    call: Some("ocr_stopped".into()),
+                    outcome: ToolOutcome::Interrupted,
+                },
+                Event::ToolDone {
+                    call: Some("partial_save".into()),
+                    outcome: ToolOutcome::Unconfirmed,
+                },
+            ]
+        );
     }
 }

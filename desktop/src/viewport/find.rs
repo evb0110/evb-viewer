@@ -426,6 +426,8 @@ pub(super) mod tests {
         use super::{Event, Hit, Offset, Query, Viewer, search};
         use crate::history::pages::PageMap;
 
+        // A settled file revision can reuse the same synthetic reader and search pool.
+        crate::store::drill::testing::let_time_pass();
         // Three matches in the next window. Picking the middle one detects
         // both a return to the first and a fallback to the last.
         let answer = |view: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
@@ -552,6 +554,7 @@ pub(super) mod tests {
                 }
             });
         });
+        crate::store::drill::testing::clear();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1324,7 +1327,8 @@ pub(super) mod tests {
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.toggle_option(0, cx)));
         assert_eq!(state(&view, cx).0, "\"Row\"");
         for text in ["Row", "\"", "\"\"", "\"a\" and \"b\"", "say \"Row\""] {
-            assert_eq!(super::resolve(&super::literal(text)), text);
+            assert_eq!(super::resolve(&super::literal(text), false), text);
+            assert_eq!(super::resolve(text, true), text);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2342,8 +2346,27 @@ impl Focuses {
     }
 }
 
-/// `resolveDocumentSearchQuery`: trimmed, and a quoted query keeps its spaces.
-pub(super) fn resolve(text: &str) -> String {
+impl super::Document {
+    pub(super) fn search_source(&self) -> search::Source {
+        match &self.source {
+            Source::Pdf(_) => search::Source::Pdf {
+                grant: self.grant.clone(),
+                pages: self.pages.len() as u32,
+            },
+            Source::Djvu(djvu) => search::Source::Djvu {
+                grant: self.grant.clone(),
+                components: djvu.components.clone(),
+                revision: self.revision.to_string(),
+            },
+        }
+    }
+}
+
+/// Quotes and surrounding whitespace are syntax only in literal search.
+pub(super) fn resolve(text: &str, use_regex: bool) -> String {
+    if use_regex {
+        return text.to_owned();
+    }
     let trimmed = text.trim();
     if trimmed.chars().count() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
         trimmed[1..trimmed.len() - 1].to_owned()
@@ -2355,7 +2378,7 @@ pub(super) fn resolve(text: &str) -> String {
 /// What the query field holds so that `resolve` gives back exactly `text`:
 /// words that stand in quotation marks get a pair around them.
 fn literal(text: &str) -> String {
-    if resolve(text) == text {
+    if resolve(text, false) == text {
         text.to_owned()
     } else {
         format!("\"{text}\"")
@@ -2495,17 +2518,7 @@ impl Viewer {
         let shared = self.shared().cloned();
         let document = self.document.as_mut()?;
         if document.search.is_none() {
-            let source = match &document.source {
-                Source::Pdf(_) => search::Source::Pdf {
-                    grant: document.grant.clone(),
-                    pages: document.pages.len() as u32,
-                },
-                Source::Djvu(djvu) => search::Source::Djvu {
-                    grant: document.grant.clone(),
-                    components: djvu.components.clone(),
-                    revision: document.revision.to_string(),
-                },
-            };
+            let source = document.search_source();
             let (worker, mut events) = if let Some(shared) = shared {
                 shared.update(cx, |shared, _| {
                     shared.search.subscribe(source, &document.revision)
@@ -2542,7 +2555,7 @@ impl Viewer {
             .unwrap_or_default();
         self.search_from(
             Query {
-                text: resolve(query),
+                text: resolve(query, options.use_regex),
                 ..options
             },
             None,
@@ -2628,6 +2641,12 @@ impl Viewer {
             let Some(sidebar) = &mut viewer.tab.sidebar else {
                 return;
             };
+            let use_regex = if sidebar.search_scope == super::search_all::SearchScope::All {
+                super::search_all::AllSearch::try_entity(cx)
+                    .is_some_and(|all| all.read(cx).query.use_regex)
+            } else {
+                sidebar.found.as_ref().is_some_and(|f| f.query.use_regex)
+            };
             let previous = std::mem::replace(&mut sidebar.text, text);
             // The field's actions and the Search button follow its text.
             if previous.is_empty() != sidebar.text.is_empty()
@@ -2635,7 +2654,9 @@ impl Viewer {
             {
                 cx.notify();
             }
-            if resolve(&sidebar.text).is_empty() && !resolve(&previous).is_empty() {
+            if resolve(&sidebar.text, use_regex).is_empty()
+                && !resolve(&previous, use_regex).is_empty()
+            {
                 viewer.run_search("", cx);
             }
         })
@@ -2657,7 +2678,7 @@ impl Viewer {
             sidebar.text = query.read(cx).text().to_owned();
         }
         let text = sidebar.text.clone();
-        let resolved = resolve(&text);
+        let resolved = resolve(&text, self.found().is_some_and(|f| f.query.use_regex));
         if self.found().is_none_or(|found| {
             found.query.text != resolved
                 || found.error.is_some()
@@ -3076,7 +3097,7 @@ impl Viewer {
         };
         *flag = !*flag;
         let text = sidebar.text.clone();
-        if !resolve(&text).is_empty() {
+        if !text.is_empty() {
             self.run_search(&text, cx);
         }
         cx.notify();
@@ -3365,7 +3386,6 @@ impl Viewer {
         let strings = active.strings.clone();
         let scale = active.scale();
         let focuses = &sidebar.focuses;
-        let has_query = !sidebar.text.trim().is_empty();
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
             ("search-word", "search.wholeWord", "W"),
@@ -3384,6 +3404,11 @@ impl Viewer {
             found.map_or([false; 3], |f| {
                 [f.query.match_case, f.query.whole_word, f.query.use_regex]
             })
+        };
+        let has_query = if flags[2] {
+            !sidebar.text.is_empty()
+        } else {
+            !sidebar.text.trim().is_empty()
         };
         let action_size = px(crate::ui::tokens::CONTROL_HEIGHT_SM * scale);
         let mut controls = div()

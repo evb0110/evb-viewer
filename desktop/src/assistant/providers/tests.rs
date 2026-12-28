@@ -77,13 +77,13 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
         ("EVB_MCP_TOKEN".into(), "stale".into()),
     ]);
     assert_eq!(
-        prepare(&codex, &store, &base).err(),
+        prepare(&codex, &store, &base, dir.path()).err(),
         Some(Blocked::Reauthorize("OPENAI_API_KEY".into()))
     );
     store
         .set("codex", "env:OPENAI_API_KEY", "sk-synthetic-1")
         .unwrap();
-    let launch = prepare(&codex, &store, &base).unwrap();
+    let launch = prepare(&codex, &store, &base, dir.path()).unwrap();
     let env: std::collections::HashMap<_, _> = launch.env.into_iter().collect();
     assert_eq!(
         env.get(std::ffi::OsStr::new("OPENAI_API_KEY")).unwrap(),
@@ -93,23 +93,27 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
         env.get(std::ffi::OsStr::new("OPENAI_BASE_URL")).unwrap(),
         "https://proxy"
     );
+    // Windows adds the working folder's drive to a path that starts at the root.
+    let home = Path::new("/home/example/.codex-work");
     assert_eq!(
         env.get(std::ffi::OsStr::new("CODEX_HOME")).unwrap(),
-        "/home/example/.codex-work"
+        std::path::absolute(dir.path().join(home))
+            .unwrap()
+            .as_os_str()
     );
     assert!(!env.contains_key(std::ffi::OsStr::new("CLAUDECODE")));
     assert!(!env.contains_key(std::ffi::OsStr::new("EVB_MCP_TOKEN")));
     assert_eq!(
-        prepare(&instances[1], &store, &base).err(),
+        prepare(&instances[1], &store, &base, dir.path()).err(),
         Some(Blocked::Disabled)
     );
     assert_eq!(
-        prepare(&instances[4], &store, &base).err(),
+        prepare(&instances[4], &store, &base, dir.path()).err(),
         Some(Blocked::SecretArguments)
     );
     *memory.mode.lock().unwrap() = crate::assistant::secrets::double::Mode::Locked;
     assert!(matches!(
-        prepare(&codex, &store, &base),
+        prepare(&codex, &store, &base, dir.path()),
         Err(Blocked::Storage(_))
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
@@ -133,7 +137,7 @@ fn claude_config(home: &Path, folder: Option<&str>, variable: Option<&str>) -> O
             legacy_blob: false,
         });
     }
-    let launch = prepare(&claude, &store, &shell).unwrap();
+    let launch = prepare(&claude, &store, &shell, home).unwrap();
     value(&launch.env, "CLAUDE_CONFIG_DIR").map(PathBuf::from)
 }
 
@@ -177,8 +181,9 @@ fn pi_uses_the_account_folder_before_the_environment() {
     let mut pi = Instance::slot(Driver::Pi, "pi-work");
     pi.binary_path = Some(std::env::current_exe().unwrap());
     pi.home_path = Some(r"  ~\work account  ".into());
+    let provider_cwd = dir.path().join("assistant").join("cwd");
     let folder = |instance: &Instance| {
-        let launch = prepare(instance, &store, &shell).unwrap();
+        let launch = prepare(instance, &store, &shell, &provider_cwd).unwrap();
         PathBuf::from(value(&launch.env, "PI_CODING_AGENT_DIR").unwrap())
     };
     assert_eq!(folder(&pi), dir.path().join("work account"));
@@ -190,10 +195,7 @@ fn pi_uses_the_account_folder_before_the_environment() {
         secret: false,
         legacy_blob: false,
     });
-    assert_eq!(
-        folder(&pi),
-        std::env::current_dir().unwrap().join("relative-folder")
-    );
+    assert_eq!(folder(&pi), provider_cwd.join("relative-folder"));
 }
 
 #[test]
@@ -228,7 +230,7 @@ fn imported_codex_accounts_launch_with_their_own_shadow_homes() {
     ]);
     for (id, _, home) in accounts {
         let instance = instances.iter().find(|instance| instance.id == id).unwrap();
-        let launch = prepare(instance, &store, &shell).unwrap();
+        let launch = prepare(instance, &store, &shell, next.path()).unwrap();
         assert_eq!(
             value(&launch.env, "CODEX_HOME"),
             Some(next.path().join(home).as_os_str()),
@@ -274,7 +276,7 @@ fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
         panic!()
     };
     let mut codex = accounts.remove(0);
-    let launch = prepare(&codex, &store, &shell).unwrap();
+    let launch = prepare(&codex, &store, &shell, dir.path()).unwrap();
     assert_eq!(value(&launch.env, "CODEX_HOME"), Some(shadow.as_os_str()));
     assert!(shadow.is_dir());
     for entry in private {
@@ -293,7 +295,7 @@ fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
     }
     fs::write(shadow.join("auth.json"), "work login").unwrap();
     fs::write(base.join("added-later"), "").unwrap();
-    prepare(&codex, &store, &shell).unwrap();
+    prepare(&codex, &store, &shell, dir.path()).unwrap();
     assert_eq!(
         fs::read_to_string(shadow.join("auth.json")).unwrap(),
         "work login"
@@ -305,13 +307,13 @@ fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
     assert!(!shadow.join("added-later").exists());
     codex.home_path = Some(shadow);
     assert_eq!(
-        prepare(&codex, &store, &shell).err(),
+        prepare(&codex, &store, &shell, dir.path()).err(),
         Some(Blocked::Refused("dialogs.agentAssistant.shadowSameAsBase"))
     );
     codex.home_path = None;
     codex.shadow_home_path = Some(base.join("auth.json"));
     assert!(matches!(
-        prepare(&codex, &store, &shell),
+        prepare(&codex, &store, &shell, dir.path()),
         Err(Blocked::Refused(_))
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), file);
@@ -370,7 +372,7 @@ printf 'stub 1.0'
             secret: false,
             legacy_blob: false,
         });
-        let launch = prepare(&instance, &store, &shell).unwrap();
+        let launch = prepare(&instance, &store, &shell, home).unwrap();
         assert_eq!(launch.program, cli);
         let status = std::process::Command::new(&launch.program)
             .env_clear()
@@ -402,7 +404,7 @@ fn node_beside_the_configured_cli_is_available_even_without_a_profile() {
         ("SHELL".into(), home.join("absent").into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
     ]);
-    let launch = prepare(&instance, &store, &shell).unwrap();
+    let launch = prepare(&instance, &store, &shell, home).unwrap();
     let result = std::process::Command::new(launch.program)
         .env_clear()
         .envs(launch.env)
@@ -722,4 +724,279 @@ fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
     assert!(store::put_add(blocked.path(), Instance::slot(Driver::Pi, "pi_new")).is_err());
     assert!(!blocked_file.exists());
     assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
+}
+
+#[test]
+fn tool_done_event_classifies_refused_stopped_partial_and_unknown_across_shapes() {
+    use serde_json::json;
+    // Codex item/completed with status "completed" but structuredContent.ok == false -> Failed.
+    assert_eq!(
+        tool_done_event(
+            Some("c1"),
+            None,
+            Some("completed"),
+            &json!({"structuredContent": {"ok": false, "error": "already running"}})
+        ),
+        Event::ToolDone {
+            call: Some("c1".into()),
+            outcome: ToolOutcome::Failed,
+        }
+    );
+    // Claude tool_result array content with partial Save -> Unconfirmed.
+    assert_eq!(
+        tool_done_event(
+            Some("c2"),
+            Some(false),
+            None,
+            &json!([{"type": "text", "text": "{\"pendingChangesAfterSave\":true}"}])
+        ),
+        Event::ToolDone {
+            call: Some("c2".into()),
+            outcome: ToolOutcome::Unconfirmed,
+        }
+    );
+    // Claude tool_result array content with stopped OCR -> Interrupted.
+    assert_eq!(
+        tool_done_event(
+            Some("c3"),
+            Some(true),
+            None,
+            &json!([{"type": "text", "text": "{\"ok\":false,\"ocr\":{\"outcome\":\"cancelled\"}}"}])
+        ),
+        Event::ToolDone {
+            call: Some("c3".into()),
+            outcome: ToolOutcome::Interrupted,
+        }
+    );
+    // Unknown status and no is_error flag -> Unconfirmed (never inferred Completed).
+    assert_eq!(
+        tool_done_event(Some("c4"), None, None, &json!({})),
+        Event::ToolDone {
+            call: Some("c4".into()),
+            outcome: ToolOutcome::Unconfirmed,
+        }
+    );
+}
+
+#[test]
+fn only_allowlisted_whole_artifact_writes_produce_settlement_targets() {
+    use serde_json::json;
+    // Allowlisted whole-artifact writes carry their document/tab target.
+    assert_eq!(
+        action_target("file.save", &json!({"id": "file.save", "tabId": "t1"})),
+        Some("|t1".into())
+    );
+    assert_ne!(
+        action_target("file.save", &json!({"id": "file.save", "tabId": "t1"})),
+        action_target("file.save", &json!({"id": "file.save", "tabId": "t2"}))
+    );
+    assert_eq!(
+        action_target(
+            "bookmarks.apply_plan",
+            &json!({"id": "bookmarks.apply_plan", "windowId": 2, "tabId": "t1", "input": {"items": []}})
+        ),
+        Some("2|t1".into())
+    );
+
+    // Selection-, page-, or history-dependent writes and partial edits NEVER get a settlement target.
+    for action in [
+        "page_ops.delete_selected",
+        "page_ops.rotate_cw_selected",
+        "bookmarks.delete",
+        "annotation.delete",
+        "history.undo",
+        "ocr.start",
+        "page_labels.apply_plan",
+    ] {
+        assert_eq!(
+            action_target(action, &json!({"id": action, "tabId": "t1"})),
+            None,
+            "{action} must not produce a settlement target"
+        );
+    }
+
+    // Non-object args or conflicting outer/inner tabId cannot prove identity -> None.
+    assert_eq!(action_target("file.save", &json!(null)), None);
+    assert_eq!(
+        action_target(
+            "file.save",
+            &json!({"id": "file.save", "tabId": "t1", "input": {"tabId": "t2"}})
+        ),
+        None
+    );
+}
+
+#[test]
+fn bare_names_searches_windows_suffixes_without_changing_explicit_extensions() {
+    assert_eq!(
+        bare_names(Path::new("codex"), true),
+        vec![PathBuf::from("codex.exe"), PathBuf::from("codex.cmd")]
+    );
+    assert_eq!(
+        bare_names(Path::new("codex.cmd"), true),
+        vec![PathBuf::from("codex.cmd")]
+    );
+    assert_eq!(
+        bare_names(Path::new("codex"), false),
+        vec![PathBuf::from("codex")]
+    );
+}
+
+#[test]
+fn codex_and_claude_resolve_relative_home_paths_against_provider_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider_cwd = dir.path().join("assistant").join("cwd");
+    std::fs::create_dir_all(&provider_cwd).unwrap();
+    let bin = std::env::current_exe().unwrap();
+    let secrets = Store::open(dir.path(), Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![(
+        OsString::from("HOME"),
+        dir.path().as_os_str().to_owned(),
+    )]);
+
+    for (driver, var) in [
+        (Driver::Codex, "CODEX_HOME"),
+        (Driver::Claude, "CLAUDE_CONFIG_DIR"),
+        (Driver::Pi, "PI_CODING_AGENT_DIR"),
+    ] {
+        let mut instance = Instance::slot(driver, driver.id());
+        instance.binary_path = Some(bin.clone());
+        instance.home_path = Some(PathBuf::from("relative-assistant-home"));
+        let launch = prepare(&instance, &secrets, &shell, &provider_cwd).expect("prepare succeeds");
+        let resolved = value(&launch.env, var).expect("home env var set");
+        assert_eq!(
+            Path::new(resolved),
+            provider_cwd.join("relative-assistant-home"),
+            "{var} must resolve against provider cwd, not app current_dir"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_secrets_are_redacted_in_provider_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider_cwd = dir.path().join("assistant").join("cwd");
+    std::fs::create_dir_all(&provider_cwd).unwrap();
+    let script = dir.path().join("emit-secret-err");
+    double::script(
+        &script,
+        "#!/bin/sh\necho \"denied env=corp-custom-secret-9876 arg=launch-arg-secret-5432 home=$CODEX_HOME\" >&2\nexit 1\n",
+    );
+    let secrets = Store::open(dir.path(), Box::new(Memory::new()));
+    secrets
+        .set("codex", "env:CUSTOM_TOKEN", "corp-custom-secret-9876")
+        .unwrap();
+    secrets
+        .set(
+            "codex",
+            store::LAUNCH_ARGS,
+            "--token=launch-arg-secret-5432",
+        )
+        .unwrap();
+    secrets
+        .set("codex", "env:CODEX_HOME", "secret-account-dir-4321")
+        .unwrap();
+    let shell = ShellEnvironment::new(vec![(
+        OsString::from("HOME"),
+        dir.path().as_os_str().to_owned(),
+    )]);
+    let mut instance = Instance::slot(Driver::Codex, "codex");
+    instance.binary_path = Some(script.clone());
+    instance.launch_args_secret = true;
+    instance.environment = vec![
+        EnvEntry {
+            name: "CUSTOM_TOKEN".into(),
+            value: None,
+            secret: true,
+            legacy_blob: false,
+        },
+        EnvEntry {
+            name: "CODEX_HOME".into(),
+            value: None,
+            secret: true,
+            legacy_blob: false,
+        },
+    ];
+    let launch = prepare(&instance, &secrets, &shell, &provider_cwd).expect("prepare succeeds");
+    assert_eq!(
+        account::home(&instance, &launch),
+        None,
+        "secret-marked CODEX_HOME must not be exposed as Status.home"
+    );
+
+    let (lines, received) = std::sync::mpsc::channel();
+    let provider = crate::assistant::process::Provider::spawn(
+        crate::assistant::process::Spec {
+            diagnostics: launch.diagnostics.clone(),
+            program: &launch.program,
+            args: Vec::new(),
+            env: launch.env.clone(),
+            cwd: &provider_cwd,
+            within: None,
+        },
+        lines,
+    )
+    .expect("spawn succeeds");
+    let finished = provider
+        .finish(
+            &received,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .expect("script exits quickly");
+    assert!(!finished.stderr.contains("corp-custom-secret-9876"));
+    assert!(!finished.stderr.contains("launch-arg-secret-5432"));
+    assert!(!finished.stderr.contains("secret-account-dir-4321"));
+    assert!(
+        finished.stderr.contains("[redacted]"),
+        "expected [redacted] in diagnostic, got: {}",
+        finished.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_tail_never_starts_inside_a_configured_secret() {
+    use crate::assistant::process::{Provider, Spec};
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("long-diagnostic");
+    double::script(
+        &script,
+        "#!/bin/sh\nprintf '%s%4088s' \"$PRIVATE_VALUE\" x >&2\n",
+    );
+    let mut instance = Instance::slot(Driver::Codex, "codex");
+    instance.binary_path = Some(script);
+    instance.environment.push(EnvEntry {
+        name: "PRIVATE_VALUE".into(),
+        value: None,
+        secret: true,
+        legacy_blob: false,
+    });
+    let secrets = Store::open(dir.path(), Box::new(Memory::new()));
+    secrets
+        .set("codex", "env:PRIVATE_VALUE", "synthetic-tailpart")
+        .unwrap();
+    let shell = ShellEnvironment::new(vec![("TERM".into(), "xterm".into())]);
+    let launch = prepare(&instance, &secrets, &shell, dir.path()).unwrap();
+    let (lines, received) = std::sync::mpsc::channel();
+    let provider = Provider::spawn(
+        Spec {
+            diagnostics: launch.diagnostics,
+            program: &launch.program,
+            args: Vec::new(),
+            env: launch.env,
+            cwd: dir.path(),
+            within: None,
+        },
+        lines,
+    )
+    .unwrap();
+    let output = provider
+        .finish(
+            &received,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(!output.stderr.contains("tailpart"));
+    assert!(output.stderr.contains("[redacted]"));
 }

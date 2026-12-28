@@ -390,7 +390,7 @@ impl Manifest {
         self.current.as_ref().map_or(1, |current| current.id).into()
     }
 
-    fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
+    pub(crate) fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
         revision.id == 1
             && revision.foreign.is_none()
             && revision.witness.is_some()
@@ -452,9 +452,8 @@ impl Manifest {
         };
     }
 
-    /// That note, while it is one of the present baseline. A Save names another one without a note: its new
-    /// file changed a moment ago.
-    pub(super) fn baseline_approval(&self) -> Option<&str> {
+    /// That note, while it is one of the present baseline. A fresh swap stamp alone never qualifies.
+    pub(crate) fn baseline_approval(&self) -> Option<&str> {
         let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
         witness::same(witness::approved_fact(approval), self.baseline.as_deref())
             .then_some(approval)

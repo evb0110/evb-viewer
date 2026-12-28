@@ -17,6 +17,7 @@ const root = path.dirname(desktop);
 const { values } = parseArgs({
     options: {
         bin: { type: 'string' },
+        part: { type: 'string' },
         fast: { type: 'boolean', default: false },
         identity: { type: 'string' },
         version: { type: 'string' },
@@ -33,6 +34,9 @@ const plan = hostPackagePlan(values);
 const { distribution, rehearsal, windowsPublisher, macTeam } = plan.expected;
 if (rehearsal && (!process.env.EVB_REHEARSAL_ORIGIN || !process.env.EVB_REHEARSAL_CA_DER)) {
     throw new Error('Start the private update feed before building its clients');
+}
+if (values.part !== undefined && (plan.platform !== 'darwin' || plan.identity !== 'stable' || !['app', 'engine'].includes(values.part))) {
+    throw new Error('Only Mac Stable builds have separate payload parts');
 }
 reserveOutput(bin);
 const win = plan.platform === 'win32';
@@ -59,7 +63,8 @@ if (rehearsal) {
 // Overlap native/ (evb-engine) and desktop/ (evb-viewer-next) compilation so
 // their long single-threaded CGU=1 thin-LTO and link phases run concurrently
 // on separate cores while keeping total Cargo job parallelism bounded.
-const splitJobs = !fastProfile && !baseEnv.CARGO_BUILD_JOBS ? String(Math.max(2, Math.ceil(availableParallelism() / 2))) : undefined;
+const splitJobs =
+    !values.part && !fastProfile && !baseEnv.CARGO_BUILD_JOBS ? String(Math.max(2, Math.ceil(availableParallelism() / 2))) : undefined;
 const nativeEnv = { ...baseEnv, ...(splitJobs ? { CARGO_BUILD_JOBS: splitJobs } : {}) };
 const desktopEnv = { ...baseEnv, ...(splitJobs ? { CARGO_BUILD_JOBS: splitJobs } : {}) };
 if (distribution !== 'next') {
@@ -156,7 +161,7 @@ async function buildDesktopBinaries() {
 }
 
 try {
-    await Promise.all([buildNativeTools(), buildDesktopBinaries()]);
+    await Promise.all([values.part !== 'app' && buildNativeTools(), values.part !== 'engine' && buildDesktopBinaries()]);
 } catch (error) {
     for (const child of activeChildren) {
         child.kill('SIGTERM');

@@ -43,6 +43,8 @@ pub struct Installed {
     /// The metadata fact of the staged copy.
     staged: String,
     stamp: replace::Stamp,
+    /// Only an observation already lasting before a successful content comparison can survive this Save.
+    pub(super) verified: Option<String>,
     /// The approval of the file when its content was last compared and equal. Where it tells no last change, it
     /// proves nothing later, and the content is compared each time.
     compared: Option<String>,
@@ -66,6 +68,7 @@ impl Installed {
 
     /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
     fn compare(&mut self) -> io::Result<Option<String>> {
+        let lasting = witness::Seen::at_path(&self.destination)?.and_then(witness::Seen::lasting);
         let compared = witness::read_approved(&self.destination, |file, length| {
             drill::point("installed-compare")?;
             let is_same =
@@ -77,6 +80,7 @@ impl Installed {
             return Ok(None);
         };
         let fact = witness::approved_fact(&approval).map(str::to_owned);
+        self.verified = lasting.filter(|stamp| *stamp == approval);
         self.compared = Some(approval);
         Ok(fact)
     }
@@ -95,13 +99,15 @@ pub enum Expected {
     /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
+    /// The same version, with a lasting local approval from when its bytes were known.
+    Stamped(String, String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
             Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
-            Self::Version(version) => Some(version),
+            Self::Version(version) | Self::Stamped(version, _) => Some(version),
         }
     }
 
@@ -109,23 +115,52 @@ impl Expected {
         match self {
             Self::Any => true,
             Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
-            Self::Version(expected) => witness::same(found, Some(expected)),
+            Self::Version(expected) | Self::Stamped(expected, _) => {
+                witness::same(found, Some(expected))
+            }
         }
     }
 
-    /// Whether the file at `destination` is the approved one. Under another time or other numbers its bytes
-    /// decide, where they are known: that reads the whole file.
-    fn is_at(&self, destination: &Path, original: Option<&Original>) -> io::Result<bool> {
-        let found = witness::path_fact(destination)?;
-        if self.matches(found.as_deref()) {
+    /// At replacement, even matching file numbers cannot overrule known bytes.
+    fn is_at(
+        &self,
+        destination: &Path,
+        original: Option<&Original>,
+        verified: &mut Option<String>,
+    ) -> io::Result<bool> {
+        if let Some(stamp) = verified.as_deref()
+            && witness::is_approved(destination, Some(stamp))?
+        {
             return Ok(true);
         }
-        match original {
-            Some(original) if witness::same_length(found.as_deref(), self.version()) => {
-                original.compare(destination)
-            }
-            _ => Ok(false),
+        let found = witness::path_fact(destination)?;
+        let Some(version) = self.version() else {
+            return Ok(self.matches(found.as_deref()));
+        };
+        let Some(original) = original else {
+            return if let Some(content) = witness::content_fact(version) {
+                Ok(witness::same_length(found.as_deref(), Some(version))
+                    && witness::holds_choice(destination, content)?)
+            } else {
+                Ok(self.matches(found.as_deref()))
+            };
+        };
+        if !witness::same_length(found.as_deref(), Some(version)) {
+            return Ok(false);
         }
+        // One read proves the bytes if the file was already lasting when that read began.
+        if witness::Seen::at_path(destination)?
+            .and_then(witness::Seen::lasting)
+            .is_some()
+        {
+            if !original.compare_once(destination, verified)? {
+                return Ok(false);
+            }
+            if verified.is_some() {
+                return Ok(true);
+            }
+        }
+        original.compare(destination)
     }
 }
 
@@ -263,11 +298,17 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         if !is_approved()? {
             return Ok(expected);
         }
+        let stamp = witness::Seen::at_path(destination)?.and_then(witness::Seen::lasting);
         let length = fs::metadata(destination)?.len();
         let content = witness::content_of_path(destination, length)?;
         // The bytes just read are the approved ones only if nothing changed the file meanwhile.
         return Ok(if is_approved()? {
-            Expected::Version(format!("{fact} {content}"))
+            let known = format!("{fact} {content}");
+            if stamp.as_ref() == Some(version) {
+                Expected::Stamped(known, version.clone())
+            } else {
+                Expected::Version(known)
+            }
         } else {
             expected
         });
@@ -464,6 +505,15 @@ pub(crate) fn keep_beside(
         lost += 1;
         if lost > 8 { Err(error) } else { Ok(()) }
     };
+    let pending = match folder {
+        Some(dir) => kept_notices::pending_link(dir, source)?,
+        None => None,
+    };
+    let same = if folder.is_some() {
+        fsio::linked
+    } else {
+        fsio::is_proved_same_file
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -471,24 +521,33 @@ pub(crate) fn keep_beside(
             format!(" (original {copy})")
         };
         let mut kept = target.with_file_name(name_within(limit, &name, &suffix)?);
-        let mut found = fsio::entry(&kept);
-        if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
-            limit = name.len();
-            kept = target.with_file_name(name_within(limit, &name, &suffix)?);
-            found = fsio::entry(&kept);
-        }
-        // One that is not proved to be this file, also because it cannot be read, is another file.
-        if found.is_ok() && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            continue;
-        }
+        let found = if let Some(path) = &pending {
+            // A receipt may only finish the same link, never authorize installing a file.
+            kept = path.clone();
+            true
+        } else {
+            let mut found = fsio::entry(&kept);
+            if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
+                limit = name.len();
+                kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+                found = fsio::entry(&kept);
+            }
+            if found.is_ok() && !same(&kept, source).unwrap_or(false) {
+                continue;
+            }
+            found.is_ok()
+        };
         // Held until the other name is gone: another Save may take this one as soon as it is there.
         let _lock = match lease::beside(&kept) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(error) if pending.is_none() && error.kind() == io::ErrorKind::AlreadyExists => {
                 get_lost(error)?;
                 continue;
             }
             lock => lock?,
         };
+        if pending.is_some() && !same(&kept, source)? {
+            return Err(replace::changed());
+        }
         let mut owed = None;
         let mut from_witness = None;
         let mut notice = None;
@@ -520,8 +579,13 @@ pub(crate) fn keep_beside(
             }
             notice
         };
-        if found.is_err() {
-            match fsio::move_to_new(source, &kept) {
+        if !found {
+            let install = if folder.is_some() {
+                fsio::move_exclusive
+            } else {
+                fsio::move_to_new
+            };
+            match install(source, &kept) {
                 Ok(()) => return Ok(finish(notice, kept)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
@@ -537,10 +601,13 @@ pub(crate) fn keep_beside(
         }
         // Again, now that no other Save can replace it before the other name is gone. A share can also say
         // that the name is taken of the file that it has just moved.
-        if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+        if same(&kept, source).unwrap_or(false) {
             drill::point("kept-proved")?;
             fsio::remove_on_drive(source)?;
             return Ok(finish(notice, kept));
+        }
+        if pending.is_some() {
+            return Err(replace::changed());
         }
         if let Some(witness) = from_witness.as_deref() {
             let source_stayed = witness::path_fact(source)
@@ -1030,7 +1097,7 @@ pub fn publish(
         .then(|| lease::lock_destination(destination))
         .transpose()?;
     let approved = Original::of_version(expected.version());
-    let original = original.or(approved.as_ref());
+    let known = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
     let displaced = displaced_path(destination);
     if matches!(expected, Expected::Missing)
@@ -1052,7 +1119,10 @@ pub fn publish(
     }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
-    if !expected.is_at(destination, original)? {
+    // Defer a possible content match to the last check, so a touched file is judged only once.
+    let can_compare =
+        known.is_some() && witness::same_length(existing.as_deref(), expected.version());
+    if !can_compare && !expected.matches(existing.as_deref()) {
         return Ok(Outcome::Conflict {
             kept_original: None,
         });
@@ -1080,18 +1150,22 @@ pub fn publish(
             Expected::Missing => Target::Missing,
             Expected::New => Target::New,
             Expected::Fresh(_) => Target::Fresh,
-            Expected::Version(_) => {
+            Expected::Version(_) | Expected::Stamped(..) => {
                 backup = displaced_path(destination);
-                Target::BackUp(&backup)
+                Target::BackUp(&backup, &|| Ok(()))
             }
         };
         let mut sha256 = None;
+        let mut verified = match expected {
+            Expected::Stamped(_, approval) => Some(approval.clone()),
+            _ => None,
+        };
         let replaced = replace::atomic_replace(&temp, destination, target, &mut || {
             sha256 = Some(check_staged(&source, &temp, &fact)?);
             if matches!(expected, Expected::Any) {
                 return assert_writable(destination);
             }
-            if !expected.is_at(destination, original)? {
+            if !expected.is_at(destination, original, &mut verified)? {
                 return Err(replace::changed());
             }
             if existing.is_some() {
@@ -1116,6 +1190,7 @@ pub fn publish(
             staged: fact,
             stamp,
             compared: None,
+            verified: None,
         };
         let kept_original = if is_fresh {
             None
@@ -1124,7 +1199,7 @@ pub fn publish(
                 destination,
                 expected.version(),
                 Some(&mut installed),
-                original,
+                known,
                 kept.as_ref(),
                 Some(&temp),
                 None,

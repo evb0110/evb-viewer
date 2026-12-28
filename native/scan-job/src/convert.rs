@@ -693,6 +693,7 @@ impl<H: Host> Conversion<'_, '_, H> {
         if report["accessibilityTagsRemoved"] == true {
             summary.accessibility_tags_removed = Some(true);
         }
+        summary.omitted_attachments = serde_json::from_value(report["omittedAttachments"].clone())?;
         for n in report["textOmittedSourcePages"]
             .as_array()
             .into_iter()
@@ -739,7 +740,9 @@ fn annotations_outside_crop(
     staged_output: &str,
 ) -> Result<Option<V>> {
     let annotated: Vec<_> = kept
-        .filter(|&index| !sheets[index].annotations.is_empty())
+        .filter(|&index| {
+            !sheets[index].annotations.is_empty() || !sheets[index].hidden_answers.is_empty()
+        })
         .collect();
     if annotated.is_empty() {
         return Ok(None);
@@ -784,7 +787,16 @@ fn annotations_outside_crop(
             }
             !uncovered.is_empty()
         });
-        if outside {
+        let lost_answer = sheets[index].hidden_answers.iter().any(|rect| {
+            if *rect == [0.; 4] {
+                return outputs.is_empty()
+                    || (outputs.len() == 1 && outputs[0].0["half"] != "full");
+            }
+            !outputs
+                .iter()
+                .any(|(leaf, page)| shown_rect(leaf, *rect, *page).is_some())
+        });
+        if outside || lost_answer {
             pages.push(index + 1);
         }
     }
@@ -1590,6 +1602,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
     }
     warnings.finish(&mut summary);
+    summary.signed_source = conversion.source.signed()?.then_some(true);
     summary.output_pages = leaves.len() as u32;
     let (stamp, digest) =
         crate::stamp::build(host, options, &pages, &conversion.records, &mappings)?;

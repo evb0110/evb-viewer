@@ -1578,26 +1578,22 @@ impl Geometry {
         }
     }
 
-    /// The page the indicator shows: the previous page while it is wholly
-    /// visible, else the most visible qualifying page (R1).
+    /// Free scrolling uses the larger of page and viewport coverage. Equal scores
+    /// keep reading order. The viewport owns explicit jump destinations.
     pub fn page_indicator(&self, scroll: Scroll, previous: usize) -> usize {
         let left = scroll.left;
         let top = scroll.top + self.physical_scroll_origin;
         let right = left + self.viewport_width;
         let bottom = top + self.viewport_height;
-        if let Some(rect) = previous
-            .checked_sub(1)
-            .and_then(|index| self.page_rects.get(index))
-            && rect.width > 0.0
-            && rect.height > 0.0
-            && rect.left >= left
-            && rect.left + rect.width <= right
-            && rect.top >= top
-            && rect.top + rect.height <= bottom
-        {
-            return previous;
-        }
-        let mut page = previous;
+        let at_end = top > 0.0
+            && self.content_height > self.viewport_height
+            && bottom >= self.content_height - 0.5;
+        let viewport_area = self.viewport_width * self.viewport_height;
+        // With no leaf inside the pane the end still names the last page.
+        let mut page = match self.page_rects.len() {
+            last if at_end && last > 0 => last,
+            _ => previous,
+        };
         let mut fraction = -1.0;
         for row in &self.rows[self.first_row_reaching(top)..] {
             if row.rect.top > bottom {
@@ -1607,13 +1603,15 @@ impl Geometry {
                 let rect = self.page_rects[candidate - 1];
                 let width = (right.min(rect.left + rect.width) - left.max(rect.left)).max(0.0);
                 let height = (bottom.min(rect.top + rect.height) - top.max(rect.top)).max(0.0);
-                if width <= 0.0
-                    || rect.height <= 0.0
-                    || height < rect.height.min(self.viewport_height) / 4.0
-                {
+                if width <= 0.0 || height <= 0.0 {
                     continue;
                 }
-                let visible = (width * height) / (rect.width * rect.height);
+                // The last leaf of a spread can be entirely outside a narrow pane.
+                if at_end && candidate == self.page_rects.len() {
+                    return candidate;
+                }
+                let area = (rect.width * rect.height).min(viewport_area);
+                let visible = (width * height / area * 1_000_000.).round();
                 if visible > fraction {
                     page = candidate;
                     fraction = visible;
@@ -1778,6 +1776,19 @@ impl Geometry {
             clamp((x - rect.left) / rect.width.max(1.0), 0.0, 1.0),
             clamp((y - rect.top) / rect.height.max(1.0), 0.0, 1.0),
         )
+    }
+
+    /// Candidate rows for painting, not a statement that a particular leaf is visible.
+    /// The rounded raster origin, snapped extent and rounded-up viewport may
+    /// meet up to two device pixels outside the logical bounds.
+    pub fn raster_candidates(&self, scroll: Scroll, output_scale: f64) -> Option<(usize, usize)> {
+        let padding = 2.0 / positive_or_one(output_scale);
+        let top = scroll.top - padding;
+        let bottom = scroll.top + self.viewport_height + padding;
+        let first = self.rows.get(self.first_row_reaching(top))?;
+        let end = self.rows.partition_point(|row| row.rect.top <= bottom);
+        let last = self.rows.get(end.checked_sub(1)?)?;
+        (first.start_page <= last.end_page).then_some((first.start_page, last.end_page))
     }
 
     /// The pages the viewport shows and the one with the largest visible
@@ -1955,11 +1966,19 @@ mod tests {
         for query in case["indicator"].as_array().unwrap() {
             let previous = query["previous"].as_u64().unwrap() as usize;
             let actual = geometry.page_indicator(scroll(&query["scroll"]), previous);
-            assert_eq!(
-                actual as u64,
-                query["result"].as_u64().unwrap(),
-                "{name} indicator {query}"
-            );
+            let mut expected = query["result"].as_u64().unwrap() as usize;
+            // Wanted difference from Stable: at the end it names the last leaf
+            // even when a narrow pane shows only the other leaf of that spread.
+            let at = scroll(&query["scroll"]);
+            let leaf = geometry.page_rects[expected - 1];
+            let hidden =
+                leaf.left >= at.left + geometry.viewport_width || leaf.left + leaf.width <= at.left;
+            if expected == geometry.page_rects.len() && hidden && actual + 1 == expected {
+                let shown = geometry.page_rects[actual - 1];
+                assert_eq!(shown.top, leaf.top, "{name} indicator {query}");
+                expected = actual;
+            }
+            assert_eq!(actual, expected, "{name} indicator {query}");
             checked += 1;
         }
         for query in case["visibility"].as_array().unwrap() {
@@ -2486,6 +2505,39 @@ mod tests {
         checked
     }
 
+    #[test]
+    fn page_indicator_at_the_document_edges() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/page-indicator-edges.json"))
+                .unwrap();
+        for case in cases {
+            let geometry = Geometry::layout(&LayoutInput {
+                pages: vec![(180., 100.); 10],
+                scale: 1.,
+                target_row_height: None,
+                gap: 0.,
+                scale_row_gap: false,
+                padding: 0.,
+                round_step: None,
+                viewport_width: 180.,
+                viewport_height: number(&case["height"]),
+                padding_inline: 0.,
+                navigation_top_inset: 0.,
+                view_mode: ViewMode::Single,
+                right_to_left: false,
+            });
+            let at = Scroll {
+                top: number(&case["top"]),
+                ..Default::default()
+            };
+            assert_eq!(
+                geometry.page_indicator(at, 9) as u64,
+                case["page"],
+                "{case}"
+            );
+        }
+    }
+
     /// R01 of section 5.1: two 100×100 pages at x=0 and 120 in a 500 wide
     /// viewport, current page 2.
     #[test]
@@ -2525,8 +2577,8 @@ mod tests {
         assert_eq!(rows(50.0, 70.0).0, 1, "a partial tie picks page 1");
         assert_eq!(
             rows(0.0, 100.0).0,
-            2,
-            "a wholly visible current page is retained"
+            1,
+            "a whole spread follows reading order after scrolling"
         );
         assert_eq!(rows(150.0, 160.0).1.range, None, "no visible page");
     }

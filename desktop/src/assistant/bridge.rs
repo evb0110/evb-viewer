@@ -186,6 +186,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             pane_id: Some(pane.clone()),
             file_name: state.file_name,
             path: state.path,
+            picture_source: state.picture_source,
             kind,
             undo: state.undo,
             dirty: state.dirty,
@@ -303,6 +304,12 @@ fn run(
         .iter()
         .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
     let active = view.active_tab.as_deref() == Some(id.as_str());
+    if turn.leave_unsaved()
+        && (command.saves_over()
+            || matches!(&command, Command::Action { id, dry_run: false, .. } if id == "file.save_as"))
+    {
+        return Err("This request requires leaving changes unsaved for the reader to review. Nothing was saved.".into());
+    }
     if command.saves_over() {
         let writes = tab.dirty || !matches!(command, Command::Save { .. });
         if writes && viewer.read(cx).ocr_reading(cx) {
@@ -369,7 +376,7 @@ fn run(
             let ran = handle
                 .update(cx, |_, window, cx| {
                     viewer.update(cx, |v, cx| {
-                        v.agent_action(&action, &input, dry_run, window, cx)
+                        v.agent_action_for_turn(&action, &input, dry_run, turn, window, cx)
                     })
                 })
                 .map_err(|_| "The window has closed.".to_owned())?;
@@ -441,7 +448,7 @@ fn run(
             }
             let wait = handle
                 .update(cx, |_, window, cx| {
-                    viewer.update(cx, |v, cx| v.agent_save(window, cx))
+                    viewer.update(cx, |v, cx| v.agent_save(turn, window, cx))
                 })
                 .map_err(|_| "The window has closed.".to_owned())?;
             Ok((

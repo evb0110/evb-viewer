@@ -8,6 +8,7 @@ mod metadata;
 mod rotation;
 
 use super::{PilotEdit, Status, Viewer, Zoom};
+use crate::assistant::scope::Turn;
 use crate::{
     pilot_edit::{Commit, Committed},
     shell::{
@@ -24,6 +25,7 @@ pub struct AgentTab {
     pub file_name: Option<String>,
     pub path: Option<PathBuf>,
     pub djvu: bool,
+    pub picture_source: bool,
     pub opening: bool,
     pub failed: bool,
     pub undo: Option<String>,
@@ -123,6 +125,7 @@ pub(super) fn later(timeout: Duration) -> (Answer, Wait) {
 pub(super) struct PageReceipt {
     answer: Answer,
     payload: Value,
+    pub(super) turn: Turn,
     commit: Commit,
 }
 
@@ -133,9 +136,14 @@ impl PageReceipt {
         let receipt = Self {
             answer,
             payload,
+            turn: Turn::default(),
             commit: commit.clone(),
         };
         (receipt, wait, commit)
+    }
+
+    pub(super) fn stale(&self, view: &Viewer, cx: &App) -> bool {
+        !view.agent_current(&self.turn, cx)
     }
 
     /// The document took the operation as `change`.
@@ -160,8 +168,9 @@ impl PageReceipt {
 
 impl Drop for PageReceipt {
     fn drop(&mut self) {
-        self.answer
-            .finish_if_pending(Err("The page operation did not complete.".into()));
+        self.answer.finish_if_pending(Err(
+            "The page operation did not complete. Read the document again before retrying.".into(),
+        ));
     }
 }
 
@@ -215,6 +224,17 @@ const LOCKED: &[&str] = &[
 ];
 
 impl Viewer {
+    pub(super) fn agent_current(&self, turn: &Turn, cx: &App) -> bool {
+        let Some(guard) = turn.guard() else {
+            return true;
+        };
+        let tab = self.agent_tab(cx);
+        !turn.over()
+            && guard.tab_id == self.tab.id
+            && guard.instance == tab.instance
+            && guard.content == tab.content
+    }
+
     // Dispatch can commit an inline edit before it reaches document history.
     fn agent_history_pending(&self, cx: &App) -> bool {
         self.editor.editing() || self.is_typing_bookmark_title() || self.has_typed_value(cx)
@@ -223,11 +243,10 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let path = shared.map(|s| {
-            s.clean_picture()
-                .map_or_else(|| s.destination(), |path| path.to_owned())
-        });
+        let picture = shared.and_then(|s| s.clean_picture());
+        let path = shared.map(|s| picture.map_or_else(|| s.destination(), |path| path.to_owned()));
         AgentTab {
+            picture_source: picture.is_some(),
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
             djvu: document.map_or_else(
                 || path.as_deref().is_some_and(crate::djvu::is_djvu),
@@ -291,13 +310,24 @@ impl Viewer {
     }
 
     /// The Save command, as the toolbar runs it, and the wait for how it ends.
-    pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Wait {
-        let (receipt, wait) = super::editor::SaveReceipt::new(
+    pub fn agent_save(&mut self, turn: &Turn, window: &mut Window, cx: &mut Context<Self>) -> Wait {
+        let (mut receipt, wait) = super::editor::SaveReceipt::new(
             "The Save did not complete; re-read the document before reporting it saved.",
         );
+        receipt.turn = turn.clone();
+        if receipt.stale(self, cx) {
+            return wait;
+        }
         self.commit_inline_editors(window, cx);
+        receipt.prepared(self, cx);
+        if receipt.stale(self, cx) {
+            return wait;
+        }
         self.keep_note_open_then(window, cx, move |viewer, _, cx| {
-            viewer.save_with_receipt(Some(receipt), cx)
+            receipt.prepared(viewer, cx);
+            if !receipt.stale(viewer, cx) {
+                viewer.save_with_receipt(Some(receipt), cx);
+            }
         });
         wait
     }
@@ -399,13 +429,26 @@ impl Viewer {
         (self.scale(self.viewport) * 1e4).round() / 1e4
     }
 
-    /// One capability of this view (`runAgentAction`): parse, refuse while a job holds the document,
-    /// stop at a dry run, then run it through the command a user would.
+    #[cfg(test)]
     pub fn agent_action(
         &mut self,
         id: &str,
         input: &Map<String, Value>,
         dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        self.agent_action_for_turn(id, input, dry_run, &Default::default(), window, cx)
+    }
+
+    /// One capability of this view (`runAgentAction`): parse, refuse while a job holds the document,
+    /// stop at a dry run, then run it through the command a user would.
+    pub fn agent_action_for_turn(
+        &mut self,
+        id: &str,
+        input: &Map<String, Value>,
+        dry_run: bool,
+        turn: &Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -429,6 +472,9 @@ impl Viewer {
             _ => None,
         };
         if dry_run {
+            if id == "bookmarks.set_style" {
+                self.agent_bookmarks(id, input, true, cx)?;
+            }
             let mut reply = rotation
                 .as_ref()
                 .map_or_else(|| json!({}), |(_, plan, _)| plan.reply());
@@ -436,11 +482,14 @@ impl Viewer {
             reply["wouldRun"] = true.into();
             return Ok(Run::Done(reply));
         }
-        if LOCKED.contains(&id) && !self.finish_image(true, cx) {
+        if LOCKED.contains(&id)
+            && !matches!(id, "file.save_as" | "file.repair_save")
+            && !self.finish_image(true, cx)
+        {
             return Err("The picture being placed could not be applied.".into());
         }
         if let Some((clockwise, plan, generation)) = rotation {
-            return self.agent_rotate(clockwise, plan, generation, window, cx);
+            return self.agent_rotate(clockwise, plan, generation, turn, window, cx);
         }
         let done = |value: Value| Ok(Run::Done(value));
         match id {
@@ -519,11 +568,16 @@ impl Viewer {
                     .ok_or_else(|| format!("{name} is not currently available."))?
                     .content();
                 let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
-                self.agent_dispatch(
-                    Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
+                let action = Action::Reader(if redo { Reader::Redo } else { Reader::Undo });
+                let target = self.agent_enabled(action, window, cx)?;
+                self.dispatch_for(
+                    action,
+                    (Origin::Agent, None, Some(turn.clone())),
+                    target,
+                    None,
                     window,
                     cx,
-                )?;
+                );
                 let answer = move |view: &Self, cx: &App| {
                     let edits = view.shared().and_then(|s| s.read(cx).edits.as_ref());
                     // After exactly one replay the opposite cursor names the command just crossed.
@@ -579,15 +633,17 @@ impl Viewer {
                 ))
             }
             id if id.starts_with("bookmarks.") || id == "toc.read" => {
-                done(self.agent_bookmarks(id, input, cx)?)
+                done(self.agent_bookmarks(id, input, false, cx)?)
             }
             "page_labels.read" | "page_labels.preview" => done(self.agent_labels(id, input, cx)?),
             id if id.starts_with("page_labels.") => done(self.agent_label_write(id, input, cx)?),
             "document.read_opening_page"
             | "document.set_opening_page"
             | "document.clear_opening_page" => done(self.agent_opening(id, input, cx)?),
-            id if id.starts_with("annotation.") => self.agent_annotation(id, input, window, cx),
-            _ => self.agent_job(id, input, window, cx),
+            id if id.starts_with("annotation.") => {
+                self.agent_annotation(id, input, turn, window, cx)
+            }
+            _ => self.agent_job(id, input, turn, window, cx),
         }
     }
 

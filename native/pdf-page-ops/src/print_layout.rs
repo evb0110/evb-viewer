@@ -24,8 +24,10 @@ mod print_annotations;
 mod viewer_flatten;
 #[cfg(test)]
 use evb_native_support::output::AtomicOutput;
-pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
+pub(crate) use print_annotations::{
+    annotation_normal_appearance, write_print_appearances_to_source,
+};
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
 /// Print layout places each selected page, with its printable annotations
@@ -889,7 +891,7 @@ pub(crate) fn write_print_layout_path(
     let mut output_reals = HashMap::new();
     let report = build_print_layout_with_spellings(
         &mut document,
-        source_reals,
+        (&std::fs::read(input_path)?, source_reals),
         &mut output_reals,
         None,
         view_mode,
@@ -959,7 +961,7 @@ fn compose<S: ByteSource, W: Write>(
     let mut output_reals = HashMap::new();
     let report = build_print_layout_with_spellings(
         &mut document,
-        source_reals,
+        (&data, source_reals),
         &mut output_reals,
         selected,
         parsed_view,
@@ -1053,7 +1055,7 @@ pub(crate) fn print_layout_bytes(
     let mut output_reals = HashMap::new();
     let report = build_print_layout_with_spellings(
         &mut document,
-        source_reals,
+        (data, source_reals),
         &mut output_reals,
         pages,
         view_mode,
@@ -1082,9 +1084,11 @@ pub(crate) fn build_print_layout(
     orientation: PrintOrientation,
 ) -> Result<PrintLayoutReport> {
     let mut output_reals = HashMap::new();
+    let mut bytes = Vec::new();
+    document.clone().save_to(&mut bytes)?;
     build_print_layout_with_spellings(
         document,
-        None,
+        (&bytes, None),
         &mut output_reals,
         pages,
         view_mode,
@@ -1095,7 +1099,7 @@ pub(crate) fn build_print_layout(
 
 fn build_print_layout_with_spellings(
     document: &mut Document,
-    source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
+    (data, source_reals): (&[u8], Option<&HashMap<ObjectId, RealSpellings>>),
     output_reals: &mut HashMap<ObjectId, RealSpellings>,
     pages: Option<&[u32]>,
     view_mode: PrintViewMode,
@@ -1148,7 +1152,15 @@ fn build_print_layout_with_spellings(
     let mut report = PrintLayoutReport::default();
     let mut omitted_in_pass1 = HashSet::new();
     let mut no_rotate_anchor_rects = HashMap::new();
+    use crate::pdf_source::{ReadPolicy, TargetedLoader};
+    use evb_pdf_reader::pdf_source::viewer::appearances::{
+        build_untouched_appearance, WidgetPaint,
+    };
+    use evb_pdf_reader::pdf_source::viewer::viewer_index;
+    let source = std::cell::OnceCell::new();
+    let mut loader = None;
     let embed = |page_number| -> Result<()> {
+        let mut widgets = WidgetPaint::new();
         let page_id = resolve_page_id(&page_ids, page_number)?;
         materialize_print_appearances_for_layout(
             document,
@@ -1159,7 +1171,17 @@ fn build_print_layout_with_spellings(
             &mut report,
             &mut omitted_in_pass1,
             &mut no_rotate_anchor_rects,
-            WidgetMode::Source,
+            Some(&mut |widget| {
+                let Some((reader, index)) = source.get_or_init(|| {
+                    viewer_index(data, data.len() as u64, ReadPolicy::Display).ok()
+                }) else {
+                    return Ok(None);
+                };
+                let target = loader.get_or_insert_with(|| TargetedLoader::new(reader, index));
+                let root = target.document.trailer.get(b"Root")?.as_reference()?;
+                target.ensure_object(root)?;
+                build_untouched_appearance(target, widget, &mut widgets, true)
+            }),
         )?;
         placed.push(embed_page_as_form(
             document,
@@ -1225,6 +1247,9 @@ fn build_print_layout_with_spellings(
         ("Type", Object::Name(b"Catalog".to_vec())),
         ("Pages", Object::Reference(pages_id)),
     ]);
+    if let Ok(intents) = document.catalog()?.get(b"OutputIntents") {
+        catalog.set("OutputIntents", intents.clone());
+    }
     if let Some(oc_properties) = oc_context.into_oc_properties() {
         catalog.set("OCProperties", Object::Dictionary(oc_properties));
     }
@@ -1721,6 +1746,291 @@ mod tests {
             print_spreads(3, PrintViewMode::Facing),
             vec![[Some(0), Some(1)], [Some(2), None],]
         );
+    }
+
+    #[test]
+    fn composed_sheets_keep_the_output_profile() {
+        let mut doc = page_document(&[(letter(), 0)]);
+        let profile = doc.add_object(Stream::new(dictionary! { "N" => 3 }, vec![1, 2, 3]));
+        let intent = doc.add_object(dictionary! { "DestOutputProfile" => profile });
+        doc.catalog_mut()
+            .unwrap()
+            .set("OutputIntents", vec![Object::Reference(intent)]);
+        build_print_layout(
+            &mut doc,
+            None,
+            PrintViewMode::Facing,
+            PrintOrientation::Auto,
+        )
+        .unwrap();
+        let intents = doc
+            .catalog()
+            .unwrap()
+            .get(b"OutputIntents")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let dict = doc.dereference(&intents[0]).unwrap().1.as_dict().unwrap();
+        let stream = dict
+            .get_deref(b"DestOutputProfile", &doc)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(stream.content, [1, 2, 3]);
+    }
+
+    #[test]
+    fn composed_sheets_match_display_for_choices_and_cleared_text() {
+        use crate::pdf_source::viewer::read_viewer_slice;
+        for (index, expected) in [
+            (Some(1), (true, false)),
+            (Some(9), (false, true)),
+            (None, (false, false)),
+        ] {
+            let mut doc = page_document(&[(letter(), 0)]);
+            let page = doc.get_pages()[&1];
+            let font = doc.add_object(
+                dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+            );
+            let stored = doc.add_object(Stream::new(
+                dictionary! {
+                    "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),200.into(),40.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "Helv" => font } },
+                },
+                b"BT /Helv 12 Tf 3 10 Td (B) Tj ET".to_vec(),
+            ));
+            let mut field = dictionary! {
+                "FT" => "Tx", "V" => Object::string_literal(""), "Subtype" => "Widget", "F" => 4,
+                "Rect" => vec![10.into(),10.into(),210.into(),50.into()],
+                "AP" => dictionary! { "N" => stored },
+            };
+            if let Some(i) = index {
+                field.set("FT", "Ch");
+                field.set("Ff", 1 << 17);
+                field.set(
+                    "Opt",
+                    vec![Object::string_literal("A"), Object::string_literal("B")],
+                );
+                field.set("I", vec![Object::Integer(i)]);
+                field.set("V", Object::string_literal("B"));
+            }
+            let id = doc.add_object(field);
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", vec![Object::Reference(id)]);
+            doc.catalog_mut().unwrap().set(
+                "AcroForm",
+                dictionary! {
+                    "NeedAppearances" => true, "Fields" => vec![Object::Reference(id)],
+                    "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+                    "DR" => dictionary! { "Font" => dictionary! { "Helv" => font } },
+                },
+            );
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let screen = read_viewer_slice(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                1,
+                br#"{"intent":"display"}"#,
+            )
+            .unwrap();
+            let sheet =
+                print_layout_bytes(&bytes, None, PrintViewMode::Facing, PrintOrientation::Auto)
+                    .unwrap();
+            let paint = |bytes: &[u8]| {
+                let mut pdf = Document::load_mem(bytes).unwrap();
+                pdf.decompress();
+                let contains = |op: &str| {
+                    pdf.objects
+                        .values()
+                        .filter_map(|obj| obj.as_stream().ok())
+                        .any(|s| String::from_utf8_lossy(&s.content).contains(op))
+                };
+                (contains("<42> Tj"), contains("(B) Tj"))
+            };
+            assert_eq!(paint(&screen), expected, "display {index:?}");
+            assert_eq!(paint(&sheet.data), expected, "sheet {index:?}");
+            assert_eq!(
+                serde_json::from_slice::<PrintLayoutReport>(&sheet.report)
+                    .unwrap()
+                    .omitted_annotation_count,
+                0
+            );
+        }
+    }
+
+    fn widget_paint(
+        mut field: Dictionary,
+        value: Option<Stream>,
+        refresh: Option<bool>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let mut doc = page_document(&[(letter(), 0)]);
+        let page = doc.get_pages()[&1];
+        let empty = doc.add_object(Stream::new(
+            dictionary! {
+                "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),200.into(),60.into()],
+            },
+            Vec::new(),
+        ));
+
+        if let Some(stream) = value {
+            field.set("V", doc.add_object(stream));
+        } else {
+            field.set("AP", dictionary! { "N" => empty });
+        }
+        field.set("Subtype", "Widget");
+        field.set("F", 4);
+        field.set("Rect", vec![10.into(), 10.into(), 210.into(), 70.into()]);
+        let id = doc.add_object(field);
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(id)]);
+        let mut form = dictionary! {
+            "Fields" => vec![Object::Reference(id)],
+            "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+            "DR" => dictionary! { "Font" => dictionary! {
+                "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+            } },
+        };
+        if let Some(refresh) = refresh {
+            form.set("NeedAppearances", refresh);
+        }
+        doc.catalog_mut().unwrap().set("AcroForm", form);
+        let mut bytes = Vec::new();
+        doc.clone().save_to(&mut bytes).unwrap();
+        let screen = crate::pdf_source::viewer::read_viewer_slice(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            1,
+            br#"{"intent":"display"}"#,
+        )
+        .unwrap();
+        let mut screen = Document::load_mem(&screen).unwrap();
+        screen.decompress();
+        let report = build_print_layout(
+            &mut doc,
+            None,
+            PrintViewMode::Facing,
+            PrintOrientation::Auto,
+        )
+        .unwrap();
+        assert_eq!(report.omitted_annotation_count, 0);
+        let paint = |doc: &Document| {
+            doc.objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .flat_map(|s| s.content.iter().copied())
+                .collect()
+        };
+        (paint(&screen), paint(&doc))
+    }
+
+    #[test]
+    fn composed_sheets_choice_without_v_uses_index_or_default() {
+        for (key, value) in [
+            ("I", Object::Array(vec![1.into()])),
+            ("DV", Object::string_literal("B")),
+        ] {
+            let mut field = dictionary! {
+                "FT" => "Ch", "Ff" => 1 << 17,
+                "Opt" => vec![Object::string_literal("A"), Object::string_literal("B")],
+            };
+            field.set(key, value);
+            for refresh in [None, Some(false), Some(true)] {
+                let (screen, sheet) = widget_paint(field.clone(), None, refresh);
+                for paint in [screen, sheet] {
+                    assert_eq!(
+                        String::from_utf8_lossy(&paint).contains("<42> Tj"),
+                        refresh == Some(true),
+                        "{key} {refresh:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn composed_sheets_preserve_multiline_stream_answers() {
+        let (screen, sheet) = widget_paint(
+            dictionary! { "FT" => "Tx", "Ff" => 1 << 12 },
+            Some(Stream::new(Dictionary::new(), b"First\nSecond".to_vec())),
+            Some(true),
+        );
+        for paint in [screen, sheet] {
+            let text = String::from_utf8_lossy(&paint);
+            assert!(text.contains("<4669727374> Tj") && text.contains("<5365636F6E64> Tj"));
+        }
+    }
+
+    #[test]
+    fn composed_sheets_use_current_inherited_answers() {
+        for (value, old, refresh, omitted) in [
+            (Some("current"), "old", true, 0),
+            (Some("current"), "", true, 0),
+            (Some("current"), "", false, 0),
+            (None, "", true, 0),
+            (Some("current"), "old", false, 0),
+            (Some("invalid"), "old", true, 1),
+        ] {
+            let mut doc = page_document(&[(letter(), 0)]);
+            let page = doc.get_pages()[&1];
+            let mut field =
+                dictionary! { "FT" => "Tx", "DA" => Object::string_literal("/Helv 12 Tf 0 g") };
+            if let Some(v) = value {
+                field.set(
+                    "V",
+                    if v == "invalid" {
+                        Object::Integer(42)
+                    } else {
+                        Object::string_literal(v)
+                    },
+                );
+            }
+            let parent = doc.add_object(field);
+            let ap = doc.add_object(Stream::new(
+                dictionary! { "BBox" => vec![0.into(), 0.into(), 200.into(), 40.into()] },
+                old.as_bytes().to_vec(),
+            ));
+            let widget = doc.add_object(dictionary! {
+                "Subtype" => "Widget", "Parent" => parent, "F" => 4,
+                "Rect" => vec![10.into(), 10.into(), 210.into(), 50.into()],
+                "AP" => dictionary! { "N" => ap },
+            });
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", vec![Object::Reference(widget)]);
+            doc.catalog_mut().unwrap().set(
+                "AcroForm",
+                dictionary! {
+                    "NeedAppearances" => refresh, "Fields" => vec![Object::Reference(parent)],
+                    "DR" => dictionary! { "Font" => dictionary! {
+                        "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+                    } },
+                },
+            );
+            let report = build_print_layout(
+                &mut doc,
+                None,
+                PrintViewMode::Facing,
+                PrintOrientation::Auto,
+            )
+            .unwrap();
+            assert_eq!(report.omitted_annotation_count, omitted);
+            assert_eq!(
+                doc.objects
+                    .values()
+                    .filter_map(|v| v.as_stream().ok())
+                    .any(|s| s.content == b"old"),
+                !refresh && !old.is_empty()
+            );
+            let text = doc
+                .objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .any(|s| String::from_utf8_lossy(&s.content).contains("<63757272656E74> Tj"));
+            assert_eq!(text, value == Some("current") && refresh);
+        }
     }
 
     #[test]

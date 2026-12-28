@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
     pub session: String,
+    pub leave_unsaved: bool,
     pub turn: u64,
     pub window: u64,
     pub guard: Guard,
@@ -52,23 +53,65 @@ impl Binding {
 
 /// The turn a request belongs to. An external request has none, and none ends for it.
 #[derive(Clone, Default)]
-pub struct Turn(Option<(Scopes, String, u64)>);
+pub struct Turn(Option<(Scopes, Binding)>);
 
 impl Turn {
     pub fn of(scopes: &Scopes, binding: &Binding) -> Self {
-        Self(Some((
-            scopes.clone(),
-            binding.session.clone(),
-            binding.turn,
-        )))
+        Self(Some((scopes.clone(), binding.clone())))
+    }
+
+    /// Follow the current revision, but only for the turn that admitted this request.
+    pub fn binding(&self) -> Option<Binding> {
+        let (scopes, binding) = self.0.as_ref()?;
+        scopes
+            .current(&binding.session)
+            .filter(|live| live.turn == binding.turn)
     }
 
     pub fn over(&self) -> bool {
-        self.0.as_ref().is_some_and(|(scopes, session, turn)| {
-            scopes
-                .current(session)
-                .is_none_or(|live| live.turn != *turn)
-        })
+        self.scoped() && self.binding().is_none()
+    }
+
+    /// The turn's own command committed `successor`, or the turn was told of
+    /// the change: follow it only while that turn still runs and the
+    /// successor is the same tab and document.
+    pub fn adopt(&self, binding: &Binding, successor: &Guard) -> bool {
+        let Some((scopes, admitted)) = &self.0 else {
+            return false;
+        };
+        let mut state = scopes.0.lock().unwrap();
+        let Some(live) = state.bindings.get_mut(&admitted.session) else {
+            return false;
+        };
+        if live.turn != admitted.turn
+            || live != binding
+            || live.guard.tab_id != successor.tab_id
+            || live.guard.instance != successor.instance
+        {
+            return false;
+        }
+        live.guard = successor.clone();
+        true
+    }
+
+    pub fn guard(&self) -> Option<&Guard> {
+        self.0.as_ref().map(|(_, binding)| &binding.guard)
+    }
+
+    /// Only the receipt's private binding follows its own completed preparation.
+    /// This is not an admission of new edits for the rest of the turn.
+    pub(crate) fn prepared(&mut self, tab: &str, instance: Option<u64>, content: Option<String>) {
+        if !self.over()
+            && let Some((_, binding)) = &mut self.0
+            && binding.guard.tab_id == tab
+            && binding.guard.instance == instance
+        {
+            binding.guard.content = content;
+        }
+    }
+
+    pub fn leave_unsaved(&self) -> bool {
+        self.0.as_ref().is_some_and(|(_, b)| b.leave_unsaved)
     }
 
     /// An embedded turn's: it never brings its tab to the front.
@@ -132,46 +175,21 @@ impl Scopes {
         }
     }
 
-    pub fn clear(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.bindings.clear();
-        state.tokens.clear();
-    }
-
-    /// `None`: the token is not one this server issued (401).
-    /// `Some(None)`: a known conversation with no turn running.
-    pub fn authenticate(&self, token: &str) -> Option<Option<Binding>> {
+    /// Authenticate and capture the request's turn under the same lock. An idle
+    /// provider may still initialize and discover tools, but has no document grant.
+    pub fn authenticate(&self, token: &str) -> Option<Turn> {
         let state = self.0.lock().unwrap();
         let session = state.tokens.get(&hash(token))?;
-        Some(state.bindings.get(session).cloned())
+        Some(
+            state
+                .bindings
+                .get(session)
+                .map_or_else(Turn::default, |binding| Turn::of(self, binding)),
+        )
     }
 
-    pub fn session_of(&self, token: &str) -> Option<String> {
-        self.0.lock().unwrap().tokens.get(&hash(token)).cloned()
-    }
-
-    /// The live binding of a request's session, re-read before each step.
     pub fn current(&self, session: &str) -> Option<Binding> {
         self.0.lock().unwrap().bindings.get(session).cloned()
-    }
-
-    /// The turn's own command committed `successor`, or the turn was told of
-    /// the change: follow it only while that turn still runs and the
-    /// successor is the same tab and document.
-    pub fn adopt(&self, binding: &Binding, successor: &Guard) -> bool {
-        let mut state = self.0.lock().unwrap();
-        let Some(live) = state.bindings.get_mut(&binding.session) else {
-            return false;
-        };
-        if live.turn != binding.turn
-            || live.guard.tab_id != successor.tab_id
-            || live.guard.instance != successor.instance
-            || live.guard != binding.guard
-        {
-            return false;
-        }
-        live.guard = successor.clone();
-        true
     }
 }
 
@@ -193,20 +211,25 @@ mod tests {
         let a = scopes.issue("a").unwrap();
         let b = scopes.issue("b").unwrap();
         assert_ne!(a, b);
-        assert_eq!(scopes.authenticate(&a), Some(None));
+        let idle = scopes.authenticate(&a).unwrap();
+        assert!(idle.binding().is_none());
         let turn = scopes.next_turn();
         scopes.bind(Binding {
+            leave_unsaved: false,
             session: "a".into(),
             turn,
             window: 1,
             guard: guard("r1"),
         });
-        assert_eq!(scopes.authenticate(&a).unwrap().unwrap().turn, turn);
-        assert_eq!(scopes.authenticate(&b), Some(None));
-        assert_eq!(scopes.authenticate(&"0".repeat(64)), None);
+        assert!(idle.binding().is_none());
+        let admitted = scopes.authenticate(&a).unwrap();
+        assert_eq!(admitted.binding().unwrap().turn, turn);
+        assert!(scopes.authenticate(&b).unwrap().binding().is_none());
+        assert!(scopes.authenticate(&"0".repeat(64)).is_none());
         scopes.revoke_session("a");
-        assert_eq!(scopes.authenticate(&a), None);
-        assert_eq!(scopes.authenticate(&b), Some(None));
+        assert!(scopes.authenticate(&a).is_none());
+        assert!(admitted.over());
+        assert!(scopes.authenticate(&b).unwrap().binding().is_none());
     }
 
     #[test]
@@ -214,20 +237,22 @@ mod tests {
         let scopes = Scopes::default();
         let turn = scopes.next_turn();
         let binding = Binding {
+            leave_unsaved: false,
             session: "a".into(),
             turn,
             window: 1,
             guard: guard("r1"),
         };
         scopes.bind(binding.clone());
+        let request = Turn::of(&scopes, &binding);
         // Another document is not a successor.
         let mut other = guard("r2");
         other.instance = Some(8);
-        assert!(!scopes.adopt(&binding, &other));
-        assert!(scopes.adopt(&binding, &guard("r2")));
+        assert!(!request.adopt(&binding, &other));
+        assert!(request.adopt(&binding, &guard("r2")));
         assert_eq!(scopes.current("a").unwrap().guard, guard("r2"));
         // A stale copy of the binding cannot move it again.
-        assert!(!scopes.adopt(&binding, &guard("r3")));
+        assert!(!request.adopt(&binding, &guard("r3")));
         // A later turn's binding is not the old turn's to change.
         let next = Binding {
             turn: scopes.next_turn(),
@@ -238,7 +263,7 @@ mod tests {
             turn,
             ..next.clone()
         };
-        assert!(!scopes.adopt(&old, &guard("r4")));
+        assert!(!request.adopt(&old, &guard("r4")));
         scopes.unbind("a", turn);
         assert!(scopes.current("a").is_some());
         scopes.unbind("a", next.turn);

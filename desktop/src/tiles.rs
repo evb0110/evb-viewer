@@ -181,16 +181,20 @@ impl PageReadiness {
     }
 }
 
+/// The viewport clipped to the page, in device pixels.
+pub fn visible_raster(width: u32, height: u32, [x0, y0, x1, y1]: [i64; 4]) -> Option<[i64; 4]> {
+    let (x0, y0) = (x0.max(0), y0.max(0));
+    let (x1, y1) = (x1.min(i64::from(width)), y1.min(i64::from(height)));
+    (x0 < x1 && y0 < y1).then_some([x0, y0, x1, y1])
+}
+
 /// The tiles of a `width`×`height` page raster that meet `visible` (x0, y0,
 /// x1, y1 in raster pixels), nearest the centre of `visible` first.
 pub fn grid(width: u32, height: u32, visible: [i64; 4], size: u32) -> Vec<[u32; 4]> {
-    let [x0, y0, x1, y1] = visible;
-    let size_i = i64::from(size);
-    let (x0, y0) = (x0.max(0), y0.max(0));
-    let (x1, y1) = (x1.min(i64::from(width)), y1.min(i64::from(height)));
-    if x0 >= x1 || y0 >= y1 {
+    let Some([x0, y0, x1, y1]) = visible_raster(width, height, visible) else {
         return Vec::new();
-    }
+    };
+    let size_i = i64::from(size);
     let mut tiles = Vec::new();
     for row in y0 / size_i..=(y1 - 1) / size_i {
         for column in x0 / size_i..=(x1 - 1) / size_i {

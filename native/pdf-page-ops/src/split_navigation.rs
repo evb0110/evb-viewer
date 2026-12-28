@@ -176,6 +176,7 @@ pub(crate) struct RetainedDestinationRebind {
     pub(crate) appends_revision: bool,
     /// The source's structure tree does not survive assembly.
     pub(crate) accessibility_tags_removed: bool,
+    pub(crate) omitted_attachments: Option<Vec<String>>,
 }
 
 /// Prepares the revision that rebinds retained destinations, restores the
@@ -231,12 +232,14 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
         .into_iter()
         .filter(|(key, _)| previous_info.is_none_or(|info| !info.has(key)))
         .collect();
-    let restored = restore_source_catalog(incremental, source, instructions)?;
+    let (restored, omitted_attachments) =
+        restore_source_catalog(incremental, source, instructions)?;
     let stamp = instructions.provenance_stamp_hex.as_deref();
     if rebound.is_empty() && !restored && stamp.is_none() && missing_info.is_empty() {
         return Ok(RetainedDestinationRebind {
             appends_revision: false,
             accessibility_tags_removed,
+            omitted_attachments,
         });
     }
     for (annotation_id, annotation) in rebound {
@@ -259,6 +262,7 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
     Ok(RetainedDestinationRebind {
         appends_revision: true,
         accessibility_tags_removed,
+        omitted_attachments,
     })
 }
 
@@ -330,7 +334,7 @@ fn restore_source_catalog<S: ByteSource>(
     output: &mut IncrementalDocument,
     mut source_pdf: SourcePdf<S>,
     instructions: &TextLayerFile,
-) -> Result<bool> {
+) -> Result<(bool, Option<Vec<String>>)> {
     let mut source = std::mem::take(&mut source_pdf.document);
     let previous = &output.previous_document;
     let output_pages = output_plan_pages(previous, instructions)?;
@@ -378,9 +382,7 @@ fn restore_source_catalog<S: ByteSource>(
     )? {
         catalog.set("AcroForm", form);
     }
-    if catalog.is_empty() {
-        return Ok(!annotations.is_empty());
-    }
+    navigation.trailer = source.trailer;
     // The mapped nodes replace their source identities before graph import.
     for (id, object) in std::mem::take(&mut source.objects) {
         navigation.objects.entry(id).or_insert(object);
@@ -400,9 +402,38 @@ fn restore_source_catalog<S: ByteSource>(
         .zip(&output_pages)
         .map(|(mapped, output)| (mapped.1, output.1, &identity, output.3))
         .collect::<Vec<_>>();
-    // Only the graph the assembled catalog keeps is copied, with its streams;
-    // what assembly drops, such as attachments, is never read.
-    let catalog = Object::Dictionary(catalog);
+    let mut root = Object::Dictionary(catalog);
+    source_pdf.read_streams_into(
+        &mut navigation,
+        &root,
+        |id| identities.contains_key(&id),
+        MAX_ENCODED_PDF_BYTES,
+    )?;
+    let mut seen = HashSet::new();
+    let owners = pages
+        .iter()
+        .filter(|p| seen.insert(p.0))
+        .map(|p| (p.0, identities[&p.1]))
+        .collect::<Vec<_>>();
+    let mut page_files = BTreeMap::new();
+    let lost = crate::page_structure_edit::restore_attachments(
+        &navigation,
+        &source_pdf,
+        root.as_dict_mut()?,
+        &owners,
+        &mut page_files,
+    )?;
+    if root.as_dict()?.is_empty() && page_files.is_empty() {
+        return Ok((!annotations.is_empty(), lost));
+    }
+    // Import the catalog and the first leaf's associations with shared identities.
+    let mut roots = vec![root];
+    roots.extend(
+        page_files
+            .values_mut()
+            .map(|files| Object::Array(std::mem::take(files))),
+    );
+    let catalog = Object::Array(roots);
     source_pdf.read_streams_into(
         &mut navigation,
         &catalog,
@@ -418,6 +449,15 @@ fn restore_source_catalog<S: ByteSource>(
         (&identity_pages, &remap),
         &|_, _| Ok(()),
     )?;
+    let (catalog, associated) = catalog.as_array()?.split_first().ok_or("Missing catalog")?;
+    for (id, files) in page_files.keys().zip(associated) {
+        let page = output
+            .new_document
+            .objects
+            .entry(*id)
+            .or_insert(previous.get_object(*id)?.clone());
+        page.as_dict_mut()?.set("AF", files.clone());
+    }
     for (_, mapped) in mapped_annotations.values().flatten() {
         let mut annotation = navigation.get_dictionary(*mapped)?.clone();
         let subtype = annotation
@@ -445,7 +485,7 @@ fn restore_source_catalog<S: ByteSource>(
         final_catalog.set(key.clone(), value.clone());
     }
     output.new_document.set_object(root, final_catalog);
-    Ok(true)
+    Ok((true, lost))
 }
 
 /// Remap navigation and labels from the same final source-to-output geometry.
@@ -542,7 +582,7 @@ pub(crate) fn remap_split_catalog(
             &mut |value| Ok(value.clone()),
             |_| false,
         )? {
-            if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true) {
+            if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true, None) {
                 catalog.set("Outlines", Object::Reference(root_id));
             }
         }

@@ -231,12 +231,16 @@ impl Export {
             let notices = self.conversion_report(&report)?;
             return Ok((Pdf::Generated(output), notices));
         }
-        let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
-            Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?.0)
+        if extras.requires_extraction(self.pages.len(), source.total) {
+            let (output, losses) = source.selected(&snapshot, &self.pages, extras, stop)?;
+            let report = super::ConversionReport {
+                losses,
+                ..Default::default()
+            };
+            Ok((Pdf::Generated(output), report))
         } else {
-            Pdf::Original(snapshot)
-        };
-        Ok((pdf, Default::default()))
+            Ok((Pdf::Original(snapshot), Default::default()))
+        }
     }
 }
 
@@ -439,6 +443,8 @@ impl Export {
                 self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
             report.signature_warning = warn;
             if layout.imposed() || layout.marks {
+                // Composed sheets are already described as non-editable.
+                report.losses.clear();
                 Ok((
                     self.compose_layout(file, layout, &source, stop, progress)?
                         .pdf,
@@ -514,7 +520,7 @@ impl Pdf {
         Ok((
             Prepared {
                 attempt: None,
-                layout: payload.is_object(),
+                layout: !allow_original,
                 pdf,
                 title: source.destination.clone(),
                 sheets,
@@ -971,6 +977,7 @@ mod tests {
                 .unwrap()
             };
             let natural = prepare(ViewMode::Single, Orientation::Auto, vec![1, 2]);
+            assert!(!natural.layout);
             let pair = engine::read_page_sizes(natural.pdf.path()).unwrap();
             assert_eq!(pair.page_count, 2);
             for n in [1, 2] {
@@ -986,6 +993,7 @@ mod tests {
                 (ViewMode::Facing, Orientation::Portrait, 1),
             ] {
                 let output = prepare(layout, orientation, vec![1, 2]);
+                assert!(output.layout);
                 let sizes = engine::read_page_sizes(output.pdf.path()).unwrap();
                 assert_eq!(sizes.page_count, expected);
                 assert!(

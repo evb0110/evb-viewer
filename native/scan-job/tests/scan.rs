@@ -3457,6 +3457,10 @@ fn annotated_scan_pdf(pages: &[&str]) -> Vec<u8> {
 }
 
 fn annotated_scan_pdf_with_page_extras(pages: &[&str], page_extras: &str) -> Vec<u8> {
+    scan_with_catalog(pages, page_extras, "")
+}
+
+fn scan_with_catalog(pages: &[&str], page_extras: &str, catalog: &str) -> Vec<u8> {
     let (width, height) = (1275usize, 1650usize);
     let mut pixels = vec![250u8; width * height];
     for line in 0..30 {
@@ -3475,7 +3479,10 @@ fn annotated_scan_pdf_with_page_extras(pages: &[&str], page_extras: &str) -> Vec
     image.extend_from_slice(b"\nendstream");
     let content = "q 612 0 0 792 0 0 cm /Im0 Do Q\n";
     let mut objects = vec![
-        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (
+            1,
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        ),
         (3, image),
         (
             4,
@@ -3506,11 +3513,34 @@ fn cleaned_sizes(
     pages: &[&str],
     extra: serde_json::Value,
 ) -> Checked<(Vec<(f64, f64)>, Summary)> {
+    cleaned_pdf_sizes(label, annotated_scan_pdf(pages), extra)
+}
+
+fn cleaned_pdf_sizes(
+    label: &str,
+    pdf: Vec<u8>,
+    extra: serde_json::Value,
+) -> Checked<(Vec<(f64, f64)>, Summary)> {
+    let (output, summary) = cleaned_pdf(label, pdf, extra)?;
+    let sizes = evb_pdf_page_ops::ScanSource::open(&output)?
+        .outline()?
+        .iter()
+        .map(|page| {
+            (
+                page["widthPoints"].as_f64().unwrap(),
+                page["heightPoints"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    Ok((sizes, summary))
+}
+
+fn cleaned_pdf(label: &str, pdf: Vec<u8>, extra: serde_json::Value) -> Checked<(Vec<u8>, Summary)> {
     let dir = std::env::temp_dir().join(format!("scan-notes-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
     let src = dir.join("input.pdf");
-    fs::write(&src, annotated_scan_pdf(pages))?;
+    fs::write(&src, pdf)?;
     let host = Files { dir, src };
     let mut settings = serde_json::json!({
         "layoutMode": "force-single", "outputMode": "grayscale", "crop": true,
@@ -3544,18 +3574,8 @@ fn cleaned_sizes(
         },
     )?;
     let output = host.scratch("output")?.unwrap();
-    let sizes = evb_pdf_page_ops::ScanSource::open(&output)?
-        .outline()?
-        .iter()
-        .map(|page| {
-            (
-                page["widthPoints"].as_f64().unwrap(),
-                page["heightPoints"].as_f64().unwrap(),
-            )
-        })
-        .collect();
     fs::remove_dir_all(host.dir)?;
-    Ok((sizes, report.summary.unwrap()))
+    Ok((output, report.summary.unwrap()))
 }
 
 const MARGIN_NOTE: &str =
@@ -5710,6 +5730,247 @@ fn check_turn_at_dpi(
                 assert!((turn.abs() - angle).abs() < 0.12);
             }
         }
+    }
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
+    let mut pdf = annotated_scan_pdf(&[
+        "",
+        "<< /Subtype /Widget /FT /Tx /T (filled) /V (answer) /Rect [35 35 200 60] >>",
+        "<< /Subtype /Widget /FT /Tx /T (empty) /V () /Rect [35 35 200 60] >>",
+        "<< /Subtype /Widget /FT /Tx /T (hidden) /V (answer) /F 2 /Rect [35 35 200 60] >>",
+        "<< /Subtype /Widget /FT /Tx /T (unplaced) /V (answer) /F 2 /Rect [0 0 0 0] >>",
+        "<< /Subtype /Widget /FT /Tx /T (zero) /V (answer) /Rect [0 0 0 0] >>",
+    ]);
+    let contents = b"/Contents 4 0 R";
+    let offsets: Vec<_> = pdf
+        .windows(contents.len())
+        .enumerate()
+        .filter_map(|(i, v)| (v == contents).then_some(i))
+        .collect();
+    assert_eq!(offsets.len(), 6);
+    for &offset in &offsets[1..] {
+        pdf[offset..offset + contents.len()].fill(b' ');
+    }
+    let (sizes, summary) = cleaned_pdf_sizes(
+        "blank-fields",
+        pdf,
+        serde_json::json!({
+            "skipBlankPages": true, "crop": false, "preserveOriginalQuality": false
+        }),
+    )?;
+    assert_eq!(sizes.len(), 2);
+    assert_eq!(summary.blank_pages_skipped, 4);
+    assert_eq!(
+        summary.annotations_outside_crop.unwrap()["pages"],
+        serde_json::json!([4, 5, 6])
+    );
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_copy_warnings_for_signature_and_broken_attachment() -> Checked<()> {
+    let pdf = scan_with_catalog(&[""], "", "/AcroForm << /Fields [<< /FT /Sig /T (signed) /V << /Type /Sig /Contents (sample) /ByteRange [0 1 4 5] >> >>] >> /Names << /EmbeddedFiles << /Names [(missing.csv) << /Type /Filespec /F (missing.csv) /EF << /F 42 >> >>] >> >>");
+    let (_, summary) = cleaned_pdf_sizes(
+        "copy-losses",
+        pdf,
+        serde_json::json!({"preserveOriginalQuality":false}),
+    )?;
+    assert_eq!(summary.signed_source, Some(true));
+    assert_eq!(
+        summary.omitted_attachments,
+        Some(vec!["missing.csv".to_owned()])
+    );
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_warning_for_unreadable_names_only() -> Checked<()> {
+    for (label, names, damaged) in [("no-names", "", false), ("bad-names", "/Names 42", true)] {
+        let (_, report) = cleaned_pdf_sizes(
+            label,
+            scan_with_catalog(&[""], "", names),
+            serde_json::json!({"preserveOriginalQuality":false}),
+        )?;
+        assert_eq!(report.omitted_attachments.is_some(), damaged);
+    }
+    Ok(())
+}
+
+#[test]
+fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
+    let (w, h) = (1536usize, 2500usize);
+    let mut rgb = vec![255u8; w * h * 3];
+    for row in (300..2200).step_by(60) {
+        for y in row..row + 12 {
+            rgb[(y * w + 260) * 3..(y * w + w - 260) * 3].fill(20);
+        }
+    }
+    for (name, width, height) in [("large", 1536., 2500.), ("tiny", 5.39815, 8.78606)] {
+        let pdf = build_image_and_text_pdf(&rgb, w as u32, h as u32, width, height, None, None);
+        for split in [false, true] {
+            let dir = std::env::temp_dir().join(format!("odd-scan-{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir)?;
+            let host = Files {
+                src: dir.join("input.pdf"),
+                dir,
+            };
+            fs::write(&host.src, &pdf)?;
+            let mut settings = serde_json::json!({"layoutMode":"force-single","outputMode":"grayscale",
+            "crop":split,"matchPageSize":false,"pageOverrides":{}});
+            if split {
+                let crop = serde_json::json!({"rotationDegrees":0,"xNormalized":0.125,"yNormalized":0.25,
+                "widthNormalized":0.25,"heightNormalized":0.5});
+                settings["layoutMode"] = "force-two-page".into();
+                settings["marginsMm"] =
+                    serde_json::json!({"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0});
+                settings["pageOverrides"]["1"] = serde_json::json!({"manualSplit":{"xNormalized":0.5,"rotationDegrees":0},
+                "manualContentBoxes":{"left":crop,"right":crop}});
+            }
+            detect(
+                &host,
+                &DetectOptions {
+                    settings: settings.clone(),
+                },
+            )?;
+            host.rename("output", "records")?;
+            let report = convert(
+                &host,
+                &ConvertOptions {
+                    settings,
+                    detection: Some(true),
+                    ..Default::default()
+                },
+            )?;
+            let out = host.scratch("output")?.unwrap();
+            let pages = evb_pdf_page_ops::ScanSource::open(&out)?.outline()?;
+            assert_eq!(pages.len(), if split { 2 } else { 1 });
+            assert_eq!(report.summary.unwrap().output_pages as usize, pages.len());
+            // The placed image and the output box use four decimal places.
+            // Rasterizing the box can add one source pixel on either axis.
+            let pixel = (width / w as f64).max(height / h as f64);
+            let (width, height) = if split {
+                (width / 4., height / 2.)
+            } else {
+                (width, height)
+            };
+            for page in pages {
+                for (key, expected) in [("widthPoints", width), ("heightPoints", height)] {
+                    assert!(
+                        (page[key].as_f64().unwrap() - expected).abs() <= pixel + 0.0001,
+                        "{name} split={split} {page}"
+                    );
+                }
+            }
+            fs::remove_dir_all(host.dir)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_blank_sheet_with_page_file() -> Checked<()> {
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let mut doc = Document::load_mem(&scan_with_catalog(&["", ""], "", ""))?;
+    let payload = b"Only the second sheet owns this file.";
+    let embedded = doc.add_object(Stream::new(
+        dictionary! { "Type" => "EmbeddedFile" },
+        payload.to_vec(),
+    ));
+    let file = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("sheet.bin"),
+        "EF" => dictionary! { "F" => embedded },
+    });
+    let page_id = doc.get_pages()[&2];
+    let page = doc.get_dictionary_mut(page_id)?;
+    page.remove(b"Contents");
+    page.set("AF", vec![Object::Reference(file)]);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf)?;
+    let (output, summary) = cleaned_pdf(
+        "blank-file",
+        pdf,
+        serde_json::json!({"skipBlankPages":true,"crop":false,"preserveOriginalQuality":false}),
+    )?;
+    let mut doc = Document::load_mem(&output)?;
+    doc.decompress();
+    let pages = doc.get_pages();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(summary.blank_pages_skipped, 0);
+    assert!(summary.omitted_attachments.is_none());
+    assert!(!doc.get_dictionary(pages[&1])?.has(b"AF"));
+    let page = doc.get_dictionary(pages[&2])?;
+    let files = page.get_deref(b"AF", &doc)?.as_array()?;
+    assert_eq!(files.len(), 1);
+    let spec = doc.dereference(&files[0])?.1.as_dict()?;
+    assert_eq!(spec.get_deref(b"F", &doc)?.as_str()?, b"sheet.bin");
+    let embedded = spec.get_deref(b"EF", &doc)?.as_dict()?;
+    let stream = embedded.get_deref(b"F", &doc)?.as_stream()?;
+    assert_eq!(stream.content.as_slice(), payload);
+    Ok(())
+}
+
+#[test]
+fn closely_trimmed_printed_rules_survive_blank_filtering() -> Checked<()> {
+    let dir = std::env::temp_dir().join(format!("scan-edge-rules-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: dir.join("rules.pdf"),
+        dir,
+    };
+    let mut page = vec![250u8; 600 * 600 * 3];
+    for y in 1..=10 {
+        for x in [160, 260, 360] {
+            let start = (600 * y + x) * 3;
+            page[start..start + 80 * 3].fill(0);
+        }
+    }
+    // Scattered weak dust must not decide whether the rules survive.
+    for y in (120..=420).step_by(100) {
+        for x in (120..=420).step_by(100) {
+            let start = (600 * y + x) * 3;
+            page[start..start + 3].fill(190);
+        }
+    }
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&page, 600, 600, 288., 288., None, None),
+    )?;
+    for skip in [false, true] {
+        let settings = serde_json::json!({"layoutMode":"force-single","outputMode":"grayscale",
+            "normalizeIllumination":false,"crop":false,"matchPageSize":false,
+            "skipBlankPages":skip,"pageOverrides":{"1":{"manualSkewDegrees":0}}});
+        detect(
+            &host,
+            &DetectOptions {
+                settings: settings.clone(),
+            },
+        )?;
+        host.rename("output", "records")?;
+        let record = host.input(1)?;
+        let offset = u64::from_le_bytes(record[..8].try_into()?) as usize;
+        let verdict: serde_json::Value = serde_json::from_slice(&record[offset..])?;
+        assert_eq!(
+            verdict["pagePlanEvidence"]["outputs"]["full"]["blankVerdict"], "kept",
+            "skip={skip}"
+        );
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                detection: Some(true),
+                ..Default::default()
+            },
+        )?;
+        let out = host.scratch("output")?.unwrap();
+        let dark = render_pdf_page_dark_pixels(&out, 1, 150)?.dark;
+        assert_eq!(report.summary.unwrap().output_pages, 1);
+        assert_eq!(dark, 3 * 80 * 10, "skip={skip}");
     }
     fs::remove_dir_all(host.dir)?;
     Ok(())

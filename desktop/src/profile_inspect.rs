@@ -507,7 +507,7 @@ fn profile_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
             "scan cleanup settings (scanCleanupSettings.ts)",
             read_json(path, meta).and_then(|value| versioned_object(&value)),
         ),
-        "scan-detections.json" if !dir => known(
+        "scan-detections.json" | crate::scan::preferences::DETECTIONS_FILE_NAME if !dir => known(
             "evb",
             "cached scan cleanup page detections (preferences.rs); not read",
         ),

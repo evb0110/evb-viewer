@@ -452,6 +452,10 @@ fn watched<T: Send + 'static>(
         // Without a thread nothing could end the wait.
         return Err((files[0].clone(), still, false));
     };
+    #[cfg(test)]
+    if let Some(signal) = drills::WATCHED.take() {
+        let _ = signal.send(still.clone());
+    }
     let asking = Arc::new(AtomicUsize::new(0));
     let unclear = Arc::new(AtomicBool::new(false));
     let mut pulse = None;
@@ -908,6 +912,9 @@ pub(crate) mod drills {
 
     static DEAD: Mutex<BTreeSet<(Step, PathBuf)>> = Mutex::new(BTreeSet::new());
     static ANSWERED: Condvar = Condvar::new();
+    thread_local! {
+        pub(crate) static WATCHED: Cell<Option<mpsc::Sender<Weak<()>>>> = const { Cell::new(None) };
+    }
     thread_local!(static LIMIT: Cell<Option<Duration>> = const { Cell::new(None) });
 
     pub(super) fn limit() -> Option<Duration> {
@@ -927,7 +934,18 @@ pub(crate) mod drills {
         );
     }
 
+    static LOOKS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+    pub(crate) fn count_looks(file: &Path, save: impl FnOnce()) -> usize {
+        LOOKS.lock().unwrap().insert(file.to_owned(), 0);
+        save();
+        LOOKS.lock().unwrap().remove(file).unwrap()
+    }
+
     pub(super) fn wait(file: &Path) {
+        if let Some(count) = LOOKS.lock().unwrap().get_mut(file) {
+            *count += 1;
+        }
         wait_for(Step::Look, file);
     }
 

@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Gemengde uitvoer gebruiken',
             delete: 'Geselecteerde zone verwijderen',
             resizeHandle: 'Zone vanaf de {direction} groter of kleiner maken',
+            added: 'Zone toegevoegd. Verplaats deze met de pijltjestoetsen.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'linkerbovenhoek',
@@ -490,6 +491,7 @@ export default {
             io: 'De PDF kon niet worden gelezen of het opgeschoonde resultaat kon niet worden geschreven.',
             timeout: 'Het opschonen van de scan duurde te lang. Probeer het opnieuw.',
             panic: 'De native engine voor het opschonen van scans is onverwacht mislukt.',
+            omittedAnswers: 'Het opschonen is gestopt omdat de pdf formulierantwoorden van weggelaten pagina’s kan bewaren.',
             nativeFailure: 'De native engine voor het opschonen van scans kon de bewerking niet voltooien.',
             toolsUnavailable: 'De benodigde hulpprogramma’s voor het opschonen van scans zijn niet beschikbaar op dit systeem.',
             temporaryFolderUnavailable:
@@ -765,6 +767,17 @@ export default {
         signInRequired: 'Meld u aan bij deze instantie om een bericht te versturen.',
         preparingImages: 'Afbeeldingen voorbereiden…',
         sending: 'Versturen…',
+        waitingCount: plural({
+            one: '{count} wachtend',
+            other: '{count} wachtend',
+        }),
+        cancelWaiting: 'Wachtend bericht verwijderen',
+        keptDrafts: plural({
+            one: '{count} bewaard concept',
+            other: '{count} bewaarde concepten',
+        }),
+        restoreDraft: 'Herstellen',
+        dismissKeptDraft: 'Bewaard concept verwijderen',
         emptyDraft: 'Schrijf een bericht of voeg een afbeelding toe.',
         copyFailed: 'Kopiëren mislukt. Probeer opnieuw.',
         copyCode: 'Code kopiëren',
@@ -921,6 +934,7 @@ export default {
         copyMessageCopied: 'Gekopieerd',
         working: 'Bezig',
         toolPhaseFailed: 'Mislukt',
+        toolPhaseUnconfirmed: 'Niet bevestigd',
         turnRetry: 'Opnieuw proberen',
         changeModel: 'Model wijzigen',
         work: {
@@ -929,6 +943,7 @@ export default {
             inspectActive: 'Documenttekst controleren',
             inspectDone: 'Documenttekst gecontroleerd',
             readActive: 'Document lezen',
+            readFailed: 'Het document kon niet worden gelezen',
             readDone: 'Document gelezen',
             searchActive: 'Document doorzoeken',
             searchDone: 'Document doorzocht',
@@ -946,6 +961,11 @@ export default {
             toolDone: 'Hulpmiddel gebruikt',
             reasoningActive: 'Nadenken',
             reasoningDone: 'Nagedacht',
+            phaseReadingPages: 'Pagina’s lezen',
+            phaseCheckingPageNumbers: 'Paginanummers controleren',
+            phaseMatchingContents: 'Inhoudsopgave afstemmen',
+            phaseAddingBookmarks: 'Bladwijzers toevoegen',
+            phaseSaving: 'Document opslaan',
             steps: plural({
                 one: '{count} stap',
                 other: '{count} stappen',
@@ -1127,6 +1147,8 @@ export default {
         auto: 'Auto',
         reset: 'Herstellen',
         paragraph: 'Alinea {number}',
+        previousCorrection:
+            'De tekst of indeling van deze pagina is gewijzigd. Je eerdere correctie staat hier en je kunt deze kopiëren. Verwijder de correctie om de nieuwe tekst te bewerken.',
         copyParagraph: 'Huidige alinea kopiëren',
         lines: 'Kopiëren met regeleinden',
         paragraphs: 'Als alinea’s kopiëren',
@@ -1153,6 +1175,7 @@ export default {
     annotations: {
         externalLink: 'Link naar {url}',
         internalLink: 'Link naar een andere plek in dit document',
+        noClipboardImage: 'Het klembord bevat geen ondersteunde afbeelding.',
         clipboardImageReadBlocked:
             'De browser heeft het lezen van het klembord geblokkeerd. Druk op Ctrl+V (⌘V op een Mac) om de afbeelding te plakken.',
         toolDefaults: 'Gereedschapsinstellingen',
@@ -1856,6 +1879,7 @@ export default {
             claudeMissing:
                 'Claude Code is niet gevonden. Installeer Claude Code of stel het claude-programma voor deze instantie in bij Instellingen.',
             piMissing: 'Pi is niet gevonden. Installeer Pi of stel het pi-programma voor deze instantie in bij Instellingen.',
+            signInConfiguredFolder: 'Meld u aan met de accountmap die voor deze provider is ingesteld en vernieuw daarna de status.',
             codexSignIn: 'Codex CLI is niet aangemeld. Voer `{command} login` uit en vernieuw de status.',
             codexSignInHome:
                 'Codex CLI is niet aangemeld. Voer `{command} login` uit met CODEX_HOME ingesteld op {home} en vernieuw de status.',
@@ -2416,6 +2440,7 @@ export default {
             other: '{count} geselecteerde bladwijzers verwijderen',
         }),
         defaultPageTitle: 'Pagina {page}',
+        moved: 'Bladwijzers verplaatst',
         removed: 'Bladwijzer verwijderd',
         removedMany: plural({
             one: '{count} bladwijzer verwijderd',
@@ -2473,6 +2498,7 @@ export default {
         scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',
         visibilityDisabled: 'Sommige acties voor veldzichtbaarheid zijn uitgeschakeld.',
         keystrokeDisabled: 'Sommige invoerfilters zijn uitgeschakeld.',
+        fieldDetached: 'Sommige formuliervelden kunnen niet meer worden bewerkt.',
         importDisabled: 'Het importeren van formuliergegevens is uitgeschakeld.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',
@@ -2687,6 +2713,8 @@ export default {
         agentMcpStatusServerStopped: 'De lokale MCP-server draait niet.',
         agentMcpStatusStarting: 'Status controleren',
         agentMcpStatusError: 'Status niet beschikbaar',
+        agentMcpTokenPrivate:
+            'Externe MCP staat uit omdat Windows de toegangssleutel niet beveiligd kon opslaan. Gebruik een beschrijfbare NTFS-map voor je profiel.',
         agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpEntryKept:
             'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',
@@ -3061,7 +3089,8 @@ export default {
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of exporteer naar een andere schijf.',
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
-            originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
+            partialBatch: 'Geëxporteerd: {complete}. Ontbrekend of niet gecontroleerd: {missing}.',
+            originalKept: '{file} is behouden. De vorige versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
             unfinishedFile:

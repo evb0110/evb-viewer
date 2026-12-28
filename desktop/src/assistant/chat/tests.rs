@@ -114,23 +114,22 @@ impl Rig {
         self.pump(move |c| c.get(&key).is_some_and(|c| !c.busy()));
     }
 
-    /// Drains late events from a discarded conversation until its process reports
-    /// `Event::Exited`, asserting none are accepted by `self.chats`.
-    fn drain_until_exited(&mut self, key: &Key) {
+    /// No event from the retired process may reach the conversation.
+    fn drain_late_until(&mut self, key: &Key, done: impl Fn(&Tagged) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             match self.events.try_recv() {
                 Ok(event) => {
-                    let exited = event.key == *key && matches!(event.event, Ok(Event::Exited(_)));
+                    let finished = event.key == *key && done(&event);
                     assert!(!self.chats.apply(event));
-                    if exited {
+                    if finished {
                         return;
                     }
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
         }
-        panic!("timed out waiting for Exited event on {key:?}");
+        panic!("timed out waiting for late event on {key:?}");
     }
 
     /// The only conversation's process, once it answers.
@@ -164,6 +163,7 @@ impl Rig {
 fn say(text: &str, model: Option<String>) -> Outgoing {
     let text = text.to_owned();
     Outgoing {
+        leave_unsaved: false,
         shown: text.clone(),
         text,
         images: Vec::new(),
@@ -420,7 +420,7 @@ fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     assert!(rig.chats.get(&key).is_none());
     assert!(gone(pid));
     // Whatever the old process managed to send is dropped.
-    rig.drain_until_exited(&key);
+    rig.drain_late_until(&key, |e| matches!(e.event, Ok(Event::Exited(_))));
     assert!(rig.chats.conversations.is_empty());
 }
 
@@ -630,6 +630,9 @@ fn a_session_lost_after_any_output_sends_nothing_twice() {
     let tool = || Event::Tool {
         call: None,
         name: "evb_workspace_snapshot".into(),
+        action: None,
+        target: None,
+        dry_run: false,
     };
     for (first, sends) in [(None, 1), (Some(text()), 0), (Some(tool()), 0)] {
         let mut rig = rig("");
@@ -735,6 +738,52 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
 }
 
 #[test]
+fn a_start_finishing_after_stop_cannot_reopen_the_retired_process() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let (entered, starting) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let environment = Arc::get_mut(&mut rig.chats.environment).unwrap();
+    let server = std::mem::replace(&mut environment.server_url, Box::new(|| unreachable!()));
+    environment.server_url = Box::new(move || {
+        if entered.send(()).is_ok() {
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap();
+        }
+        server()
+    });
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("cancelled", None))
+        .unwrap();
+    starting.recv_timeout(Duration::from_secs(20)).unwrap();
+    drop(starting);
+    let chat = rig.chats.get(&key).unwrap();
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    let children = chat.children.clone();
+    rig.chats.stop_provider_process(&key);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !children.ended() {
+        assert!(Instant::now() < deadline, "start was not retired");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    resume.send(()).unwrap();
+    rig.drain_late_until(&key, |event| event.event.is_err());
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("kept", None))
+        .unwrap();
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: kept"));
+    assert_eq!(noted(&rig.records(), "turn/start").len(), 1);
+    rig.chats.shutdown();
+}
+
+#[test]
 fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
     let mut rig = rig("");
     let key = rig.key("claude", "tab-a");
@@ -815,6 +864,195 @@ fn provider_error_keeps_its_original_text() {
         event: Ok(Event::Failed(detail.into())),
     }));
     assert_eq!(rig.last(&key), detail);
+}
+
+#[test]
+fn secret_arguments_cannot_be_echoed_by_a_startup_refusal() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let mut claude = instance("claude", Driver::Claude);
+    claude.launch_args_secret = true;
+    rig.chats
+        .environment
+        .secrets
+        .set("claude", providers::store::LAUNCH_ARGS, "-private-flag")
+        .unwrap();
+    rig.chats
+        .send(&key, &claude, 1, rig.guard("tab-a"), say("hello", None))
+        .unwrap();
+    rig.settle(&key);
+    assert_eq!(
+        rig.last(&key),
+        "The provider could not complete this request."
+    );
+}
+
+#[test]
+fn only_the_launch_with_a_secret_filters_its_failure() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    for (secret, expected) in [
+        (Some("Net"), "The provider could not complete this request."),
+        (Some("Network"), "[redacted] unavailable."),
+        (None, "Network unavailable."),
+    ] {
+        let mut codex = instance("codex", Driver::Codex);
+        if let Some(value) = secret {
+            rig.chats
+                .environment
+                .secrets
+                .set("codex", "env:EXAMPLE", value)
+                .unwrap();
+            codex.environment.push(providers::EnvEntry {
+                name: "EXAMPLE".into(),
+                value: None,
+                secret: true,
+                legacy_blob: false,
+            });
+        }
+        rig.chats
+            .send(
+                &key,
+                &codex,
+                1,
+                rig.guard("tab-a"),
+                say("[network-failure]", None),
+            )
+            .unwrap();
+        rig.settle(&key);
+        assert_eq!(rig.last(&key), expected);
+        rig.chats.discard(&key);
+    }
+}
+
+#[test]
+fn a_failed_providers_exit_cannot_end_the_waiting_message() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    streaming(&mut rig, &key);
+    let generation = rig.chats.get(&key).unwrap().generation;
+    send(&mut rig, "next");
+    // Deliver the terminal pair in order, before pumping any reply to the new turn.
+    let old = |event| Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(event),
+    };
+    assert!(
+        rig.chats
+            .apply(old(Event::Failed("Network unavailable.".into())))
+    );
+    assert!(
+        !rig.chats
+            .apply(old(Event::Exited("provider stopped".into())))
+    );
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let records = rig.records();
+    assert!(records.iter().any(|r| r["method"] == "thread/resume"));
+    assert_eq!(noted(&records, "turn/start").len(), 2);
+    rig.chats.shutdown();
+}
+
+#[test]
+fn claude_without_a_session_id_restarts_after_failure_and_reports_lost_context() {
+    let mut rig = rig("no-session-id");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    streaming(&mut rig, &key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.resumable.is_none());
+    let pid = chat.process_id().unwrap();
+    let generation = chat.generation;
+    send(&mut rig, "next");
+    assert!(rig.chats.apply(Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(Event::Failed("Network unavailable.".into())),
+    }));
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let chat = rig.chats.get(&key).unwrap();
+    assert_ne!(chat.process_id().unwrap(), pid);
+    let fresh = Notice::new(
+        "dialogs.agentAssistant.freshContext",
+        &[("provider", "Claude")],
+    );
+    assert!(
+        chat.messages
+            .iter()
+            .any(|m| m.notice.as_ref() == Some(&fresh))
+    );
+    rig.chats.shutdown();
+}
+
+#[test]
+fn interrupting_claude_without_a_session_retires_the_process_and_its_grant() {
+    let mut rig = rig("no-session-id");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    rig.chats
+        .send(
+            &key,
+            &claude,
+            1,
+            rig.guard("tab-a"),
+            say("[slow] first", None),
+        )
+        .unwrap();
+    let pid = rig.pid_once_running();
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.resumable.is_none());
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    rig.chats.stop(&key);
+    rig.settle(&key);
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    assert!(gone(pid));
+    assert!(rig.last(&key).starts_with("Claude could not continue"));
+    rig.chats.shutdown();
+}
+
+#[test]
+fn pi_keeps_its_conversation_after_a_settled_network_error() {
+    let mut rig = rig("");
+    let key = rig.key("pi", "tab-a");
+    let pi = instance("pi", Driver::Pi);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &pi, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        rig.settle(&key);
+    };
+    send(&mut rig, "first");
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+    send(&mut rig, "[network-failure]");
+    assert_eq!(rig.last(&key), "Network unavailable.");
+    assert_eq!(rig.chats.get(&key).unwrap().process_id(), Some(pid));
+    send(&mut rig, "next");
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.process_id(), Some(pid));
+    let notices: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Notice)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(notices, ["Network unavailable."]);
+    rig.chats.shutdown();
 }
 
 #[test]
@@ -1158,6 +1396,7 @@ fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
         let key = rig.key(driver.id(), "tab-a");
         let image = png();
         let outgoing = Outgoing {
+            leave_unsaved: false,
             shown: String::new(),
             text: String::new(),
             images: vec![image.clone()],
@@ -1240,6 +1479,7 @@ fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
                 1,
                 rig.guard("tab-a"),
                 Outgoing {
+                    leave_unsaved: false,
                     shown: "again".into(),
                     text: "again".into(),
                     images: Vec::new(),
@@ -1296,6 +1536,36 @@ fn claude_restarts_with_resume_when_its_fixed_settings_change() {
 }
 
 #[test]
+fn an_interrupt_delayed_until_the_queued_turn_cannot_stop_it() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        streaming(rig, &key);
+    };
+    send(&mut rig, "[slow] first");
+    let chat = rig.chats.get(&key).unwrap();
+    let pid = chat.process_id().unwrap();
+    let delayed = chat.interrupt_task();
+    send(&mut rig, "[slow] second");
+    assert_eq!(rig.chats.get(&key).unwrap().process_id(), Some(pid));
+    delayed();
+    let interrupts = rig
+        .records()
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .count();
+    assert_eq!(
+        interrupts, 1,
+        "only the first turn should have been interrupted"
+    );
+    rig.chats.shutdown();
+}
+
+#[test]
 fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
     for driver in Driver::ALL {
         let mut rig = rig("");
@@ -1346,15 +1616,16 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
                 (Role::Assistant, "…"),
                 (Role::Notice, "Interrupted"),
                 (Role::User, "second"),
+                (Role::Assistant, "…"),
                 (Role::User, "third"),
                 (Role::Assistant, "…"),
             ],
             "{driver:?}"
         );
-        // The two steers reach the provider together, after the interrupt.
+        // Each steer reaches the provider as its own turn, after the interrupt.
         assert_eq!(
             rig.last(&key),
-            "Bound to alpha.pdf (1 tab); you said: second\n\nthird",
+            "Bound to alpha.pdf (1 tab); you said: third",
             "{driver:?}"
         );
         let records = rig.records();
@@ -1363,7 +1634,7 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
             Driver::Claude => noted(&records, "user"),
             Driver::Pi => noted(&records, "prompt"),
         };
-        assert_eq!(sends.len(), 2, "{driver:?}");
+        assert_eq!(sends.len(), 3, "{driver:?}");
         if driver == Driver::Codex {
             let order: Vec<&str> = records
                 .iter()
@@ -1377,11 +1648,54 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
                     "turn/start",
                     "turn/interrupt",
                     "turn/start",
+                    "turn/start",
+                    "turn/start",
                     "turn/start"
                 ]
             );
         }
     }
+}
+
+#[test]
+fn steers_on_different_revisions_reach_the_provider_as_separate_turns_in_order() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let inst = instance("codex", Driver::Codex);
+    let first = rig.guard("tab-a");
+    let mut next = first.clone();
+    next.content = Some("edited".into());
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(&key, &inst, 1, first.clone(), say("before edit", None))
+        .unwrap();
+    rig.chats
+        .send(&key, &inst, 1, next.clone(), say("after edit", None))
+        .unwrap();
+    rig.pump(|chats| chats.get(&key).unwrap().status != Status::Stopping);
+    assert_eq!(
+        rig.chats.get(&key).unwrap().last_dispatched_guard.as_ref(),
+        Some(&first)
+    );
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.last_dispatched_guard.as_ref(), Some(&next));
+    let replies: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        replies.ends_with(&[
+            "Bound to alpha.pdf (1 tab); you said: before edit",
+            "Bound to alpha.pdf (1 tab); you said: after edit",
+        ]),
+        "{replies:?}"
+    );
 }
 
 #[test]
@@ -1439,7 +1753,7 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
     let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     rig.chats.discard(&key);
     assert!(gone(pid));
-    rig.drain_until_exited(&key);
+    rig.drain_late_until(&key, |e| matches!(e.event, Ok(Event::Exited(_))));
     assert!(rig.chats.get(&key).is_none());
 }
 
@@ -1485,8 +1799,13 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         (Driver::Pi, vec!["openai/gpt-test", "local/tiny"]),
     ] {
         let env = &rig.chats.environment;
-        let launch =
-            providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
+        let launch = providers::prepare(
+            &instance(driver.id(), driver),
+            &env.secrets,
+            &env.shell,
+            rig.profile.path(),
+        )
+        .unwrap();
         let models = providers::probe(driver, launch, rig.profile.path(), &Default::default())
             .unwrap()
             .models;
@@ -1503,6 +1822,7 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
             &instance("claude", Driver::Claude),
             &rig.chats.environment.secrets,
             &rig.chats.environment.shell,
+            rig.profile.path(),
         )
         .unwrap(),
         rig.profile.path(),
@@ -1599,7 +1919,10 @@ fn second_assistant_message_does_not_overwrite_first_item() {
         generation: 1,
         event: Ok(Event::Tool {
             call: None,
-            name: "evb_workspace_snapshot".into()
+            name: "evb_workspace_snapshot".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         }),
     }));
     assert!(chats.apply(Tagged {
@@ -1624,7 +1947,10 @@ fn second_assistant_message_does_not_overwrite_first_item() {
         generation: 1,
         event: Ok(Event::Tool {
             call: None,
-            name: "evb_list_capabilities".into()
+            name: "evb_list_capabilities".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         }),
     }));
     assert!(chats.apply(Tagged {
@@ -1672,6 +1998,9 @@ fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
         Event::Tool {
             call: None,
             name: "evb_earlier".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         },
     );
     assert!(rig.chats.get(&key).unwrap().tool.is_some());
@@ -1679,7 +2008,7 @@ fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
         &mut rig.chats,
         Event::ToolDone {
             call: None,
-            failed: None,
+            outcome: providers::ToolOutcome::Unconfirmed,
         },
     );
     assert_eq!(rig.chats.get(&key).unwrap().tool, None);
@@ -1784,14 +2113,20 @@ fn an_unidentified_completion_does_not_choose_between_overlapping_tools() {
         Event::Tool {
             call: None,
             name: "read".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         },
         Event::Tool {
             call: None,
             name: "search".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         },
         Event::ToolDone {
             call: None,
-            failed: None,
+            outcome: providers::ToolOutcome::Unconfirmed,
         },
     ] {
         assert!(rig.chats.apply_event(Tagged {
@@ -1830,15 +2165,18 @@ fn identified_tool_results_settle_only_the_matching_call() {
         report(Event::Tool {
             call: Some(id.into()),
             name: "read".into(),
+            action: None,
+            target: None,
+            dry_run: false,
         });
     }
     report(Event::ToolDone {
         call: Some("b".into()),
-        failed: Some(true),
+        outcome: providers::ToolOutcome::Failed,
     });
     report(Event::ToolDone {
         call: Some("a".into()),
-        failed: Some(false),
+        outcome: providers::ToolOutcome::Completed,
     });
     report(Event::Done);
     let conversation = rig.chats.get(&key).unwrap();
@@ -1912,4 +2250,266 @@ fn a_retry_shows_until_the_provider_goes_on() {
             assert_eq!(rig.chats.get(&key).unwrap().retry.as_ref(), shown);
         }
     }
+}
+
+#[test]
+fn stop_save_preset_restricts_only_its_turn() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    for preset in [true, false] {
+        let mut outgoing = say(
+            if preset {
+                "Add bookmarks and leave unsaved"
+            } else {
+                "Save"
+            },
+            None,
+        );
+        outgoing.leave_unsaved = preset;
+        rig.chats
+            .send(&key, &instance, 1, rig.guard("tab-a"), outgoing)
+            .unwrap();
+        let session = rig.chats.get(&key).unwrap().session_key();
+        assert_eq!(
+            rig.chats.scopes.current(session).unwrap().leave_unsaved,
+            preset
+        );
+        rig.settle(&key);
+    }
+    rig.chats.shutdown();
+}
+
+#[test]
+fn queued_preset_and_ordinary_message_keep_separate_grants() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    let guard = rig.guard("tab-a");
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    let mut preset = say("Preset workflow", None);
+    preset.shown = "Preset label".into();
+    preset.leave_unsaved = true;
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), preset)
+        .unwrap();
+    rig.chats
+        .send(&key, &instance, 1, guard, say("Save", None))
+        .unwrap();
+    rig.pump(|chats| {
+        let chat = chats.get(&key).unwrap();
+        chats
+            .scopes
+            .current(chat.session_key())
+            .is_some_and(|b| b.leave_unsaved)
+    });
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.queued(), ["Save"]);
+    assert_eq!(
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .unwrap()
+            .preset_text
+            .as_deref(),
+        Some("Preset workflow")
+    );
+    rig.pump(|chats| {
+        let chat = chats.get(&key).unwrap();
+        chat.queued().is_empty()
+            && chats
+                .scopes
+                .current(chat.session_key())
+                .is_some_and(|b| !b.leave_unsaved)
+    });
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .unwrap()
+            .text,
+        "Save"
+    );
+    rig.settle(&key);
+    rig.chats.shutdown();
+}
+
+#[test]
+fn stop_save_provider_grant_ends_on_exit() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    rig.chats
+        .send(&key, &instance, 1, rig.guard("tab-a"), say("one", None))
+        .unwrap();
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    let token = rig.chats.scopes.issue(chat.session_key()).unwrap();
+    let pid = chat.process_id().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
+    assert!(rig.chats.scopes.authenticate(&token).is_none());
+    rig.chats.shutdown();
+}
+
+#[test]
+fn turn_outcomes_and_verified_actions_survive_retries_and_two_phase_tool_events() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let report = |chats: &mut Chats, event: Event| {
+        assert!(chats.apply_event(Tagged {
+            key: key.clone(),
+            generation: 0,
+            event: Ok(event),
+        }));
+    };
+
+    // Turn 1: failed read, then successful retry, then Done -> Completed outcome; failed row stays Failed.
+    rig.chats.open(&key, Driver::Claude).turn = Some(1);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("r1".into()),
+            name: "evb_read_document_pages".into(),
+            action: None,
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("r1".into()),
+            outcome: providers::ToolOutcome::Failed,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("r2".into()),
+            name: "evb_read_document_pages".into(),
+            action: None,
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("r2".into()),
+            outcome: providers::ToolOutcome::Completed,
+        },
+    );
+    report(&mut rig.chats, Event::Done);
+
+    // Turn 2: Claude sends content_block_start (action=None) then assistant (action=Some("file.save"));
+    // deduplicated into one WorkItem, fails, followed by successful bookmarks.apply_plan, then Done.
+    rig.chats.open(&key, Driver::Claude).turn = Some(2);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w1".into()),
+            name: "evb_run_action".into(),
+            action: None,
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w1".into()),
+            name: "evb_run_action".into(),
+            action: Some("file.save".into()),
+            target: Some("|tab-a||".into()),
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("w1".into()),
+            outcome: providers::ToolOutcome::Failed,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w2".into()),
+            name: "evb_run_action".into(),
+            action: Some("bookmarks.apply_plan".into()),
+            target: Some("|tab-a||".into()),
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("w2".into()),
+            outcome: providers::ToolOutcome::Completed,
+        },
+    );
+    report(&mut rig.chats, Event::Done);
+
+    // Turn 3: unconfirmed Save (turn ends before ToolDone) -> Unconfirmed Save + Interrupted outcome.
+    rig.chats.open(&key, Driver::Claude).turn = Some(3);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("w3".into()),
+            name: "evb_run_action".into(),
+            action: Some("file.save".into()),
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(&mut rig.chats, Event::Interrupted);
+
+    // Turn 4: stopped OCR run -> Interrupted row even when turn ends Done.
+    rig.chats.open(&key, Driver::Claude).turn = Some(4);
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: Some("o1".into()),
+            name: "evb_run_action".into(),
+            action: Some("ocr.start".into()),
+            target: None,
+            dry_run: false,
+        },
+    );
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: Some("o1".into()),
+            outcome: providers::ToolOutcome::Interrupted,
+        },
+    );
+    report(&mut rig.chats, Event::Done);
+
+    let c = rig.chats.get(&key).unwrap();
+    assert_eq!(c.turn_outcomes.get(&1), Some(&WorkItemStatus::Completed));
+    assert_eq!(c.turn_outcomes.get(&2), Some(&WorkItemStatus::Completed));
+    assert_eq!(c.turn_outcomes.get(&3), Some(&WorkItemStatus::Interrupted));
+    assert_eq!(c.turn_outcomes.get(&4), Some(&WorkItemStatus::Completed));
+    let turn2: Vec<_> = c.work_items.iter().filter(|i| i.turn == 2).collect();
+    assert_eq!(turn2.len(), 2, "two-phase tool_use must not duplicate rows");
+    assert_eq!(turn2[0].action.as_deref(), Some("file.save"));
+    assert_eq!(turn2[0].target.as_deref(), Some("|tab-a||"));
+    assert_eq!(turn2[0].status, WorkItemStatus::Failed);
+    assert_eq!(turn2[1].action.as_deref(), Some("bookmarks.apply_plan"));
+    assert_eq!(turn2[1].status, WorkItemStatus::Completed);
+    let turn3: Vec<_> = c.work_items.iter().filter(|i| i.turn == 3).collect();
+    assert_eq!(turn3.len(), 1);
+    assert_eq!(turn3[0].action.as_deref(), Some("file.save"));
+    assert_eq!(turn3[0].status, WorkItemStatus::Unconfirmed);
+    let turn4: Vec<_> = c.work_items.iter().filter(|i| i.turn == 4).collect();
+    assert_eq!(turn4.len(), 1);
+    assert_eq!(turn4[0].action.as_deref(), Some("ocr.start"));
+    assert_eq!(turn4[0].status, WorkItemStatus::Interrupted);
 }

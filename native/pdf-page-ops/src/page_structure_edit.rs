@@ -6,6 +6,7 @@ use crate::internal_destinations::{
 use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
 mod attachments;
+pub(crate) use attachments::restore_attachments;
 mod calculation;
 mod form_actions;
 
@@ -593,6 +594,7 @@ pub enum FormAction {
     Visibility,
     Keystroke,
     Import,
+    Field,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -814,14 +816,12 @@ fn page_subset<S: ByteSource>(
         }
     }
 
-    // Rebuild outlines directly from the PDF outline graph (primary only for
-    // single/insert edits; all contributing sources concatenated in order for merge).
-    let outline_sources: &[usize] = if matches!(edit, PageStructureEdit::Merge) {
-        &contributing_indices
-    } else {
-        &[0]
-    };
-    let deleted_leaves = match edit {
+    let mut insertion = None;
+    let marked_pages = match edit {
+        PageStructureEdit::Insert { after_page } => source_page_lists[0][..after_page as usize]
+            .iter()
+            .copied()
+            .collect(),
         PageStructureEdit::DeleteAndPruneBookmarks(pages) => pages
             .iter()
             .map(|&page| source_page_lists[0][page as usize - 1])
@@ -829,7 +829,7 @@ fn page_subset<S: ByteSource>(
         _ => HashSet::new(),
     };
     let mut outline_trees = Vec::new();
-    for &source_index in outline_sources {
+    for &source_index in &contributing_indices {
         let source_doc = clone_context.sources[source_index];
         let Ok(outlines_obj) = source_doc.catalog()?.get(b"Outlines").cloned() else {
             continue;
@@ -841,43 +841,81 @@ fn page_subset<S: ByteSource>(
             let mut remap_dest = |dest: &Object| -> Result<Option<Object>> {
                 Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), expand_names))
             };
-            let promotes_children = |node: &Dictionary| {
-                if deleted_leaves.is_empty() {
+            let marked = |node: &Dictionary| {
+                if source_index == 0 && marked_pages.is_empty() {
                     return false;
                 }
-                // Only a definite local destination is grounds for removing the heading.
+                // Only a definite local destination identifies a page in this input.
                 let destination = match (node.get(b"Dest").ok(), node.get(b"A").ok()) {
                     (Some(dest), None) => Some(dest),
-                    (None, Some(action)) => deref_local(source_doc, action)
-                        .and_then(|value| value.as_dict().ok())
-                        .filter(|action| {
-                            action
-                                .get(b"S")
-                                .ok()
-                                .and_then(|value| deref_local(source_doc, value))
-                                .and_then(|value| value.as_name().ok())
+                    (None, Some(_)) => action_dictionary(source_doc, node, b"A")
+                        .filter(|a| {
+                            a.get_deref(b"S", source_doc).and_then(Object::as_name).ok()
                                 == Some(b"GoTo")
                         })
-                        .and_then(|action| action.get(b"D").ok()),
+                        .and_then(|a| a.get(b"D").ok()),
                     _ => None,
                 };
-                destination.is_some_and(|dest| {
-                    named
-                        .remap_local_subset(
-                            dest,
-                            &|id| deleted_leaves.contains(&id).then_some(id),
-                            false,
-                        )
-                        .is_some()
-                })
+                let selected = |id| {
+                    let included = if source_index == 0 {
+                        marked_pages.contains(&id)
+                    } else {
+                        retained.contains_key(&id)
+                    };
+                    included.then_some(id)
+                };
+                destination
+                    .is_some_and(|dest| named.remap_local_subset(dest, &selected, false).is_some())
             };
-            collect_remapped_outline(
+            let mut tree = collect_remapped_outline(
                 source_doc,
                 &outlines_obj,
                 &mut remap_dest,
                 &mut |val| Ok(val.clone()),
-                promotes_children,
-            )?
+                |node| {
+                    matches!(edit, PageStructureEdit::DeleteAndPruneBookmarks(_)) && marked(node)
+                },
+            )?;
+            if let (PageStructureEdit::Insert { .. }, Some(tree)) = (edit, &mut tree) {
+                // Parents precede children. Keep a heading if any descendant has a target.
+                let mut keep = vec![false; tree.nodes.len()];
+                for (i, node) in tree.nodes.iter().enumerate().rev() {
+                    keep[i] = node.children.iter().any(|&child| keep[child])
+                        || marked(source_doc.get_dictionary(node.source_id)?);
+                }
+                if source_index > 0 {
+                    // Discard unused payloads before copying references or scoping actions.
+                    let mut index = vec![0; keep.len()];
+                    for (i, node) in std::mem::take(&mut tree.nodes).into_iter().enumerate() {
+                        if keep[i] {
+                            index[i] = tree.nodes.len();
+                            tree.nodes.push(node);
+                        }
+                    }
+                    let remap = |i: &mut usize| {
+                        let kept = keep[*i];
+                        *i = index[*i];
+                        kept
+                    };
+                    tree.root_children.retain_mut(remap);
+                    for node in &mut tree.nodes {
+                        node.children.retain_mut(remap);
+                    }
+                } else {
+                    let cut =
+                        |ids: &[usize]| ids.iter().rposition(|&i| keep[i]).map_or(0, |i| i + 1);
+                    let mut siblings = &tree.root_children;
+                    insertion = Some((None, cut(siblings)));
+                    while let Some(&parent) = siblings.iter().rev().find(|&&i| keep[i]) {
+                        siblings = &tree.nodes[parent].children;
+                        let at = cut(siblings);
+                        if at < siblings.len() {
+                            insertion = Some((Some(parent), at));
+                        }
+                    }
+                }
+            }
+            tree
         };
         if let Some(mut tree) = tree {
             // Clone any indirect references carried inside kept outline values
@@ -950,28 +988,10 @@ fn page_subset<S: ByteSource>(
         if let Some(form) = form {
             catalog.set("AcroForm", form);
             if page_sequence.len() < source_page_lists[0].len() {
-                let form = catalog.get(b"AcroForm")?.as_dict()?;
-                if form.has(b"XFA")
-                    && !matches!(form.get_deref(b"XFA", &clone_context.target)?, Object::Null)
-                {
-                    return Err("Cannot omit form answers from XFA".into());
-                }
-                let nodes = fields.original;
-                let original = answer_objects(source, nodes.iter().copied())?;
-                // Check ancestors before clearing any child overrides.
-                for (id, radio) in fields.affected.into_iter().rev() {
-                    reconcile_answers(&mut clone_context.target, id, radio)?;
-                }
-                let fields = fields.kept;
-                let retained = answer_objects(&clone_context.target, fields.values().copied())?;
-                omitted.extend(
-                    nodes
-                        .into_iter()
-                        .filter(|id| !fields.contains_key(id))
-                        .chain(original)
-                        .filter_map(|id| identities.get(&(0, id)).copied())
-                        .filter(|id| !retained.contains(id)),
-                );
+                let original = fields.original_answers(source)?;
+                omitted = fields.omitted_answers(&mut clone_context.target, original, |id| {
+                    identities.get(&(0, id)).copied()
+                })?;
                 if !omitted.is_empty() {
                     disabled_actions = form_actions::scope_actions(
                         &mut clone_context,
@@ -1002,7 +1022,9 @@ fn page_subset<S: ByteSource>(
     }
 
     let trees = outline_trees.into_iter().map(|(_, tree)| tree).collect();
-    if let Some(root_id) = emit_remapped_outlines(&mut clone_context.target, trees, false) {
+    if let Some(root_id) =
+        emit_remapped_outlines(&mut clone_context.target, trees, false, insertion)
+    {
         catalog.set("Outlines", Object::Reference(root_id));
     }
 
@@ -1068,6 +1090,23 @@ fn page_subset<S: ByteSource>(
 
     let catalog_id = clone_context.target.add_object(catalog);
     clone_context.target.trailer.set("Root", catalog_id);
+    if sources.len() > 1 {
+        // A /Parent chain alone does not prove the field lists this widget in /Kids.
+        let pdf = &clone_context.target;
+        let attached: HashSet<_> = form_nodes(pdf, |_, _| true).into_iter().collect();
+        for &input in &contributing_indices {
+            if form_nodes(sources[input], |_, _| true)
+                .into_iter()
+                .filter_map(|id| clone_context.object_map.get(&(input, id)))
+                .any(|id| !attached.contains(id) && is_widget(pdf, &Object::Reference(*id)))
+            {
+                disabled_actions.push(DisabledAction {
+                    input,
+                    action: FormAction::Field,
+                });
+            }
+        }
+    }
     set_subset_page_labels(
         &mut clone_context.target,
         sources,
@@ -1108,12 +1147,7 @@ fn page_subset<S: ByteSource>(
         },
     );
     clone_context.target.prune_objects();
-    if omitted
-        .iter()
-        .any(|id| clone_context.target.objects.contains_key(id))
-    {
-        return Err("Cannot omit form answers linked elsewhere".into());
-    }
+    verify_omitted_answers(&clone_context.target, &omitted)?;
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
         // annotation or another catalog entry owns the same stream. Check
@@ -1359,12 +1393,7 @@ fn detach_document_forms(
             if kind == "hybrid" {
                 for &id in context.retained_pages[input].keys() {
                     let entries = crate::split_navigation::source_annotation_entries(source, id)?;
-                    if entries.iter().any(|item| {
-                        deref_local(source, item)
-                            .and_then(|obj| obj.as_dict().ok())
-                            .and_then(|dict| dict.get(b"Subtype").ok()?.as_name().ok())
-                            == Some(b"Widget")
-                    }) {
+                    if entries.iter().any(|item| is_widget(source, item)) {
                         fallback = true;
                         break;
                     }
@@ -1429,6 +1458,13 @@ struct ResourceNames {
     next_suffix: HashMap<Vec<u8>, u32>,
 }
 
+fn is_widget(pdf: &Document, item: &Object) -> bool {
+    deref_local(pdf, item)
+        .and_then(|obj| obj.as_dict().ok())
+        .and_then(|field| field.get_deref(b"Subtype", pdf).ok()?.as_name().ok())
+        == Some(b"Widget")
+}
+
 /// Adds data fields and fields of widgets on imported pages to the output's
 /// form; an input's own document scripts stay behind, while imported
 /// `/DR` resources (with colliding font names deterministically renamed and
@@ -1455,16 +1491,16 @@ fn add_imported_fields(
         let source_index = page.document_index;
         let source = clone_context.sources[source_index];
         let widgets = crate::split_navigation::source_annotation_entries(source, page.page_id)?;
-        let widgets = widgets.iter().filter_map(|entry| {
-            let id = entry.as_reference().ok()?;
-            let field = source.get_dictionary(id).ok()?;
-            (field.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget"))
-                .then_some((id, true))
-        });
+        let widgets = widgets
+            .iter()
+            .filter(|item| is_widget(source, item))
+            .filter_map(|item| Some((deref_local_with_id(source, item)?.0?, true)));
         let data = if visited_forms.insert(source_index) {
             // Terminal data fields have no annotation in a page's /Annots.
             form_nodes(source, |field, leaf| {
-                leaf && !field.has(b"Subtype") && field.has(b"T")
+                let subtype = field.get_deref(b"Subtype", source);
+                leaf && matches!(subtype, Err(_) | Ok(Object::Null))
+                    && matches!(field.get_deref(b"T", source), Ok(Object::String(..)))
             })
         } else {
             Vec::new()
@@ -2273,24 +2309,55 @@ pub(crate) fn rewrite_da_font_names<'a>(
     Some(out)
 }
 
-fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()> {
+impl crate::split_catalog::split_forms::FieldWalk {
+    pub(crate) fn original_answers(&self, source: &Document) -> Result<HashSet<ObjectId>> {
+        if let Some(form) = action_dictionary(source, source.catalog()?, b"AcroForm") {
+            if form.has(b"XFA") && !matches!(form.get_deref(b"XFA", source)?, Object::Null) {
+                return Err("Cannot omit form answers from XFA".into());
+            }
+        }
+        answer_objects(source, self.original.iter().copied())
+    }
+
+    pub(crate) fn omitted_answers(
+        self,
+        target: &mut Document,
+        original: HashSet<ObjectId>,
+        copy: impl FnMut(ObjectId) -> Option<ObjectId>,
+    ) -> Result<HashSet<ObjectId>> {
+        // Check ancestors before clearing any child overrides.
+        for (id, radio, unique) in self.affected.into_iter().rev() {
+            reconcile_answers(target, id, radio, unique)?;
+        }
+        let retained = answer_objects(target, self.kept.values().copied())?;
+        Ok(self
+            .original
+            .into_iter()
+            .filter(|id| !self.kept.contains_key(id))
+            .chain(original)
+            .filter_map(copy)
+            .filter(|id| !retained.contains(id))
+            .collect())
+    }
+}
+
+pub(crate) fn verify_omitted_answers(target: &Document, omitted: &HashSet<ObjectId>) -> Result<()> {
+    if omitted.iter().any(|id| target.objects.contains_key(id)) {
+        return Err("Cannot omit form answers linked elsewhere".into());
+    }
+    Ok(())
+}
+
+fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool, unique: bool) -> Result<()> {
     for key in [b"V".as_slice(), b"DV", b"RV"] {
         let field = doc.get_dictionary(id)?;
         let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
             continue;
         };
-        let mut pending = kids.as_array()?.clone();
         let mut widgets = Vec::new();
         let mut used = false;
-        while let Some(item) = pending.pop() {
-            let child = doc.resolved(&item)?.as_dict()?;
-            if child.has(key) {
-                continue;
-            }
-            if let Ok(next) = child.get(b"Kids") {
-                pending.extend_from_slice(next.as_array()?);
-                continue;
-            }
+        let mut unknown = false;
+        for (item, child) in split_forms::inheriting_leaves(doc, kids.as_array()?, key)? {
             if !radio {
                 used = true;
                 break;
@@ -2303,16 +2370,35 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
             {
                 continue;
             }
+            let answer = doc.resolved(value)?.as_name()?;
+            // Several widgets can offer the same export. Only the selected one
+            // proves a current answer. Defaults need only an available option.
+            let state = child.get_deref(b"AS", doc).and_then(Object::as_name).ok();
             let normal = action_dictionary(doc, child, b"AP")
-                .and_then(|ap| action_dictionary(doc, ap, b"N"))
-                .ok_or("Cannot omit form answers with unknown radio options")?;
-            if normal.has(doc.resolved(value)?.as_name()?) {
+                .and_then(|ap| action_dictionary(doc, ap, b"N"));
+            let matches = match (key, state, normal) {
+                (b"V", Some(state), _) => state == answer,
+                (b"V", None, Some(options)) if !unique && options.has(answer) => {
+                    unknown = true;
+                    false
+                }
+                (_, _, Some(options)) => options.has(answer),
+                (_, Some(state), _) if state != b"Off" => state == answer,
+                _ => {
+                    unknown = true;
+                    false
+                }
+            };
+            if matches || answer == b"Off" {
                 used = true;
                 break;
             }
             widgets.push(item.as_reference()?);
         }
         if !used {
+            if unknown {
+                return Err("Cannot omit form answers with unknown radio options".into());
+            }
             if key == b"V" {
                 for widget in widgets {
                     doc.get_dictionary_mut(widget)?.set("AS", "Off");
@@ -2411,9 +2497,9 @@ fn field_root_chain(source: &Document, field: ObjectId) -> Option<(ObjectId, Vec
     loop {
         let field = source.get_dictionary(id).ok().filter(|_| seen.insert(id))?;
         chain.push(id);
-        typed |= field.has(b"FT");
+        typed |= matches!(field.get_deref(b"FT", source), Ok(Object::Name(_)));
         match field.get(b"Parent") {
-            Ok(parent) => id = parent.as_reference().ok()?,
+            Ok(parent) => id = deref_local_with_id(source, parent)?.0?,
             Err(_) => return typed.then_some((id, chain)),
         }
     }

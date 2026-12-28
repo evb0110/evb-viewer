@@ -2,6 +2,7 @@
 //! like its OCR run: it goes on while the workspace is closed or its tab is in the background, every
 //! view shows it, and closing the document's last view stops it.
 use super::{SharedDocument, session};
+use crate::workspace::checkpoint::ScanCheckpoint;
 use crate::{
     jobs::{self, files},
     pilot_edit::{OcrBasis, OpenedContent, PilotEdit, Receipt},
@@ -141,6 +142,9 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         return key;
     }
     match error.code.as_str() {
+        _ if error.message.contains("Cannot omit form answers") => {
+            "scanCleanup.errors.omittedAnswers"
+        }
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
         "io" => "scanCleanup.errors.io",
         "exited" | "panic" => "scanCleanup.errors.panic",
@@ -193,7 +197,7 @@ impl SharedDocument {
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
-        if self.scan.loading() {
+        if self.pending_scan.is_some() || self.scan.loading() {
             return Err("scanCleanup.runDisabled.loadingChoices");
         }
         let total_pages = page_boxes.len() as u32;
@@ -252,8 +256,7 @@ impl SharedDocument {
             records,
             supervisor,
             cx,
-        );
-        Ok(())
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -262,7 +265,7 @@ impl SharedDocument {
         serial: u64,
         pages: Option<Vec<u32>>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
-        options: Options,
+        mut options: Options,
         basis: Basis,
         lease: OcrBasis,
         output_edits: crate::pilot_edit::OutputEdits,
@@ -270,7 +273,10 @@ impl SharedDocument {
         records: std::sync::Arc<job::Records>,
         supervisor: jobs::Supervisor,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), &'static str> {
+        if !records.fits(&basis, &options) {
+            return Err("scanCleanup.documentChangedBeforeRun");
+        }
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
             Some(subset) => subset
@@ -282,6 +288,7 @@ impl SharedDocument {
                 .filter(|&p| !options.page(p).excluded)
                 .collect(),
         };
+        review::Review::measure_folds(&mut options, &records);
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
         let profile = session::profile(cx);
@@ -304,7 +311,7 @@ impl SharedDocument {
             let progress = tx.clone();
             let id = format!("finished-{}", crate::store::fsio::random_uuid());
             let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
-                "generation":generation,"copyOf":basis.copy_of});
+                "generation":generation,"copyOf":basis.copy_of,"partial":partial});
             let cleaned = job::convert(
                 &supervisor,
                 owner,
@@ -323,13 +330,14 @@ impl SharedDocument {
             );
             drop(lease);
             let result = match cleaned {
-                Ok(cleaned) => {
+                Ok(mut cleaned) => {
                     if let Err(error) = cleaned.output.validated(json!(cleaned.summary)) {
                         crate::app_log::error(&format!("scan result receipt: {error}"));
                     }
                     edits.adopt_scan(name.clone(), &cleaned.output, id).map(|made| {
                         (made, cleaned.summary, name)
                     }).map_err(|error| {
+                        cleaned.output.release_waiting();
                         crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));
                         RunEnd::Failed(store_failure_key(&error), None)
                     })
@@ -401,6 +409,7 @@ impl SharedDocument {
         })
         .detach();
         cx.notify();
+        Ok(())
     }
 
     /// Applies one cleanup progress update to `self.scan` and reports `(changed, urgent)`.
@@ -527,25 +536,28 @@ impl SharedDocument {
             let from_text = source
                 .upgrade()
                 .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
-            // The text of a source page that was cut may all be on one of its parts.
-            let offers_ocr = !from_text
-                || kept_half
-                || summary.spreads_split > 0
-                || summary.offcuts_discarded > 0
-                || summary
-                    .source_text_omission
-                    .as_ref()
-                    .is_some_and(|omission| omission.count > 0);
-            document.update(cx, |document, _| {
-                document.scan.made = Some(summary);
-                document.scan.made_partial = partial;
-                document.scan.ocr_offer = offers_ocr.then(|| {
-                    OcrOffer::new(document.edits.as_ref().map_or(1, PilotEdit::file_revision))
-                });
+            document.update(cx, |doc, _| {
+                doc.scan_result(summary, partial, !from_text || kept_half);
             });
             self.scan.output = Some(PendingOutput { source, document });
         }
         cx.notify();
+    }
+
+    // A recovery receipt knows about omitted text and split pages even
+    // when the original viewer is gone.
+    pub(crate) fn scan_result(&mut self, summary: job::Summary, partial: bool, offer_ocr: bool) {
+        let offers_ocr = offer_ocr
+            || summary.spreads_split > 0
+            || summary.offcuts_discarded > 0
+            || summary
+                .source_text_omission
+                .as_ref()
+                .is_some_and(|o| o.count > 0);
+        self.scan.made = Some(summary);
+        self.scan.made_partial = partial;
+        self.scan.ocr_offer = offers_ocr
+            .then(|| OcrOffer::new(self.edits.as_ref().map_or(1, PilotEdit::file_revision)));
     }
 
     pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
@@ -590,7 +602,7 @@ impl SharedDocument {
 
     /// Starts detection when the review has no records for the bytes the views show and its choices.
     pub fn ensure_scan_detection(&mut self, pages: u32, cx: &mut Context<Self>) {
-        if !self.scan.wants_detection(self.generation) {
+        if self.pending_scan.is_some() || !self.scan.wants_detection(self.generation) {
             return;
         }
         let Some((basis, lease)) = self.scan_basis() else {
@@ -780,9 +792,6 @@ impl SharedDocument {
                                 .records_for(queued.basis.generation, &queued.options)
                                 .cloned()
                                 .ok_or("scanCleanup.detectAll.evidenceMissing")?;
-                            if !records.fits(&queued.basis, &queued.options) {
-                                return Err("scanCleanup.documentChangedBeforeRun");
-                            }
                             self.launch_scan_run(
                                 queued.serial,
                                 queued.pages,
@@ -795,8 +804,7 @@ impl SharedDocument {
                                 records,
                                 supervisor,
                                 cx,
-                            );
-                            Ok(())
+                            )
                         })();
                         if let Err(key) = launched {
                             crate::app_log::job(cx.entity_id(), "scan-run", "queue-failed");
@@ -861,7 +869,48 @@ impl SharedDocument {
         }
     }
 
-    /// Reads the saved preferences and what the old app saved for these exact bytes once
+    fn decode_scan(text: &str, base: Options) -> Option<Options> {
+        preferences::Saved::pages(&serde_json::from_str(text).ok()?, base)
+    }
+
+    pub fn scan_checkpoint(&self) -> Option<ScanCheckpoint> {
+        if let Some(pending) = &self.pending_scan {
+            return Some(pending.clone());
+        }
+        let pages = self.scan.checkpoint()?;
+        let identity = match &self.working {
+            Some(lease) => lease.path.to_str()?.to_owned(),
+            None => self.scan.on_disk.as_ref()?.checkpoint_sha256.clone()?,
+        };
+        Some((identity, pages))
+    }
+
+    pub fn start_scan_review(&mut self, data: Option<ScanCheckpoint>, revision: &str) {
+        self.scan_review = crate::workspace::model::new_id("review");
+        self.scan.clear_page_choices();
+        self.scan.options = Options::default();
+        self.pending_scan = data;
+        if let Some(lease) = &self.working {
+            if let Some((path, text)) = self.pending_scan.take()
+                && lease.path == std::path::Path::new(&path)
+            {
+                self.scan.options =
+                    Self::decode_scan(&text, Options::default()).unwrap_or_default();
+            }
+        } else if self.scan.on_disk.is_none()
+            && let Some(grant) = &self.grant
+        {
+            self.scan.on_disk = Some(OnDisk::new(
+                self.generation,
+                FileId {
+                    revision: revision.to_owned(),
+                    version: Some(grant.version().to_owned()),
+                },
+            ));
+        }
+    }
+
+    /// Reads document settings and the choices of this open review once
     /// (`scan-cleanup-settings.json`), then starts detection: a workspace opened for the first time
     /// does not measure under defaults it is about to replace. Edits made while loading are merged
     /// into what is read, and no write happens until the load succeeds (PR-S03).
@@ -895,6 +944,7 @@ impl SharedDocument {
         let file = self.destination();
         // A tab of the same file that just closed may still be storing its choices.
         let storing = session::scan_writes(Some(&file), cx);
+        let witness = self.opening_witness.clone();
         let content = on_disk
             .as_ref()
             .and_then(|on_disk| self.opened_content(on_disk));
@@ -902,50 +952,82 @@ impl SharedDocument {
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
         let place = self.work_lane(on_disk.is_none() && lease.is_some());
+        let current_review = self.scan_review.clone();
+        let review = current_review.clone();
+        let verifying = self.pending_scan.is_some();
+        let opened = self.edits.as_ref().map(|edits| edits.opened_sha256(true));
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
                 .map(|profile| preferences::load(&profile, now))
                 .transpose()?;
-            let found = saved
-                .as_ref()
-                // A file too large to be read at open is read here, while it still shows no change.
-                .filter(|saved| {
-                    let is_read = matches!(content, Some(OpenedContent::Whole(_)));
-                    saved.has_documents()
-                        || on_disk
-                            .as_ref()
-                            .is_some_and(|file| !is_read || file.before_edits.get().is_some())
-                })
-                .and_then(|saved| {
-                    let (file, sha256) = match &on_disk {
-                        Some(known) => {
-                            let sha256 = known.sha256.as_ref();
-                            let (file, sha256) = preferences::hash_unchanged(
-                                &file,
-                                &known.file,
-                                sha256,
-                                content.as_ref(),
-                            )?;
-                            (Some(file), sha256)
-                        }
-                        None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
-                    };
-                    let own = saved.document_options(&sha256);
-                    Some((own, file.map(|file| (file, sha256))))
-                });
+            let found = saved.as_ref().and_then(|saved| {
+                let (file, sha256) = match &on_disk {
+                    Some(known) => {
+                        let sha256 = known.sha256.as_ref();
+                        let (file, sha256) = preferences::hash_unchanged(
+                            &file,
+                            &known.file,
+                            sha256,
+                            content.as_ref(),
+                        )?;
+                        (Some(file), sha256)
+                    }
+                    // A working checkpoint already has its immutable lease path.
+                    // Only a stored document entry can use the hash here.
+                    None if !saved.has_documents() => return None,
+                    None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
+                };
+                let own = saved.review_options(&sha256, &review);
+                Some((own, file.map(|file| (file, sha256))))
+            });
             drop(lease);
             let (own, found) = found.unzip();
-            let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
+            let found = found.flatten();
+            let mut verified = None;
+            if verifying || found.is_some() {
+                // A stable, readable replacement releases Retry. Its digest alone can never
+                // authorize choices for the view that still holds the previous file.
+                let digest = if let Some((_, digest)) = &found {
+                    digest.clone()
+                } else {
+                    let now = FileId::of(&file);
+                    if now.is_none() || on_disk.as_ref().map(|disk| &disk.file) == now.as_ref() {
+                        return Err(std::io::Error::other("could not verify scan review source"));
+                    }
+                    let digest = crate::preview_cache::hash_file(&file)?;
+                    if FileId::of(&file) != now {
+                        return Err(std::io::Error::other(
+                            "scan source changed during verification",
+                        ));
+                    }
+                    digest
+                };
+                if let Some(disk) = &on_disk {
+                    let held = disk
+                        .checkpoint_sha256
+                        .clone()
+                        .or_else(|| opened?(&disk.file.revision));
+                    verified = held.filter(|hash| *hash == digest);
+                }
+            }
+            let hashed = on_disk.map(|known| (known.file.revision, found));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed))
+            Ok::<_, std::io::Error>((general, own.flatten(), hashed, verified))
         };
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
                 storing.await;
             }
+            // Finish the opening proof before the one read that identifies this review.
+            if let Some(witness) = witness {
+                let _ = witness.await;
+            }
             let read = files::run(place, cx.background_executor(), read).await;
             let _ = this.update(cx, |document, cx| {
+                if document.scan_review != current_review {
+                    return;
+                }
                 // A Save replaced the file meanwhile and takes its choices along: read them there.
                 let now = document
                     .scan
@@ -965,10 +1047,23 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, own, hashed)| {
+                let read = read.map(|(general, mut own, hashed, verified)| {
+                    if let Some((hash, text)) = document.pending_scan.take() {
+                        if verified.as_ref() == Some(&hash) {
+                            let base = own.or_else(|| general.clone()).unwrap_or_default();
+                            own = Self::decode_scan(&text, base);
+                        } else {
+                            crate::app_log::job(
+                                cx.entity_id(),
+                                "scan-settings",
+                                "checkpoint-file-changed",
+                            );
+                        }
+                    }
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
+                            on_disk.checkpoint_sha256 = verified.clone();
                             if found.is_some() {
                                 original = std::mem::take(&mut on_disk.before_edits).get().cloned();
                             }
@@ -985,7 +1080,11 @@ impl SharedDocument {
                                 (Some(_), None) => {}
                             }
                         }
-                        document.know_file_hash(&revision, found);
+                        if verifying && let Some(disk) = &mut document.scan.on_disk {
+                            disk.sha256 = verified;
+                        } else {
+                            document.know_file_hash(&revision, found);
+                        }
                     }
                     original
                         .or_else(|| own.map(|own| (own, Gone::new())))
@@ -1116,7 +1215,7 @@ impl SharedDocument {
         let Some(own) = self.take_document_write() else {
             if self.scan.document_dirty && self.scan.on_disk.is_some() {
                 self.scan.settle_prefs_flushes(false);
-                if self.views == 0 {
+                if self.views.is_empty() {
                     let write_id = session::next_scan_write_id(cx);
                     notify_choices_not_stored(write_id, self.destination(), NotStored::Failed, cx);
                 }
@@ -1132,8 +1231,10 @@ impl SharedDocument {
             .as_ref()
             .zip(self.scan.on_disk.as_ref())
             .map(|(general, file)| (file.before_edits.clone(), general.clone()));
+        let review = self.scan_review.clone();
         let write = move || {
             let outcome = preferences::write_document_with(
+                &review,
                 &profile,
                 &own.path,
                 &own.file,
@@ -1209,6 +1310,7 @@ impl SharedDocument {
         let revision = file.revision;
         let generation = self.scan.on_disk.as_ref().map(|file| file.generation);
         let owner = tracking.as_ref().map(|(stored, _)| stored.id());
+        let review = self.scan_review.clone();
         let notice_path = path.clone();
         let (done, ended) = oneshot::channel();
         // Each write holds only what changed since the one before, so they go in order.
@@ -1282,6 +1384,16 @@ impl SharedDocument {
                         document.scan.document_dirty |= written.is_err();
                         document.scan.not_stored = reason;
                     }
+                    if tracking.is_none()
+                        && document.scan_review == review
+                        && let Ok((_, digest)) = &written
+                        && on_disk.checkpoint_sha256.as_ref() == Some(digest)
+                        && document.pending_scan.is_some()
+                        && let Some((mapped, _)) = on_disk.before_edits.get()
+                    {
+                        document.pending_scan =
+                            Some((digest.clone(), review::Review::encode_pages(mapped)));
+                    }
                     document.know_file_hash(&revision, written.ok());
                     cx.notify();
                     !latest || document.views() > 0
@@ -1326,6 +1438,7 @@ impl SharedDocument {
         self.scan.on_disk = crate::engine::witness_revision(&receipt.witness).map(|revision| {
             let version = Some(receipt.witness);
             OnDisk {
+                checkpoint_sha256: receipt.sha256.clone(),
                 sha256: receipt.sha256,
                 ..OnDisk::new(self.generation, FileId { revision, version })
             }
@@ -1345,7 +1458,9 @@ impl SharedDocument {
         {
             self.scan.document_dirty = true;
             self.scan.prefs_dirty += 1;
-            self.save_scan(cx);
+            if self.scan.load_state == LoadState::Loaded {
+                self.write_scan_preferences(cx);
+            }
         }
     }
 
@@ -1357,15 +1472,16 @@ impl SharedDocument {
         else {
             return;
         };
-        if !self.scan.awaits_choices() || on_disk.sha256.is_some() {
+        let pending = self.pending_scan.is_some();
+        if !self.scan.awaits_choices() || on_disk.known_hash(pending).is_some() {
             return;
         }
-        let read = edits.sha256_beside_save();
+        let read = edits.sha256_beside_save(pending);
         let (revision, known) = (on_disk.file.revision.clone(), on_disk.before_save.clone());
         files::run_detached(self.destination(), cx.background_executor(), move || {
             let has_choices = preferences::load(&profile, preferences::now_ms())
                 .is_ok_and(|saved| saved.has_documents());
-            if has_choices
+            if (pending || has_choices)
                 && known.get().is_none()
                 && let Some(sha256) = read(&revision)
             {
@@ -1389,9 +1505,14 @@ impl SharedDocument {
             .collect();
         let file = destination.file.clone();
         let original = destination.before_edits.clone();
+        let checkpoint = self.pending_scan.clone();
         self.scan.carried_from = Some(source.clone());
-        let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
+        let opened = self
+            .edits
+            .as_ref()
+            .map(|edits| edits.opened_sha256(checkpoint.is_some()));
         let to = preferences::DocumentWrite {
+            review: self.scan_review.clone(),
             path: self.destination(),
             file: file.clone(),
             sha256: destination.sha256.clone(),
@@ -1405,14 +1526,25 @@ impl SharedDocument {
             let saved = preferences::load(&profile, now)?;
             let prior = source.before_edits.get();
             // Only hash a large file when there is a document entry to find.
-            let stored = if saved.has_documents() {
+            let stored = if checkpoint.is_some() || saved.has_documents() {
                 source
-                    .sha256
-                    .as_ref()
+                    .known_hash(checkpoint.is_some())
                     .or(source.before_save.get())
                     .cloned()
                     .or_else(|| opened.as_ref()?(&source.file.revision))
-                    .and_then(|sha256| saved.document_options(&sha256))
+                    .and_then(|sha256| {
+                        let own = saved.review_options(&sha256, &to.review);
+                        if let Some((digest, text)) = &checkpoint {
+                            if *digest != sha256 {
+                                return None;
+                            }
+                            return Self::decode_scan(
+                                text,
+                                own.unwrap_or_else(|| saved.preferences.clone()),
+                            );
+                        }
+                        own
+                    })
             } else {
                 None
             };
@@ -1655,10 +1787,18 @@ impl SharedDocument {
         }
     }
 
+    pub fn scan_verifying(&self) -> bool {
+        self.pending_scan.is_some()
+    }
+
+    pub fn scan_verification_failed(&self) -> bool {
+        self.scan_verifying() && self.scan.load_state == LoadState::Failed
+    }
+
     /// Whether turns, cuts, crop boxes and zones wait for the saved choices: a saved turn may still
     /// arrive, and coordinates would not fit it.
     pub fn scan_geometry_held(&self, cx: &gpui::App) -> bool {
-        self.scan.loading() && session::profile(cx).is_some()
+        self.scan_verifying() || (self.scan.loading() && session::profile(cx).is_some())
     }
 
     /// One review edit, then detection for the new choices if they need it. Geometry does not change
@@ -1669,7 +1809,7 @@ impl SharedDocument {
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) -> bool {
-        if crate::application::update::sealed(cx) {
+        if self.scan_verifying() || crate::application::update::sealed(cx) {
             return false;
         }
         let held = self.scan_geometry_held(cx);
@@ -1681,6 +1821,7 @@ impl SharedDocument {
             }
         });
         if edited {
+            self.scan.reuse_folds(self.generation);
             crate::app_log::job(cx.entity_id(), "scan-settings", "edited");
             self.open_scan(pages, cx);
             self.save_scan(cx);
@@ -1699,6 +1840,7 @@ impl SharedDocument {
             self.scan.undo()
         };
         if stepped {
+            self.scan.reuse_folds(self.generation);
             crate::app_log::job(
                 cx.entity_id(),
                 "scan-settings",
@@ -1736,6 +1878,15 @@ mod tests {
             failure(&no_output, &options),
             "scanCleanup.runDisabled.allBlank"
         );
+        for reason in ["from XFA", "linked elsewhere"] {
+            let error =
+                crate::engine::Error::new("failed", format!("Cannot omit form answers {reason}"));
+            assert_eq!(
+                failure(&error, &options),
+                "scanCleanup.errors.omittedAnswers"
+            );
+            assert_eq!(failure_detail(&error), None);
+        }
         let other = crate::engine::Error::new("failed", "Other engine failure");
         assert_eq!(
             failure(&other, &options),
@@ -1802,6 +1953,112 @@ mod tests {
             document.adopt_grant(&grant);
             document
         })
+    }
+
+    fn restored(path: &std::path::Path, cx: &mut App) -> gpui::Entity<SharedDocument> {
+        let document = opened(path, cx);
+        document.update(cx, |doc, _| doc.scan_review = "continuing".into());
+        document
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn general_choices_do_not_read_an_unsaved_book(cx: &mut gpui::TestAppContext) {
+        use std::io::Read;
+        use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("combined.pdf");
+        fs::write(&pdf, b"%PDF-1.4").unwrap();
+        let working = working_copy(dir.path(), &pdf);
+        let mut saved = preferences::Saved::default();
+        saved.preferences.skip_blank_pages = true;
+        preferences::save(dir.path(), &saved).unwrap();
+
+        // Observe actual file access, independent of mount-time atime policy.
+        let path = std::ffi::CString::new(working.path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: take ownership only of a newly created, valid descriptor.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: fd is open and path is a live, terminated string.
+        assert!(unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_ACCESS) } >= 0);
+        // SAFETY: this is the descriptor's sole owner.
+        let mut watch = unsafe { fs::File::from_raw_fd(fd) };
+        let doc = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let doc = opened(&pdf, cx);
+            doc.update(cx, |doc, cx| {
+                doc.working = Some(working.clone());
+                doc.scan.on_disk = None;
+                doc.open_scan(3, cx);
+            });
+            doc
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert!(doc.read(cx).scan.options.skip_blank_pages));
+        let mut events = [0; 256];
+        assert_eq!(
+            watch.read(&mut events).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        fs::read(&working.path).unwrap();
+        assert!(watch.read(&mut events).unwrap() > 0);
+    }
+
+    #[gpui::test]
+    fn checkpoint_choices_follow_the_reviewed_bytes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, b"%PDF-1.4 original").unwrap();
+        let working = working_copy(dir.path(), &pdf);
+        let original = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let doc = opened_and_read(&pdf, u64::MAX, cx);
+            doc.update(cx, |doc, cx| {
+                doc.start_scan_review(None, "");
+                doc.open_scan(3, cx);
+            });
+            doc
+        });
+        cx.run_until_parked();
+        let (saved, edited) = cx.update(|cx| {
+            original.update(cx, |doc, _| {
+                doc.scan.options.edit_page(2, |p| p.excluded = true);
+                let saved = doc.scan_checkpoint().unwrap();
+                doc.working = Some(working.clone());
+                (saved, doc.scan_checkpoint().unwrap())
+            })
+        });
+        fs::File::options()
+            .write(true)
+            .open(&pdf)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100000))
+            .unwrap();
+        for (checkpoint, replace, lease, expected) in [
+            (saved.clone(), false, None, true),
+            (saved, true, None, false),
+            (edited, false, Some(working), true),
+        ] {
+            if replace {
+                fs::write(&pdf, b"%PDF-1.4 replaced").unwrap();
+            }
+            let doc = cx.update(|cx| {
+                let doc = opened_and_read(&pdf, u64::MAX, cx);
+                doc.update(cx, |doc, cx| {
+                    doc.working = lease;
+                    doc.start_scan_review(Some(checkpoint.clone()), "");
+                    doc.open_scan(3, cx);
+                    if doc.working.is_none() {
+                        assert!(!doc.scan.options.page(2).excluded);
+                        assert!(!doc.edit_scan(3, |o| o.edit_page(3, |p| p.excluded = true), cx));
+                        assert_eq!(doc.scan_checkpoint(), Some(checkpoint));
+                    }
+                });
+                doc
+            });
+            cx.run_until_parked();
+            cx.update(|cx| assert_eq!(doc.read(cx).scan.options.page(2).excluded, expected));
+        }
     }
 
     #[gpui::test]
@@ -1873,12 +2130,12 @@ mod tests {
             assert_eq!(doc.scan.options.binarization, Binarization::Wolf);
             assert!(!doc.scan.options.crop);
             assert_eq!(doc.scan.options.layout_mode, LayoutMode::ForceTwoPage);
-            assert!(doc.scan.options.page(3).excluded);
+            assert!(!doc.scan.options.page(3).excluded);
         });
     }
 
-    /// Writes a settings file as the old app leaves it, with page 2 left out of `pdf`'s cleanup.
-    fn write_old_choices(profile: &std::path::Path, pdf: &std::path::Path) -> String {
+    /// A checkpointed review with page 2 excluded.
+    fn write_review_choices(profile: &std::path::Path, pdf: &std::path::Path) -> String {
         let hash = crate::preview_cache::hash_file(pdf).unwrap();
         let text = json!({
             "schemaVersion": 2,
@@ -1887,8 +2144,8 @@ mod tests {
                 hash: {
                     "lastUsedAtMs": preferences::now_ms(),
                     "layoutMode": "force-single",
-                    "overrides": {"2": {"rotationDegrees": 0, "layoutOverride": "auto",
-                        "excluded": true, "manualSplit": null}},
+                    "review": {"id": "continuing", "overrides": {"2": {"rotationDegrees": 0, "layoutOverride": "auto",
+                        "excluded": true, "manualSplit": null}}},
                 },
                 "not a hash": {"future": true},
             },
@@ -1898,9 +2155,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_same_file_opens_with_the_old_apps_choices_and_keeps_edits_beside_them(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn restoring_the_review_keeps_edits_beside_its_saved_choices(cx: &mut gpui::TestAppContext) {
         use crate::history::pages::PageMap;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1910,10 +2165,10 @@ mod tests {
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
         let other = dir.path().join("other.pdf");
         fs::write(&other, crate::whiteboard::build_blank_pdf(4)).unwrap();
-        let stored = write_old_choices(&profile, &pdf);
+        let stored = write_review_choices(&profile, &pdf);
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let open = |path: &std::path::Path, cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| opened(path, cx))
+            cx.update(|cx| restored(path, cx))
         };
 
         // An edit made before the choices arrive is kept beside them.
@@ -1955,8 +2210,8 @@ mod tests {
         let hash = crate::preview_cache::hash_file(&pdf).unwrap();
         let entry = &written["documentOverrides"][&hash];
         assert_eq!(entry["layoutMode"], "force-single");
-        assert_eq!(entry["overrides"]["2"]["excluded"], true);
-        assert_eq!(entry["overrides"]["3"]["excluded"], true);
+        assert!(entry.get("review").is_none());
+        assert_eq!(stored_exclusions(&profile, &pdf), [2, 3]);
 
         // A flush during the load does not lose them for a document that stays open.
         let flushed = open(&pdf, cx);
@@ -2001,7 +2256,7 @@ mod tests {
 
     /// Stores a cut and a box for pages 1 and 2 of `pdf`, which are both left out.
     fn write_placed_choices(profile: &std::path::Path, pdf: &std::path::Path) {
-        write_old_choices(profile, pdf);
+        write_review_choices(profile, pdf);
         let file = preferences::path(profile);
         let mut saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -2010,7 +2265,7 @@ mod tests {
             "manualSplit": {"xNormalized": 0.4, "rotationDegrees": 0},
             "manualContentBoxes": {"full": {"rotationDegrees": 0, "xNormalized": 0.1,
                 "yNormalized": 0.1, "widthNormalized": 0.5, "heightNormalized": 0.8}}});
-        saved["documentOverrides"][&hash]["overrides"] = json!({"1": page, "2": page});
+        saved["documentOverrides"][&hash]["review"]["overrides"] = json!({"1": page, "2": page});
         fs::write(&file, saved.to_string()).unwrap();
     }
 
@@ -2046,7 +2301,7 @@ mod tests {
             for (before_the_load, undone_during_it) in
                 [(false, false), (true, false), (false, true)]
             {
-                let document = cx.update(|cx| opened(&pdf, cx));
+                let document = cx.update(|cx| restored(&pdf, cx));
                 if before_the_load {
                     step(&document, change.clone(), cx);
                 }
@@ -2094,7 +2349,7 @@ mod tests {
         write_placed_choices(&profile, &pdf);
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
@@ -2123,7 +2378,7 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         let file = preferences::path(&profile);
         let text = fs::read_to_string(&file).unwrap();
         let turned = text.replace("\"rotationDegrees\":0", "\"rotationDegrees\":90");
@@ -2131,7 +2386,7 @@ mod tests {
         fs::write(&file, turned).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         let cut = |doc: &mut SharedDocument, turn, cx: &mut Context<SharedDocument>| {
             let split = Some(Split {
@@ -2164,13 +2419,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cleanup_waits_for_the_old_apps_choices_and_then_uses_them(cx: &mut gpui::TestAppContext) {
+    fn fresh_open_ignores_old_page_choices_in_preview_and_run(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_placed_choices(&profile, &pdf);
+        let file = preferences::path(&profile);
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let entry = &mut legacy["documentOverrides"][hash];
+        entry["overrides"] = entry["review"]["overrides"].take();
+        entry.as_object_mut().unwrap().remove("review");
+        fs::write(&file, legacy.to_string()).unwrap();
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let page = crate::layout::PageBox {
             view_box: [0., 0., 595., 842.],
@@ -2206,7 +2469,11 @@ mod tests {
                     doc.scan.begin(basis, 3);
                     assert_eq!(run(doc, cx), Ok(()));
                     let queued = doc.scan.queued_run.as_ref().unwrap();
-                    assert!(queued.options.page(2).excluded, "flushed: {flushed}");
+                    assert!(
+                        queued.options.page_overrides.is_empty(),
+                        "flushed: {flushed}"
+                    );
+                    assert!(doc.scan.options.page_overrides.is_empty());
                     assert!(!queued.options.page(1).excluded);
                     doc.stop_scan_run(cx);
                 });
@@ -2295,14 +2562,14 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         let settings = preferences::path(&profile);
         let aside = profile.join("aside");
         let (release, held) = oneshot::channel();
         let (document, holding) = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
             let holding = session::scan_write_started(pdf.clone(), None, held, cx);
-            let document = opened(&pdf, cx);
+            let document = restored(&pdf, cx);
             document.update(cx, |doc, cx| {
                 doc.attach();
                 doc.open_scan(3, cx);
@@ -2370,7 +2637,7 @@ mod tests {
         if let Some(mut receipt) = receipt {
             assert_eq!(receipt.try_recv().unwrap(), Some(true));
         }
-        let reopened = cx.update(|cx| opened(&pdf, cx));
+        let reopened = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| reopened.update(cx, |doc, cx| doc.open_scan(3, cx)));
         cx.run_until_parked();
         cx.read(|cx| {
@@ -2446,6 +2713,7 @@ mod tests {
         edits.remember_sample(limit);
         cx.new(|cx| {
             let mut document = SharedDocument::new(pdf.to_owned(), revision, Some(edits), cx);
+            document.scan_review = "continuing".into();
             document.adopt_grant(&grant);
             document
         })
@@ -2506,7 +2774,7 @@ mod tests {
             let file = fs::File::options().write(true).open(&pdf).unwrap();
             file.set_len(2 * LIMIT).unwrap();
             drop(file);
-            write_old_choices(&profile, &pdf);
+            write_review_choices(&profile, &pdf);
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
                 opened_and_read(&pdf, LIMIT, cx)
@@ -2549,7 +2817,7 @@ mod tests {
             fs::create_dir_all(&profile).unwrap();
             let pdf = dir.path().join("scan.pdf");
             fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-            write_old_choices(&profile, &pdf);
+            write_review_choices(&profile, &pdf);
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
                 opened_and_read(&pdf, u64::MAX, cx)
@@ -2576,7 +2844,7 @@ mod tests {
 
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         let working = working_copy(dir.path(), &pdf);
         cx.update(|cx| {
@@ -2649,10 +2917,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         let working = working_copy(dir.path(), &pdf);
         cx.update(|cx| {
@@ -2683,7 +2951,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_tab_closed_during_the_load_stores_its_edits_over_the_old_apps_choices(
+    fn a_tab_closed_during_restore_keeps_its_edits_over_saved_choices(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -2691,7 +2959,7 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         // The margins of this document differ from the general ones.
         let file = preferences::path(&profile);
         let mut stored: serde_json::Value =
@@ -2702,7 +2970,7 @@ mod tests {
         fs::write(&file, stored.to_string()).unwrap();
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let open_and_edit = |page, close, cx: &mut gpui::TestAppContext| {
-            let document = cx.update(|cx| opened(&pdf, cx));
+            let document = cx.update(|cx| restored(&pdf, cx));
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
                     doc.open_scan(3, cx);
@@ -2747,11 +3015,11 @@ mod tests {
             fs::write(&file, crate::whiteboard::build_blank_pdf(3)).unwrap();
             file
         });
-        write_old_choices(&profile, &files[0]);
+        write_review_choices(&profile, &files[0]);
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let copies = files.clone().map(|file| {
             cx.update(|cx| {
-                let document = opened(&file, cx);
+                let document = restored(&file, cx);
                 document.update(cx, |doc, cx| doc.open_scan(3, cx));
                 document
             })
@@ -2796,7 +3064,7 @@ mod tests {
         let time = fs::metadata(&pdf).unwrap().modified().unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
@@ -2860,7 +3128,7 @@ mod tests {
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         let working = working_copy(dir.path(), &pdf);
         cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
@@ -2944,6 +3212,7 @@ mod tests {
                 cx.new(|cx| {
                     let mut document =
                         SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx);
+                    document.scan_review = "continuing".into();
                     document.adopt_grant(&grant);
                     document
                 })
@@ -3011,7 +3280,7 @@ mod tests {
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
         cx.run_until_parked();
@@ -3049,10 +3318,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            opened(&pdf, cx)
+            restored(&pdf, cx)
         });
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
@@ -3097,9 +3366,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_last_choices_survive_a_quit_or_a_reopen_right_after_the_tab_closes(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_quit_waits_for_the_write_but_a_new_open_starts_fresh(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         fs::create_dir_all(&profile).unwrap();
@@ -3152,7 +3419,7 @@ mod tests {
         assert_eq!(ended.get(), Some(true));
         assert!(excluded(1));
 
-        // A tab opened again at once shows the last edit.
+        // An immediate reopen ignores even a late write.
         let document = open(cx);
         cx.run_until_parked();
         cx.update(|cx| exclude_and_close(document, 2, cx));
@@ -3160,7 +3427,7 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let options = &document.read(cx).scan.options;
-            assert!(options.page(1).excluded && options.page(2).excluded);
+            assert!(options.page_overrides.is_empty());
         });
 
         // Reset leaves nothing behind for the next open.
@@ -3402,6 +3669,7 @@ mod tests {
         use crate::{history::pages::PageMap, workspace::document::FailedSave};
 
         for case in [
+            "new divider",
             "never opened",
             "closed at once",
             "pages moved",
@@ -3412,6 +3680,26 @@ mod tests {
             let profile = dir.path().join("profile");
             let pdf = dir.path().join("scan.pdf");
             let (document, revision, page) = annotated(&profile, &pdf, cx);
+            if case == "new divider" {
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        doc.edit_scan(
+                            3,
+                            |o| {
+                                o.edit_page(1, |p| {
+                                    p.manual_split = Some(crate::scan::settings::Split {
+                                        x_normalized: 0.53,
+                                        rotation_degrees: 0,
+                                    });
+                                })
+                            },
+                            cx,
+                        );
+                    })
+                });
+            }
             if case == "damaged" {
                 fs::write(preferences::path(&profile), b"{ damaged").unwrap();
             }
@@ -3459,6 +3747,18 @@ mod tests {
                     let scan = &document.read(cx).scan;
                     assert_eq!(scan.load_state, LoadState::Loaded, "{case}");
                     assert!(scan.options.page(left_out).excluded, "{case}");
+                    if case == "new divider" {
+                        let (digest, text) = document.read(cx).scan_checkpoint().unwrap();
+                        assert_eq!(digest, crate::preview_cache::hash_file(&pdf).unwrap());
+                        let restored =
+                            SharedDocument::decode_scan(&text, Options::default()).unwrap();
+                        assert!(restored.page(2).excluded);
+                        assert_eq!(restored.page(1).manual_split.unwrap().x_normalized, 0.53);
+                        assert_eq!(
+                            scan.options.page(1).manual_split.unwrap().x_normalized,
+                            0.53
+                        );
+                    }
                     assert_eq!(scan.options.layout_mode, LayoutMode::ForceSingle, "{case}");
                 });
             }
@@ -3466,7 +3766,7 @@ mod tests {
         }
     }
 
-    /// A document with the old app's choices whose Save is faked, and its first page.
+    /// A document with the restored choices whose Save is faked, and its first page.
     fn annotated(
         profile: &std::path::Path,
         pdf: &std::path::Path,
@@ -3479,7 +3779,7 @@ mod tests {
         };
         fs::create_dir_all(profile).unwrap();
         fs::write(pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(profile, pdf);
+        write_review_choices(profile, pdf);
         let revision = crate::engine::file_revision(pdf).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.to_owned(), cx);
@@ -3494,11 +3794,360 @@ mod tests {
             cx.new(|cx| {
                 let mut document =
                     SharedDocument::new(pdf.to_owned(), revision.clone(), Some(edits), cx);
+                document.scan_review = "continuing".into();
                 document.adopt_grant(&grant);
                 document
             })
         });
         (document, revision, page)
+    }
+
+    fn excluded_checkpoint(path: &std::path::Path) -> ScanCheckpoint {
+        let mut review = review::Review::default();
+        review.options.edit_page(3, |p| p.excluded = true);
+        (
+            crate::preview_cache::hash_file(path).unwrap(),
+            review.checkpoint().unwrap(),
+        )
+    }
+
+    fn annotated_and_read(
+        profile: &std::path::Path,
+        pdf: &std::path::Path,
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<SharedDocument>, String, crate::layout::PageBox) {
+        let result = annotated(profile, pdf, cx);
+        cx.read(|cx| {
+            result
+                .0
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .remember_content(u64::MAX)
+        });
+        result
+    }
+
+    #[gpui::test]
+    fn a_choice_made_before_the_opening_witness_is_checkpointed_without_another_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures::FutureExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
+        let (done, witness) = oneshot::channel();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(None, &revision);
+                d.opening_witness = Some(witness.shared());
+                assert!(d.edit_scan(3, |o| o.edit_page(3, |p| p.excluded = true), cx));
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert!(d.scan_checkpoint().is_none());
+            d.edits.as_ref().unwrap().remember_opening(1);
+        });
+        done.send(()).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let (digest, pages) = doc.read(cx).scan_checkpoint().unwrap();
+            assert_eq!(digest, crate::preview_cache::hash_file(&pdf).unwrap());
+            assert!(
+                SharedDocument::decode_scan(&pages, Options::default())
+                    .unwrap()
+                    .page(3)
+                    .excluded
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn restoring_an_old_book_outside_the_sample_cannot_exclude_a_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        review_rewritten_book(true, cx);
+    }
+
+    #[gpui::test]
+    fn a_fresh_review_cannot_label_a_rewritten_book(cx: &mut gpui::TestAppContext) {
+        review_rewritten_book(false, cx);
+    }
+
+    fn review_rewritten_book(restoring: bool, cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("book.pdf");
+        let mut file = fs::File::create(&pdf).unwrap();
+        file.set_len(8 << 20).unwrap();
+        let checkpoint = excluded_checkpoint(&pdf);
+        // The sample reads 64 KiB at each of 64 evenly spaced offsets.
+        let change = |file: &mut fs::File, byte| {
+            file.seek(SeekFrom::Start(96 << 10)).unwrap();
+            file.write_all(&[byte]).unwrap();
+        };
+        change(&mut file, 1);
+        drop(file);
+        let modified = fs::metadata(&pdf).unwrap().modified().unwrap();
+        let sample = crate::pilot_edit::sample(&pdf).unwrap();
+        let doc = cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            testing::let_time_pass();
+            testing::stop_clock();
+            let doc = opened_and_read(&pdf, 1, cx);
+            testing::clear();
+            doc
+        });
+        let mut file = fs::File::options().write(true).open(&pdf).unwrap();
+        change(&mut file, 0);
+        file.set_modified(modified).unwrap();
+        drop(file);
+        assert_eq!(crate::pilot_edit::sample(&pdf).unwrap(), sample);
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                if !restoring {
+                    // Simulate a share that cannot distinguish the two versions.
+                    d.scan.on_disk.as_mut().unwrap().file = FileId::of(&pdf).unwrap();
+                }
+                d.start_scan_review(restoring.then_some(checkpoint), "");
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.scan.load_state, LoadState::Loaded);
+            assert!(!d.scan.options.page(3).excluded);
+        });
+        if !restoring {
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    assert!(d.edit_scan(3, |o| o.edit_page(3, |p| p.excluded = true), cx));
+                    assert!(d.scan_checkpoint().is_none());
+                    d.flush_scan_preferences_sync(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.read(|cx| assert!(doc.read(cx).scan_checkpoint().is_none()));
+        }
+    }
+
+    #[gpui::test]
+    fn equal_metadata_cannot_authorize_changed_bytes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated_and_read(&dir.path().join("profile"), &pdf, cx);
+        let modified = fs::metadata(&pdf).unwrap().modified().unwrap();
+        let mut bytes = fs::read(&pdf).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&pdf, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&pdf)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let checkpoint = excluded_checkpoint(&pdf);
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                // A coarse share reports the same file facts even after the in-place rewrite.
+                d.scan.on_disk.as_mut().unwrap().file = FileId::of(&pdf).unwrap();
+                d.start_scan_review(Some(checkpoint), &revision);
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.scan.load_state, LoadState::Loaded);
+            assert!(!d.scan.options.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
+    fn returning_the_original_to_the_path_cannot_authorize_the_open_replacement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let original = dir.path().join("original.pdf");
+        fs::write(&original, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        let checkpoint = excluded_checkpoint(&original);
+        let (doc, revision, _) = annotated_and_read(&dir.path().join("profile"), &pdf, cx);
+        fs::rename(&pdf, dir.path().join("opened.pdf")).unwrap();
+        fs::rename(original, &pdf).unwrap();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint), &revision);
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.scan.load_state, LoadState::Loaded);
+            assert!(!d.scan.options.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
+    fn a_checkpoint_after_save_follows_the_moved_page_on_reopen(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated_and_read(&dir.path().join("profile"), &pdf, cx);
+        let checkpoint = excluded_checkpoint(&pdf);
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint), &revision);
+                d.know_scan_source(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.commit_moved(
+                    crate::history::pages::PageMap::move_pages(3, &[2], 0).unwrap(),
+                    cx,
+                );
+                fs::write(
+                    &pdf,
+                    [fs::read(&pdf).unwrap().as_slice(), b"% reordered"].concat(),
+                )
+                .unwrap();
+                d.advance_generation(None);
+                d.scan_file_saved(
+                    Receipt {
+                        witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                        sha256: crate::preview_cache::hash_file(&pdf).ok(),
+                    },
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let next = cx.update(|cx| {
+            let saved = doc.read(cx).scan_checkpoint().unwrap();
+            let next = opened_and_read(&pdf, u64::MAX, cx);
+            next.update(cx, |d, cx| {
+                d.start_scan_review(Some(saved), "");
+                d.open_scan(3, cx);
+            });
+            next
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let o = &next.read(cx).scan.options;
+            assert!(o.page(1).excluded);
+            assert!(!o.page(3).excluded);
+        });
+    }
+
+    #[gpui::test]
+    fn a_readable_replacement_after_open_releases_the_pending_review(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (replace, identical) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            let (doc, revision, _) = annotated_and_read(&dir.path().join("profile"), &pdf, cx);
+            let checkpoint = excluded_checkpoint(&pdf);
+            if replace {
+                fs::rename(&pdf, dir.path().join("old.pdf")).unwrap();
+            }
+            if identical {
+                fs::copy(dir.path().join("old.pdf"), &pdf).unwrap();
+            } else {
+                fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+            }
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    d.start_scan_review(Some(checkpoint), &revision);
+                    d.open_scan(if identical { 3 } else { 4 }, cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let d = doc.read(cx);
+                assert_eq!(d.scan.load_state, LoadState::Loaded);
+                assert_eq!(d.scan.options.page(3).excluded, identical);
+                assert_eq!(d.scan.on_disk.as_ref().unwrap().file.revision, revision);
+                assert!(!d.scan_geometry_held(cx));
+            });
+        }
+    }
+
+    // Windows refuses to move a folder with an open file in it, so it cannot act out a lost drive this way.
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn unavailable_review_blocks_run_and_retry_restores_the_exclusion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let drive = dir.path().join("drive");
+        fs::create_dir(&drive).unwrap();
+        let pdf = drive.join("scan.pdf");
+        let (doc, revision, _) = annotated_and_read(&dir.path().join("profile"), &pdf, cx);
+        let checkpoint = excluded_checkpoint(&pdf);
+        let hidden = dir.path().join("offline");
+        fs::rename(&drive, &hidden).unwrap();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(Some(checkpoint.clone()), &revision);
+                d.open_scan(3, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                assert!(d.scan_verification_failed());
+                assert_eq!(d.scan_checkpoint(), Some(checkpoint));
+                assert_eq!(
+                    d.start_scan_run(None, [].into(), gpui::WeakEntity::new_invalid(), None, cx),
+                    Err("scanCleanup.runDisabled.loadingChoices")
+                );
+                assert!(!d.scan.has_queued_run());
+            })
+        });
+        fs::rename(hidden, &drive).unwrap();
+        cx.update(|cx| doc.update(cx, |d, cx| d.open_scan(3, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(doc.read(cx).scan.options.page(3).excluded));
+    }
+
+    #[gpui::test]
+    fn save_before_opening_cleanup_carries_the_verified_checkpoint(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
+        let (document, revision, page) = annotated_and_read(&profile, &pdf, cx);
+        let checkpoint = excluded_checkpoint(&pdf);
+        cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                doc.start_scan_review(Some(checkpoint), &revision)
+            })
+        });
+        let ticket = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let save = crate::workspace::document::FailedSave::Save;
+                doc.begin_save(save, &revision, Arc::from([page]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        // Written over in place: the handle of the opened file reads the new bytes.
+        let saved = [fs::read(&pdf).unwrap().as_slice(), b"% a note"].concat();
+        fs::write(&pdf, saved).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.finish_save(ticket.run(), cx).unwrap());
+        });
+        cx.run_until_parked();
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(document.read(cx).scan.options.page(3).excluded));
     }
 
     /// The hash of the old file is known when the Save ends, so the choices follow at once, also where
@@ -3548,7 +4197,7 @@ mod tests {
                 let hash = crate::preview_cache::hash_file(&pdf).unwrap();
                 let mut saved: serde_json::Value =
                     serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-                let overrides = &mut saved["documentOverrides"][hash]["overrides"];
+                let overrides = &mut saved["documentOverrides"][hash]["review"]["overrides"];
                 overrides["3"] = overrides["2"].clone();
                 overrides["2"] = json!({"rotationDegrees":0, "layoutOverride":"auto",
                     "excluded":false, "manualSplit":null,
@@ -3641,7 +4290,7 @@ mod tests {
                 cx.run_until_parked();
                 assert_eq!(stored_page(&profile, &pdf, 2), middle);
                 assert_eq!(stored_page(&profile, &pdf, 3), last);
-                let reopened = cx.update(|cx| opened(&pdf, cx));
+                let reopened = cx.update(|cx| restored(&pdf, cx));
                 cx.update(|cx| reopened.update(cx, |doc, cx| doc.open_scan(3, cx)));
                 cx.run_until_parked();
                 cx.read(|cx| {
@@ -3840,7 +4489,7 @@ mod tests {
         let pdf = dir.path().join("scan.pdf");
         let opened = crate::whiteboard::build_blank_pdf(3);
         fs::write(&pdf, &opened).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
@@ -3848,6 +4497,7 @@ mod tests {
             let edits = PilotEdit::new(pdf.clone(), None);
             cx.new(|cx| {
                 let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                document.scan_review = "continuing".into();
                 document.adopt_grant(&grant);
                 document
             })
@@ -4120,12 +4770,154 @@ mod tests {
         });
     }
 
+    fn single_record(p: u32) -> job::PageRecord {
+        job::PageRecord {
+            page: p,
+            layout: job::Layout::Single,
+            confidence: 0.95,
+            recommended: None,
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: None,
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+            alternate_view: false,
+        }
+    }
+
+    #[gpui::test]
+    fn turn_restore_single_runs_whole_and_identifies_only_the_pages_own_crop(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::{
+            findings::{self, FindingAnswer, SizeWarnings, flagged_pages},
+            job::Records,
+            settings::{CopyScope, Half, Rect},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("cover.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            opened(&pdf, cx).update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(pdf.clone(), None));
+                doc.scan.load_state = LoadState::Loaded;
+                let o = &mut doc.scan.options;
+                o.edit_page(1, |p| {
+                    p.manual_content_boxes.left = Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.05,
+                        y_normalized: 0.1,
+                        width_normalized: 0.2,
+                        height_normalized: 0.8,
+                    })
+                });
+                o.copy_page_to_scope(1, 2, &[], CopyScope::All);
+                o.edit_page(2, |p| {
+                    p.manual_content_boxes.left.as_mut().unwrap().x_normalized = 0.08
+                });
+                o.edit_all_pages(|p| p.rotate_to(180));
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 2).serial;
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    (1..=2)
+                        .map(|p| job::PageRecord {
+                            rotation: 180,
+                            ..single_record(p)
+                        })
+                        .collect(),
+                );
+                doc.start_scan_run(
+                    None,
+                    [page; 2].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    None,
+                    cx,
+                )
+                .unwrap();
+                assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+                let run = doc
+                    .scan
+                    .run
+                    .as_ref()
+                    .expect("a single cover cannot block the book");
+                assert_eq!(run.pages, vec![1, 2]);
+                assert!(run.options.page(2).manual_content_boxes.is_empty());
+                let records = doc.scan.current(doc.generation).unwrap();
+                assert_eq!(
+                    flagged_pages(2, Some(records), &run.options, &SizeWarnings::default()),
+                    vec![2]
+                );
+                let record = records.page(2);
+                let mark = findings::for_page(&run.options, 2, record, None)[0];
+                assert_eq!(
+                    findings::answers(mark, record, None),
+                    vec![FindingAnswer::CheckCrop(Half::Full)]
+                );
+                let mut uncropped = run.options.clone();
+                uncropped.crop = false;
+                assert!(
+                    flagged_pages(2, Some(records), &uncropped, &SizeWarnings::default())
+                        .is_empty()
+                );
+                doc.stop_scan_run(cx);
+                doc.scan.edit(|o| {
+                    o.edit_page(2, |p| {
+                        p.manual_content_boxes.full = Some(Rect {
+                            rotation_degrees: 180,
+                            x_normalized: 0.1,
+                            y_normalized: 0.1,
+                            width_normalized: 0.8,
+                            height_normalized: 0.8,
+                        });
+                    })
+                });
+                assert!(
+                    flagged_pages(
+                        2,
+                        Some(doc.scan.current(doc.generation).unwrap()),
+                        &doc.scan.options,
+                        &SizeWarnings::default()
+                    )
+                    .is_empty()
+                );
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 2).serial;
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    (1..=2)
+                        .map(|p| job::PageRecord {
+                            rotation: 180,
+                            layout: job::Layout::Spread,
+                            cut: Some(0.4),
+                            ..single_record(p)
+                        })
+                        .collect(),
+                );
+                assert!(doc.scan.settle(serial, Ok(records)));
+                let crop = doc.scan.options.page(2).manual_content_boxes.right.unwrap();
+                assert!((crop.x_normalized - 0.32).abs() < 1e-12);
+            });
+        });
+    }
+
     #[gpui::test]
     fn queued_run_freezes_settings_across_edits_while_waiting(cx: &mut gpui::TestAppContext) {
-        use crate::{
-            layout::PageBox,
-            scan::job::{Layout, PageRecord, Records},
-        };
+        use crate::{layout::PageBox, scan::job::Records};
 
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("queued-freeze.pdf");
@@ -4142,23 +4934,6 @@ mod tests {
             let edits = PilotEdit::new(pdf.clone(), Some(store));
             cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
         });
-
-        let sample_record = |p: u32| PageRecord {
-            page: p,
-            layout: Layout::Single,
-            confidence: 0.95,
-            recommended: None,
-            reason: None,
-            rotation: 0,
-            content: Default::default(),
-            cut: None,
-            conflict: false,
-            cohort_conflict: None,
-            decision_basis: None,
-            text_axis_sideways: false,
-            suggested_keep_half: None,
-            alternate_view: false,
-        };
 
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
@@ -4221,7 +4996,7 @@ mod tests {
                         dir.path(),
                         basis.clone(),
                         frozen_options.detection_signature(),
-                        vec![sample_record(1), sample_record(2)],
+                        vec![single_record(1), single_record(2)],
                     )
                 };
                 let queued = doc.running_jobs()[0].0;
@@ -4260,7 +5035,7 @@ mod tests {
 
         let (doc_a, doc_b) = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            (opened(&pdf_a, cx), opened(&pdf_b, cx))
+            (opened(&pdf_a, cx), restored(&pdf_b, cx))
         });
         cx.update(|cx| {
             doc_a.update(cx, |doc, cx| doc.open_scan(2, cx));
@@ -4626,6 +5401,223 @@ mod tests {
         out
     }
 
+    fn make_spread(w: usize, h: usize) -> Vec<u8> {
+        let mut pixels = vec![250u8; w * h];
+        let half = w / 2;
+        for y in 0..h {
+            for dx in 0..6 {
+                let x = half.saturating_sub(3) + dx;
+                if x < w {
+                    pixels[y * w + x] = 205;
+                }
+            }
+        }
+        for side in 0..2 {
+            let x0 = side * half + 30;
+            let x1 = (side + 1) * half - 30;
+            let mut y = 40;
+            while y + 6 < h - 40 {
+                for dy in 0..4 {
+                    for x in x0..x1 {
+                        if (x / 6) % 5 != 0 {
+                            pixels[(y + dy) * w + x] = 18;
+                        }
+                    }
+                }
+                y += 14;
+            }
+        }
+        pixels
+    }
+
+    type RenderedPage = ((f64, f64), Vec<u8>);
+    fn render_output(output_path: &std::path::Path) -> Vec<RenderedPage> {
+        let sizes = crate::engine::read_page_sizes(output_path).unwrap();
+        let basis = Basis {
+            input: output_path.to_path_buf(),
+            file_revision: None,
+            copy_of: None,
+            generation: 0,
+        };
+        let supervisor = jobs::app().unwrap();
+        let raw_opts = Options::default();
+        sizes
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(idx, page)| {
+                let img = job::preview_raw(
+                    &supervisor,
+                    1,
+                    &job::PreviewRequest {
+                        basis: &basis,
+                        options: &raw_opts,
+                        records: None,
+                        page: idx as u32 + 1,
+                        detail: None,
+                    },
+                    &jobs::Stop::default(),
+                )
+                .unwrap();
+                ((page.width_points, page.height_points), img.into_raw())
+            })
+            .collect()
+    }
+
+    fn assert_same_pdf(label: &str, actual: &[RenderedPage], expected: &[RenderedPage]) {
+        assert_eq!(actual.len(), expected.len(), "{label}: page count");
+        for (idx, ((aw, ah), a_px)) in actual.iter().enumerate() {
+            let ((ew, eh), e_px) = &expected[idx];
+            assert!(
+                (aw - ew).abs() < 0.01 && (ah - eh).abs() < 0.01,
+                "{label} page {}: size ({aw:.2}, {ah:.2}) != ({ew:.2}, {eh:.2})",
+                idx + 1
+            );
+            let diffs = a_px.iter().zip(e_px.iter()).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                (a_px.len(), diffs),
+                (e_px.len(), 0),
+                "{label} page {}: {diffs} channel diffs",
+                idx + 1
+            );
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn stable_021_auto_book_matches_clean_preview_and_written_pages(cx: &mut gpui::TestAppContext) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("spread.pdf");
+        let spread = make_spread(600, 400);
+        fs::write(
+            &input,
+            synthetic_gray_pdf(&[(600, 400, 288., 192., &spread)]),
+        )
+        .unwrap();
+        let file = FileId::of(&input).unwrap();
+        let basis = Basis {
+            input: input.clone(),
+            file_revision: Some(file.revision.clone()),
+            generation: 0,
+            copy_of: None,
+        };
+        let hash = crate::preview_cache::hash_file(&input).unwrap();
+        let supervisor = jobs::app().unwrap();
+        let stop = jobs::Stop::default();
+        let stable = root.path().join("stable");
+        fs::create_dir(&stable).unwrap();
+        let mut old = Options::default();
+        old.edit_page(1, |p| {
+            p.manual_split = Some(crate::scan::settings::Split {
+                x_normalized: 0.494,
+                rotation_degrees: 0,
+            });
+            p.manual_content_boxes.left = Some(crate::scan::settings::Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.12,
+                y_normalized: 0.12,
+                width_normalized: 0.3,
+                height_normalized: 0.5,
+            });
+        });
+        // 0.2.1 omitted layoutMode for Auto and kept a separate compressed record table.
+        let used = preferences::now_ms() - 6. * 86_400_000.;
+        let settings = json!({"schemaVersion":2, "settings":preferences::preferences_value(&old),
+            "documentOverrides": {hash.clone(): {"lastUsedAtMs":used, "overrides":old.page_overrides}}});
+        fs::write(preferences::path(&stable), settings.to_string()).unwrap();
+        let prior = job::detect(
+            &supervisor,
+            1,
+            basis.clone(),
+            &old,
+            &stop,
+            None,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        let header = json!({"document":hash, "engine":crate::preview_cache::hash_file(supervisor.engine()).unwrap(),
+            "detection":old.detection_signature(), "calibration":old.calibration_signature(),
+            "matched_size":job::matched_size_signature(&old), "report":{"pageCount":1}});
+        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writeln!(compressed, "{header}").unwrap();
+        compressed
+            .write_all(&fs::read(prior.path()).unwrap())
+            .unwrap();
+        let cache = json!({hash.clone(): {"lastUsedAtMs":used, "data":STANDARD.encode(compressed.finish().unwrap())}});
+        let old_cache = stable.join("scan-detections.json");
+        fs::write(&old_cache, cache.to_string()).unwrap();
+
+        let run = |profile: std::path::PathBuf, cx: &mut gpui::TestAppContext| {
+            fs::create_dir_all(&profile).unwrap();
+            let doc = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                let doc = opened(&input, cx);
+                doc.update(cx, |d, cx| d.open_scan(1, cx));
+                doc
+            });
+            cx.run_until_parked();
+            let options = cx.read(|cx| {
+                let d = doc.read(cx);
+                assert_eq!(d.scan.load_state, LoadState::Loaded);
+                d.scan.options.clone()
+            });
+            assert_eq!(options.page(1), Options::default().page(1));
+            let source = job::DetectionSource {
+                profile,
+                file: file.clone(),
+                count: 1,
+                sha256: None,
+            };
+            let records = job::detect(
+                &supervisor,
+                1,
+                basis.clone(),
+                &options,
+                &stop,
+                Some(source),
+                &mut |_, _| {},
+            )
+            .unwrap();
+            let page = records.page(1).unwrap();
+            let preview =
+                job::preview(&supervisor, 1, &basis, &options, Some(&records), 1, &stop).unwrap();
+            assert_eq!(preview.outputs.len(), 2);
+            let images = preview
+                .outputs
+                .into_iter()
+                .map(|p| p.image)
+                .collect::<Vec<_>>();
+            let cleanup = job::Cleanup {
+                profile: None,
+                basis: &basis,
+                output_edits: None,
+                options: &options,
+                records: &records,
+                pages: None,
+            };
+            let saved = job::convert(&supervisor, 1, cleanup, &stop, &mut |_| {}).unwrap();
+            assert_eq!(saved.summary.output_pages, 2);
+            (
+                page.cut,
+                page.content.clone(),
+                images,
+                render_output(&saved.output.path),
+            )
+        };
+        let clean = run(root.path().join("clean"), cx);
+        let reopened = run(stable, cx);
+        assert_eq!(fs::read_to_string(old_cache).unwrap(), cache.to_string());
+        assert_eq!(reopened.0, clean.0);
+        assert_eq!(reopened.1, clean.1);
+        assert!(reopened.2 == clean.2);
+        assert_same_pdf("stable-auto", &reopened.3, &clean.3);
+    }
+
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn hand_edits_and_the_moment_of_the_press_keep_same_cleaned_pdf(cx: &mut gpui::TestAppContext) {
@@ -4648,34 +5640,6 @@ mod tests {
                     }
                 }
                 y += 14;
-            }
-            pixels
-        };
-        let make_spread = |w: usize, h: usize| -> Vec<u8> {
-            let mut pixels = vec![250u8; w * h];
-            let half = w / 2;
-            for y in 0..h {
-                for dx in 0..6 {
-                    let x = half.saturating_sub(3) + dx;
-                    if x < w {
-                        pixels[y * w + x] = 205;
-                    }
-                }
-            }
-            for side in 0..2 {
-                let x0 = side * half + 30;
-                let x1 = (side + 1) * half - 30;
-                let mut y = 40;
-                while y + 6 < h - 40 {
-                    for dy in 0..4 {
-                        for x in x0..x1 {
-                            if (x / 6) % 5 != 0 {
-                                pixels[(y + dy) * w + x] = 18;
-                            }
-                        }
-                    }
-                    y += 14;
-                }
             }
             pixels
         };
@@ -4710,8 +5674,6 @@ mod tests {
             height_normalized: 0.35,
         };
 
-        type RenderedPage = ((f64, f64), Vec<u8>);
-
         /// When "Clean up" is pressed.
         #[derive(Clone, Copy, PartialEq)]
         enum Press {
@@ -4721,58 +5683,6 @@ mod tests {
             /// The workspace closed while pages were checked and opened again.
             Reopened,
         }
-
-        let render_output = |output_path: &std::path::Path| -> Vec<RenderedPage> {
-            let sizes = crate::engine::read_page_sizes(output_path).unwrap();
-            let basis = Basis {
-                input: output_path.to_path_buf(),
-                file_revision: None,
-                copy_of: None,
-                generation: 0,
-            };
-            let supervisor = jobs::app().unwrap();
-            let raw_opts = Options::default();
-            sizes
-                .pages
-                .iter()
-                .enumerate()
-                .map(|(idx, page)| {
-                    let img = job::preview_raw(
-                        &supervisor,
-                        1,
-                        &job::PreviewRequest {
-                            basis: &basis,
-                            options: &raw_opts,
-                            records: None,
-                            page: idx as u32 + 1,
-                            detail: None,
-                        },
-                        &jobs::Stop::default(),
-                    )
-                    .unwrap();
-                    ((page.width_points, page.height_points), img.into_raw())
-                })
-                .collect()
-        };
-
-        let assert_same_pdf = |label: &str, actual: &[RenderedPage], expected: &[RenderedPage]| {
-            assert_eq!(actual.len(), expected.len(), "{label}: page count");
-            for (idx, ((aw, ah), a_px)) in actual.iter().enumerate() {
-                let ((ew, eh), e_px) = &expected[idx];
-                assert!(
-                    (aw - ew).abs() < 0.01 && (ah - eh).abs() < 0.01,
-                    "{label} page {}: size ({aw:.2}, {ah:.2}) != ({ew:.2}, {eh:.2})",
-                    idx + 1
-                );
-                let diffs = a_px.iter().zip(e_px.iter()).filter(|(a, b)| a != b).count();
-                assert_eq!(
-                    (a_px.len(), diffs),
-                    (e_px.len(), 0),
-                    "{label} page {}: {diffs} channel diffs",
-                    idx + 1
-                );
-            }
-        };
 
         let run_scenario = |label: &str,
                             before_detect: &dyn Fn(&mut Options),
@@ -5302,10 +6212,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5378,11 +6288,11 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
         let expected_title = expected_choices_not_stored_title(cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5436,10 +6346,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("blocked.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5503,11 +6413,11 @@ mod tests {
                     fs::create_dir_all(&profile).unwrap();
                     let pdf = dir.path().join("scan.pdf");
                     fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
-                    write_old_choices(&profile, &pdf);
+                    write_review_choices(&profile, &pdf);
 
                     let window = install_test_window(profile.clone(), cx);
                     let expected_title = expected_choices_not_stored_title(cx);
-                    let document = cx.update(|cx| opened(&pdf, cx));
+                    let document = cx.update(|cx| restored(&pdf, cx));
                     cx.update(|cx| {
                         document.update(cx, |doc, cx| {
                             doc.attach();
@@ -5660,10 +6570,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(5)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5725,6 +6635,7 @@ mod tests {
         let mut other_options = other_base.clone();
         other_options.edit_page(5, |page| page.excluded = true);
         let other_write = preferences::DocumentWrite {
+            review: "continuing".into(),
             path: pdf.clone(),
             file: FileId::of(&pdf).unwrap(),
             sha256: Some(hash),
@@ -5759,12 +6670,12 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("lost-rename.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
         let settings_file = preferences::path(&profile);
         let before_a = fs::read(&settings_file).unwrap();
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5815,7 +6726,8 @@ mod tests {
 
         cx.update(|cx| release_scan_writes(gate_1, cx));
         exhaust_write_retries(cx);
-        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2]);
+        // Page choices live in this process, so the lost settings file does not lose them.
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2, 3]);
 
         fail_and_revert.store(false, Ordering::SeqCst);
         cx.update(|cx| release_scan_writes(gate_2, cx));
@@ -5850,11 +6762,11 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("windowless.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
         let expected_title = expected_choices_not_stored_title(cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5937,10 +6849,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("windowless-quit.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -5999,10 +6911,10 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("superseded.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -6032,7 +6944,7 @@ mod tests {
         assert!(!preserve_now(cx));
 
         // A later write for the same file succeeds before any window displays the stale failure.
-        let document = cx.update(|cx| opened(&pdf, cx));
+        let document = cx.update(|cx| restored(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -6109,10 +7021,10 @@ mod tests {
         let pdf_c = dir.path().join("copy-c.pdf");
         fs::write(&pdf_a, &bytes).unwrap();
         fs::write(&pdf_c, &bytes).unwrap();
-        write_old_choices(&profile, &pdf_a);
+        write_review_choices(&profile, &pdf_a);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf_a, cx));
+        let document = cx.update(|cx| restored(&pdf_a, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -6167,6 +7079,7 @@ mod tests {
             page.manual_content_boxes.set(Half::Full, Some(crop_c));
         });
         let write_c = preferences::DocumentWrite {
+            review: "continuing".into(),
             path: pdf_c.clone(),
             file: FileId::of(&pdf_c).unwrap(),
             sha256: Some(hash.clone()),
@@ -6227,10 +7140,10 @@ mod tests {
         let pdf_c = dir.path().join("same-geom-c.pdf");
         fs::write(&pdf_a, &bytes).unwrap();
         fs::write(&pdf_c, &bytes).unwrap();
-        write_old_choices(&profile, &pdf_a);
+        write_review_choices(&profile, &pdf_a);
 
         let window = install_test_window(profile.clone(), cx);
-        let document = cx.update(|cx| opened(&pdf_a, cx));
+        let document = cx.update(|cx| restored(&pdf_a, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -6276,6 +7189,7 @@ mod tests {
         let mut options_c = base_c.clone();
         options_c.edit_page(3, |page| page.excluded = true);
         let write_c = preferences::DocumentWrite {
+            review: "continuing".into(),
             path: pdf_c.clone(),
             file: FileId::of(&pdf_c).unwrap(),
             sha256: Some(hash.clone()),
@@ -6330,7 +7244,7 @@ mod tests {
 
         let trigger_detached_failure =
             |pdf: &std::path::Path, pages: u32, next_pages: u32, cx: &mut gpui::TestAppContext| {
-                let document = cx.update(|cx| opened(pdf, cx));
+                let document = cx.update(|cx| restored(pdf, cx));
                 cx.update(|cx| {
                     document.update(cx, |doc, cx| {
                         doc.attach();
@@ -6363,7 +7277,7 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("repeat.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let window = install_test_window(profile.clone(), cx);
         let expected_title = expected_choices_not_stored_title(cx);
@@ -6405,7 +7319,7 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("two-windows.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
+        write_review_choices(&profile, &pdf);
 
         let first = install_test_window(profile.clone(), cx);
         trigger_detached_failure(&pdf, 3, 4, cx);

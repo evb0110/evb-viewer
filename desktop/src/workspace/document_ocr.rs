@@ -10,7 +10,7 @@ use crate::{
         run::{self, Event, Finish, Request},
         session::{self as ocr_session, Outcome, Run, Status},
     },
-    pilot_edit::{Committed, PilotEdit},
+    pilot_edit::{Committed, DuringSave, PilotEdit},
 };
 use futures::StreamExt;
 use gpui::{AppContext as _, Context};
@@ -197,8 +197,9 @@ impl SharedDocument {
         if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
             settings.languages.clone_from(previous);
         }
+        let basis = Arc::new(basis);
         let request = Request {
-            input: basis.input.clone(),
+            basis: basis.clone(),
             pages: pages.clone(),
             settings,
             owner: self.key,
@@ -229,7 +230,6 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
-        let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -292,55 +292,89 @@ impl SharedDocument {
                         return;
                     }
                 };
-                // Adoption: the store commits the copy if the bytes it read are still current.
-                let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
-                    let mut edits = document.edits.clone()?;
-                    edits.review = document.review.snapshot();
+                // A Save started during recognition may still own the side writer.
+                while let Ok(Some((_watch, mut changes))) = this.update(cx, |doc, cx| {
+                    if handle.cancelled() {
+                        return None;
+                    }
+                    let picture = doc.edits.as_ref().is_some_and(|edits| {
+                        let placed = doc.placed_pictures().cloned().collect::<Vec<_>>();
+                        !super::with_drafts(edits, &placed, &doc.review, cx).1
+                    });
+                    if picture && doc.ocr.status != Status::Running(run::Phase::FinishPicture) {
+                        doc.ocr.status = Status::Running(run::Phase::FinishPicture);
+                        cx.notify();
+                    }
+                    (doc.saving || doc.paging || picture).then(|| {
+                        let (tx, rx) = futures::channel::mpsc::unbounded();
+                        let watch = cx.observe(&cx.entity(), move |_, _, _| {
+                            let _ = tx.unbounded_send(());
+                        });
+                        (watch, rx)
+                    })
+                }) {
+                    changes.next().await;
+                }
+                let Ok(Some((edits, revision, during, place))) = this.update(cx, |document, cx| {
+                    if handle.cancelled() {
+                        document.finish_ocr(&run, Outcome::Cancelled, cx);
+                        return None;
+                    }
+                    let edits = document.edits.clone()?;
+                    let active = run.clone();
+                    let during = Self::ocr_handover(cx, move |doc| {
+                        doc.ocr.applying() && !doc.ocr.stopping && doc.ocr.owns(&active)
+                    });
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
                     let place = document
                         .work_lane(basis.file_revision.is_none() && document.directory.is_some());
-                    Some((
-                        edits,
-                        document.revision.clone(),
-                        document.notes.clone(),
-                        place,
-                    ))
+                    Some((edits, document.revision.clone(), during, place))
                 }) else {
                     return;
                 };
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
                 let basis = basis.clone();
-                let committed = files::run(place, cx.background_executor(), move || {
-                    let result =
-                        edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                            stopped.cancelled()
-                        });
-                    drop(candidate);
-                    result
+                let (cancel, committed) = files::with_reply(place, move || {
+                    edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
+                        stopped.cancelled()
+                    })
                 })
-                .await;
-                let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
-                    Err(error) if error.code == "cancelled" => {
-                        document.finish_ocr(&run, Outcome::Cancelled, cx)
+                .cancellable();
+                let _ = run.adoption.set(cancel);
+                if handle.cancelled() {
+                    cancel.cancel();
+                }
+                let Some(committed) = committed.await else {
+                    let _ = this.update(cx, |doc, cx| doc.finish_ocr(&run, Outcome::Cancelled, cx));
+                    return;
+                };
+                let _ = this.update(cx, |document, cx| {
+                    if document.ocr.owns(&run) {
+                        document.end_handover(cx, committed.is_err());
                     }
-                    Err(error) if error.code == "revision" => {
-                        document.finish_ocr(&run, Outcome::Changed, cx)
+                    match committed {
+                        Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
+                        Err(error) if error.code == "cancelled" => {
+                            document.finish_ocr(&run, Outcome::Cancelled, cx)
+                        }
+                        Err(error) if error.code == "revision" => {
+                            document.finish_ocr(&run, Outcome::Changed, cx)
+                        }
+                        Err(error) if error.code == "file-changed" => {
+                            document.finish_ocr(&run, Outcome::FileChanged, cx)
+                        }
+                        Err(error) => document.finish_ocr(
+                            &run,
+                            Outcome::Failed {
+                                code: format!("adopt:{}", error.code),
+                                outline: Default::default(),
+                            },
+                            cx,
+                        ),
                     }
-                    Err(error) if error.code == "file-changed" => {
-                        document.finish_ocr(&run, Outcome::FileChanged, cx)
-                    }
-                    Err(error) => document.finish_ocr(
-                        &run,
-                        Outcome::Failed {
-                            code: format!("adopt:{}", error.code),
-                            outline: Default::default(),
-                        },
-                        cx,
-                    ),
                 });
                 return;
             }
@@ -348,6 +382,34 @@ impl SharedDocument {
         .detach();
         cx.notify();
         Ok(admitted)
+    }
+
+    /// Answer only the worker that still owns this adoption.
+    fn ocr_handover<F: FnOnce(&Self) -> bool + 'static>(
+        cx: &mut Context<Self>,
+        live: F,
+    ) -> impl FnOnce() -> Option<DuringSave> + Send + use<F> {
+        let (ask, asked) = futures::channel::oneshot::channel();
+        let (send, reply) = std::sync::mpsc::channel();
+        cx.spawn(async move |this, cx| {
+            if asked.await.is_ok() {
+                let _ = this.update(cx, |doc, cx| {
+                    if live(doc)
+                        && !crate::application::update::sealed(cx)
+                        && let Some(edits) = doc.edits.clone()
+                    {
+                        let during = DuringSave::new(edits);
+                        doc.handover(during.clone(), cx);
+                        let _ = send.send(during);
+                    }
+                });
+            }
+        })
+        .detach();
+        move || {
+            ask.send(()).ok()?;
+            reply.recv().ok()
+        }
     }
 
     /// A25 Apply: the review's word corrections become one undoable working revision. The task
@@ -373,10 +435,20 @@ impl SharedDocument {
         let attempt = self.correction_seq;
         self.correcting = true;
         cx.notify();
-        let (revision, notes) = (self.revision.clone(), self.notes.clone());
+        let revision = self.revision.clone();
         let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
-        let (cancel, committed) = files::run(place, cx.background_executor(), move || {
-            edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
+        let during = Self::ocr_handover(cx, move |doc| doc.correction_attempt() == Some(attempt));
+        let (cancel, committed) = files::with_reply(place, move || {
+            let (_scratch, output) = edits.correct_ocr(&basis, &page, &correction)?;
+            let adopted = edits.apply_ocr(
+                &basis,
+                &revision,
+                &output,
+                during,
+                Some(edits.review.snapshot()),
+                &|| false,
+            )?;
+            Ok::<_, crate::engine::Error>((adopted, edits.review))
         })
         .cancellable();
         self.correction = Some((attempt, cancel));
@@ -385,6 +457,10 @@ impl SharedDocument {
                 return Err("cancelled".into());
             };
             this.update(cx, |document, cx| {
+                if document.correction_attempt() != Some(attempt) {
+                    return Err("cancelled".into());
+                }
+                document.end_handover(cx, committed.is_err());
                 document.correction = None;
                 document.correcting = false;
                 session::log(
@@ -804,6 +880,7 @@ mod tests {
         std::fs::write(&candidate, b"%PDF-1.7 with-text\n%%EOF\n").unwrap();
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let edits = PilotEdit::new(pdf.clone(), Some(Store::open(&root.join("store")).unwrap()));
+        edits.remember_content(u64::MAX);
         let document = cx.update(|cx| {
             cx.set_global(crate::shell::settings::Settings::load(None));
             let options = crate::viewport::Options {
@@ -830,7 +907,6 @@ mod tests {
         std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
 
         let basis = edits.ocr_basis().unwrap();
-        let revision = crate::engine::file_revision(&pdf).unwrap();
         let adopted = edits
             .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
             .unwrap();

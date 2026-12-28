@@ -813,7 +813,7 @@ where
     );
     sink(header.as_bytes())?;
 
-    let mut chunk = AnnotationParseChunk::new(0);
+    let mut chunk = JsonlChunk::indexed(0);
     let mut next_chunk_index = 0_u64;
     let scan = emit_parsed_annotations(document, prepared, |entry| {
         let encoded_entry = serde_json::to_vec(&entry)?;
@@ -828,7 +828,7 @@ where
                 .checked_add(1)
                 .ok_or("Annotation parse chunk number overflow")?;
             let finished_chunk =
-                std::mem::replace(&mut chunk, AnnotationParseChunk::new(next_chunk_index)).finish();
+                std::mem::replace(&mut chunk, JsonlChunk::indexed(next_chunk_index)).finish();
             sink(&finished_chunk)?;
             if !chunk.try_push(&encoded_entry, chunk_limit) {
                 return Err(domain_error(
@@ -2859,47 +2859,6 @@ fn truncate_reason(reason: &str) -> String {
         .collect()
 }
 
-struct AnnotationParseChunk {
-    bytes: Vec<u8>,
-    entry_count: usize,
-}
-
-impl AnnotationParseChunk {
-    fn new(index: u64) -> Self {
-        Self {
-            bytes: format!("{{\"chunkIndex\":{index},\"entries\":[").into_bytes(),
-            entry_count: 0,
-        }
-    }
-
-    fn try_push(&mut self, entry: &[u8], chunk_limit: usize) -> bool {
-        let separator_bytes = usize::from(self.entry_count > 0);
-        let Some(candidate_len) = self
-            .bytes
-            .len()
-            .checked_add(separator_bytes)
-            .and_then(|length| length.checked_add(entry.len()))
-            .and_then(|length| length.checked_add(3))
-        else {
-            return false;
-        };
-        if candidate_len > chunk_limit {
-            return false;
-        }
-        if separator_bytes != 0 {
-            self.bytes.push(b',');
-        }
-        self.bytes.extend_from_slice(entry);
-        self.entry_count += 1;
-        true
-    }
-
-    fn finish(mut self) -> Vec<u8> {
-        self.bytes.extend_from_slice(b"]}\n");
-        self.bytes
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3525,6 +3484,23 @@ mod tests {
         assert_eq!(chunk["chunkIndex"], 0);
         assert_eq!(chunk["entries"].as_array().unwrap().len(), 6);
         assert!(lines.next().is_none());
+        for index in [9, 10] {
+            let expected = format!("{{\"chunkIndex\":{index},\"entries\":[1,2]}}\n");
+            let mut chunk = JsonlChunk::indexed(index);
+            assert!(chunk.try_push(b"1", expected.len()));
+            assert!(!chunk.try_push(b"2", expected.len() - 1));
+            assert!(chunk.try_push(b"2", expected.len()));
+            assert_eq!(chunk.finish(), expected.as_bytes());
+        }
+        let mut lines = Vec::new();
+        let (empty, _) = single_page_writer_document();
+        write_annotation_parse_stream(&empty, "", None, 64, |line| {
+            lines.push(line.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(write_annotation_parse_stream(&document, "", None, 64, |_| Ok(())).is_err());
     }
 
     #[test]

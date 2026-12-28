@@ -69,6 +69,9 @@ export function formatScanCleanupErrorByCode(
     technicalDetail: unknown,
     scratchShortfall?: IScanCleanupScratchShortfall,
 ) {
+    if (getScanCleanupTechnicalDetail(technicalDetail).includes('Cannot omit form answers')) {
+        return format.t('scanCleanup.errors.omittedAnswers');
+    }
     if (errorCode === 'insufficient-scratch') {
         return formatScanCleanupScratchMessage(format, scratchShortfall);
     }

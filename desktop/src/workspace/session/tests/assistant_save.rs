@@ -284,6 +284,7 @@ fn assistant_stopped_during_save_cannot_add_a_deferred_bookmark(cx: &mut TestApp
     let scopes = Scopes::default();
     for stop in [false, true] {
         let binding = Binding {
+            leave_unsaved: false,
             session: "chat".into(),
             turn: scopes.next_turn(),
             window: case.handle.window_id().as_u64(),
@@ -335,6 +336,7 @@ fn a_question_ends_with_its_turn(cx: &mut TestAppContext) {
     case.delete_pages(true);
     let scopes = Scopes::default();
     let binding = Binding {
+        leave_unsaved: false,
         session: "chat".into(),
         turn: scopes.next_turn(),
         window: case.handle.window_id().as_u64(),
@@ -392,7 +394,7 @@ fn another_save_does_not_answer_for_the_assistants(cx: &mut TestAppContext) {
     hold(&mut case, false);
     assert!(case.dirty(), "the Assistant's Save was refused");
     case.viewer.update_in(case.cx, |viewer, window, cx| {
-        drop(viewer.agent_save(window, cx));
+        drop(viewer.agent_save(&Default::default(), window, cx));
     });
     case.cx.run_until_parked();
     assert!(!case.dirty(), "the other Save was written");
@@ -682,4 +684,35 @@ fn mcp_refuses_mutations_and_save_while_sealed_allows_reads_and_never_reports_up
         meta_err.contains("restarting"),
         "expected restarting refusal from agent_set_metadata, got: {meta_err}"
     );
+}
+
+#[gpui::test]
+fn stop_save_preset_refuses_a_model_save_before_publication(cx: &mut TestAppContext) {
+    let mut case = open("assistant-preset-save", cx);
+    case.annotate("Review me");
+    let scopes = Scopes::default();
+    let binding = Binding {
+        session: "chat".into(),
+        leave_unsaved: true,
+        turn: scopes.next_turn(),
+        window: case.handle.window_id().as_u64(),
+        guard: Guard {
+            tab_id: "tab".into(),
+            instance: None,
+            content: None,
+        },
+    };
+    scopes.bind(binding.clone());
+    for command in [
+        Command::Save { tab_id: None },
+        repair(),
+        action("file.save_as"),
+    ] {
+        let mut call = case.call(command, Turn::of(&scopes, &binding));
+        let reason = case.answer(&mut call).unwrap_err().message;
+        assert!(reason.contains("unsaved"), "{reason}");
+        assert!(case.dirty());
+        assert_eq!(std::fs::read(&case.path).unwrap(), b"%PDF-1.4\n");
+        assert_eq!(case.dialog(), None);
+    }
 }

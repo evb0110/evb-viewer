@@ -291,8 +291,10 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     assert_eq!(rig.codex_config(), before);
 
     rig.ask(cx);
-    // The guide has read it for its commands.
-    std::fs::remove_file(rig.token()).unwrap();
+    assert!(
+        !rig.token().exists(),
+        "opening the guide must not create a key"
+    );
     cx.update(|cx| {
         answer(true, cx);
         assert!(!rig.token().exists(), "no file on the UI thread");
@@ -1061,5 +1063,200 @@ fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
         let assistant = cx.global::<Assistant>();
         assert!(assistant.tab_choices.is_empty());
     });
+    cx.update(shutdown);
+}
+
+/// A readable but shared key must be rotated. A sharing lock prevents replacement.
+#[cfg(windows)]
+#[gpui::test]
+fn a_blocked_token_replacement_turns_off_saved_external_access(cx: &mut gpui::TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, true);
+    let path = crate::assistant::token::path(profile.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = "a".repeat(64);
+    std::fs::write(&path, &original).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&path)
+        .args(["/grant", "*S-1-1-0:(R)"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    let (listener, port) = reserve_port();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with_reserved_listener(
+            Some(profile.path().to_owned()),
+            false,
+            vec![("EVB_MCP_PORT".into(), port.to_string().into())],
+            listener,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        let active = &cx.global::<Settings>().active;
+        assert!(state.external.is_none());
+        assert!(!active.agent_mcp);
+        assert_eq!(
+            state.guide.error.as_deref(),
+            Some(active.strings.text("settings.agentMcpTokenPrivate"))
+        );
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    cx.update(shutdown);
+}
+
+#[gpui::test]
+fn guide_keeps_the_running_key_when_the_file_becomes_shared(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    let (listener, port) = reserve_port();
+    profile_with(profile.path(), false, true);
+    let env = vec![
+        ("TERM".into(), "xterm".into()),
+        ("EVB_MCP_PORT".into(), port.to_string().into()),
+        ("PATH".into(), profile.path().into()),
+    ];
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with_reserved_listener(Some(profile.path().to_owned()), false, env, listener, cx);
+    });
+    cx.run_until_parked();
+    let path = crate::assistant::token::path(profile.path());
+    let original = std::fs::read_to_string(&path).unwrap();
+    #[cfg(windows)]
+    {
+        let grant = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(grant.status.success(), "{grant:?}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.snippets.len(), 3);
+        assert!(
+            guide
+                .snippets
+                .iter()
+                .all(|(_, command)| command.contains(original.trim()))
+        );
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(serves_http(port));
+    cx.update(shutdown);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn external_mcp_off_after_busy_start_only_removes_a_verified_entry(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    for key in ["private", "missing", "shared"] {
+        let (owner, port) = reserve_port();
+        let rig = Rig::new_on_port("", port, cx);
+        let token = crate::assistant::token::ensure(rig.profile.path()).unwrap();
+        let shell = cx.read(|cx| cx.global::<Assistant>().shell.clone());
+        let cli = providers::codex_cli(&shell).unwrap();
+        let launch = codex::launch(
+            &std::env::current_exe().unwrap(),
+            &format!("http://127.0.0.1:{port}"),
+        );
+        cli.register("evb_viewer_dev", &launch, &token).unwrap();
+        let before = rig.codex_config();
+        assert!(before.contains("[mcp_servers.evb_viewer_dev]"));
+        cx.update(|cx| Settings::set_agent_mcp(true, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(cx.global::<Settings>().active.agent_mcp);
+            let state = cx.global::<Assistant>();
+            assert!(state.external.is_none() && state.guide.error.is_some());
+        });
+        match key {
+            "missing" => std::fs::remove_file(rig.token()).unwrap(),
+            "shared" => {
+                std::fs::set_permissions(rig.token(), std::fs::Permissions::from_mode(0o644))
+                    .unwrap()
+            }
+            _ => {}
+        }
+        let bytes = std::fs::read(rig.token()).ok();
+        cx.update(end_external);
+        cx.run_until_parked();
+        rig.assert_off(cx);
+        assert_eq!(std::fs::read(rig.token()).ok(), bytes);
+        let notice = cx.read(|cx| cx.global::<Assistant>().guide.error.clone());
+        if key == "private" {
+            assert!(
+                !rig.codex_config().contains("evb_viewer_dev"),
+                "own entry remained after a busy start"
+            );
+            assert!(rig.codex_config().contains("[mcp_servers.github]"));
+            assert!(notice.is_none());
+        } else {
+            assert_eq!(rig.codex_config(), before);
+            assert!(
+                notice.is_some_and(|text| text.contains("evb_viewer_dev")),
+                "no retained-entry notice for {key} key"
+            );
+        }
+        cx.update(shutdown);
+        drop(owner);
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn external_mcp_ready_updates_the_guide_in_another_window(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    let other: AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    other
+        .update(cx, |_, window, cx| {
+            crate::assistant::panel::open_guide(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    let token = std::fs::read_to_string(rig.token()).unwrap();
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        assert!(state.guides.contains_key(&other.window_id().as_u64()));
+        assert_eq!(state.guide.registration, Some(Registration::Configured));
+        assert_eq!(state.guide.snippets.len(), 3);
+        assert!(
+            state
+                .guide
+                .snippets
+                .iter()
+                .all(|(_, command)| command.contains(token.trim())),
+            "ready guide still has pre-start commands"
+        );
+    });
+    let calls = std::fs::read_to_string(rig.codex_home.path().join("calls.log")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.starts_with("mcp add "))
+            .count(),
+        1
+    );
     cx.update(shutdown);
 }

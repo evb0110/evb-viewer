@@ -38,7 +38,7 @@ pub fn text_query(page: u32) -> Value {
         "kind": "text", "pageNumber": page, "includeGlyphlessFonts": true,
         "options": {
             "includeMarkedContent": true, "disableNormalization": true,
-            "textBox": "view", "omitUnmappedText": true, "includeCharMetrics": true
+            "textBox": "visible", "omitUnmappedText": true, "includeCharMetrics": true
         }
     })
 }
@@ -476,7 +476,7 @@ impl Inventory {
         self.index_search([0.; 4]);
         let search = self.search.as_ref()?;
         let units: Vec<_> = search.text.encode_utf16().collect();
-        if !crate::search::visual::exact_hit(&units, hit, true) {
+        if !crate::search::visual::exact_hit(&units, hit) {
             return None;
         }
         let (first, last) = search.range(hit.start_offset, hit.end_offset)?;

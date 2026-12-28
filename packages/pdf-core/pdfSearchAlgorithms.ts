@@ -832,7 +832,8 @@ export function* iteratePdfSearchMatches(
     let normalizedText: INormalizedSearchText | null = null;
     let sourceMatcher: RegExp;
     if (typeof matcherOrQuery === 'string') {
-        const query = normalizeSearchText(matcherOrQuery);
+        // Accents are composed as in the page's text. Ligatures stay as typed in a pattern, where they are syntax.
+        const query = options?.useRegex === true ? matcherOrQuery.normalize('NFC') : normalizeSearchText(matcherOrQuery);
         // A literal query folds the page's marks in the scripts it writes none in; a regex query matches as written.
         normalizedText = normalizeSearchTextWithOffsets(text, options?.useRegex === true ? 0 : searchMarkFolds(query));
         sourceMatcher = buildPdfSearchRegex(query, {

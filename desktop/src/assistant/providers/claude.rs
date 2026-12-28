@@ -169,6 +169,7 @@ pub fn start(start: Start, events: Events) -> Result<Claude, String> {
     let (lines, received) = mpsc::channel();
     let provider = Provider::spawn(
         Spec {
+            diagnostics: start.launch.diagnostics.clone(),
             program: &start.launch.program,
             args: args(&start).into_iter().map(Into::into).collect(),
             env,
@@ -242,6 +243,10 @@ fn pump(
     };
     let mut checked = false;
     let mut current_message_id: Option<String> = None;
+    let tool = |b: &Value| {
+        let name = b["name"].as_str().unwrap_or("tool");
+        super::tool_event(b["id"].as_str(), name, &b["input"])
+    };
     let mut retrying = false;
     let reason = loop {
         let line = match received.recv() {
@@ -337,14 +342,7 @@ fn pump(
                 } else if event["type"] == "content_block_start"
                     && event["content_block"]["type"] == "tool_use"
                 {
-                    let name = event["content_block"]["name"].as_str().unwrap_or("tool");
-                    Event::Tool {
-                        call: event["content_block"]["id"].as_str().map(str::to_owned),
-                        name: name
-                            .strip_prefix(&format!("mcp__{SERVER}__"))
-                            .unwrap_or(name)
-                            .to_owned(),
-                    }
+                    tool(&event["content_block"])
                 } else {
                     continue;
                 }
@@ -357,10 +355,12 @@ fn pump(
                     .flatten()
                     .filter(|b| b["type"] == "tool_result")
                 {
-                    let event = Event::ToolDone {
-                        call: block["tool_use_id"].as_str().map(str::to_owned),
-                        failed: Some(block["is_error"] == true),
-                    };
+                    let event = super::tool_done_event(
+                        block["tool_use_id"].as_str(),
+                        Some(block["is_error"] == true),
+                        None,
+                        &block["content"],
+                    );
                     if events.send(event).is_err() {
                         return;
                     }
@@ -368,6 +368,13 @@ fn pump(
                 continue;
             }
             "assistant" => {
+                if let Some(arr) = message["message"]["content"].as_array() {
+                    for b in arr {
+                        if b["type"] == "tool_use" && events.send(tool(b)).is_err() {
+                            return;
+                        }
+                    }
+                }
                 let text = text_blocks(&message["message"]);
                 if text.is_empty() {
                     continue;
@@ -398,7 +405,7 @@ fn pump(
                     {
                         Event::Failed("Claude needs you to sign in. Run `claude` once to log in, then try again.".into())
                     } else {
-                        Event::Failed(crate::assistant::sanitize(text))
+                        Event::Failed(text.to_owned())
                     }
                 } else {
                     Event::Done
@@ -508,6 +515,7 @@ pub fn probe(
     let (lines, received) = mpsc::channel();
     let mut provider = Provider::spawn(
         Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args,
             env: launch.env.clone(),
@@ -539,11 +547,10 @@ pub fn probe(
                 && message["response"]["request_id"] == "evb-models"
             {
                 if message["response"]["subtype"] == "error" {
-                    return Err(crate::assistant::sanitize(
-                        message["response"]["error"]
-                            .as_str()
-                            .unwrap_or("Claude did not report its models."),
-                    ));
+                    return Err(message["response"]["error"]
+                        .as_str()
+                        .unwrap_or("Claude did not report its models.")
+                        .to_owned());
                 }
                 let report = &message["response"]["response"];
                 return Ok(super::Report {

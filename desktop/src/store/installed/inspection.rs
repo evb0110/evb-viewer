@@ -36,7 +36,13 @@ impl Patience {
         loop {
             match read() {
                 Err(error) if can_pass(&error) => match self.0.next() {
-                    Some(wait) => std::thread::sleep(Duration::from_millis(wait)),
+                    Some(wait) => {
+                        #[cfg(test)]
+                        if super::tests::record_store_wait(wait) {
+                            continue;
+                        }
+                        std::thread::sleep(Duration::from_millis(wait));
+                    }
                     None => return Err(error),
                 },
                 result => return result,
@@ -215,9 +221,7 @@ fn is_out_of_reach(
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
     let bytes = read(path)?;
-    let stored = Stored::decode(&bytes)
-        .map_err(fsio::invalid)?
-        .ok_or_else(|| fsio::invalid("unrecognized workspace layout"))?;
+    let stored = Stored::record(&bytes).map_err(fsio::invalid)?;
     Ok((stored, bytes.len() as u64))
 }
 

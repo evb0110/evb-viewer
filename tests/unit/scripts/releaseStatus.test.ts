@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { formatReleaseStatus, summarizeReleaseStatus } from '@scripts/release/release-status.mjs';
 
@@ -79,6 +80,61 @@ describe('release status', () => {
         expect(formatReleaseStatus(status)).toContain('required assets: complete');
         expect(status.workflow?.conclusion).toBe('success');
         expect(status.workflow?.url, 'the run of this exact tag, not of v1.2.30').toBe('https://example.test/run');
+    });
+
+    it('checks Mac-only digests against the immutable mirror and keeps both common pointers', async () => {
+        const common = 'v1.2.2';
+        const tag = 'v1.2.3';
+        const marker = 'evb-viewer-mac-only.json';
+        const body = JSON.stringify({ schema: 1, version, commit: 'a'.repeat(40), common }) + '\n';
+        const files = [...assets.slice(0, 3), 'evb-viewer-native.json', marker].map((name) => ({
+            name,
+            sha256: createHash('sha256')
+                .update(name === marker ? body : name)
+                .digest('hex'),
+        }));
+        const release = {
+            tagName: tag,
+            isDraft: false,
+            isPrerelease: false,
+            publishedAt: '2026-12-28T00:00:00Z',
+            assets: [...files.map(({ name, sha256 }) => ({ name, digest: 'sha256:' + sha256 })), { name: 'SHA256SUMS' }],
+        };
+        const check = (latest: string, pointer: string, damaged = false) =>
+            summarizeReleaseStatus(tag, {
+                ...deps([]),
+                runCommand: (_command, args) => {
+                    if (args[0] === 'api') {
+                        return JSON.stringify({ tag_name: latest, draft: false, prerelease: false });
+                    }
+                    if (args[1] === 'download') {
+                        return args.includes(marker) ? body : files.map(({ name, sha256 }) => sha256 + '  ' + name).join('\n');
+                    }
+                    return JSON.stringify(release);
+                },
+                verifyMirrorObjectsFn: (options) =>
+                    verifyMirrorObjects({
+                        ...options,
+                        fetchFn: async (url) => {
+                            if (String(url).endsWith('stable.json')) {
+                                return Response.json({ release: { tag: pointer } });
+                            }
+                            if (String(url).endsWith('manifest.json')) {
+                                return Response.json({
+                                    release: { tag },
+                                    assets: [...files, { name: 'SHA256SUMS' }].map((file) =>
+                                        damaged && file.name === marker ? { ...file, sha256: '0'.repeat(64) } : file,
+                                    ),
+                                });
+                            }
+                            return new Response(null);
+                        },
+                    }),
+            });
+        expect((await check(common, common)).complete).toBe(true);
+        expect((await check(tag, common)).complete).toBe(false);
+        expect((await check(common, tag)).complete).toBe(false);
+        expect((await check(common, common, true)).complete).toBe(false);
     });
 
     it('accepts the native app, which has no Windows provenance files', async () => {

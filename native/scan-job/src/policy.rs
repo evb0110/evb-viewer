@@ -66,7 +66,8 @@ pub fn dimensions(size: (f64, f64), dpi: u32) -> (u64, u64) {
     (px(size.0), px(size.1))
 }
 pub fn analysis(size: (f64, f64), source: f64) -> u32 {
-    bounded(size, source.min(150.), ANALYSIS)
+    let scale = evb_scan_cleanup::scan_placement_scale(size.0.max(size.1), source);
+    bounded(size, source.min((150. / scale.min(1.)).ceil()), ANALYSIS)
 }
 
 pub fn override_for(settings: &V, page: usize) -> V {
@@ -85,8 +86,13 @@ pub fn override_for(settings: &V, page: usize) -> V {
     }
     value
 }
-pub fn effective(input: &V) -> V {
-    let o = &input["options"];
+#[cfg(test)]
+fn effective(input: &V) -> V {
+    effective_for(&input["options"], input)
+}
+
+// Borrow the book separately. Serializing it into each page copies every override.
+pub fn effective_for(o: &V, input: &V) -> V {
     let p = &input["pageOverride"];
     let lossless = input["qualityPath"] == "lossless";
     let configured = match p["layoutOverride"].as_str() {
@@ -294,6 +300,8 @@ fn typescript_policy() {
                     media: None,
                     inspected: true,
                     annotated: false,
+                    has_associated_files: false,
+                    hidden_answers: Vec::new(),
                     annotations: Vec::new(),
                     complete: true,
                     turn_pixels: Some(0),
@@ -412,4 +420,86 @@ fn keep_half_replays_matching_automatic_split_without_inventing_one() {
     let with_manual = effective(&manual);
     assert_eq!(with_manual["manualSplit"]["xNormalized"], 0.42);
     assert!(with_manual.get("automaticSplit").is_none());
+}
+
+#[test]
+fn odd_page_sizes_keep_layout_detail_within_source_and_analysis_limits() {
+    for mm in [100., 150.] {
+        let long = mm * 72. / 25.4;
+        let size = (long * 0.7, long);
+        for dpi in 600..=2400 {
+            assert_eq!(evb_scan_cleanup::scan_placement_scale(long, dpi as f64), 1.);
+            assert_eq!(analysis(size, dpi as f64), 150);
+        }
+    }
+    for (size, source) in [
+        ((5.39815, 8.78606), 20487.),
+        ((12.4974, 16.5616), 14403.),
+        ((1536., 2500.), 72.),
+    ] {
+        if source > 2400. {
+            let scale = evb_scan_cleanup::scan_placement_scale(size.1, source);
+            assert!((scale - size.1 / 72. * 150. / 1024.).abs() < 1e-12);
+        }
+        let dpi = analysis(size, source);
+        let (w, h) = dimensions(size, dpi);
+        assert!(
+            w.min(h) >= 512 && w * h <= ANALYSIS && w.max(h) <= EDGE && dpi as f64 <= source,
+            "{size:?}: {w}x{h}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_spine_and_loose_specks_do_not_widen_the_automatic_title_crop() {
+    use evb_scan_cleanup::{
+        engine::render::{analyze_page, clean_page},
+        io::raster::decode_gray_bytes,
+        CleanupOptions,
+    };
+    let (w, h, dpi, fold) = (1000usize, 700usize, 100usize, 536usize);
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    ppm.resize(ppm.len() + 3 * w * h, 248);
+    let mut base = decode_gray_bytes(&ppm, 2_000_000, 2000).unwrap();
+    for origin in [110, 660] {
+        for y in [110, 135, 380, 510] {
+            for x in (origin..origin + 235).step_by(11) {
+                for row in y..y + 12 {
+                    base.row_mut(row)[x..x + 5].fill(15);
+                }
+            }
+        }
+    }
+    for x in 710usize..790 {
+        for y in 215usize..295 {
+            if (36 * 36..40 * 40).contains(&(x.abs_diff(750).pow(2) + y.abs_diff(255).pow(2))) {
+                base.set(x, y, 15);
+            }
+        }
+    }
+    // A broken spine, with shorter dashes between longer runs and
+    // detached specks on the otherwise empty side of the title.
+    for y in 0..h {
+        if y % 20 < 8 || y % 4 < 2 {
+            base.set(fold, y, 35);
+        }
+        if y % 71 < 2 {
+            base.row_mut(y)[fold + 6..fold + 8].fill(60);
+        }
+    }
+    let mut input = json!({
+        "dpi": dpi,
+        "options":{"layoutMode":"auto","outputMode":"bw","crop":true,"matchPageSize":false},
+        "pageOverride":{"rotationDegrees":0,"manualSkewDegrees":0.0}
+    });
+    let options = |i: &V| serde_json::from_value::<CleanupOptions>(effective(i)).unwrap();
+    let plan = analyze_page(&base, &options(&input)).unwrap();
+    let x = plan.cutter_x.expect("automatic spread");
+    input["observedLayout"] = json!("two-page-spread");
+    input["automaticSplit"] = json!({"xNormalized":x/w as f64,"rotationDegrees":0});
+    input["sourceCleanupGeometry"] = json!(plan.source_cleanup_geometry);
+    let page = clean_page(&base, &options(&input), 0).unwrap();
+    let right = &page.outputs[1].metadata;
+    let start = right.source_region.x + right.crop_rect.x;
+    assert_eq!((start, right.crop_rect.width), (660.0, 236.0));
 }

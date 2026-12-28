@@ -126,6 +126,21 @@ export default {
         signInRequired: 'Войдите в этот экземпляр, чтобы отправить сообщение.',
         preparingImages: 'Подготовка изображений…',
         sending: 'Отправка…',
+        waitingCount: plural({
+            one: '{count} в очереди',
+            few: '{count} в очереди',
+            many: '{count} в очереди',
+            other: '{count} в очереди',
+        }),
+        cancelWaiting: 'Убрать сообщение из очереди',
+        keptDrafts: plural({
+            one: '{count} сохранённый черновик',
+            few: '{count} сохранённых черновика',
+            many: '{count} сохранённых черновиков',
+            other: '{count} сохранённых черновика',
+        }),
+        restoreDraft: 'Восстановить',
+        dismissKeptDraft: 'Удалить сохранённый черновик',
         emptyDraft: 'Напишите сообщение или прикрепите изображение.',
         copyFailed: 'Не удалось скопировать. Повторите попытку.',
         copyCode: 'Копировать код',
@@ -286,6 +301,7 @@ export default {
         copyMessageCopied: 'Скопировано',
         working: 'Работает',
         toolPhaseFailed: 'Ошибка',
+        toolPhaseUnconfirmed: 'Не подтверждено',
         turnRetry: 'Повторить',
         changeModel: 'Сменить модель',
         work: {
@@ -294,6 +310,7 @@ export default {
             inspectActive: 'Проверка текста документа',
             inspectDone: 'Текст документа проверен',
             readActive: 'Чтение документа',
+            readFailed: 'Не удалось прочитать документ',
             readDone: 'Документ прочитан',
             searchActive: 'Поиск по документу',
             searchDone: 'Поиск по документу выполнен',
@@ -311,6 +328,11 @@ export default {
             toolDone: 'Инструмент использован',
             reasoningActive: 'Размышление',
             reasoningDone: 'Размышление завершено',
+            phaseReadingPages: 'Чтение страниц',
+            phaseCheckingPageNumbers: 'Проверка номеров страниц',
+            phaseMatchingContents: 'Сверка оглавления',
+            phaseAddingBookmarks: 'Добавление закладок',
+            phaseSaving: 'Сохранение документа',
             steps: plural({
                 one: '{count} шаг',
                 few: '{count} шага',
@@ -494,6 +516,8 @@ export default {
         auto: 'Авто',
         reset: 'Сбросить',
         paragraph: 'Абзац {number}',
+        previousCorrection:
+            'Текст или разметка этой страницы изменились. Здесь сохранена ваша прежняя правка. Её можно скопировать. Чтобы изменить новый текст, удалите прежнюю правку.',
         copyParagraph: 'Копировать текущий абзац',
         lines: 'Копировать с переносами строк',
         paragraphs: 'Копировать абзацами',
@@ -519,6 +543,7 @@ export default {
     annotations: {
         externalLink: 'Ссылка на {url}',
         internalLink: 'Ссылка на другое место в этом документе',
+        noClipboardImage: 'В буфере обмена нет изображения поддерживаемого формата.',
         clipboardImageReadBlocked: 'Браузер запретил чтение буфера обмена. Нажмите Ctrl+V (⌘V на Mac), чтобы вставить изображение.',
         toolDefaults: 'Параметры инструмента',
         selectedProperties: 'Свойства выбранных аннотаций',
@@ -1062,6 +1087,7 @@ export default {
             useMixedOutput: 'Включить смешанный режим',
             delete: 'Удалить выбранную зону',
             resizeHandle: 'Изменить размер зоны за {direction}',
+            added: 'Зона добавлена. Перемещайте её клавишами со стрелками.',
             zoneLabel: 'Зона {number}: {kind}',
             corners: {
                 nw: 'левый верхний угол',
@@ -1419,6 +1445,7 @@ export default {
             io: 'Не удалось прочитать исходный PDF или записать очищенный результат.',
             timeout: 'Очистка скана превысила время ожидания. Повторите попытку.',
             panic: 'В нативном движке очистки скана произошла неожиданная ошибка.',
+            omittedAnswers: 'Очистка скана остановлена. В PDF могут остаться ответы из форм на исключённых страницах.',
             nativeFailure: 'Нативный движок очистки скана не смог завершить операцию.',
             toolsUnavailable: 'Инструменты, необходимые для очистки скана, недоступны в этой системе.',
             temporaryFolderUnavailable:
@@ -1889,6 +1916,8 @@ export default {
             claudeMissing:
                 'Claude Code не найден. Установите Claude Code или укажите исполняемый файл claude для этого экземпляра в настройках.',
             piMissing: 'Pi не найден. Установите Pi или укажите исполняемый файл pi для этого экземпляра в настройках.',
+            signInConfiguredFolder:
+                'Войдите в систему, используя папку учётной записи, настроенную для этого провайдера, затем обновите статус.',
             codexSignIn: 'Codex CLI не авторизован. Выполните `{command} login` и обновите статус.',
             codexSignInHome: 'Codex CLI не авторизован. Выполните `{command} login` с CODEX_HOME, заданным как {home}, и обновите статус.',
             claudeSignIn: 'Claude Code не авторизован. Выполните `{command} auth login` и обновите статус.',
@@ -2485,6 +2514,7 @@ export default {
             other: 'Удалить {count} выбранные закладки',
         }),
         defaultPageTitle: 'Страница {page}',
+        moved: 'Закладки перемещены',
         removed: 'Закладка удалена',
         removedMany: plural({
             one: '{count} закладка удалена',
@@ -2550,6 +2580,7 @@ export default {
         scriptDisabled: 'Некоторые сценарии документа отключены.',
         visibilityDisabled: 'Некоторые действия показа и скрытия полей отключены.',
         keystrokeDisabled: 'Некоторые фильтры ввода отключены.',
+        fieldDetached: 'Некоторые поля формы больше нельзя редактировать.',
         importDisabled: 'Импорт данных формы отключён.',
         deletePages: 'Удалить страницы',
         extractPages: 'Извлечь в новый PDF',
@@ -2772,6 +2803,8 @@ export default {
         agentMcpStatusServerStopped: 'Локальный MCP-сервер не запущен.',
         agentMcpStatusStarting: 'Проверка состояния',
         agentMcpStatusError: 'Состояние неизвестно',
+        agentMcpTokenPrivate:
+            'Внешний MCP выключен. Windows не удалось защитить ключ доступа. Выберите для профиля папку NTFS с правом записи.',
         agentMcpEntryLeft: 'Внешний MCP выключен, но его запись осталась в настройках Codex: {error}',
         agentMcpEntryKept:
             'Внешний MCP выключен, но запись «{name}» в настройках Codex уже не такая, какой её создал EVB Viewer, поэтому она осталась.',
@@ -3138,7 +3171,8 @@ export default {
             fileBusy: 'Файл в этой папке используется другой программой. Закройте эту программу и повторите экспорт.',
             diskFull: 'Диск заполнен. Освободите место или экспортируйте на другой диск.',
             writeFailed: 'Не удалось записать файлы. Проверьте папку и свободное место на диске и повторите экспорт.',
-            originalKept: 'Файл {file} изменился во время экспорта, поэтому он оставлен. Его прежняя версия лежит рядом под именем {kept}.',
+            partialBatch: 'Экспортированы: {complete}. Отсутствуют или не проверены: {missing}.',
+            originalKept: 'Файл {file} сохранён. Его прежняя версия лежит рядом под именем {kept}.',
             restoredOnNextStart:
                 'EVB Viewer не смог до конца проверить файлы незавершённого экспорта. Убедитесь, что их папка доступна, и перезапустите EVB Viewer. До этого не удаляйте копии, оставшиеся рядом с вашими файлами.',
             unfinishedFile:

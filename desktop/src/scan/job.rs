@@ -1104,6 +1104,8 @@ pub struct Summary {
     pub flattening_skipped: Option<Omission>,
     #[serde(default)]
     pub accessibility_tags_removed: Option<bool>,
+    pub signed_source: Option<bool>,
+    pub omitted_attachments: Option<Vec<String>>,
     #[serde(default)]
     pub source_layers_reconstructed: Option<bool>,
     #[serde(default)]
@@ -1118,6 +1120,8 @@ impl Summary {
             .into_iter()
             .flatten()
             .any(|o| o.count > 0)
+            || self.signed_source == Some(true)
+            || self.omitted_attachments.is_some()
             || self.accessibility_tags_removed == Some(true)
             || self.source_layers_reconstructed == Some(true)
     }
@@ -1214,13 +1218,17 @@ pub fn convert(
         stop,
         progress,
     )?;
-    let output = output.ok_or_else(|| protocol("no output"))?;
-    let summary: Summary =
-        serde_json::from_value(report["summary"].clone()).map_err(|_| protocol("summary"))?;
-    let read = engine::read_page_sizes(&output.path).map_err(Some)?;
-    if read.page_count != summary.output_pages || summary.output_pages == 0 {
-        return Err(protocol("page count"));
-    }
+    let mut output = output.ok_or_else(|| protocol("no output"))?;
+    let validate = || {
+        let summary: Summary =
+            serde_json::from_value(report["summary"].clone()).map_err(|_| protocol("summary"))?;
+        let read = engine::read_page_sizes(&output.path).map_err(Some)?;
+        if read.page_count != summary.output_pages || summary.output_pages == 0 {
+            return Err(protocol("page count"));
+        }
+        Ok(summary)
+    };
+    let summary = validate().inspect_err(|_| output.release_waiting())?;
     Ok(Cleaned { output, summary })
 }
 

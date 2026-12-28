@@ -974,17 +974,18 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
+    fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) -> bool {
         let Some(shared) = self.shared().cloned() else {
-            return;
+            return false;
         };
         self.scan_consume_auto_switch();
         let pages = self.pages().len() as u32;
-        shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
+        let edited = shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
             self.scan.compare_original_held = false;
         }
         cx.notify();
+        edited
     }
 
     fn scan_page_count(&self) -> u32 {
@@ -1179,28 +1180,13 @@ impl Viewer {
     }
 
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
-        self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
         if self.scan.rail.needs_review_only
             && self.scan_flagged_pages(cx).binary_search(&page).is_err()
         {
             self.scan_filter_pages(false, cx);
         }
-        self.scan.selected.clear();
-        self.scan.selected.insert(page);
-        self.scan.anchor = Some(page);
-        if self.scan.scope == EditScope::Selected {
-            self.scan.scope = EditScope::Page;
-        }
-        if page != self.scan.page {
-            self.scan.page = page;
-            let _ = self.scan_clear_loading_original();
-            self.scan_drop_gestures();
-            self.scan_rest_pan();
-            self.record(json!({"event": "scan-page", "page": page}));
-            cx.notify();
-        }
+        self.scan_select_page(page, gpui::Modifiers::none(), cx);
     }
 
     pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
@@ -1744,6 +1730,13 @@ fn summary_text(
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
+    if summary.signed_source == Some(true) {
+        lines.push(strings.text("pageOps.rewrittenSignatures").to_owned());
+    }
+    if let Some(names) = &summary.omitted_attachments {
+        lines.push(strings.text("pageOps.attachmentsDamaged").to_owned());
+        lines.extend(names.iter().cloned());
+    }
     if summary.accessibility_tags_removed == Some(true) {
         lines.push(
             strings
@@ -1870,6 +1863,20 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn summary_names_missing_files_and_explains_original_signatures() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            omitted_attachments: Some(vec!["missing.csv".into()]),
+            signed_source: Some(true),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, false, &strings);
+        assert!(line.contains("missing.csv"));
+        assert!(line.contains(strings.text("pageOps.rewrittenSignatures")));
+        assert!(summary.lost_source_content());
     }
 
     #[test]
@@ -2105,7 +2112,8 @@ mod tests {
         page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
         let raw = image_of(page.clone(), 0);
         let build = |degrees: u16| {
-            let turned = preview::resolve_turned_original(&[], Some(&raw), degrees).unwrap();
+            let turned =
+                preview::resolve_turned_original(&mut Vec::new(), Some(&raw), degrees).unwrap();
             Rendered::from_turned_parts(
                 key.clone(),
                 turned,
@@ -3961,6 +3969,24 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(viewer.scan_press(&press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(141.), px(350.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_content_boxes
+                        .get(Half::Full)
+                        .is_none()
+                );
+                assert!(viewer.scan_press(&press, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),
@@ -4066,6 +4092,11 @@ mod tests {
     /// Tabs until the control named `label` has the keyboard.
     #[track_caller]
     fn tab_to(label: &str, cx: &mut gpui::VisualTestContext) {
+        tab_to_role(label, None, cx);
+    }
+
+    #[track_caller]
+    fn tab_to_role(label: &str, role: Option<&str>, cx: &mut gpui::VisualTestContext) {
         let mut reached = BTreeSet::new();
         for _ in 0..200 {
             let name = cx.update(|window, cx| {
@@ -4074,7 +4105,11 @@ mod tests {
                 let tree = window.debug_a11y_tree_json().unwrap();
                 let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
                 let focus = tree["gpui_focus"].as_str()?;
-                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+                let aria = &tree["nodes"][focus]["aria"];
+                if role.is_some_and(|r| aria["role"] != r) {
+                    return None;
+                }
+                Some(aria["label"].as_str()?.to_owned())
             });
             cx.run_until_parked();
             if name.as_deref() == Some(label) {
@@ -4083,6 +4118,120 @@ mod tests {
             reached.extend(name);
         }
         panic!("Tab does not reach {label:?}, only {reached:?}");
+    }
+
+    #[gpui::test]
+    fn scan_keyboard_selects_sparse_pages_and_extends_in_display_order(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-key-rail", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 595., 842.],
+                        rotation: 0,
+                        user_unit: 1.
+                    };
+                    10
+                ];
+                viewer.toggle_scan(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let title = cx.read(|cx| text(cx, "scanCleanup.pages.title"));
+        tab_to_role(&title, Some("List"), cx);
+        cx.simulate_keystrokes("down space down down space down down down space");
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.scan_scope_pages(), vec![2, 4, 7]);
+                assert_eq!(v.scan.page, 7);
+                assert!(!v.scan_options(cx).page(7).excluded);
+                v.scan.rail.needs_review_only = true;
+                assert_eq!(v.scan_rail_displayed(cx).0, vec![2, 4, 7]);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up shift-up");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.scan.page, 2);
+            assert_eq!(v.scan_scope_pages(), vec![2, 4]);
+        });
+        cx.simulate_keystrokes("space");
+        cx.read(|cx| assert_eq!(view.read(cx).scan.selected, BTreeSet::from([4])));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_keyboard_adds_and_cancels_zones_on_the_visible_page(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-key-zones", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: image_of(image::RgbaImage::new(200, 300), 0),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: vec![],
+                    detected: true,
+                    layout_known: true,
+                    layout: (LayoutMode::Auto, PageLayout::Auto, None),
+                }));
+                v.scan.preview_view_mode = PreviewViewMode::Original;
+                v.scan.zone_editing = true;
+                v.scan.zone_mode = ZoneToolMode::Picture;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let editor = cx.read(|cx| text(cx, "scanCleanup.zones.editorLabel"));
+        let zones = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).scan_options(cx).page(1).manual_zones)
+        };
+        tab_to(&editor, cx);
+        cx.simulate_keystrokes("enter");
+        let (x, y, w, h) = zones(cx).picture[0].polygon.bounds().unwrap();
+        for (actual, expected) in [(x, 0.375), (y, 0.375), (w, 0.25), (h, 0.25)] {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+        cx.simulate_keystrokes("escape");
+        assert!(zones(cx).picture.is_empty());
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.scan_open());
+                v.scan_set_zoom(3., cx);
+            })
+        });
+        cx.run_until_parked();
+        let picture = cx.read(|cx| text(cx, "scanCleanup.zones.picture"));
+        tab_to(&picture, cx);
+        cx.simulate_keystrokes("right");
+        tab_to(&editor, cx);
+        cx.simulate_keystrokes("enter");
+        let (x, y, w, h) = zones(cx).fill[0].bounds().unwrap();
+        assert!((MIN_BOX..0.25).contains(&h) && w <= 0.25);
+        cx.simulate_keystrokes("right escape");
+        let moved = zones(cx).fill[0].bounds().unwrap();
+        assert!((moved.0 - x - 0.01).abs() < 1e-6 && moved.1 == y);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -6353,16 +6502,17 @@ mod tests {
             let expected = preview::image_of(page.clone(), degrees);
             let mut variants = Vec::new();
             for variant in 0..10 {
-                let (cached_raw, cached_turned) = ws.raw_candidates(&raw_key);
+                let (cached_raw, mut cached_turned) = ws.raw_candidates(&raw_key);
                 let (source_raw, turned) = match preview::resolve_turned_original(
-                    &cached_turned,
+                    &mut cached_turned,
                     cached_raw.as_ref(),
                     degrees,
                 ) {
                     Some(turned) => (cached_raw, turned),
                     None => {
-                        let turned = preview::resolve_turned_original(&[], Some(&raw), degrees)
-                            .expect("rotated from raw");
+                        let turned =
+                            preview::resolve_turned_original(&mut Vec::new(), Some(&raw), degrees)
+                                .expect("rotated from raw");
                         (Some(raw.clone()), turned)
                     }
                 };
@@ -6402,11 +6552,26 @@ mod tests {
             assert_eq!(unique_bytes, preview::image_bytes(&expected));
         }
 
+        // Both frames of a cold request must fit one rotated image even
+        // before the window can offer a cache hit to the next request.
+        let mut turns = Vec::new();
+        let mut frame =
+            |degrees| preview::resolve_turned_original(&mut turns, Some(&raw), degrees).unwrap();
+        let early = frame(90);
+        let finished = frame(90);
+        assert_eq!(early.id, finished.id);
+        let corrected = frame(270);
+        assert_ne!(early.id, corrected.id);
+        assert_eq!(
+            corrected.as_bytes(0),
+            preview::image_of(page.clone(), 270).as_bytes(0)
+        );
+
         // Bounded eviction: when a single page's turned original exceeds half the byte limit,
         // inserting the turned variant evicts the older unturned entry rather than growing past limit.
         let mut bounded = Workspace::default();
         let entry_bytes = preview::image_bytes(&raw);
-        let turned90 = preview::resolve_turned_original(&[], Some(&raw), 90).unwrap();
+        let turned90 = preview::resolve_turned_original(&mut Vec::new(), Some(&raw), 90).unwrap();
         bounded.cache_original(
             raw_key.clone(),
             Some(raw.clone()),
@@ -6417,9 +6582,9 @@ mod tests {
         assert_eq!(bounded.raw_cache.entries.len(), 1);
         assert_eq!(bounded.raw_cache.entries[0].0.1, 90);
         // Next settings variant at 90° still hits the cached turned original without needing raw.
-        let (cached_raw, cached_turned) = bounded.raw_candidates(&raw_key);
+        let (cached_raw, mut cached_turned) = bounded.raw_candidates(&raw_key);
         assert!(cached_raw.is_none());
-        let reused = preview::resolve_turned_original(&cached_turned, None, 90).unwrap();
+        let reused = preview::resolve_turned_original(&mut cached_turned, None, 90).unwrap();
         assert!(Arc::ptr_eq(&reused, &turned90));
     }
 

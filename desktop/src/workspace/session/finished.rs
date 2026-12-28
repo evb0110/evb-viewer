@@ -22,7 +22,9 @@ pub(super) fn reserve(profile: &Path, store: &Store, waiting: &mut Waiting) -> V
         .filter_map(|(dir, r)| {
             let r = r.ok()?;
             let id = r["id"].as_str()?;
-            waiting.adoptions.contains(id).then_some((dir, r, false))
+            // An unfinished first copy stays protected. Let the reader
+            // choose whether to open the separate, intact result.
+            (waiting.adoptions.contains(id) && !r["file"].is_string()).then_some((dir, r, false))
         })
         .collect()
 }
@@ -61,7 +63,22 @@ pub(in crate::workspace) fn items(cx: &App) -> Vec<ui::ToastItem> {
                 let label = name.rsplit(['/', '\\']).next().unwrap_or_default();
                 item = item.description(label.to_owned());
                 if r.get("verify").is_some() {
-                    item = item.details(text("scanCleanup.waitingCopyKept"));
+                    let detail = if r["file"].is_string()
+                        && let Some(store) = &session.store
+                    {
+                        let folder = store
+                            .root()
+                            .join(crate::store::manifest::DOCUMENTS_DIR)
+                            .join(r["id"].as_str().unwrap());
+                        left_out::notice(
+                            &cx.global::<Settings>().active.strings,
+                            "errors.workspace.documentLeftOut",
+                            &folder,
+                        )
+                    } else {
+                        text("scanCleanup.waitingCopyKept")
+                    };
+                    item = item.details(detail);
                 }
                 if state.busy.is_none() {
                     for (discard, key) in [
@@ -86,7 +103,7 @@ pub(in crate::workspace) fn refresh(cx: &mut App) {
 }
 
 fn open(store: &Store, r: &Value, selected: Selected) -> io::Result<Recovered> {
-    let file = match selected {
+    let (file, id) = match selected {
         Selected::AlreadyAdopted(directory) => {
             let wanted = Reopen {
                 directory,
@@ -96,7 +113,7 @@ fn open(store: &Store, r: &Value, selected: Selected) -> io::Result<Recovered> {
                 .0
                 .map_err(|e| io::Error::other(format!("{e:?}")));
         }
-        Selected::Pdf(file) => file,
+        Selected::Pdf { file, id } => (file, id),
     };
     let n = crate::engine::read_page_sizes(file)
         .map_err(|e| io::Error::other(e.to_string()))?
@@ -108,7 +125,6 @@ fn open(store: &Store, r: &Value, selected: Selected) -> io::Result<Recovered> {
         return Err(io::Error::other("invalid scan result"));
     }
     let source = PathBuf::from(r["name"].as_str().unwrap_or_default());
-    let id = r["id"].as_str().unwrap().to_owned();
     let edits = PilotEdit::generated_as(store, source.clone(), file, Some(id))
         .map_err(|e| io::Error::other(e.to_string()))?;
     Ok(Recovered {
@@ -149,7 +165,11 @@ pub(super) fn run(choices: Vec<Choice>, cx: &mut App) {
                     {
                         return Ok(Live(tab.clone()));
                     }
-                    open(&store, &r, selected).map(Open)
+                    let made = open(&store, &r, selected)?;
+                    let summary = r.get("summary").and_then(|s| {
+                        serde_json::from_value::<crate::scan::job::Summary>(s.clone()).ok()
+                    });
+                    Ok(Open((made, summary, r["partial"] == true)))
                 })
             })
             .collect();
@@ -175,9 +195,14 @@ pub(super) fn run(choices: Vec<Choice>, cx: &mut App) {
                             });
                         }
                     }
-                    Ok(Some(Open(made))) if cx.global::<Session>().quitting.is_none() => {
+                    Ok(Some(Open((made, summary, partial))))
+                        if cx.global::<Session>().quitting.is_none() =>
+                    {
                         let doc =
                             document::recovered(made.source.clone(), made.edits, made.notes, cx);
+                        if let Some(summary) = summary {
+                            doc.update(cx, |d, _| d.scan_result(summary, partial, false));
+                        }
                         open_shared_in(doc, &made.source, None, cx);
                     }
                     Err(e) => {

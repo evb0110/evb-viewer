@@ -12,7 +12,7 @@ import { requireSigningRunner } from './hostedRunner';
 import { fingerprint } from './installedProfile';
 
 const exec = promisify(execFile);
-const linuxKeys = {
+export const linuxKeys = {
     end: 'End',
     space: 'space',
     '2': '2',

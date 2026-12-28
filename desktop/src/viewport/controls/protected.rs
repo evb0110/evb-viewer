@@ -308,34 +308,29 @@ impl Viewer {
             }
             Ok(Unlock::NeedsPassword) => {
                 self.status = Status::Empty;
-                let retry_field = match self.password_dialog() {
-                    Some(dialog) => {
-                        dialog.incorrect = true;
-                        dialog.checking = false;
-                        dialog.scroll.scroll_to_item(ui::dialog::FOOTER);
-                        let field = dialog.field.clone();
-                        field.update(cx, |f, cx| {
-                            f.set_disabled(false, None, cx);
-                            f.clear_secret(window, cx);
-                        });
-                        Some(field)
-                    }
-                    None => None,
-                };
-                let retry = retry_field.is_some();
+                let retry = self.has_password_dialog();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
                 cx.emit(TabEvent::PasswordQuestion);
-                if let Some(field) = retry_field {
-                    if let Some(dialog) = &mut self.controls.dialog {
-                        dialog.selected = FIELD;
-                    }
-                    window.focus(&field.focus_handle(cx), cx);
+                self.all_search_open_failed(cx);
+                if let Some(Dialog {
+                    panel: Panel::Password(dialog),
+                    selected,
+                    ..
+                }) = &mut self.controls.dialog
+                {
+                    dialog.incorrect = true;
+                    dialog.checking = false;
+                    dialog.scroll.scroll_to_item(ui::dialog::FOOTER);
+                    dialog.field.update(cx, |f, cx| {
+                        f.set_disabled(false, None, cx);
+                        f.clear_secret(window, cx);
+                    });
+                    *selected = FIELD;
+                    crate::workspace::window::focus_after_question(self, window, cx);
                 } else {
                     let dialog = PasswordDialog::new(path, window, cx);
-                    let focus = dialog.field.focus_handle(cx);
                     self.show_panel(Panel::Password(dialog), window, cx);
                     crate::application::update::card_shown(cx);
-                    window.focus(&focus, cx);
                 }
             }
             Ok(Unlock::Unsupported) => {
@@ -497,10 +492,9 @@ impl Viewer {
     }
 
     fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_dialog().is_some()
-            && let Some(dialog) = self.controls.dialog.take()
-        {
-            window.focus(&dialog.previous, cx);
+        if self.has_password_dialog() {
+            self.controls.dialog = None;
+            crate::workspace::window::focus_after_question(self, window, cx);
         }
     }
 
@@ -712,7 +706,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !saving.current(self, cx) {
+        if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
         // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
@@ -801,7 +795,7 @@ impl Viewer {
     ) {
         // The questions above resume through the same guard. No asynchronous step remains between this
         // comparison and the write or its chooser.
-        if !saving.current(self, cx) {
+        if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
         match saving {

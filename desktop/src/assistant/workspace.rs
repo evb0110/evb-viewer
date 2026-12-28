@@ -33,6 +33,7 @@ pub struct TabView {
     pub pane_id: Option<String>,
     pub file_name: Option<String>,
     pub path: Option<PathBuf>,
+    pub picture_source: bool,
     pub kind: Kind,
     pub undo: Option<String>,
     pub dirty: bool,
@@ -248,7 +249,7 @@ impl Guard {
     pub fn check_document(&self, tab: Option<&TabView>) -> Result<(), String> {
         match tab {
             None => Err("The active assistant document tab is no longer open.".into()),
-            Some(tab) if tab.instance != self.instance => Err(
+            Some(tab) if tab.tab_id != self.tab_id || tab.instance != self.instance => Err(
                 "Another document replaced the active assistant document before the internal EVB MCP request completed."
                     .into(),
             ),
@@ -260,7 +261,7 @@ impl Guard {
     pub fn check(&self, tab: Option<&TabView>, command: &Command) -> Result<(), Failure> {
         self.check_document(tab)?;
         match tab {
-            Some(tab) if command.edits() && tab.content != self.content => Err(Failure {
+            Some(tab) if (command.edits() || command.saves_over()) && tab.content != self.content => Err(Failure {
                 message: "The document changed since this was planned, for example by an edit of the user. Nothing was done. Read what you need again, then repeat the request."
                     .into(),
                 successor: Some(tab.guard()),
@@ -306,7 +307,7 @@ impl Command {
         }
     }
 
-    /// A Save has no plan that could be stale: it writes what the document says.
+    /// Whether this action edits the document rather than publishing it.
     pub fn edits(&self) -> bool {
         matches!(
             self,
@@ -438,6 +439,7 @@ pub mod double {
             pane_id: Some("pane-1".into()),
             file_name: Some(name.into()),
             path: Some(PathBuf::from(format!("/books/{name}"))),
+            picture_source: false,
             kind: Kind::Pdf,
             undo: None,
             dirty: false,
@@ -553,10 +555,10 @@ pub mod double {
                 } => {
                     let writes = !dry_run && Fake::WRITES.contains(&id.as_str());
                     if writes
-                        && matches!(
+                        && (matches!(
                             id.as_str(),
                             "bookmarks.delete_batch" | "bookmarks.set_style"
-                        )
+                        ) || (id == "bookmarks.update" && input.get("items").is_some()))
                     {
                         use crate::assistant::mcp::bookmarks::{Outline, write};
                         let mut items = self.bookmarks.lock().unwrap();
@@ -600,7 +602,7 @@ pub mod double {
             let overrides = self.page_texts.lock().unwrap();
             let unavailable = self.unavailable_pages.lock().unwrap();
             let incomplete = self.incomplete_pages.lock().unwrap();
-            Ok(pages
+            let result = pages
                 .iter()
                 .map(|&p| {
                     if unavailable.contains(&p) {
@@ -625,7 +627,11 @@ pub mod double {
                         incomplete_text: incomplete.contains(&p),
                     }
                 })
-                .collect())
+                .collect();
+            if let Some(user) = self.after_page_read.lock().unwrap().take() {
+                user(&mut self.view.lock().unwrap());
+            }
+            Ok(result)
         }
 
         fn read_page_data(&self, _: &TabView, page: u64, _: &Cancel) -> Result<Value, String> {

@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Utiliser la sortie mixte',
             delete: 'Supprimer la zone sélectionnée',
             resizeHandle: 'Redimensionner la zone depuis le {direction}',
+            added: 'Zone ajoutée. Utilisez les flèches pour la déplacer.',
             zoneLabel: 'Zone {number} : {kind}',
             corners: {
                 nw: 'coin supérieur gauche',
@@ -487,6 +488,8 @@ export default {
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',
             timeout: 'Le nettoyage du scan a dépassé le délai. Réessayez.',
             panic: 'Le moteur natif de nettoyage du scan a échoué de manière inattendue.',
+            omittedAnswers:
+                'Le nettoyage du scan a été interrompu car le PDF pourrait conserver des réponses aux formulaires des pages exclues.',
             nativeFailure: 'Le moteur natif de nettoyage du scan n’a pas pu terminer l’opération.',
             toolsUnavailable: 'Les outils nécessaires au nettoyage du scan ne sont pas disponibles sur ce système.',
             temporaryFolderUnavailable:
@@ -765,6 +768,17 @@ export default {
         signInRequired: 'Connectez-vous à cette instance pour envoyer un message.',
         preparingImages: 'Préparation des images…',
         sending: 'Envoi…',
+        waitingCount: plural({
+            one: '{count} en attente',
+            other: '{count} en attente',
+        }),
+        cancelWaiting: 'Retirer le message en attente',
+        keptDrafts: plural({
+            one: '{count} brouillon conservé',
+            other: '{count} brouillons conservés',
+        }),
+        restoreDraft: 'Restaurer',
+        dismissKeptDraft: 'Supprimer le brouillon conservé',
         emptyDraft: 'Écrivez un message ou joignez une image.',
         copyFailed: 'Échec de la copie. Réessayez.',
         copyCode: 'Copier le code',
@@ -924,6 +938,7 @@ export default {
         copyMessageCopied: 'Copié',
         working: 'En cours',
         toolPhaseFailed: 'Échec',
+        toolPhaseUnconfirmed: 'Non confirmé',
         turnRetry: 'Réessayer',
         changeModel: 'Changer de modèle',
         work: {
@@ -932,6 +947,7 @@ export default {
             inspectActive: 'Vérification du texte du document',
             inspectDone: 'Texte du document vérifié',
             readActive: 'Lecture du document',
+            readFailed: 'Impossible de lire le document',
             readDone: 'Document lu',
             searchActive: 'Recherche dans le document',
             searchDone: 'Recherche dans le document terminée',
@@ -949,6 +965,11 @@ export default {
             toolDone: 'Outil utilisé',
             reasoningActive: 'Réflexion',
             reasoningDone: 'Réflexion terminée',
+            phaseReadingPages: 'Lecture des pages',
+            phaseCheckingPageNumbers: 'Vérification des numéros de page',
+            phaseMatchingContents: 'Correspondance avec la table des matières',
+            phaseAddingBookmarks: 'Ajout des signets',
+            phaseSaving: 'Enregistrement du document',
             steps: plural({
                 one: '{count} étape',
                 other: '{count} étapes',
@@ -1131,6 +1152,8 @@ export default {
         auto: 'Auto',
         reset: 'Réinitialiser',
         paragraph: 'Paragraphe {number}',
+        previousCorrection:
+            'Le texte ou la mise en page a changé. Votre correction précédente est conservée ici et vous pouvez la copier. Supprimez-la pour modifier le nouveau texte.',
         copyParagraph: 'Copier le paragraphe actif',
         lines: 'Copier avec les sauts de ligne',
         paragraphs: 'Copier en paragraphes',
@@ -1157,6 +1180,7 @@ export default {
     annotations: {
         externalLink: 'Lien vers {url}',
         internalLink: 'Lien vers un autre endroit de ce document',
+        noClipboardImage: 'Le presse-papiers ne contient aucune image prise en charge.',
         clipboardImageReadBlocked:
             'Le navigateur a bloqué la lecture du presse-papiers. Appuyez sur Ctrl+V (⌘V sur Mac) pour coller l’image.',
         toolDefaults: 'Paramètres de l’outil',
@@ -1862,6 +1886,7 @@ export default {
             claudeMissing:
                 'Claude Code est introuvable. Installez Claude Code ou indiquez l’exécutable claude de cette instance dans les paramètres.',
             piMissing: 'Pi est introuvable. Installez Pi ou indiquez l’exécutable pi de cette instance dans les paramètres.',
+            signInConfiguredFolder: 'Connectez-vous à l’aide du dossier de compte configuré pour ce fournisseur, puis actualisez l’état.',
             codexSignIn: 'Codex CLI n’est pas authentifié. Exécutez `{command} login` puis actualisez l’état.',
             codexSignInHome:
                 'Codex CLI n’est pas authentifié. Exécutez `{command} login` avec CODEX_HOME défini sur {home} puis actualisez l’état.',
@@ -2423,6 +2448,7 @@ export default {
             other: 'Supprimer {count} signets sélectionnés',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Signets déplacés',
         removed: 'Signet supprimé',
         removedMany: plural({
             one: '{count} signet supprimé',
@@ -2480,6 +2506,7 @@ export default {
         scriptDisabled: 'Certains scripts du document ont été désactivés.',
         visibilityDisabled: 'Certaines actions de visibilité des champs ont été désactivées.',
         keystrokeDisabled: 'Certains filtres de saisie ont été désactivés.',
+        fieldDetached: 'Certains champs du formulaire ne sont plus modifiables.',
         importDisabled: 'L’importation de données de formulaire a été désactivée.',
         deletePages: 'Supprimer les pages',
         extractPages: 'Extraire vers un nouveau PDF',
@@ -2699,6 +2726,8 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
+        agentMcpTokenPrivate:
+            'Le MCP externe est désactivé car Windows n’a pas pu protéger la clé d’accès. Utilisez un dossier NTFS accessible en écriture pour votre profil.',
         agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
         agentMcpEntryKept:
             'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
@@ -3076,8 +3105,8 @@ export default {
             fileBusy: 'Un fichier de ce dossier est utilisé par un autre programme. Fermez ce programme et relancez l’export.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou exportez vers un autre disque.',
             writeFailed: 'Les fichiers n’ont pas pu être écrits. Vérifiez le dossier et l’espace libre, puis relancez l’export.',
-            originalKept:
-                '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
+            partialBatch: 'Fichiers exportés : {complete}. Fichiers manquants ou non vérifiés : {missing}.',
+            originalKept: 'Le fichier {file} a été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
                 'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
             unfinishedFile:

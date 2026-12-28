@@ -255,6 +255,7 @@ fn ocr_snapshot(
         }
         Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
         Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
+        Status::Running(crate::ocr::run::Phase::FinishPicture) => ("waiting", 0, 0),
         Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
         Status::Applying => ("applying", 0, 0),
         _ => ("idle", 0, 0),
@@ -324,16 +325,12 @@ impl Viewer {
         )
     }
 
-    /// `describeSelectedPagePayload`: the one-based pages a page command acts on.
-    fn agent_selection(&self) -> Value {
-        json!({"selectedPages": self.page_targets().pages.iter().map(|p| p + 1).collect::<Vec<_>>()})
-    }
-
     pub(super) fn agent_rotate(
         &mut self,
         clockwise: bool,
         plan: super::rotation::Rotation,
         generation: u64,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -343,6 +340,7 @@ impl Viewer {
             Action::RotatePagesCounterclockwise
         };
         self.agent_page_op(
+            turn,
             action,
             plan.reply(),
             window,
@@ -361,6 +359,7 @@ impl Viewer {
     /// answer is the operation's own end, not what the document says later.
     fn agent_page_op(
         &mut self,
+        turn: &super::Turn,
         action: Action,
         payload: Value,
         window: &mut Window,
@@ -377,10 +376,13 @@ impl Viewer {
             Action::ExtractPages => EXTRACTION_TIMEOUT,
             _ => PAGE_OP_TIMEOUT,
         };
-        let (receipt, wait, commit) = PageReceipt::new(payload, timeout);
+        let (mut receipt, wait, commit) = PageReceipt::new(payload, timeout);
+        receipt.turn = turn.clone();
         if self.editor.composing() {
             self.after_note(window, cx, move |viewer, window, cx| {
-                start(viewer, receipt, window, cx)
+                if !receipt.stale(viewer, cx) {
+                    start(viewer, receipt, window, cx)
+                }
             });
         } else {
             start(self, receipt, window, cx);
@@ -388,19 +390,21 @@ impl Viewer {
         Ok(Run::Change(wait, commit))
     }
 
-    /// Runs `action`, a Save that takes the pending receipt, and waits for how it ends.
+    /// Runs `action`, a Save with its own receipt, and waits for how it ends.
     fn agent_save_wait(
         &mut self,
         action: Action,
         unfinished: &'static str,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Wait, String> {
-        let (receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
-        self.editor.pending_agent_save = Some(receipt);
-        let dispatched = self.agent_dispatch(action, window, cx);
-        drop(self.editor.pending_agent_save.take());
-        dispatched.map(|()| wait)
+        let (mut receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
+        receipt.turn = turn.clone();
+        let target = self.agent_enabled(action, window, cx)?;
+        let origin = (super::Origin::Agent, Some(receipt), None);
+        self.dispatch_for(action, origin, target, None, window, cx);
+        Ok(wait)
     }
 
     fn agent_export_wait(
@@ -670,6 +674,7 @@ impl Viewer {
         &mut self,
         id: &str,
         input: &Map<String, Value>,
+        turn: &super::Turn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -688,13 +693,14 @@ impl Viewer {
             "file.save_as" => Ok(Run::Wait(self.agent_save_wait(
                 Action::Reader(Reader::SaveAs),
                 "Save As did not complete.",
+                turn,
                 window,
                 cx,
             )?)),
             "file.repair_save" => {
                 let unfinished = "Repair save did not complete.";
                 let Wait { mut poll, timeout } =
-                    self.agent_save_wait(Action::RepairAndSave, unfinished, window, cx)?;
+                    self.agent_save_wait(Action::RepairAndSave, unfinished, turn, window, cx)?;
                 let viewer = cx.entity();
                 Ok(Run::Wait(Wait {
                     poll: Box::new(move |cx| {
@@ -745,31 +751,28 @@ impl Viewer {
             }
             "export.images" => self.agent_export_wait(Action::ExportImages, window, cx),
             "export.multi_page_tiff" => self.agent_export_wait(Action::ExportTiff, window, cx),
-            "page_ops.delete_selected" => {
-                let payload = self.agent_selection();
+            "page_ops.delete_selected" | "page_ops.extract_selected" => {
+                let targets = self.selected_page_targets();
+                if targets.pages.is_empty() {
+                    return Err("Select pages before running this action.".into());
+                }
+                let payload = json!({"selectedPages": targets.pages.iter().map(|p| p + 1).collect::<Vec<_>>()});
+                let delete = id == "page_ops.delete_selected";
+                let action = if delete {
+                    Action::DeletePages
+                } else {
+                    Action::ExtractPages
+                };
                 self.agent_page_op(
-                    Action::DeletePages,
+                    turn,
+                    action,
                     payload,
                     window,
                     cx,
-                    |viewer, receipt, _, cx| {
-                        let targets = viewer.selected_page_targets();
-                        if !targets.pages.is_empty() {
+                    move |viewer, receipt, window, cx| {
+                        if delete {
                             viewer.delete_pages(targets, Some(receipt), cx);
-                        }
-                    },
-                )
-            }
-            "page_ops.extract_selected" => {
-                let payload = self.agent_selection();
-                self.agent_page_op(
-                    Action::ExtractPages,
-                    payload,
-                    window,
-                    cx,
-                    |viewer, receipt, window, cx| {
-                        let targets = viewer.selected_page_targets();
-                        if !targets.pages.is_empty() {
+                        } else {
                             viewer.request_extract_pages(targets, Some(receipt), window, cx);
                         }
                     },
@@ -786,13 +789,14 @@ impl Viewer {
                         ));
                     }
                 };
+                let shown = self.shown_generation();
                 self.agent_page_op(
+                    turn,
                     Action::InsertPagesAfter,
                     json!({}),
                     window,
                     cx,
                     move |viewer, receipt, _, cx| {
-                        let shown = viewer.shown_generation();
                         viewer.insert_pages_at(after, false, shown, Some(receipt), cx);
                     },
                 )
@@ -809,10 +813,14 @@ impl Viewer {
                 } else {
                     (None, json!({"pages": pages, "cropRemoved": true}))
                 };
-                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, _, cx| {
-                    let shown = viewer.shown_generation();
+                let shown = self.shown_generation();
+                let start = move |viewer: &mut Viewer,
+                                  receipt,
+                                  _: &mut Window,
+                                  cx: &mut Context<Viewer>| {
                     viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
-                })
+                };
+                self.agent_page_op(turn, crop, payload, window, cx, start)
             }
             "page_ops.convert_to_pdf" => {
                 if self.agent_djvu() {
@@ -1205,6 +1213,119 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn deleting_a_sheet_retires_its_card_even_if_the_next_note_has_the_same_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::pilot_edit::{NoteDraft, PilotEdit, page_process_tests::write_pdf};
+        use crate::shell::commands::Origin;
+        use crate::viewport::tab::tests::{install, test_options};
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+        install(cx, Some(dir.path().to_owned()), Some(store));
+        cx.update(crate::field::install);
+        let path = dir.path().join("notes.pdf");
+        write_pdf(&path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [5 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [30 500 50 520] /NM (N) /Contents (Alpha) >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 4 0 R /Rect [30 500 50 520] /NM (N) /Contents (Beta) >>".into(),
+        ]);
+        let (view, cx) = cx
+            .add_window_view(|window, cx| Viewer::new(test_options(), "notes".into(), window, cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| v.open_path(path.clone(), cx));
+        });
+        let settle = |cx: &mut gpui::VisualTestContext, pages: usize| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                if cx.read(|cx| {
+                    let v = view.read(cx);
+                    v.pages().len() == pages
+                        && v.editable()
+                        // Start stays, and Save with it off, until the first page is painted.
+                        && !v.keeping_start_while_opening(cx)
+                        && !v.reopening()
+                        && v.shared().is_some_and(|s| {
+                            let doc = s.read(cx);
+                            !doc.saving
+                                && doc.generation == v.shown_generation()
+                                && doc.pages_blocked().is_none()
+                        })
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "waiting for {pages} pages");
+                std::thread::yield_now();
+            }
+        };
+        let open = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let (_, edits) = v.edit_snapshot().unwrap();
+                    let note = NoteDraft::editing(edits.get("N").unwrap()).unwrap();
+                    assert_eq!(note.text, expected);
+                    v.edit_draft(note, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let save = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.run_action(Action::Reader(Reader::Save), Origin::Keyboard, window, cx);
+                })
+            });
+        };
+        settle(cx, 2);
+        open(cx, "Alpha");
+        cx.simulate_input("!");
+        save(cx);
+        settle(cx, 2);
+        assert_eq!(
+            PilotEdit::read_annotations(&path).unwrap()[0].fields["contents"],
+            "Alpha!"
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).open_note_texts(cx)), ["Alpha!"]);
+        let _receipt = cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.rail.selection.toggle(1);
+                v.agent_action("page_ops.delete_selected", &Map::new(), false, window, cx)
+                    .unwrap()
+            })
+        });
+        settle(cx, 1);
+        assert!(cx.read(|cx| view.read(cx).open_note_texts(cx)).is_empty());
+        open(cx, "Beta");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        });
+        assert_eq!(cx.read(|cx| view.read(cx).open_note_texts(cx)), ["Beta"]);
+
+        for (redo, pages, expected) in [(false, 2, "Alpha!"), (true, 1, "Beta")] {
+            cx.update(|_, cx| view.update(cx, |v, cx| v.history(redo, cx)));
+            settle(cx, pages);
+            assert!(cx.read(|cx| view.read(cx).open_note_texts(cx)).is_empty());
+            open(cx, expected);
+        }
+        save(cx);
+        settle(cx, 1);
+        let notes = PilotEdit::read_annotations(&path).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].fields["contents"], "Beta");
     }
 
     /// Starts the assistant's Save As and returns its pending answer.

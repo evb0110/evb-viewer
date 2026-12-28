@@ -137,6 +137,20 @@ fn infer_step_precision(step: f64) -> u8 {
     }
 }
 
+pub(crate) fn digit(c: char) -> char {
+    match c {
+        // Both decimal blocks start at a multiple of 16.
+        '٠'..='٩' | '۰'..='۹' => char::from(b'0' + (c as u8 & 15)),
+        _ => c,
+    }
+}
+
+/// Integer page fields accept digits only, never signs, decimals or exponents.
+pub(crate) fn page_digits(text: &str) -> Option<String> {
+    let digits: String = text.chars().filter(|&c| c != '٬').map(digit).collect();
+    digits.bytes().all(|b| b.is_ascii_digit()).then_some(digits)
+}
+
 /// Parses a user-typed number accepting both `.` and `,` as decimal separator,
 /// optional leading `+`/`-`/`−`, grouping spaces, and an optional trailing unit suffix.
 pub fn parse_localized_number(raw: &str, unit_suffix: Option<&str>) -> Option<f64> {
@@ -151,11 +165,11 @@ pub fn parse_localized_number(raw: &str, unit_suffix: Option<&str>) -> Option<f6
     }
     let cleaned: String = text
         .chars()
-        .filter(|c| !matches!(c, ' ' | '\u{00a0}' | '\u{202f}'))
+        .filter(|c| !matches!(c, ' ' | '\u{00a0}' | '\u{202f}' | '٬'))
         .map(|c| match c {
-            ',' => '.',
+            ',' | '٫' => '.',
             '\u{2212}' => '-',
-            other => other,
+            other => digit(other),
         })
         .collect();
     let parsed = cleaned.parse::<f64>().ok()?;
@@ -1136,6 +1150,18 @@ mod tests {
     use super::*;
     use crate::shell::catalog::language;
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
+
+    #[test]
+    fn arabic_and_persian_numbers_keep_page_and_decimal_rules() {
+        assert_eq!(parse_localized_number("١٢٫٥ mm", Some("mm")), Some(12.5));
+        assert_eq!(parse_localized_number("−۱٬۲۳۴٫۵", None), Some(-1234.5));
+        assert_eq!(parse_localized_number("۱۲٫۳٫۴", None), None);
+        let labels = crate::page_labels::PageLabels::default();
+        assert_eq!(labels.find("۱۲", 12), Some(12));
+        assert_eq!(labels.find("١٢٫٥", 13), None);
+        assert_eq!(labels.find("١٣", 12), None);
+        assert_eq!(crate::page_range::ends("٢–۵", 5), Some((2, 5)));
+    }
 
     #[test]
     fn parses_decimal_comma_dot_minus_and_unit_suffix() {

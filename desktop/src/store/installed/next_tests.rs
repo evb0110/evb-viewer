@@ -129,7 +129,10 @@ impl Pair {
         exports: &mut Recovered,
     ) -> io::Result<Option<Notice>> {
         let mut chosen = Chosen::find_in(&self.profile, None, &self.state)?;
-        run_in(&self.next, &self.profile, &mut chosen, free, exports).map(|import| import.notice)
+        let mut handover = Exports::default();
+        let result = run_in(&self.next, &self.profile, &mut chosen, free, &mut handover);
+        *exports = crate::output::recover(handover.roots.iter().map(PathBuf::as_path));
+        result.map(|import| import.notice)
     }
 
     /// The documents that do not simply open: the start leaves them out, or their file is another version.
@@ -390,7 +393,7 @@ fn run_reports_newest_placed_takeover_receipt() {
         &empty.profile,
         &mut chosen,
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     assert_eq!(none.takeover_receipt, None);
@@ -402,7 +405,7 @@ fn run_reports_newest_placed_takeover_receipt() {
         &pair.profile,
         &mut chosen,
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     let id = pair.records()[0]["id"].as_str().unwrap().to_owned();
@@ -415,7 +418,7 @@ fn run_reports_newest_placed_takeover_receipt() {
         &pair.profile,
         &mut chosen,
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     assert_eq!(later.takeover_receipt.as_deref(), Some(id.as_str()));
@@ -1307,12 +1310,90 @@ fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
             let pair = Pair::filled();
             let before = files(&pair.next);
             let cut = Cut::new(pair.base.join("out"), &pair.next.join(place), at);
-            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            let mut exports = Recovered::default();
+            let notice = pair.run_exports(plenty, &mut exports).unwrap();
+            assert!(matches!(notice, Some(Notice::Moved(_))));
             assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
-            pair.assert_moved(&before);
+            acknowledge(&pair.profile, &pair.asides());
+            exports.told();
+            let left = if place.is_empty() {
+                "export-recovery"
+            } else {
+                "document-store/export-recovery"
+            };
+            pair.assert_moved_with_left(&before, &[left]);
             assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
         }
     }
+}
+
+#[test]
+fn a_failed_next_move_hands_the_actual_locked_folder_to_export_recovery() {
+    for moved in [false, true] {
+        let pair = Pair::filled();
+        let out = pair.base.join("out");
+        Cut::new(
+            out.clone(),
+            &pair.next.join("document-store"),
+            "export-installed",
+        );
+        let next = pair.next.clone();
+        hooks::on("next-rename", move || {
+            if moved {
+                let id = fs::read_to_string(next.join("moved-to-evb-viewer"))?;
+                fs::rename(
+                    &next,
+                    next.with_file_name(format!("EVB Viewer Next moved {id}")),
+                )?;
+            }
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        let mut exports = Exports::default();
+        let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+        assert!(run_in(&pair.next, &pair.profile, &mut chosen, plenty, &mut exports).is_err());
+        hooks::clear();
+        let folder = if moved {
+            pair.asides().remove(0)
+        } else {
+            pair.next.clone()
+        };
+        let lock = File::open(folder.join("native-instance.lock")).unwrap();
+        assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        let recovered = crate::output::recover(exports.roots.iter().map(PathBuf::as_path));
+        assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
+        assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"first");
+        // The start that failed also holds the store it had chosen.
+        drop((exports, chosen));
+        lock.try_lock().unwrap();
+        lock.unlock().unwrap();
+        drop(lock);
+        pair.run().unwrap();
+        assert_eq!(pair.asides().len(), 1);
+    }
+}
+
+#[test]
+fn importing_next_does_not_wait_out_a_silent_export_drive() {
+    use crate::store::reach::drills;
+    let pair = Pair::filled();
+    let out = pair.base.join("out");
+    Cut::new(
+        out.clone(),
+        &pair.next.join("document-store"),
+        "export-installed",
+    );
+    let target = out.canonicalize().unwrap().join("old.tif");
+    let drive = drills::Dead::in_reads(&target);
+    let mut exports = Exports::default();
+    let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let import = run_in(&pair.next, &pair.profile, &mut chosen, plenty, &mut exports).unwrap();
+    drive.answer();
+    drills::next_start(&target);
+    assert!(matches!(import.notice, Some(Notice::Moved(_))));
+    let recovered = crate::output::recover(exports.roots.iter().map(PathBuf::as_path));
+    assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
+    assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
+    assert_eq!(fs::read(target).unwrap(), b"first");
 }
 
 /// The last versions of Next write records without the contents of the files.
@@ -1332,19 +1413,15 @@ fn a_cut_export_of_an_older_next_is_settled_too() {
             let aside = pair.asides()[0].clone();
             assert!(exports.problems.is_empty(), "{at} in {place:?}");
             assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
-            let mut left = Vec::new();
+            let left = [if place.is_empty() {
+                "export-recovery"
+            } else {
+                "document-store/export-recovery"
+            }];
+            assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
             if at == "s4-displaced" {
                 assert!(exports.kept.is_empty());
-                assert_eq!(notice, Some(Notice::Moved(vec![])));
             } else {
-                // Until the window shows the new name, only the receipt and its owner
-                // accompany the original profile. The import records that location.
-                assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
-                left.push(if place.is_empty() {
-                    "export-recovery"
-                } else {
-                    "document-store/export-recovery"
-                });
                 let mut pending = files(&aside);
                 assert_eq!(
                     pending.remove(&journal.join(crate::jobs::scratch::OWNER_FILE)),
@@ -1408,6 +1485,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
                 let mut exports = Recovered::default();
                 pair.run_exports(plenty, &mut exports).unwrap();
                 assert_eq!(exports.notices(&strings).len(), told, "{at}");
+                exports.told();
                 assert!(exports.problems.is_empty(), "{:?}", exports.problems);
                 assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
                 assert_eq!(Cut::record(&store), None);
@@ -1512,7 +1590,12 @@ fn a_backup_of_next_with_a_cut_export_brings_nothing_twice() {
         assert!(pair.run().unwrap());
         let work = work_in(&pair.root);
         copy_tree(&backup, &pair.next);
-        assert!(!pair.run().unwrap(), "{at}");
+        // Only the export record, which is settled after the move, stays aside for the notice.
+        let Some(Notice::Moved(left)) = pair.run_with(plenty).unwrap() else {
+            panic!("{at}");
+        };
+        assert_eq!(left.len(), 1, "{at}");
+        assert!(pair.asides().contains(&left[0]), "{at}");
         assert_eq!(work_in(&pair.root), work, "{at}");
         assert_eq!(cut.files(), cut.settled(), "{at}");
     }
@@ -1977,7 +2060,7 @@ fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
         &pair.profile,
         &mut Chosen::find_in(&pair.profile, None, &pair.state).unwrap(),
         plenty,
-        &mut Recovered::default(),
+        &mut Exports::default(),
     )
     .unwrap();
     assert!(
@@ -2758,6 +2841,79 @@ fn an_unreadable_next_profile_blocks_completion() {
 }
 
 #[test]
+fn directory_only_checkpoint_survives_until_native_handoff() {
+    let pair = Pair::filled();
+    let source = pair.next.join("document-store");
+    working_copy(&source, "spare", &pair.base.join("spare.pdf"));
+    let bytes =
+        br#"{"version":1,"tabs":{"unshown":{"directory":"spare","view":null}},"layout":null}"#;
+    write(&source.join("workspaces/directory-only.json"), bytes);
+    assert!(pair.run().unwrap());
+    assert_eq!(pair.records()[0]["left"], json!([]));
+    let path = pair.root.join("workspaces/directory-only.json");
+    let checked = inspection::inspect(&pair.root);
+    assert!(checked.unread_windows.is_empty());
+    assert!(checked.named.contains("spare"));
+
+    // A malformed directory in the same shape is still damaged.
+    let broken = pair.root.join("workspaces/broken.json");
+    write(
+        &broken,
+        br#"{"version":1,"tabs":{"t":{"directory":"../outside"}},"layout":null}"#,
+    );
+    let chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
+    let started = prepare_in(&pair.profile, chosen, &build, plenty).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(!broken.exists());
+    let store = Store {
+        root: pair.root.clone(),
+        refused: started.refused.clone().into(),
+        owner: None,
+    };
+    let checkpoints = Checkpoints::new(store);
+    let claim = checkpoints.plan_claim().unwrap();
+    assert!(claim.taken.iter().any(|owner| owner == "directory-only"));
+    assert!(
+        claim
+            .windows
+            .iter()
+            .any(|w| w.directories.values().any(|id| id == "spare"))
+    );
+    assert!(
+        claim
+            .windows
+            .iter()
+            .all(|w| !w.directories.contains_key("unshown"))
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let heirs = &claim.heirs["directory-only"];
+    assert_eq!(heirs.len(), 1);
+    let mut heir = claim.windows[heirs[0]].clone();
+    heir.workspace.restoring = true;
+    for tab in &mut heir.workspace.tabs {
+        tab.holders += 1;
+    }
+    checkpoints.write("heir", &heir).unwrap();
+    // A crash after writing the replacement, before retiring the old owner.
+    let after_crash = checkpoints.plan_claim().unwrap();
+    assert_eq!(
+        after_crash
+            .windows
+            .iter()
+            .flat_map(|w| w.directories.values())
+            .filter(|id| *id == "spare")
+            .count(),
+        1
+    );
+    assert_eq!(after_crash.heirs["directory-only"].len(), 1);
+    checkpoints
+        .hand_over("directory-only", &["heir".into()])
+        .unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
 fn what_could_not_move_is_named() {
     let pair = Pair::filled();
     let store = pair.next.join("document-store");
@@ -2938,7 +3094,7 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         let before = files(&pair.next);
         let mut chosen =
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
-        let mut exports = Recovered::default();
+        let mut exports = Exports::default();
         let free = plenty;
         let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports)
             .unwrap()

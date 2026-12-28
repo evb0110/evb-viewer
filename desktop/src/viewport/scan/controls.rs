@@ -137,6 +137,7 @@ pub(super) struct ScanControlsUi {
     synced_thickness: i8,
     live_thickness: Option<i8>,
     output_info_popover: Entity<Popover>,
+    output_info_focus: gpui::FocusHandle,
     doc_placement_popover: Entity<Popover>,
     reset_doc_popover: Entity<Popover>,
 
@@ -190,6 +191,7 @@ struct ControlsHandles {
     thickness_slider: Entity<Slider>,
     live_thickness: Option<i8>,
     output_info_popover: Entity<Popover>,
+    output_info_focus: gpui::FocusHandle,
     doc_placement_popover: Entity<Popover>,
     reset_doc_popover: Entity<Popover>,
     page_layout: Entity<Select<PageLayout>>,
@@ -300,6 +302,7 @@ impl ScanControlsUi {
             thickness_slider: self.thickness_slider.clone(),
             live_thickness: self.live_thickness,
             output_info_popover: self.output_info_popover.clone(),
+            output_info_focus: self.output_info_focus.clone(),
             doc_placement_popover: self.doc_placement_popover.clone(),
             reset_doc_popover: self.reset_doc_popover.clone(),
             page_layout: self.page_layout.clone(),
@@ -1991,7 +1994,7 @@ impl Viewer {
                     if let Some(ui) = viewer.scan.controls_ui.as_mut() {
                         ui.synced_page_layout = Some(layout);
                     }
-                    viewer.scan_edit_scope(|p| p.layout_override = layout, cx);
+                    viewer.scan_edit_scope(|p| p.choose_layout(layout), cx);
                 },
             ));
             subs.push(cx.subscribe(
@@ -2079,6 +2082,7 @@ impl Viewer {
                 synced_thickness: options.thickness,
                 live_thickness: None,
                 output_info_popover,
+                output_info_focus: cx.focus_handle().tab_stop(true),
                 doc_placement_popover,
                 reset_doc_popover,
                 page_layout,
@@ -2453,7 +2457,7 @@ impl Viewer {
                     return;
                 }
                 document.scan.retry();
-                document.ensure_scan_detection(pages, cx);
+                document.open_scan(pages, cx);
             });
             cx.notify();
         }
@@ -2752,6 +2756,28 @@ impl Viewer {
             ));
 
         let body_content = match self.scan.settings_tab {
+            _ if self.shared().is_some_and(|d| d.read(cx).scan_verifying()) => {
+                let reason = if self
+                    .shared()
+                    .is_some_and(|d| d.read(cx).scan_verification_failed())
+                {
+                    Some("scanCleanup.detectAll.failed")
+                } else {
+                    self.scan_choices_loading
+                        .is_shown()
+                        .then_some("scanCleanup.runDisabled.loadingChoices")
+                };
+                div()
+                    .id("scan-review-wait")
+                    .text_color(theme.muted)
+                    .when_some(reason, |el, key| {
+                        let notice = strings.text(key).to_owned();
+                        el.debug_selector(|| "scan-review-wait".into())
+                            .message(Voice::Status, notice.clone())
+                            .child(notice)
+                    })
+                    .into_any_element()
+            }
             SettingsTab::Document => {
                 self.scan_document_tab(&options, &handles, &strings, theme, dark, scale, cx)
             }
@@ -2932,21 +2958,51 @@ impl Viewer {
             );
 
         let info_pop = handles.output_info_popover.clone();
+        let notice = t("scanCleanup.imageOnly");
+        let details = t("scanCleanup.details");
+        let tip = t("scanCleanup.rasterNotice");
         let output_details_trigger = div()
             .id("scan-output-details-btn")
+            .debug_selector(|| "scan-output-details-btn".into())
             .role(Role::Button)
-            .aria_label(SharedString::from(t("scanCleanup.details")))
+            .aria_label(SharedString::from(format!("{notice} {details}")))
+            .aria_expanded(info_pop.read(cx).is_open())
+            .keyboard_control(*theme)
+            .track_focus(&handles.output_info_focus)
+            .app_tooltip(tip.clone(), "")
+            .flex()
+            .items_start()
+            .gap(s(tokens::SPACE_SM))
             .text_size(s(tokens::TEXT_SIZE_KICKER))
             .line_height(relative(tokens::LINE_HEIGHT_BODY))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.primary)
-            .keyboard_control(*theme)
-            .hover(|st| st.underline())
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .text_color(theme.muted)
             .on_click(move |_, window, cx| {
                 info_pop.update(cx, |p, cx| p.toggle(window, cx));
             })
-            .child(t("scanCleanup.details"));
+            .child(
+                svg()
+                    .path("ph:info")
+                    .size(s(tokens::ICON_SIZE_XS))
+                    .flex_none()
+                    .mt(s(tokens::SPACE_2XS))
+                    .text_color(theme.dimmed),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_x(s(tokens::SPACE_MD))
+                    .child(div().max_w_full().whitespace_normal().child(notice))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.primary)
+                            .child(details),
+                    ),
+            );
 
         let output_note = if lossless {
             t("scanCleanup.output.losslessDisabledOptions")
@@ -2989,48 +3045,17 @@ impl Viewer {
             )
             .when(!lossless, |el| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(s(tokens::SPACE_SM))
-                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                        .text_color(theme.muted)
-                        .child(
-                            svg()
-                                .path("ph:info")
-                                .size(s(tokens::ICON_SIZE_XS))
-                                .flex_none()
-                                .mt(s(tokens::SPACE_2XS))
-                                .text_color(theme.dimmed),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_x(s(tokens::SPACE_MD))
-                                .child(
-                                    div()
-                                        .max_w_full()
-                                        .whitespace_normal()
-                                        .child(t("scanCleanup.imageOnly")),
-                                )
-                                .child(
-                                    popover(
-                                        &handles.output_info_popover,
-                                        "scan-output-info-popover",
-                                        t("scanCleanup.details"),
-                                        output_details_trigger,
-                                        output_info_body,
-                                        cx,
-                                    )
-                                    .side(PopoverSide::Bottom)
-                                    .align(PopoverAlign::Center),
-                                ),
-                        ),
+                    popover(
+                        &handles.output_info_popover,
+                        "scan-output-info-popover",
+                        t("scanCleanup.details"),
+                        output_details_trigger,
+                        output_info_body,
+                        cx,
+                    )
+                    .focus_tooltip(&handles.output_info_focus, tip)
+                    .side(PopoverSide::Bottom)
+                    .align(PopoverAlign::Center),
                 )
             });
 
@@ -4027,9 +4052,10 @@ impl Viewer {
 
         // --- 2. Page Findings (ScanCleanupPageFindings) ---
         if !is_multi {
-            let current_findings = findings::page_findings(
+            let current_findings = findings::for_page(
+                options,
+                page,
                 current_record.as_ref(),
-                &page_override,
                 current_size.as_ref(),
             );
             if !current_findings.is_empty() {
@@ -4249,7 +4275,7 @@ impl Viewer {
                         true,
                         Some(Box::new(move |_, _, cx| {
                             viewer_layout_reset.update(cx, |viewer, cx| {
-                                viewer.scan_edit_scope(|p| p.layout_override = default_layout, cx);
+                                viewer.scan_edit_scope(|p| p.choose_layout(default_layout), cx);
                             });
                         })),
                         strings,
@@ -5380,10 +5406,10 @@ mod tests {
                 viewer.scan_edit(
                     |o| {
                         o.edit_page(1, |p| {
+                            p.rotate_to(90);
                             p.layout_override = PageLayout::KeepLeft;
                             p.margins_mm = Some(Margins::all(15.));
                             p.output_mode_override = Some(OutputMode::Bw);
-                            p.rotate_to(90);
                         })
                     },
                     cx,
@@ -5444,6 +5470,7 @@ mod tests {
         }
         let path = dir.join("sample.pdf");
         let document = DocumentWrite {
+            review: "test".into(),
             file: FileId::of(&path).unwrap(),
             path,
             sha256: None,
@@ -6155,6 +6182,191 @@ mod tests {
                 "scan rail paint must drain viewer.closing caches"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn restoring_a_review_offers_navigation_before_edits(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-review-wait", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        cx.run_until_parked();
+        crate::viewport::NO_LOADING_INDICATORS.set(true);
+        for (step, state) in [
+            LoadState::Loading,
+            LoadState::Failed,
+            LoadState::Failed,
+            LoadState::Loaded,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ready = state == LoadState::Loaded;
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.shared().unwrap().clone().update(cx, |doc, _| {
+                        doc.start_scan_review((!ready).then(|| ("digest".into(), "{}".into())), "");
+                        doc.scan.load_state = state;
+                    });
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("scan-row-label-1").is_some());
+            if state == LoadState::Loading {
+                assert!(cx.debug_bounds("scan-review-wait").is_none());
+                crate::viewport::NO_LOADING_INDICATORS.set(false);
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer
+                            .scan_choices_loading
+                            .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+            }
+            assert_eq!(cx.debug_bounds("scan-review-wait").is_some(), !ready);
+            for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
+                assert_eq!(
+                    cx.debug_bounds(control).is_some(),
+                    ready,
+                    "{state:?} {control}"
+                );
+            }
+            if state == LoadState::Failed {
+                let revision = |cx: &mut gpui::VisualTestContext| {
+                    cx.read(|cx| {
+                        view.read(cx)
+                            .shared()
+                            .unwrap()
+                            .read(cx)
+                            .scan
+                            .state_revision()
+                    })
+                };
+                let before = revision(cx);
+                let retry = cx.debug_bounds("scan-retry").unwrap();
+                if step == 1 {
+                    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+                } else {
+                    cx.update(|window, cx| {
+                        let handle = view
+                            .read(cx)
+                            .scan
+                            .toolbar_focus
+                            .as_ref()
+                            .unwrap()
+                            .inline_retry
+                            .clone();
+                        window.focus(&handle, cx);
+                    });
+                    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                    cx.simulate_event(gpui::KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    });
+                    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                }
+                cx.run_until_parked();
+                assert_ne!(revision(cx), before);
+            }
+        }
+        for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
+            let pos = cx.debug_bounds(control).unwrap().center();
+            cx.simulate_click(pos, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        let options = cx.read(|cx| view.read(cx).scan_options(cx));
+        assert!(options.page(1).excluded);
+        assert_eq!(
+            options.reading_order,
+            crate::scan::settings::ReadingOrder::Rtl
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_image_only_notice_opens_one_details_popover_by_mouse_or_keyboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-notice", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        cx.run_until_parked();
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        redraw(cx);
+        let trigger = cx.debug_bounds("scan-output-details-btn").unwrap();
+        let focus = cx.read(|cx| {
+            view.read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .output_info_focus
+                .clone()
+        });
+        cx.update(|window, cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            let name = format!(
+                "{} {}",
+                strings.text("scanCleanup.imageOnly"),
+                strings.text("scanCleanup.details")
+            );
+            let nodes = crate::ui::a11y_nodes(window);
+            assert_eq!(
+                nodes
+                    .values()
+                    .filter(|n| {
+                        n["aria"]["role"] == "Button"
+                            && n["aria"]["label"].as_str() == Some(name.as_str())
+                    })
+                    .count(),
+                1
+            );
+        });
+        // Press the icon, not the old Details link at the end of the text.
+        let icon = gpui::point(trigger.left() + px(5.), trigger.top() + px(6.));
+        cx.simulate_mouse_move(icon, None, Modifiers::none());
+        cx.executor()
+            .advance_clock(crate::ui::TOOLTIP_DELAY + std::time::Duration::from_millis(50));
+        redraw(cx);
+        assert!(cx.debug_bounds("app-tooltip-body").is_some());
+        cx.simulate_click(icon, Modifiers::none());
+        redraw(cx);
+        let content = "scan-output-info-popover-content";
+        assert!(cx.debug_bounds(content).is_some());
+        cx.simulate_keystrokes("escape");
+        redraw(cx);
+        assert!(cx.debug_bounds(content).is_none());
+
+        cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::none());
+        // Escape restores focus. Leave the trigger before tabbing back to it.
+        cx.simulate_keystrokes("shift-tab");
+        assert!(!cx.update(|window, _| focus.is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        redraw(cx);
+        assert!(cx.debug_bounds("app-tooltip-body").is_some());
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            redraw(cx);
+            assert!(cx.debug_bounds(content).is_some(), "{key}");
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert!(cx.debug_bounds(content).is_none());
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -7057,6 +7269,46 @@ mod reset_tests {
         workspace::document::SharedDocument,
     };
     use gpui::prelude::*;
+
+    #[gpui::test]
+    fn stable_auto_book_does_not_label_scan_one_changed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(crate::field::install);
+        for schema in [1, 2] {
+            let stored = serde_json::json!({
+                "schemaVersion":schema, "settings":{},
+                "documentOverrides": {hash.clone(): {
+                    "lastUsedAtMs": preferences::now_ms() - 6. * 86_400_000.,
+                    "overrides":{"1":{"excluded":false, "rotationDegrees":0,
+                        "layoutOverride":"auto", "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}
+                }}
+            });
+            std::fs::write(preferences::path(dir.path()), stored.to_string()).unwrap();
+            let shared = cx.update(|cx| {
+                cx.new(|cx| {
+                    let mut d = SharedDocument::new(path.clone(), revision.clone(), None, cx);
+                    d.adopt_grant(&grant);
+                    d
+                })
+            });
+            let (view, wc) = cx
+                .add_window_view(|window, cx| test_tab("auto", shared.clone(), &grant, window, cx));
+            wc.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+            wc.run_until_parked();
+            let options = wc.read(|cx| view.read(cx).scan_options(cx));
+            assert_eq!(options.layout_mode, super::LayoutMode::Auto);
+            assert!(
+                super::page_changed_fields(&options, &[options.page(1)], &super::Strings::new(0))
+                    .is_empty()
+            );
+        }
+    }
 
     #[gpui::test]
     fn unreadable_settings_are_explained_inside_scan_cleanup(cx: &mut gpui::TestAppContext) {

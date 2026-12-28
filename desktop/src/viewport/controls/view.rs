@@ -109,6 +109,30 @@ fn tabular_text_width(text: &str, scale: f32, window: &Window) -> f32 {
     )
 }
 
+/// A document can have a different short label on every sheet. Keep cold
+/// toolbar layout bounded, reserving the full slot if we cannot finish.
+fn printed_label_width(
+    labels: &crate::page_labels::PageLabels,
+    cap: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> f32 {
+    let mut width = 0.0_f32;
+    for (index, (label, page)) in labels.width_candidates().enumerate() {
+        if index == 64 {
+            return cap;
+        }
+        let label = label.trim();
+        if label.is_empty() || label == page.to_string() {
+            continue;
+        }
+        width = width.max(measure(label) + measure(&format!(" ({page})")));
+        if width >= cap {
+            return cap;
+        }
+    }
+    width
+}
+
 /// Reserved width of the zoom number button: fits the maximum zoom (`6400%` in
 /// the active locale) so `-` and `+` sit close and never move while zooming.
 fn zoom_field_width(strings: &crate::shell::catalog::Strings, scale: f32, window: &Window) -> f32 {
@@ -934,24 +958,12 @@ impl Viewer {
             {
                 *width
             } else {
-                let mut width = 0.0_f32;
-                for (label, page) in labels.width_candidates() {
-                    let label = label.trim();
-                    if label.is_empty() || label == page.to_string() {
-                        continue;
-                    }
-                    width = width.max(
-                        tabular_text_width(label, scale, window)
-                            + tabular_text_width(&format!(" ({page})"), scale, window),
-                    );
-                    if width >= cap_w {
-                        break;
-                    }
-                }
+                let width =
+                    printed_label_width(labels, cap_w, |s| tabular_text_width(s, scale, window));
                 *cache = Some((labels.clone(), scale, scale_factor_bits, width));
                 width
             };
-            widest.min(cap_w).max(ordinal_min_w).max(digit_w)
+            widest.max(ordinal_min_w).max(digit_w)
         } else {
             digit_w
         };
@@ -5192,7 +5204,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+    fn back_returns_to_the_start_of_the_sheet_when_the_indicator_advances(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::workspace::navigation;
@@ -5239,7 +5251,18 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
                 let back = Action::Reader(Command::NavigateBack);
-                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+                assert!(back.state(viewer.focus_state(window, cx)).enabled);
+            });
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("Back to page \u{2068}2\u{2069}"));
+            let back = cx.debug_bounds("navigate-back").unwrap();
+            cx.simulate_click(back.center(), gpui::Modifiers::default());
+            settle(cx);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 2);
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                assert!(viewer.scroll.top <= rect.top + 1.);
             });
             if earlier {
                 let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
@@ -5249,7 +5272,12 @@ mod tests {
                 cx.run_until_parked();
                 assert_eq!(cx.read(|cx| view.read(cx).page), 1);
             } else {
-                assert!(cx.debug_bounds("navigate-back").is_none());
+                // Forward is possible now, so both buttons stay and Back is only disabled.
+                cx.update(|window, cx| {
+                    let back = Action::Reader(Command::NavigateBack);
+                    let focus = view.read(cx).focus_state(window, cx);
+                    assert!(!back.state(focus).enabled);
+                });
             }
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -7632,6 +7660,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn refusals(
+        view: &gpui::Entity<Viewer>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> std::rc::Rc<std::cell::RefCell<Vec<&'static str>>> {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = seen.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::CommandRefused(key) = event {
+                    events.borrow_mut().push(*key);
+                }
+            })
+            .detach()
+        });
+        seen
+    }
+
+    #[gpui::test]
+    fn paste_image_menu_answers_a_text_clipboard(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("paste-image-empty", cx);
+        let seen = refusals(&view, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("just text".into()));
+        let button = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-annotate")
+                .unwrap()
+                .1
+                .center()
+        });
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
+        assert_eq!(&*seen.borrow(), &["annotations.noClipboardImage"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zoom_buttons_offer_only_steps_that_change_scale(cx: &mut gpui::TestAppContext) {
+        use crate::layout::{ZOOM_MAX, ZOOM_MIN};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-limits", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        for scale in [ZOOM_MIN, 1., ZOOM_MAX] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.zoom = crate::viewport::Zoom::Manual(scale);
+                    cx.notify();
+                });
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let nodes = crate::ui::a11y_nodes(window);
+                for (action, enabled) in [
+                    (Action::ZoomOut, scale > ZOOM_MIN),
+                    (Action::Reader(Command::Zoom), scale < ZOOM_MAX),
+                ] {
+                    let label = text(cx, action.descriptor().1);
+                    let button = nodes
+                        .values()
+                        .find(|n| n["aria"]["label"] == label)
+                        .expect("zoom button");
+                    assert_eq!(
+                        button["aria"]["on_action"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v == "Click")),
+                        enabled,
+                        "{scale} {button}"
+                    );
+                }
+                let focus = view.read(cx).focus_state(window, cx);
+                for command in [Command::ActualSize, Command::FitWidth, Command::FitHeight] {
+                    assert!(Action::Reader(command).state(focus).enabled);
+                }
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn short_and_long_save_never_blink_toolbar_or_drop_history_groups(
         cx: &mut gpui::TestAppContext,
@@ -7798,6 +7909,11 @@ mod tests {
                     .enabled,
             "non-conflicting reading actions must stay enabled during a save"
         );
+
+        let seen = refusals(&view, cx);
+        cx.simulate_click(bounds_100ms["print"].center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(&*seen.borrow(), &["errors.annotation.historyBusy"]);
 
         // 2. Save held for 1 second (>= 300 ms): Undo/Redo and Back/Forward stay mounted at exact
         //    bounds, and ONLY conflicting controls turn disabled while reading controls stay enabled.
@@ -8660,6 +8776,85 @@ fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::Te
         })
     });
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+fn with_toolbar_labels(
+    name: &str,
+    count: usize,
+    ranges: &[crate::history::metadata::LabelRange],
+    check: impl FnOnce(&mut Viewer, &mut Window),
+) {
+    let mut app = gpui::TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, &mut app);
+    cx.update(|window, cx| {
+        view.update(cx, |v, _| {
+            let doc = v.document.as_mut().unwrap();
+            doc.pages = vec![doc.pages[0]; count];
+            doc.labels = crate::page_labels::PageLabels::from_ranges(ranges, count);
+            check(v, window);
+        });
+    });
+    app.quit();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn distinct_short_labels_bound_text_measurements_at_each_toolbar_scale() {
+    let ranges: Vec<_> = (1..=2000)
+        .map(|start_page| crate::history::metadata::LabelRange {
+            start_page,
+            prefix: (3000 + start_page).to_string(),
+            style: None,
+            start_number: 1,
+        })
+        .collect();
+    with_toolbar_labels("many-short-labels", 2000, &ranges, |v, window| {
+        for scale in [1., 1.5] {
+            let layout = ToolbarLayout::for_width(1920., scale);
+            let cap = tabular_text_width(&"0".repeat(MAX_PAGE_LABEL_CHARS), scale, window);
+            let mut shapes = 0;
+            let width = printed_label_width(&v.document.as_ref().unwrap().labels, cap, |text| {
+                shapes += 1;
+                tabular_text_width(text, scale, window)
+            });
+            assert!(shapes <= 128, "{shapes} calls at scale {scale}");
+            assert_eq!(width, cap);
+            v.jump(1);
+            let first = v.page_control_widths(layout, scale, window);
+            assert_eq!(first.4, cap);
+            v.jump(2000);
+            assert_eq!(v.page_control_widths(layout, scale, window), first);
+        }
+    });
+}
+
+#[test]
+fn a_repeated_number_fits_beside_the_ordinal_before_the_matching_page() {
+    let last = crate::history::metadata::LabelRange {
+        start_page: 1998,
+        prefix: "1999".into(),
+        style: None,
+        start_number: 1,
+    };
+    with_toolbar_labels("repeated-number", 1999, &[last], |v, window| {
+        let layout = ToolbarLayout::for_width(1920., 1.);
+        v.jump(1998);
+        let widths = v.page_control_widths(layout, 1., window);
+        let full =
+            tabular_text_width("1999", 1., window) + tabular_text_width(" (1998)", 1., window);
+        assert!(
+            widths.4 >= full,
+            "1999 (1998) needs {full}, got {}",
+            widths.4
+        );
+        v.jump(1999);
+        assert_eq!(v.page_control_widths(layout, 1., window), widths);
+    });
 }
 
 #[cfg(test)]

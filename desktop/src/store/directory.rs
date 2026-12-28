@@ -290,6 +290,43 @@ fn open_rw(path: &Path) -> io::Result<File> {
     fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(path))
 }
 
+/// What this process knows of the file of a revision.
+#[derive(PartialEq)]
+pub(crate) struct RevisionProof {
+    path: PathBuf,
+    length: u64,
+    seen: Option<String>,
+    content: Option<String>,
+}
+
+impl RevisionProof {
+    /// Whether the file opens and still has the bytes this process knows. A file that nothing changed is not
+    /// read. One that was touched proves itself by its content, where the store noted that.
+    /// The next start opens the name, so another file may not have taken it meanwhile.
+    pub(crate) fn holds(&self) -> io::Result<bool> {
+        let file = fsio::retry_windows(|| File::open(&self.path))?;
+        if file.metadata()?.len() < self.length {
+            return Ok(false);
+        }
+        let found = witness::approval_of_file(&file)?;
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
+            && witness::approval(&self.path)?.as_ref() == Some(&found)
+        {
+            return Ok(true);
+        }
+        let Some(content) = &self.content else {
+            return Ok(false);
+        };
+        let read = witness::read_unchanged(&self.path, |file, _| {
+            witness::content_of_file(file, self.length)
+        })?;
+        Ok(read.is_some_and(|read| read == *content))
+    }
+}
+
 impl DocumentDirectory {
     fn blank(store: &Store, id: String, manifest: Manifest) -> Self {
         let dir = store.root.join(DOCUMENTS_DIR).join(&id);
@@ -775,39 +812,33 @@ impl DocumentDirectory {
             })
     }
 
-    /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
-    /// changed is not read. One that was touched proves itself by its content, where the store noted that.
-    /// The next start opens the name, so another file may not have taken it meanwhile.
+    /// What proves the working revision that a returning reader holds. Reading its file can take long, so the
+    /// caller does that without this directory.
+    pub(crate) fn lease_proof(&self, lease: &ReadLease) -> Option<RevisionProof> {
+        let current = self.manifest.current.as_ref()?;
+        (self.path(&current.file) == lease.path && current.length == lease.length)
+            .then(|| self.proof_of(current))
+    }
+
     fn holds_revision(&self, revision: &Revision) -> io::Result<bool> {
-        let path = self.dir.join(&revision.file);
-        let file = fsio::retry_windows(|| File::open(&path))?;
-        if file.metadata()?.len() < revision.length {
-            return Ok(false);
-        }
-        let found = witness::approval_of_file(&file)?;
-        if self
-            .files_seen
-            .get(&revision.file)
-            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
-            && witness::approval(&path)?.as_ref() == Some(&found)
-        {
-            return Ok(true);
-        }
+        self.proof_of(revision).holds()
+    }
+
+    fn proof_of(&self, revision: &Revision) -> RevisionProof {
         let noted = revision.witness.as_deref();
-        let Some(content) = noted
-            .and_then(witness::content_fact)
-            .or_else(|| revision.taken_content())
-            .or_else(|| {
-                self.known_content()
-                    .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
-            })
-        else {
-            return Ok(false);
-        };
-        let read = witness::read_unchanged(&path, |file, _| {
-            witness::content_of_file(file, revision.length)
-        })?;
-        Ok(read.is_some_and(|read| read == content))
+        RevisionProof {
+            path: self.dir.join(&revision.file),
+            length: revision.length,
+            seen: self.files_seen.get(&revision.file).cloned(),
+            content: noted
+                .and_then(witness::content_fact)
+                .or_else(|| revision.taken_content())
+                .or_else(|| {
+                    self.known_content()
+                        .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
+                })
+                .map(str::to_owned),
+        }
     }
 
     /// Notes the revision files the manifest names now and did not name before. One it named before keeps
@@ -1444,7 +1475,7 @@ impl DocumentDirectory {
     fn original(&self) -> Option<publication::Original> {
         use publication::Original;
         // First, as a copy made after the opening can hold a later change.
-        if let Some(content) = self.manifest.opened_content() {
+        if let Some(content) = self.known_content() {
             return Some(Original::Content(content.into()));
         }
         self.baseline_copy().map(Original::Copy)
@@ -1459,6 +1490,7 @@ impl DocumentDirectory {
     }
 
     /// What the destination holds now, after a time in which this directory was closed.
+    #[cfg(test)]
     pub fn judge_destination(&self) -> io::Result<publication::Destination> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
@@ -1498,7 +1530,7 @@ impl DocumentDirectory {
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
     }
 
-    fn is_destination(&self, path: &Path) -> bool {
+    pub(crate) fn is_destination(&self, path: &Path) -> bool {
         self.manifest
             .destination
             .as_deref()
@@ -1513,10 +1545,16 @@ impl DocumentDirectory {
         expected: publication::Expected,
     ) -> io::Result<publication::Expected> {
         if self.is_destination(target) && self.original().is_some() {
-            let fact = expected.version().and_then(witness::approved_fact);
-            return Ok(match fact {
-                Some(fact) => publication::Expected::Version(fact.into()),
-                None => expected,
+            use publication::Expected;
+            let Some(version) = expected.version() else {
+                return Ok(expected);
+            };
+            let fact = witness::approved_fact(version).unwrap_or(version);
+            return Ok(match self.manifest.baseline_approval() {
+                Some(stamp) if witness::same(Some(fact), self.manifest.baseline.as_deref()) => {
+                    Expected::Stamped(fact.into(), stamp.into())
+                }
+                _ => Expected::Version(fact.into()),
             });
         }
         publication::with_content(target, expected)
@@ -1832,21 +1870,6 @@ impl DocumentDirectory {
             let sha256 =
                 witness::sha256_of_path(&self.dir.join(&current.file), current.length).ok();
             return Ok(saved_result(Some(current), sha256));
-        }
-        // The check at the replacement compares only the file's numbers. A baseline that names its content
-        // tells another version under the same ones, which only a Save As may replace.
-        if save_as.is_none()
-            && baseline
-                .as_deref()
-                .and_then(witness::content_fact)
-                .is_some()
-            && !matches!(self.judge_destination()?, publication::Destination::Same(_))
-        {
-            return Ok(SaveResult::Conflict {
-                kept_original: None,
-                acknowledgment_error: None,
-                pending_publish: None,
-            });
         }
         let mut destination = PathBuf::from(destination);
         let expected = if creates {
@@ -2169,7 +2192,10 @@ impl DocumentDirectory {
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
                 match installed.witness() {
-                    Some(witness) => (Some((witness, sha256, lost_rights)), kept_original),
+                    Some(witness) => (
+                        Some((witness, sha256, lost_rights, installed.verified)),
+                        kept_original,
+                    ),
                     None => (None, kept_original),
                 }
             }
@@ -2199,7 +2225,7 @@ impl DocumentDirectory {
                     pending_publish: left_staged,
                 })
             }
-            Some((published, sha256, lost_rights)) => {
+            Some((published, sha256, lost_rights, verified)) => {
                 let revision = Revision {
                     witness: Some(published.clone()),
                     foreign: current.foreign.map(|_| Foreign::Committed),
@@ -2211,6 +2237,7 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
+                next.note_approval(verified);
                 if save_as && let Some(protected) = &self.protected {
                     next.end_protection(protected);
                 }

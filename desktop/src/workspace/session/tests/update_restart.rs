@@ -2750,3 +2750,74 @@ fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_co
     });
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
+
+/// Restore a stored working revision and a source with draft-only edits through real claims.
+#[gpui::test]
+fn scan_choices_survive_restart_and_a_second_crash(
+    cx: &mut gpui::TestAppContext,
+    next: &mut gpui::TestAppContext,
+    later: &mut gpui::TestAppContext,
+) {
+    let profile = Profile::new("scan-bound-restart");
+    let (writes, documents) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        cx.global_mut::<Session>().profile = Some(profile.root.clone());
+        let (shared, seed) = profile.unnamed("Combined.pdf", cx);
+        let (source, other) = profile.changed("book.pdf", cx);
+        window::open(options, vec![seed, other], None, cx);
+        (writes, [shared, source])
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    cx.update(|cx| {
+        for doc in &documents {
+            doc.update(cx, |d, cx| {
+                assert!(d.edit_scan(1, |o| o.edit_page(1, |p| p.excluded = true), cx))
+            });
+        }
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    cx.read(|cx| {
+        let book = documents[1].read(cx);
+        let (digest, _) = book
+            .scan_checkpoint()
+            .expect("no checkpoint before restart");
+        assert_eq!(
+            digest,
+            crate::preview_cache::hash_file(&profile.root.join("book.pdf")).unwrap()
+        );
+    });
+    drop(documents);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    cx.update(finish_update_restart);
+    settle(&writes, &profile.checkpoints, cx);
+    for (stage, app) in [("update restart", next), ("second crash", later)] {
+        let (writes, _open) = profile.reopen(app);
+        let docs = app.update(|cx| {
+            cx.global_mut::<Session>().profile = Some(profile.root.clone());
+            let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            let docs = tabs
+                .into_iter()
+                .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+                .collect::<Vec<_>>();
+            for doc in &docs {
+                doc.update(cx, |d, cx| d.open_scan(1, cx));
+            }
+            docs
+        });
+        settle(&writes, &profile.checkpoints, app);
+        app.read(|cx| {
+            for doc in docs {
+                let doc = doc.read(cx);
+                assert!(
+                    doc.scan.options.page(1).excluded,
+                    "lost {} after {stage}",
+                    doc.name()
+                );
+            }
+        });
+    }
+    std::fs::remove_dir_all(profile.root).unwrap();
+}

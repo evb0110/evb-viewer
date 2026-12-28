@@ -1,8 +1,9 @@
 # Stable, Nightly and EVB Viewer Next
 
 As of 0.2.0, the native desktop app (`desktop/`) is the shipping desktop
-release. On native desktop, Stable and Nightly are separate installers (no
-in-app channel switch), and Nightly currently ships only for Apple silicon Macs.
+release. Native Nightly currently ships only for Apple silicon Macs. In the
+direct Mac app, Settings → Updates → Get Nightly versions chooses the feed.
+Older builds without the switch need a manual install to opt in.
 The legacy Electron release instructions below remain until the Electron app is
 removed.
 
@@ -190,6 +191,63 @@ the last release of the previous version line that was live, so 0.1.637 stays
 during 0.2.x. A release that was only staged does not count as live.
 Old releases are removed only after the new one is live.
 
+### Installed update checks
+
+Use a fresh GitHub-hosted runner for each of `mac-arm64`, `win-x64`,
+`win-arm64`, `linux-x64` and `linux-arm64`. The command requires a manual
+workflow dispatch in the canonical repository. It refuses an existing install,
+profile, update cache or receipt. A runner that cannot open and control the
+installed reader window cannot supply evidence. Keep downloads in a separate
+step from the app check.
+Pass no GitHub token, signing credentials, private feed or custom CA to the app.
+On Mac set `EVB_MACOS_DEVELOPER_TEAM_ID` from the repository variable. The
+check uses the signed app in Applications without an administrator helper.
+Linux uses the installed DEB and a real polkit prompt on a disposable display.
+
+1. **Before promotion**, verify both aggregate artifact IDs, digests and release
+   markers against the same candidate commit. Fetch the current public Stable
+   and, on Mac, the current newer native Nightly from public releases. Verify
+   their asset digests. Keep each package in its own directory with the matching
+   marker for each paired build and the matching updater ZIP for each Mac DMG.
+   Run the following command with the paths for the runner's architecture.
+   Append `--nightly "$nightly_dmg" --nightly-version "$nightly_version"` on
+   Mac when that route is available.
+
+   ```sh
+   node scripts/release/rehearsal/installedUpdate.mjs \
+     --system "$system" --commit "$candidate_sha" \
+     --outgoing "$paired_0_1_999" --public "$public_installer" \
+     --public-version "$public_version" --incoming "$candidate_installer" \
+     --version "$candidate_version" --receipt "evidence/$system.json"
+   ```
+
+   The installed 0.1.999 reader checks the public feed, defers the offer,
+   checks again, downloads, installs and restarts. A second session is
+   interrupted with unsaved edits and the exact candidate installer replaces
+   the public build. This tests recovery into a draft that the public feed
+   cannot offer yet. On Mac the same checks cover the Nightly choice, plus a
+   separate switch from the current public Stable to Nightly.
+2. **Before every Stable, check Windows all users with elevation separately.**
+   Use a disposable clone of a Windows test machine, never the original.
+   In a signed-in interactive session install 0.1.999 for all users, make
+   unsaved edits, accept the public update and approve UAC. Verify the running
+   version and machine registration, restored drafts, settings, Save and a
+   second launch. Check replacement with the candidate as well. Record both
+   package hashes, versions and the result. Hosted Windows receipts cover
+   only `current user` and explicitly exclude `all users, with elevation`.
+3. **After publication**, replace `--outgoing "$paired_0_1_999"` with `--live`,
+   omit the Nightly arguments and use a fresh runner and receipt. Pass the
+   previous Stable as `--public` and the published build as `--incoming`, with
+   its marker alongside it. This proves the actual public offer,
+   download and restart from the previous Stable to the newly published one.
+
+For every route the check compares the staged download where applicable,
+installed files and runtime identity. It checks two unsaved notes, unchanged
+originals, settings and update choice, then saves and reopens both PDFs.
+Only a completed run writes a receipt. Require the expected routes, commit,
+system and SHA-256 of each package (including each Mac ZIP) before using
+that evidence. Missing or stale receipts leave that system unverified.
+
 ### Withdraw a release
 
 Withdraw first and look for the cause later. The example withdraws `v0.2.0` in
@@ -285,8 +343,8 @@ keeps setup in the interactive session even when another account approves it.
 ## Native EVB Viewer Nightly
 
 This installer replaces EVB Viewer and uses its profile. Back up your work
-before testing. Install the first Nightly by hand. On macOS, replace the
-installed app, since Stable 0.2.0 can mistake a separate Nightly in
+before testing. For a manual install on macOS, replace the installed app,
+since Stable 0.2.0 can mistake a separate Nightly in
 `~/Applications` for a Stable update and get stuck opening it.
 A build made before the native Nightly updater was included also needs
 a manual install of its successor, even if that successor is Stable.
@@ -302,8 +360,10 @@ To withdraw a build, include its complete `native-v…` tag in
 `NUXT_RELEASE_WITHDRAWN_TAGS`.
 
 The app chooses the higher eligible version and checks again before installing.
-For example, `0.2.1` replaces `0.2.1-nightly.20261226.10` and returns the app
-to Stable updates only. There is no channel switch in Settings.
+For example, `0.2.3` replaces `0.2.3-nightly.20261228.3`. An explicit Mac
+Nightly preference survives a Stable update. Without an explicit choice the
+running version determines the default. Turning off Nightly never downgrades
+an installed build.
 
 From an up-to-date checkout of protected `origin/main`, keep main fixed and run
 `node scripts/release/cut-next.mjs --native-nightly --build`. The default is
@@ -454,6 +514,10 @@ again, in one line.
   protected `origin/main`. A difference or Git error blocks the dispatch.
   The SHA must still be an ancestor of `origin/main` at release.
   Pull request runs and pushes to other branches never qualify.
+  Before a Stable cut, stop arming pull requests with `full-ci`. Let running
+  full suites finish or cancel their Mac jobs (the enclosing run if needed).
+  Cancel superseded `main` CI runs to free Mac runners. Keep the exact candidate
+  run and all release prerequisites. Cancelled checks never count as passes.
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL

@@ -23,6 +23,7 @@ pub enum Distance {
 /// The selected leaf can differ from the sheet under the reading edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
+    pub(crate) zoom: crate::viewport::Zoom,
     pub page: usize,
     pub sheet: usize,
     pub point: Option<[f64; 2]>,
@@ -84,7 +85,7 @@ impl Rows {
         match distance {
             Distance::Far => self.index(from.sheet).abs_diff(self.index(to.sheet)) >= FAR_ROWS,
             Distance::Any => {
-                self.leaf(from) != self.leaf(to)
+                from.zoom != to.zoom
                     || from.sheet != to.sheet
                     || match (from.point, to.point) {
                         (Some(a), Some(b)) => {
@@ -113,10 +114,9 @@ fn push(stack: &mut Vec<(Position, Distance)>, anchor: Position, distance: Dista
 
 fn prior(stack: &[(Position, Distance)], here: Position, rows: Rows) -> Option<usize> {
     stack.iter().rposition(|&(entry, distance)| match distance {
-        // When the indicator has advanced, the preceding row is still
-        // under the reading edge. Back skips that sliver as well.
-        Distance::Any if rows.same(here.page, here.sheet) => rows.records(entry, here, distance),
-        _ => !rows.same(entry.sheet, here.sheet),
+        // The indicator can advance while the reading edge stays on the same sheet.
+        Distance::Any => rows.records(entry, here, distance),
+        Distance::Far => !rows.same(entry.sheet, here.sheet),
     })
 }
 
@@ -312,11 +312,98 @@ mod tests {
 
     fn at(page: usize) -> Position {
         Position {
+            zoom: crate::viewport::Zoom::FitWidth,
             page,
             sheet: page,
             point: Some([80., 250.]),
             inside: [true; 2],
         }
+    }
+
+    #[test]
+    fn a_footnote_below_the_link_survives_the_indicator_advancing() {
+        for mode in [ViewMode::Single, ViewMode::Facing] {
+            let rows = Rows { mode, total: 20 };
+            let link = at(9);
+            let note = Position {
+                page: 11,
+                point: Some([80., 40.]),
+                ..link
+            };
+            let stack = [(at(1), Distance::Far), (link, Distance::Any)];
+            assert_eq!(prior(&stack, note, rows), Some(1));
+            assert_eq!(prior(&stack, Position { page: 11, ..link }, rows), Some(0));
+            assert_eq!(prior(&[(link, Distance::Far)], note, rows), None);
+            for settled in [false, true] {
+                let mut h = History::default();
+                h.initial(1, at(1));
+                h.explicit_jump(1, link, rows);
+                if settled {
+                    h.settle(1, note, rows, Distance::Far);
+                }
+                assert_eq!(h.step(1, Step::Back, note, rows), Some(link));
+                h.initial(1, link);
+                assert_eq!(
+                    h.step(1, Step::Forward, link, rows),
+                    Some(Position {
+                        page: note.sheet,
+                        ..note
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_alone_at_the_same_point_is_a_back_step() {
+        let rows = single(1);
+        let link = at(1);
+        let detail = Position {
+            zoom: crate::viewport::Zoom::Manual(2.5),
+            ..link
+        };
+        let mut history = History::default();
+        history.explicit_jump(1, link, rows);
+        assert_eq!(history.step(1, Step::Back, detail, rows), Some(link));
+    }
+
+    #[test]
+    fn selecting_the_other_leaf_without_moving_does_not_add_a_step() {
+        let rows = Rows {
+            mode: ViewMode::Facing,
+            total: 4,
+        };
+        let mut h = History::default();
+        h.explicit_jump(1, at(1), rows);
+        let same_place = Position { page: 2, ..at(1) };
+        assert!(!h.can(Some(1), Step::Back, same_place, rows));
+        h.settle(1, same_place, rows, Distance::Far);
+        assert!(!h.can(Some(1), Step::Back, same_place, rows));
+    }
+
+    #[test]
+    fn following_the_return_link_before_settle_keeps_both_starts() {
+        let rows = single(20);
+        let link = at(8);
+        let note = Position {
+            page: 9,
+            point: Some([80., 30.]),
+            ..link
+        };
+        let mut h = History::default();
+        h.initial(1, at(7));
+        h.explicit_jump(1, link, rows);
+        h.explicit_jump(1, note, rows);
+        h.settle(1, link, rows, Distance::Far);
+        assert_eq!(
+            h.step(1, Step::Back, link, rows),
+            Some(Position {
+                page: note.sheet,
+                ..note
+            })
+        );
+        h.initial(1, note);
+        assert_eq!(h.step(1, Step::Back, note, rows), Some(link));
     }
 
     #[test]

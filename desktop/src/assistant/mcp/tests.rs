@@ -101,6 +101,103 @@ fn page_capture_accepts_reads_and_legacy_runs() {
 }
 
 #[test]
+fn described_examples_supply_the_required_positions_labels_and_target() {
+    let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r1")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let example = |id: &str| {
+        tool(
+            &cx,
+            "evb_describe_capability",
+            json!({"id":id,"tabId":"b","windowId":1}),
+        )["structuredContent"]["example"]
+            .clone()
+    };
+    for id in ["page_labels.apply_range", "page_labels.set_labels"] {
+        crate::page_labels::plan::parse(id, example(id)["input"].as_object().unwrap(), 4).unwrap();
+    }
+    let note = example("annotation.create_note_at_point");
+    for axis in ["pageX", "pageY"] {
+        assert!((0.0..=1.0).contains(&note["input"][axis].as_f64().unwrap()));
+    }
+    for mut preview in [
+        note,
+        example("page_labels.apply_range"),
+        example("page_labels.set_labels"),
+    ] {
+        assert_eq!(preview["windowId"], 1);
+        preview["dryRun"] = true.into();
+        let result = tool(&cx, "evb_run_action", preview);
+        assert_eq!(result["structuredContent"]["tabId"], "b", "{result}");
+        assert_eq!(result["structuredContent"]["dryRun"], true);
+    }
+    {
+        let view = fake.view.lock().unwrap();
+        assert_eq!(view.active_tab.as_deref(), Some("a"));
+        assert!(
+            view.tabs
+                .iter()
+                .all(|t| !t.dirty && t.content.as_deref() == Some("r1"))
+        );
+    }
+    let activation = tool(&cx, "evb_run_action", example("view.activate_tab"));
+    assert_eq!(activation["structuredContent"]["activeTabId"], "b");
+}
+
+#[test]
+fn action_corrections_preserve_legacy_targets_and_require_ambiguous_ones_to_be_fixed() {
+    let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r2")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    for alias in ["args", "params", "arguments"] {
+        let result = tool(
+            &cx,
+            "evb_run_action",
+            json!({
+                "id":"view.go_to_page", (alias):{"tabId":"b","windowId":1,"page":"bad"}
+            }),
+        );
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        let (_, example) = message.split_once("Example: ").unwrap();
+        let mut preview: Value = serde_json::from_str(example).unwrap();
+        assert_eq!(preview["windowId"], 1);
+        preview["dryRun"] = true.into();
+        let reply = tool(&cx, "evb_run_action", preview);
+        assert_eq!(reply["structuredContent"]["targetTabId"], "b", "{reply}");
+    }
+    for arguments in [
+        json!({"tabId":false}),
+        json!({"tabId":"  ","input":{"page":2}}),
+        json!({"windowId":-1}),
+        json!({"windowId":1.5}),
+        json!({"args":{"tabId":null}}),
+        json!({"params":{"windowId":"bad"}}),
+        json!({"tabId":"a","arguments":{"tabId":"b"}}),
+        json!({"windowId":1,"input":{"windowId":2}}),
+        json!({"input":{},"args":{"tabId":"b"}}),
+    ] {
+        let mut call = arguments;
+        call["id"] = "view.go_to_page".into();
+        let result = tool(&cx, "evb_run_action", call);
+        assert_eq!(result["isError"], true, "{result}");
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("valid tabId") && !message.contains("Example:"),
+            "{message}"
+        );
+    }
+    assert!(fake.applied.lock().unwrap().is_empty());
+}
+
+#[test]
 fn compact_discovery_does_not_allow_invalid_actions() {
     let cx = Context {
         identity: &identity(),
@@ -116,13 +213,16 @@ fn compact_discovery_does_not_allow_invalid_actions() {
         let result = tool(
             &cx,
             "evb_read_action",
-            json!({"id":"document.search","input":input}),
+            json!({"id":"document.search","input":input,"tabId":"b","windowId":2}),
         );
         assert_eq!(result["isError"], true);
         let message = result["structuredContent"]["message"].as_str().unwrap();
         assert!(message.contains("did not match") && message.contains("\ndocument.search {"));
         let (_, example) = message.split_once("Example: ").unwrap();
-        validate_tool("evb_read_action", &serde_json::from_str(example).unwrap()).unwrap();
+        let corrected =
+            validate_tool("evb_read_action", &serde_json::from_str(example).unwrap()).unwrap();
+        assert_eq!(corrected["tabId"], "b");
+        assert_eq!(corrected["windowId"], 2);
     }
     let refused = tool(&cx, "evb_read_action", json!({"id":"file.save","input":{}}));
     assert_eq!(refused["isError"], true);
@@ -169,13 +269,9 @@ fn strict_contract_matches_typescript_and_discovery_is_compact() {
         old,
         tool(&external, "evb_search_document", json!({"query":"example"}))
     );
-    let scopes = Scopes::default();
     let internal = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "s".into(),
-        },
+        caller: Caller::Internal(Turn::default()),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -368,6 +464,15 @@ fn malformed_requests_get_the_typescript_errors() {
         later["structuredContent"]["message"],
         "No active tab is available."
     );
+    // Refused/stopped action payloads carrying ok:false must set isError:true while keeping
+    // structuredContent; partial saves stay non-error so callers do not blindly repeat Save.
+    let refused = super::tool_result(json!({"ok": false, "error": "OCR is already running"}));
+    assert_eq!(refused["isError"], true);
+    assert_eq!(refused["structuredContent"]["ok"], false);
+    let partial = super::tool_result(
+        json!({"pendingChangesAfterSave": true, "recoveredChangesNotWritten": true}),
+    );
+    assert!(partial.get("isError").is_none());
 }
 
 #[test]
@@ -434,8 +539,17 @@ fn external_callers_see_the_window_and_navigate_by_page() {
     );
 }
 
+fn internal(scopes: &Scopes, session: &str) -> Caller {
+    Caller::Internal(
+        scopes
+            .current(session)
+            .map_or_else(Turn::default, |binding| Turn::of(scopes, &binding)),
+    )
+}
+
 fn bound(scopes: &Scopes, guard: Guard) -> Binding {
     let binding = Binding {
+        leave_unsaved: false,
         session: "chat-a".into(),
         turn: scopes.next_turn(),
         window: 1,
@@ -443,6 +557,35 @@ fn bound(scopes: &Scopes, guard: Guard) -> Binding {
     };
     scopes.bind(binding.clone());
     binding
+}
+
+#[test]
+fn an_admitted_write_cannot_follow_the_session_to_a_new_turn() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let guard = fake.view.lock().unwrap().tabs[0].guard();
+    let first = bound(&scopes, guard.clone());
+    let token = scopes.issue(&first.session).unwrap();
+    let request = || Caller::Internal(scopes.authenticate(&token).unwrap());
+    let cx = Context {
+        identity: &identity(),
+        caller: request(),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    scopes.unbind(&first.session, first.turn);
+    bound(&scopes, guard);
+    let write = json!({"id":"annotation.create_note_at_point","input":{"pageX":0.5,"pageY":0.5}});
+    let late = tool(&cx, "evb_run_action", write.clone());
+    assert_eq!(late["isError"], true, "{late}");
+    assert!(fake.applied.lock().unwrap().is_empty());
+    let current = Context {
+        caller: request(),
+        ..cx
+    };
+    let accepted = tool(&current, "evb_run_action", write);
+    assert_eq!(accepted["structuredContent"]["ok"], true, "{accepted}");
+    assert_eq!(fake.applied.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -458,10 +601,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -519,10 +659,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     );
     // Another conversation's token has no turn.
     let other = Context {
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-b".into(),
-        },
+        caller: Caller::Internal(Turn::default()),
         ..cx
     };
     denied(
@@ -537,10 +674,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
         a.file_name = Some("other.pdf".into());
     }
     let cx = Context {
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         ..other
     };
     denied(
@@ -582,15 +716,12 @@ fn go_to_page_without_a_tab_moves_only_the_linked_view_it_was_planned_for() {
     let fake = Fake::new(vec![left, right]);
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("left").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let id = identity();
     let cancel = Cancel::default();
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -670,13 +801,10 @@ fn a_late_effect_after_the_user_switches_documents_is_denied() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -723,13 +851,10 @@ fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -762,6 +887,29 @@ fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
 }
 
 #[test]
+fn a_document_read_finishing_after_its_turn_returns_no_text() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
+        scopes.unbind(&binding.session, binding.turn);
+    }));
+    let read = tool(
+        &cx,
+        "evb_read_action",
+        json!({"id":"document.read_pages","input":{"pages":[1]}}),
+    );
+    assert_eq!(read["isError"], true, "{read}");
+    assert!(!read.to_string().contains("tab-a page 1"));
+}
+
+#[test]
 fn a_cancelled_request_applies_nothing() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let cancel = Cancel::default();
@@ -785,13 +933,10 @@ fn an_embedded_turn_is_denied_the_tools_its_cli_was_told_to_drop() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -931,10 +1076,7 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
     let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -953,12 +1095,20 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
         Some("r1+annotation.create_note_at_point")
     );
     // The turn's own undo runs against what its note made of the document.
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let undone = tool(&cx, "evb_run_action", json!({"id": "history.undo"}));
     assert_eq!(undone["structuredContent"]["ok"], true);
     // The user edits before the next write lands: it is refused and the tab stays as the user left it.
     *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
         view.tabs[0].content = Some("user-edit".into());
     }));
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let before = fake.applied.lock().unwrap().len();
     let stale = tool(
         &cx,
@@ -978,12 +1128,44 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
     );
     assert_eq!(binding.session, "chat-a");
     // Told of the change, the turn repeats the request and it runs: one edit never ends its access.
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let again = tool(
         &cx,
         "evb_run_action",
         json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}}),
     );
     assert_eq!(again["structuredContent"]["ok"], true, "{again}");
+}
+
+#[test]
+fn reads_keep_picture_identity_without_advertising_a_pdf_file() {
+    for (name, picture) in [("photo.png", true), ("photo", true), ("book.pdf", false)] {
+        let mut source = tab("a", name, "r1");
+        source.picture_source = picture;
+        let fake = Fake::new(vec![source]);
+        let cx = Context {
+            identity: &identity(),
+            caller: Caller::External,
+            workspace: &fake,
+            cancel: &Cancel::default(),
+        };
+        for (tool_name, args) in [
+            ("evb_inspect_document_text", json!({})),
+            ("evb_search_document", json!({"query":"page"})),
+        ] {
+            let reply = tool(&cx, tool_name, args);
+            let data = &reply["structuredContent"];
+            assert_eq!(data["originalPath"], format!("/books/{name}"));
+            assert_eq!(data["requestedPath"], data["originalPath"]);
+            assert_eq!(
+                data.get("resolvedPdfPath"),
+                (!picture).then_some(&data["originalPath"])
+            );
+        }
+    }
 }
 
 #[test]
@@ -1367,11 +1549,8 @@ fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    let _binding = bound(&scopes, guard.clone());
-    let caller = || Caller::Internal {
-        scopes: scopes.clone(),
-        session: "chat-a".into(),
-    };
+    let binding = bound(&scopes, guard.clone());
+    let caller = || Caller::Internal(Turn::of(&scopes, &binding));
     let write = json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}});
     let cancel = Cancel::default();
     let gone = cancel.clone();
@@ -1403,6 +1582,10 @@ fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
         "{refused}"
     );
     assert!(fake.applied.lock().unwrap().is_empty());
+    let cx = Context {
+        caller: internal(&scopes, "chat-a"),
+        ..cx
+    };
     let told = tool(&cx, "evb_run_action", write);
     assert_eq!(told["structuredContent"]["ok"], true, "{told}");
 }
@@ -1528,6 +1711,111 @@ fn external_markup_refuses_a_fractional_occurrence() {
 #[test]
 fn external_bad_markup_kind_never_defaults_to_highlight() {
     refused_markup(json!({"text":"ffi","markup":3}), "markup");
+}
+
+#[test]
+fn nested_bookmark_update_rejects_a_quoted_page() {
+    reject_child(json!({"title":"C","page":"3","items":[{"title":"G","page":4}]}));
+}
+
+#[test]
+fn nested_bookmark_update_rejects_a_non_object_grandchild() {
+    reject_child(json!({"title":"C","page":3,"items":["G"]}));
+}
+
+#[test]
+fn nested_bookmark_update_rejects_conflicting_page_aliases() {
+    reject_child(json!({"title":"C","page":3,"pageNumber":4}));
+}
+
+fn reject_child(child: Value) {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
+    let items = vec![
+        json!({"title":"P","pageIndex":0,"items":[{"title":"C","pageIndex":2,"items":[{"title":"G","pageIndex":3,"items":[]}]}]}),
+    ];
+    *fake.bookmarks.lock().unwrap() = items.clone();
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let before = fake.view.lock().unwrap().clone();
+    let update = |child: Value| {
+        tool(
+            &cx,
+            "evb_run_action",
+            json!({"id":"bookmarks.update","input":{"path":[0],"revision":bookmarks::revision(&items),"items":[child]}}),
+        )
+    };
+    let result = update(child);
+    assert_eq!(*fake.bookmarks.lock().unwrap(), items, "{result}");
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Child 1"),
+        "{result}"
+    );
+    assert_eq!(*fake.view.lock().unwrap(), before);
+    assert!(fake.applied.lock().unwrap().is_empty());
+    let good = update(json!({"title":"Heading","items":[{"title":"G","page":4}]}));
+    let tree = fake.bookmarks.lock().unwrap();
+    assert_eq!(tree[0]["items"][0]["items"][0]["pageIndex"], 3, "{good}");
+    assert_eq!(tree[0]["items"][0]["title"], "Heading");
+    assert_eq!(fake.applied.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn scoped_bookmark_depth_requires_the_current_parent_revision() {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
+    let mut items = vec![
+        json!({"title":"A","pageIndex":0,"items":[{"title":"A child","pageIndex":2,"bold":false,"items":[]}]}),
+        json!({"title":"B","pageIndex":1,"items":[{"title":"B child","pageIndex":3,"bold":false,"items":[]}]}),
+    ];
+    let stale = bookmarks::revision(&items);
+    items.swap(0, 1);
+    *fake.bookmarks.lock().unwrap() = items.clone();
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let style = |input: Value| {
+        tool(
+            &cx,
+            "evb_run_action",
+            json!({"id":"bookmarks.set_style","input":input}),
+        )
+    };
+    for input in [
+        json!({"depth":1,"parentPath":[0],"bold":true,"revision":stale}),
+        json!({"depth":1,"parentPath":[0],"bold":true}),
+    ] {
+        let result = style(input);
+        assert_eq!(*fake.bookmarks.lock().unwrap(), items, "{result}");
+        assert_eq!(result["isError"], true);
+        assert!(fake.applied.lock().unwrap().is_empty());
+    }
+    let result = style(
+        json!({"depth":1,"parentPath":[1],"bold":true,"revision":bookmarks::revision(&items)}),
+    );
+    {
+        let tree = fake.bookmarks.lock().unwrap();
+        assert_eq!(tree[0]["items"][0]["bold"], false);
+        assert_eq!(tree[1]["items"][0]["bold"], true, "{result}");
+    }
+    let result = style(json!({"depth":1,"italic":true}));
+    assert!(
+        fake.bookmarks
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|root| root["items"][0]["italic"] == true),
+        "{result}"
+    );
 }
 
 #[test]
@@ -1803,4 +2091,125 @@ fn external_aliases_must_agree_before_changing_the_document() {
     ] {
         validate_tool("evb_run_action", &call).unwrap();
     }
+}
+
+#[test]
+fn stop_save_markup_cannot_borrow_the_following_turn() {
+    let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(2, "office".into());
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
+        scopes.unbind("chat-a", binding.turn);
+        bound(&scopes, binding.guard);
+    }));
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id":"annotation.mark_text","input":{"page":2,"text":"ffi","markup":"underline"}}),
+    );
+    assert!(fake.after_page_read.lock().unwrap().is_none(), "{result}");
+    assert!(fake.applied.lock().unwrap().is_empty(), "{result}");
+    assert_eq!(result["isError"], true);
+}
+
+#[test]
+fn stop_save_read_cannot_return_after_stop() {
+    let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.interleave.lock().unwrap() =
+        Some(Box::new(move |_| scopes.unbind("chat-a", binding.turn)));
+    let result = tool(&cx, "evb_read_action", json!({"id":"annotation.list"}));
+    assert!(fake.interleave.lock().unwrap().is_none(), "{result}");
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(result["structuredContent"].get("currentPage").is_none());
+}
+
+#[test]
+fn stop_save_resolves_before_switching_documents() {
+    save_after_switch(false);
+}
+
+#[test]
+fn stop_save_keeps_the_linked_view() {
+    save_after_switch(true);
+}
+
+fn save_after_switch(linked: bool) {
+    let mut left = tab("left", "book.pdf", "r1");
+    left.dirty = true;
+    let mut right = if linked {
+        left.clone()
+    } else {
+        tab("right", "other.pdf", "r2")
+    };
+    right.tab_id = "right".into();
+    right.dirty = true;
+    let fake = Fake::new(vec![left, right]);
+    let scopes = Scopes::default();
+    bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.interleave.lock().unwrap() =
+        Some(Box::new(|view| view.active_tab = Some("right".into())));
+    let result = tool(&cx, "evb_run_action", json!({"id":"file.save"}));
+    assert_eq!(result["structuredContent"]["saved"], true, "{result}");
+    assert_eq!(fake.applied.lock().unwrap()[0].tab(), Some("left"));
+    let view = fake.view.lock().unwrap();
+    assert_eq!(view.active_tab.as_deref(), Some("right"));
+    assert!(!view.tabs[0].dirty && view.tabs[1].dirty);
+}
+
+#[test]
+fn stop_save_guard_rejects_another_view_of_the_same_document() {
+    let left = tab("left", "book.pdf", "r1");
+    let mut right = left.clone();
+    right.tab_id = "right".into();
+    assert!(left.guard().check_document(Some(&right)).is_err());
+}
+#[test]
+fn receipt_markup_cannot_borrow_a_concurrent_writes_revision() {
+    let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(2, "office".into());
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| {
+        view.tabs[0].content = Some("other-write".into());
+        assert!(Turn::of(&scopes, &binding).adopt(&binding, &view.tabs[0].guard()));
+    }));
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id":"annotation.mark_text","input":{"page":2,"text":"ffi","markup":"underline"}}),
+    );
+    assert!(fake.after_page_read.lock().unwrap().is_none(), "{result}");
+    assert!(fake.applied.lock().unwrap().is_empty(), "{result}");
+    assert_eq!(result["isError"], true);
 }

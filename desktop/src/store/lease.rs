@@ -73,15 +73,14 @@ fn locks() -> &'static Locks {
 /// The key two spellings of one destination share: its folder resolved, case folded where the system
 /// usually ignores case. A drive that does not answer cannot resolve it any more.
 pub fn lookup_key(path: &Path) -> String {
-    let resolved = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !reach::is_known_silent(path) => {
-            std::fs::canonicalize(parent)
-                .map(|parent| parent.join(name))
-                .unwrap_or_else(|_| path.to_path_buf())
-        }
-        _ => path.to_path_buf(),
-    };
-    folded(&resolved)
+    folded(resolved(path).as_deref().unwrap_or(path))
+}
+
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if reach::is_known_silent(path) {
+        return None;
+    }
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
 }
 
 fn folded(path: &Path) -> String {
@@ -96,6 +95,39 @@ fn folded(path: &Path) -> String {
 pub struct DestinationLock {
     holder: Arc<reach::Waiter>,
     names: Arc<name_locks::Held>,
+}
+
+// A startup record can restore only names it displaced. Index its recorded spellings
+// without asking a drive. The worker takes the normal cross-process locks before any move.
+type Restoring = BTreeSet<String>;
+static RESTORING: Mutex<Vec<Weak<Restoring>>> = Mutex::new(Vec::new());
+
+pub(crate) fn reserve_restores<'a>(files: impl Iterator<Item = &'a Path>) -> Arc<Restoring> {
+    let files = files.flat_map(|p| [p, Path::new(p.file_name().unwrap_or_default())]);
+    let names = Arc::new(files.map(folded).collect());
+    let mut pending = RESTORING.lock().unwrap_or_else(PoisonError::into_inner);
+    pending.retain(|p| p.strong_count() != 0);
+    pending.push(Arc::downgrade(&names));
+    names
+}
+
+// The window can compare names immediately. Resolve a possible alias only on the file worker.
+pub(crate) fn may_restore(path: &Path) -> bool {
+    restoring(Path::new(path.file_name().unwrap_or_default()))
+}
+
+pub(crate) fn restoring_on_disk(path: &Path) -> bool {
+    may_restore(path) && resolved(path).is_none_or(|p| restoring(&super::fsio::plain(p)))
+}
+
+pub(crate) fn restoring(path: &Path) -> bool {
+    let key = folded(path);
+    RESTORING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .any(|names| names.contains(&key))
 }
 
 /// The work of this thread on a file has got on. Whoever waits for a lock that this thread holds waits on: a large
@@ -140,6 +172,9 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
 /// one that stayed behind holds it, and when another neither lets go of it nor gets on with its work in time: its
 /// drive may not answer. The file can be another one by then, so the caller looks at it only now.
 pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
+    if restoring(destination) {
+        return Err(name_locks::still_waits());
+    }
     lock_destinations([destination])
 }
 
@@ -311,6 +346,7 @@ pub fn is_left_locked(destination: &Path) -> bool {
 
 #[derive(Default)]
 struct Table {
+    _scratch: Option<crate::engine::Scratch>,
     counts: HashMap<String, usize>,
     /// Files the manifest no longer names, kept while a lease holds them.
     retiring: HashSet<String>,
@@ -377,6 +413,14 @@ pub struct ReadLease {
 }
 
 impl ReadLease {
+    /// The recovery input stays private until its last view or worker lets go.
+    pub fn recovered(scratch: crate::engine::Scratch, length: u64) -> Self {
+        let leases = Leases::default();
+        let lease = leases.acquire(scratch.path(), "opened.pdf", length);
+        leases.table()._scratch = Some(scratch);
+        lease
+    }
+
     /// Another one of the same bytes.
     pub fn again(&self) -> Self {
         *self

@@ -177,6 +177,7 @@ fn launch(
     env.push(("EVB_MCP_TOKEN".into(), start.mcp_token.clone().into()));
     Rpc::spawn(
         Spec {
+            diagnostics: start.launch.diagnostics.clone(),
             program: &start.launch.program,
             args,
             env,
@@ -388,25 +389,21 @@ fn pump(
                         item_id: params["itemId"].as_str().map(str::to_owned),
                         text: params["delta"].as_str().unwrap_or_default().to_owned(),
                     },
-                    "item/started" if params["item"]["type"] == "mcpToolCall" => Event::Tool {
-                        call: params["item"]["id"].as_str().map(str::to_owned),
-                        name: params["item"]["tool"].as_str().unwrap_or("tool").to_owned(),
-                    },
+                    "item/started" if params["item"]["type"] == "mcpToolCall" => super::tool_event(
+                        params["item"]["id"].as_str(),
+                        params["item"]["tool"].as_str().unwrap_or("tool"),
+                        &params["item"]["arguments"],
+                    ),
                     "item/completed" if params["item"]["type"] == "mcpToolCall" => {
                         let item = &params["item"];
-                        Event::ToolDone {
-                            call: item["id"].as_str().map(str::to_owned),
-                            failed: if !item["error"].is_null() || item["result"]["isError"] == true
-                            {
-                                Some(true)
-                            } else {
-                                match item["status"].as_str() {
-                                    Some("failed") => Some(true),
-                                    Some("completed") => Some(false),
-                                    _ => None,
-                                }
-                            },
-                        }
+                        let err = (!item["error"].is_null() || item["result"]["isError"] == true)
+                            .then_some(true);
+                        super::tool_done_event(
+                            item["id"].as_str(),
+                            err,
+                            item["status"].as_str(),
+                            &item["result"],
+                        )
                     }
                     "item/completed" if params["item"]["type"] == "agentMessage" => {
                         Event::Message {
@@ -418,11 +415,10 @@ fn pump(
                         }
                     }
                     "error" if params["willRetry"] != true => {
-                        let detail = crate::assistant::sanitize(
-                            params["error"]["message"]
-                                .as_str()
-                                .unwrap_or("Codex reported an error."),
-                        );
+                        let detail = params["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex reported an error.")
+                            .to_owned();
                         // The app server normally sends the turn's completion next.
                         // Settling here could dispatch the next turn into this one.
                         if let Some(current) = turn.lock().unwrap().as_mut() {
@@ -444,12 +440,13 @@ fn pump(
                         match params["turn"]["status"].as_str() {
                             Some("interrupted") => Event::Interrupted,
                             _ if over.is_some_and(|t| t.interrupted) => Event::Interrupted,
-                            Some("failed") => Event::Failed(crate::assistant::sanitize(
+                            Some("failed") => Event::Failed(
                                 params["turn"]["error"]["message"]
                                     .as_str()
                                     .or(failure.as_deref())
-                                    .unwrap_or("The Codex turn failed."),
-                            )),
+                                    .unwrap_or("The Codex turn failed.")
+                                    .to_owned(),
+                            ),
                             _ => failure.map_or(Event::Done, Event::Failed),
                         }
                     }
@@ -565,6 +562,7 @@ pub fn probe(
     args.extend(launch.launch_args.iter().map(Into::into));
     let rpc = Rpc::spawn(
         Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args,
             env: launch.env.clone(),

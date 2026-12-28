@@ -9,7 +9,7 @@
 //! kills the provider's process tree and closes its server.
 use super::{
     bridge::{Bridge, Job},
-    chat::{Chats, DocumentTab, Environment, Tagged},
+    chat::{self, Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
     http::Cancel,
     models::{self, Choice, Model},
@@ -24,7 +24,10 @@ use super::{
     shell_environment::ShellEnvironment,
     usage,
 };
-use crate::{field::Field, shell::settings::Settings};
+use crate::{
+    field::Field,
+    shell::{catalog::Strings, settings::Settings},
+};
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
@@ -50,7 +53,7 @@ pub struct DraftSnapshot(pub String, pub Vec<u64>);
 /// A send or preset waiting for provider choice (`instance: None`) or a hidden check (`Some(id)`).
 pub struct PendingSend {
     pub instance: Option<String>,
-    pub viewer: Entity<crate::viewport::Viewer>,
+    pub guard: super::workspace::Guard,
     pub window_id: u64,
     pub outgoing: super::chat::Outgoing,
     pub draft: Option<DraftSnapshot>,
@@ -92,6 +95,16 @@ pub struct Panel {
     pub pending_send: Option<PendingSend>,
     /// True while an explicit "Try again" check is running for this panel.
     pub checking_requested: bool,
+    /// Whether the multi-message waiting strip above the composer is expanded.
+    pub waiting_expanded: bool,
+    /// Cancelled waiting messages kept reachable when the composer already held a draft.
+    pub stashed_drafts: Vec<super::chat::Outgoing>,
+    /// 1-second elapsed-time redraw timer while this panel is open and showing a busy turn.
+    pub timer_task: Option<gpui::Task<()>>,
+    /// True once `render_timeline` drew this panel since the last timer tick.
+    pub timer_rendered: bool,
+    /// Conversation key tracked by `timer_task`.
+    pub timer_key: Option<super::chat::Key>,
 }
 
 /// An instance's reported models: read once, when the user first opens its
@@ -100,7 +113,28 @@ pub struct Panel {
 pub enum Catalog {
     Checking,
     Ready(Vec<Model>),
+    Blocked(providers::Blocked),
     Failed(String),
+}
+
+impl Catalog {
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Self::Blocked(_) | Self::Failed(_))
+    }
+
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Blocked(providers::Blocked::Missing))
+    }
+
+    pub fn reason(&self, instance: &Instance, strings: &Strings) -> Option<String> {
+        match self {
+            Self::Blocked(blocked) => {
+                Some(chat::Notice::from_blocked(instance, blocked).render(strings))
+            }
+            Self::Failed(why) => Some(why.clone()),
+            Self::Checking | Self::Ready(_) => None,
+        }
+    }
 }
 
 pub struct Assistant {
@@ -275,10 +309,8 @@ impl Assistant {
         }
     }
 
-    /// Reads or writes a file, so it is for a worker.
-    fn external_token(&self, profile: PathBuf) -> TokenRead {
-        let configured = self.var("EVB_MCP_TOKEN");
-        Box::new(move || super::token::external(&profile, configured))
+    fn external_token(&self) -> Option<String> {
+        self.external.as_ref()?.token.clone()
     }
 
     /// Ends the access to the external server. Its port is released by the worker.
@@ -286,12 +318,12 @@ impl Assistant {
         if let Some(access) = self.access.take() {
             access.cancel();
             self.external = None;
+            self.guide.snippets.clear();
             let _ = self.servers.unbounded_send(ServerJob::Close);
         }
     }
 }
 
-type TokenRead = Box<dyn FnOnce() -> std::io::Result<String> + Send>;
 /// `None`: External MCP was switched off before the server served.
 type Started = Box<dyn FnOnce(Option<Result<(), String>>, &mut App)>;
 
@@ -483,12 +515,38 @@ fn install_inner(
     let apply_events = cx.spawn(async move |cx| {
         while let Some(event) = event_stream.next().await {
             cx.update(|cx| {
-                if let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
-                    && chats.apply(event)
-                {
-                    trace(cx);
-                    cx.refresh_windows();
+                let key = event.key.clone();
+                let Some(queued) = cx
+                    .global_mut::<Assistant>()
+                    .chats
+                    .as_mut()
+                    .and_then(|c| c.apply_event(event).then(|| c.take_ready_queued(&key)))
+                else {
+                    return;
+                };
+                if let Some(queued) = queued {
+                    let live = live_window(&key.owner, queued.window, cx);
+                    let strings = cx.global::<Settings>().active.strings.clone();
+                    let a = cx.global_mut::<Assistant>();
+                    match (live, a.chats.as_mut()) {
+                        (Some(window), Some(chats)) => {
+                            chats.dispatch_queued(&key, window, queued);
+                        }
+                        (None, chats) => {
+                            let notice =
+                                chat::Notice::new("dialogs.agentAssistant.noDocumentTab", &[]);
+                            if let Some(p) = a.panels.get_mut(&key.owner) {
+                                p.error = Some(notice.render(&strings));
+                            }
+                            if let Some(chats) = chats {
+                                chats.refuse_queued(&key, queued, notice);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
+                trace(cx);
+                cx.refresh_windows();
             });
         }
     });
@@ -664,9 +722,24 @@ fn start_servers(
             cx.update(|cx| {
                 // Ended meanwhile: the job that closes it follows.
                 let result = (!access.is_cancelled()).then(|| {
+                    let running = opened.map_err(|error| {
+                        #[cfg(windows)]
+                        if error
+                            .get_ref()
+                            .is_some_and(|e| e.is::<super::token::windows::TokenStorage>())
+                        {
+                            put_back(cx);
+                            let strings = &cx.global::<Settings>().active.strings;
+                            return strings.text("settings.agentMcpTokenPrivate").to_owned();
+                        }
+                        error.to_string()
+                    })?;
                     let assistant = cx.global_mut::<Assistant>();
-                    assistant.external = Some(opened.map_err(|error| error.to_string())?);
+                    assistant.external = Some(running);
                     assistant.guide.error = None;
+                    if !assistant.guide.url.is_empty() && !assistant.registering {
+                        refresh_guide(cx);
+                    }
                     Ok(())
                 });
                 started(result, cx);
@@ -722,6 +795,9 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
             panel.open = false;
             panel.pending_send = None;
             panel.checking_requested = false;
+            panel.timer_task = None;
+            panel.timer_rendered = false;
+            panel.timer_key = None;
         }
     }
 }
@@ -795,38 +871,33 @@ fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
     cx.refresh_windows();
 }
 
+fn update_snippets(assistant: &mut Assistant) -> Option<(String, codex::Launch, String)> {
+    let port = assistant.port();
+    let name = server::identity(port, false, assistant.profile.as_deref()).name;
+    let token = assistant.external_token();
+    let guide = &mut assistant.guide;
+    guide.server = name.clone();
+    guide.url = format!("http://127.0.0.1:{port}");
+    let (Ok(exe), Some(token)) = (std::env::current_exe(), token) else {
+        guide.snippets = super::panel::fallback_snippets(&name, &guide.url);
+        return None;
+    };
+    let launch = codex::launch(&exe, &guide.url);
+    guide.snippets = codex::snippets(&name, &launch, &token).into();
+    Some((name, launch, token))
+}
+
 fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
+    assistant.guide.codex = codex.as_ref().map(|cli| cli.program.clone());
+    assistant.guide.registration = None;
+    let (Some(codex), Some((name, launch, token))) = (codex, update_snippets(assistant)) else {
         return;
     };
-    let port = assistant.port();
-    let identity = server::identity(port, false, Some(&profile));
-    let url = format!("http://127.0.0.1:{port}");
-    let launch = std::env::current_exe().map(|exe| codex::launch(&exe, &url));
-    let token = assistant.external_token(profile);
-    let guide = &mut assistant.guide;
-    guide.server = identity.name.clone();
-    guide.url = url;
-    guide.codex = codex.as_ref().map(|cli| cli.program.clone());
-    guide.registration = None;
-    let name = identity.name;
-    let token = cx.background_executor().spawn(async move { token() });
     cx.spawn(async move |cx| {
-        let token = token.await;
-        cx.update(|cx| {
-            cx.global_mut::<Assistant>().guide.snippets = match (&launch, &token) {
-                (Ok(launch), Ok(token)) => codex::snippets(&name, launch, token).into(),
-                _ => Vec::new(),
-            };
-            cx.refresh_windows();
-        });
-        let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
-            return;
-        };
         let state = cx
             .background_executor()
-            .spawn(async move { codex.state(&name, &launch, &token) })
+            .spawn(async move { codex.state(&name, &launch, Some(&token)) })
             .await;
         cx.update(|cx| {
             let guide = &mut cx.global_mut::<Assistant>().guide;
@@ -882,14 +953,13 @@ fn register_external(cx: &mut App) {
         let assistant = cx.global_mut::<Assistant>();
         assistant.registering = false;
         assistant.guide.busy = false;
-        match error {
-            None => unregister_external(cx),
-            Some(error) => {
-                assistant.guide.error = Some(error);
-                if !was_on {
-                    put_back(cx);
-                }
+        if let Some(error) = error {
+            assistant.guide.error = Some(error);
+            if !was_on {
+                put_back(cx);
             }
+        } else if assistant.guide.off {
+            unregister_external(None, cx);
         }
     };
     open_external(Box::new(started), cx);
@@ -904,7 +974,10 @@ fn put_back(cx: &mut App) {
 }
 
 fn register_codex(cx: &mut App) {
-    let task = change_codex(true, cx);
+    let Some(token) = cx.global::<Assistant>().external_token() else {
+        return;
+    };
+    let task = change_codex(true, Some(token.clone()), cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
@@ -914,8 +987,11 @@ fn register_codex(cx: &mut App) {
             assistant.guide.busy = false;
             match result {
                 // Switched off while Codex took the entry.
-                _ if !enabled => unregister_external(cx),
-                Ok(state) => assistant.guide.registration = state,
+                _ if !enabled => unregister_external(Some(token), cx),
+                Ok(state) => {
+                    update_snippets(assistant);
+                    assistant.guide.registration = state;
+                }
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
                     put_back(cx);
@@ -935,6 +1011,7 @@ pub fn end_external(cx: &mut App) {
         return Settings::set_agent_mcp(false, cx);
     }
     let assistant = cx.global_mut::<Assistant>();
+    let token = assistant.external_token();
     assistant.close_external();
     assistant.applied.1 = false;
     assistant.pending = None;
@@ -943,20 +1020,20 @@ pub fn end_external(cx: &mut App) {
     let registering = assistant.registering;
     Settings::set_agent_mcp(false, cx);
     if !registering {
-        unregister_external(cx);
+        unregister_external(token, cx);
     }
     trace_guide(cx);
     cx.refresh_windows();
 }
 
-fn unregister_external(cx: &mut App) {
+fn unregister_external(token: Option<String>, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     if assistant.profile.is_none() {
         return;
     }
     assistant.guide.busy = true;
     let name = server::identity(assistant.port(), false, assistant.profile.as_deref()).name;
-    let task = change_codex(false, cx);
+    let task = change_codex(false, token, cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
@@ -984,22 +1061,29 @@ fn unregister_external(cx: &mut App) {
 }
 
 /// Adds or removes EVB's entry in Codex's settings. `None`: there is no Codex.
-fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registration>, String>> {
+fn change_codex(
+    add: bool,
+    token: Option<String>,
+    cx: &mut App,
+) -> gpui::Task<Result<Option<Registration>, String>> {
     let assistant = cx.global::<Assistant>();
-    let profile = assistant.profile.clone().unwrap_or_default();
+    let profile = assistant.profile.clone();
+    let configured = assistant.var("EVB_MCP_TOKEN");
     let port = assistant.port();
     let url = format!("http://127.0.0.1:{port}");
-    let name = server::identity(port, false, Some(&profile)).name;
+    let name = server::identity(port, false, assistant.profile.as_deref()).name;
     let shell = assistant.shell.clone();
     let launch = std::env::current_exe()
         .map(|exe| codex::launch(&exe, &url))
         .map_err(|e| e.to_string());
-    let token = assistant.external_token(profile);
     cx.background_executor().spawn(async move {
         let launch = launch?;
-        let token = token().map_err(|e| e.to_string())?;
         let Some(codex) = providers::codex_cli(&shell) else {
             return Ok(None);
+        };
+        let Some(token) = token.or_else(|| super::token::existing(profile.as_deref()?, configured))
+        else {
+            return codex.state(&name, &launch, None).map(Some);
         };
         if add {
             codex
@@ -1065,7 +1149,7 @@ pub fn trace(cx: &App) {
         .map(|(id, c)| {
             let value = match c {
                 Catalog::Checking => serde_json::json!("checking"),
-                Catalog::Failed(_) => serde_json::json!("failed"),
+                Catalog::Blocked(_) | Catalog::Failed(_) => serde_json::json!("failed"),
                 Catalog::Ready(models) => {
                     serde_json::json!(models.iter().map(|m| &m.id).collect::<Vec<_>>())
                 }
@@ -1234,13 +1318,13 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
             panel.checking_requested = false;
             panel.focus_chooser = false;
         } else if panel.instance.is_none()
+            && !panel.choose_again
             && !panel
                 .pending_send
                 .as_ref()
                 .is_some_and(|p| p.instance.is_none())
         {
             if prior.is_none() {
-                panel.choose_again = false;
                 panel.focus_chooser = false;
             } else {
                 panel.instance = prior.clone();
@@ -1624,32 +1708,12 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load_resolved(&profile) {
         Ok((instances, remapped)) => {
+            // A remapped ID always also names its driver's own default slot.
             if !assistant.selected_confirmed
                 && let Some(sel) = assistant.selected.clone()
+                && remapped.iter().any(|(old, _)| old == &sel)
             {
-                let mut targets: Vec<String> = remapped
-                    .into_iter()
-                    .filter(|(f, _)| f == &sel)
-                    .map(|(_, t)| t)
-                    .collect();
-                if !targets.is_empty() {
-                    if instances.iter().any(|i| i.id == sel) {
-                        targets.push(sel.clone());
-                    }
-                    if targets.len() == 1 {
-                        let target = targets.remove(0);
-                        assistant.selected = Some(target.clone());
-                        assistant.selected_confirmed = true;
-                        if !assistant.choices.contains_key(&target)
-                            && let Some(choice) = assistant.choices.get(&sel).cloned()
-                        {
-                            assistant.choices.insert(target, choice);
-                        }
-                        persist_preferences(assistant);
-                    } else {
-                        assistant.forget_choice(|used| used == sel);
-                    }
-                }
+                assistant.forget_choice(|used| used == sel);
             }
             // Also one that left the file in another way.
             assistant.forget_choice(|used| !instances.iter().any(|i| i.id == used));
@@ -1681,7 +1745,7 @@ pub fn load_instances(cx: &mut App) {
 
 /// Reloads providers and clears stale failure/sign-out caches on panel open or return from Settings.
 pub fn recheck_on_return(cx: &mut App) {
-    if !cx.has_global::<Assistant>() {
+    if !enabled(cx) {
         return;
     }
     load_instances(cx);
@@ -1695,7 +1759,7 @@ pub fn recheck_on_return(cx: &mut App) {
         .flatten()
         .filter(|i| {
             i.enabled
-                && (matches!(a.catalogs.get(&i.id), Some(Catalog::Failed(_)))
+                && (a.catalogs.get(&i.id).is_some_and(Catalog::is_failed)
                     || a.statuses
                         .get(&i.id)
                         .is_some_and(|s| s.auth == Auth::SignedOut))
@@ -1709,6 +1773,34 @@ pub fn recheck_on_return(cx: &mut App) {
     #[cfg(not(test))]
     probe_enabled(cx);
     cx.refresh_windows();
+}
+
+/// Relocates the live window owning `owner` immediately before dispatch,
+/// without replacing the content guard captured at submission.
+pub(super) fn live_window(owner: &DocumentTab, fallback: u64, cx: &App) -> Option<u64> {
+    let workspaces = crate::workspace::session::workspaces(cx);
+    if workspaces.is_empty() {
+        return cx
+            .windows()
+            .iter()
+            .any(|w| w.window_id().as_u64() == fallback)
+            .then_some(fallback);
+    }
+    let mut borrowed = false;
+    for handle in workspaces {
+        let wid = handle.window_id().as_u64();
+        let Ok(ws) = handle.read(cx) else {
+            borrowed |= fallback == wid;
+            continue;
+        };
+        for (tab, _, _, viewer) in ws.agent_tabs().1 {
+            let s = viewer.read(cx).agent_tab(cx);
+            if *tab == owner.tab && s.instance == owner.document {
+                return s.path.is_some().then_some(wid);
+            }
+        }
+    }
+    borrowed.then_some(fallback)
 }
 
 /// The instance's models: what it reported, its custom models, less hidden ones.
@@ -1840,55 +1932,58 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     let children = assistant.probing.clone();
     sync_checking_delay(cx);
     let instance = instance.clone();
-    let strings = cx.global::<Settings>().active.strings.clone();
     crate::worker::run("evb-assistant-probe", move |refused| {
         let cwd = profile.join("assistant").join("cwd");
         let mut status = Status {
             version: None,
             auth: Auth::Unknown,
             email: None,
+            program: None,
             home: None,
             checked: Instant::now(),
         };
         let driver = instance.driver;
-        let launch = match refused {
-            Some(error) => Err(error.to_string()),
+        let catalog = match refused {
+            Some(error) => Catalog::Failed(super::sanitize(&error.to_string())),
             None => {
                 let _ = std::fs::create_dir_all(&cwd);
-                Ok(providers::prepare(&instance, &store(&profile), &shell))
+                match providers::prepare(&instance, &store(&profile), &shell, &cwd) {
+                    Err(blocked) => Catalog::Blocked(blocked),
+                    Ok(launch) => {
+                        status.program = Some(launch.program.clone());
+                        status.version = account::version(driver, &launch, &cwd, &children);
+                        status.home = account::home(&instance, &launch);
+                        let diagnostics = launch.diagnostics.clone();
+                        match providers::probe(driver, launch, &cwd, &children) {
+                            Ok(report) => {
+                                status.email = report.email;
+                                status.auth = report.auth;
+                                Catalog::Ready(report.models)
+                            }
+                            Err(error) => {
+                                if account::is_signed_out(driver, &error) {
+                                    status.auth = Auth::SignedOut;
+                                }
+                                let detail = diagnostics.filter(&error);
+                                if detail.is_empty() {
+                                    Catalog::Blocked(providers::Blocked::Refused(
+                                        "dialogs.agentAssistant.providerFailureFallback",
+                                    ))
+                                } else {
+                                    Catalog::Failed(detail)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         };
-        let result = launch.and_then(|launch| match launch {
-            Ok(launch) => {
-                status.version = account::version(driver, &launch, &cwd, &children);
-                status.home = account::home(driver, &launch);
-                providers::probe(driver, launch, &cwd, &children)
-            }
-            Err(providers::Blocked::MissingNode) => {
-                Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
-            }
-            Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
-            Err(blocked) => Err(format!("{blocked:?}")),
-        });
         if children.ended() {
             return;
         }
         status.checked = Instant::now();
-        status.email = match &result {
-            Ok(report) => report.email.clone(),
-            Err(_) => None,
-        };
-        status.auth = match &result {
-            Ok(report) => report.auth.clone(),
-            Err(error) if account::is_signed_out(driver, error) => Auth::SignedOut,
-            Err(_) => Auth::Unknown,
-        };
         let id = instance.id;
         let _ = jobs.unbounded_send(Box::new(move |cx: &mut App| {
-            let catalog = match result {
-                Ok(report) => Catalog::Ready(report.models),
-                Err(error) => Catalog::Failed(super::sanitize(&error)),
-            };
             let assistant = cx.global::<Assistant>();
             if assistant.probes.get(&id) != Some(&run) {
                 return;
@@ -1899,8 +1994,8 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     trace(cx);
 }
 
-pub(super) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut App) {
-    let failed = matches!(catalog, Catalog::Failed(_)) || status.auth == Auth::SignedOut;
+pub(crate) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut App) {
+    let failed = catalog.is_failed() || status.auth == Auth::SignedOut;
     let pending: Vec<(DocumentTab, PendingSend)> = {
         let assistant = cx.global_mut::<Assistant>();
         assistant.statuses.insert(id.to_owned(), status);

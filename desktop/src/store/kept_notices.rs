@@ -25,7 +25,7 @@
 use super::{drill, fsio, reach, witness};
 use crate::shell::catalog::Strings;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -130,6 +130,10 @@ impl KeptOriginal {
     /// Whether both notices refer to the same persisted receipt (or both are receipt-less).
     pub(crate) fn same_receipt(&self, other: &Self) -> bool {
         self.receipt == other.receipt
+    }
+
+    pub(crate) fn receipt_id(&self) -> Option<&str> {
+        self.receipt.as_deref()
     }
 }
 
@@ -635,11 +639,7 @@ fn read_map(file: &Path) -> io::Result<Notices> {
 }
 
 fn write_map(file: &Path, notices: &Notices) -> io::Result<()> {
-    let object: Map<String, Value> = notices
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
-    let mut bytes = serde_json::to_vec_pretty(&Value::Object(object))?;
+    let mut bytes = serde_json::to_vec_pretty(notices)?;
     bytes.push(b'\n');
     fsio::write_atomic(file, &bytes)
 }
@@ -1399,17 +1399,162 @@ fn export_list(folder: &Path) -> bool {
     parent.ends_with("export-recovery")
 }
 
-/// The export owner lock protects this list. Acknowledge only the presented receipt.
-pub(crate) fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<bool> {
+// Export-only entries use the existing three-part key. They name paths for
+// display, never files to probe or remove. A real original has a nonempty path.
+const OUTCOMES: [&str; 3] = ["missing", "complete", "unfinished"];
+const BATCH_RECEIPT: &str = "batch-receipt";
+const EXPORT_DISMISSED: &str = "dismissed-export-";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExportBatch {
+    pub paths: [Vec<String>; 3],
+    pub receipt: String,
+}
+
+pub(crate) fn batch(folder: &Path) -> io::Result<ExportBatch> {
+    Ok(read_batch(&read_map(&path(folder))?))
+}
+
+fn read_batch(list: &Notices) -> ExportBatch {
+    let mut batch = ExportBatch::default();
+    for (key, file) in list {
+        if let ("", Some(name)) = parts(key, file) {
+            if name == BATCH_RECEIPT {
+                batch.receipt = file.clone();
+            } else if let Some(index) = OUTCOMES.iter().position(|&kind| kind == name) {
+                batch.paths[index].push(file.clone());
+            }
+        }
+    }
+    // A legacy outcome has a stable identity until it is superseded by a new receipt.
+    if batch.receipt.is_empty() && batch.paths.iter().any(|paths| !paths.is_empty()) {
+        let id = receipt_of("", "batch", &format!("{:?}", batch.paths));
+        batch.receipt = format!("batch-legacy-{id}");
+    }
+    batch
+}
+
+fn clear_batch(list: &mut Notices) {
+    list.retain(|key, path| {
+        !matches!(parts(key, path), ("", Some(name))
+            if name == BATCH_RECEIPT || OUTCOMES.contains(&name))
+    });
+}
+
+pub(crate) fn record_batch(folder: &Path, batch: &mut ExportBatch) -> io::Result<bool> {
     let file = path(folder);
     let mut list = read_map(&file)?;
-    for copy in copies(&list) {
-        if copy.receipt.is_some() && copy.receipt == notice.receipt {
-            remove(&mut list, &copy);
+    clear_batch(&mut list);
+    batch.receipt.clear();
+    if batch.paths.iter().any(|p| !p.is_empty()) {
+        batch.receipt = format!("batch-{}", fsio::random_hex(8));
+        list.insert(
+            key_of("", BATCH_RECEIPT, &batch.receipt),
+            batch.receipt.clone(),
+        );
+    }
+    for (kind, paths) in OUTCOMES.into_iter().zip(&batch.paths) {
+        for path in paths {
+            list.insert(key_of("", kind, path), path.clone());
         }
     }
     write_map(&file, &list)?;
     Ok(list.is_empty())
+}
+
+fn dismissal_path(folder: &Path, receipt: &str) -> PathBuf {
+    use sha2::{Digest as _, Sha256};
+    folder.join(format!(
+        "{EXPORT_DISMISSED}{}",
+        witness::hex(&Sha256::digest(receipt.as_bytes()))
+    ))
+}
+
+pub(crate) fn export_dismissed(folder: &Path, receipt: &str) -> bool {
+    fs::symlink_metadata(dismissal_path(folder, receipt))
+        .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
+}
+
+/// Only local journal markers are written here: the owner may still need the copy as proof.
+pub(crate) fn dismiss_export(
+    folder: &Path,
+    batch: Option<&str>,
+    shown: &[KeptOriginal],
+) -> io::Result<()> {
+    let _write = super::gate::write()?;
+    for id in batch
+        .into_iter()
+        .chain(shown.iter().filter_map(|n| n.receipt.as_deref()))
+    {
+        match fs::File::create_new(dismissal_path(folder, id)) {
+            Ok(file) => fsio::sync_file(&file)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    fsio::sync_dir(folder)
+}
+
+/// Apply exact dismissals only once the plan is retired, while holding its owner lock.
+pub(crate) fn acknowledge(folder: &Path) -> io::Result<bool> {
+    let file = path(folder);
+    let mut list = read_map(&file)?;
+    let before = list.len();
+    let id = read_batch(&list).receipt;
+    if !id.is_empty() && export_dismissed(folder, &id) {
+        clear_batch(&mut list);
+    }
+    for copy in copies(&list) {
+        if copy
+            .receipt
+            .as_deref()
+            .is_some_and(|id| export_dismissed(folder, id))
+        {
+            remove(&mut list, &copy);
+        }
+    }
+    if list.len() != before {
+        write_map(&file, &list)?;
+    }
+    Ok(list.is_empty())
+}
+
+pub(crate) fn clear_export_dismissals(folder: &Path) -> io::Result<()> {
+    for name in fsio::list(folder)? {
+        if name
+            .strip_prefix(EXPORT_DISMISSED)
+            .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            fsio::remove_on_drive(&folder.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// A pre-move receipt names a possible second link. Its presence proves no ownership.
+pub(crate) fn pending_link(folder: &Path, source: &Path) -> io::Result<Option<PathBuf>> {
+    for copy in copies(&read_map(&path(folder))?) {
+        if let Some((from, fact)) = copy.from
+            && Path::new(&from) == source
+        {
+            let kept = PathBuf::from(copy.kept);
+            if kept != source && kept.parent() == source.parent() && kept.try_exists()? {
+                // Another writer won this name before the move. The next expect replaces
+                // the proposal for this exact source and version in the same list write.
+                if let Some(id) = witness::file_id(&fact)
+                    && witness::path_fact(source)?.as_ref() == Some(&fact)
+                    && witness::path_fact(&kept)?
+                        .as_deref()
+                        .and_then(witness::file_id)
+                        .is_some_and(|other| other != id)
+                {
+                    continue;
+                }
+                return Ok(Some(kept));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// With no plan left, read all visible copies in this export's own list.
@@ -1801,7 +1946,7 @@ mod tests {
         let name = Path::new(kept.as_str().unwrap()).file_name().unwrap();
         let (original, kept) = (dir.join("first.pdf"), dir.join(name));
         fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
-        let mut stored = Map::new();
+        let mut stored = serde_json::Map::new();
         stored.insert(normalize_key(&original), kept.to_str().unwrap().into());
         stored.insert("/odd.pdf".into(), Value::Null);
         fs::write(path(&dir), Value::Object(stored).to_string()).unwrap();

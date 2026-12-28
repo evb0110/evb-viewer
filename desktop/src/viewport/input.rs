@@ -1332,6 +1332,112 @@ mod pointer_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn footnote_round_trip(
+        cx: &mut gpui::TestAppContext,
+        mode: crate::layout::ViewMode,
+        dest: usize,
+    ) {
+        let (dir, view, cx) = editable_tab("footnote", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, gpui::size(px(900.), px(672.)));
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.set_view_mode(mode);
+                v.set_continuous(true);
+                v.zoom_to(super::Zoom::Manual(1.5), v.centre());
+                v.jump(1);
+                v.scroll.left = 0.;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let notch = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.on_wheel(
+                        &gpui::ScrollEvent {
+                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-24.))),
+                            touch_phase: gpui::TouchPhase::Started,
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                })
+            });
+            cx.run_until_parked();
+        };
+        notch(cx);
+        let start = cx.update(|_, cx| view.update(cx, |v, cx| {
+            let doc = v.document.as_mut().unwrap();
+            let place = doc.text.placement(1).unwrap();
+            doc.text = linked_page(json!([{"subtype":"Link","id":"footnote","rect":[100,680,150,720],"dest":[dest,{"name":"XYZ"},0,64,null]}]));
+            doc.text.place(std::iter::once(place));
+            cx.notify();
+            let [a, _, _, d, x, y] = place.matrix;
+            point(px((a * 110. + x) as f32), px((d * 700. + y) as f32))
+        }));
+        cx.run_until_parked();
+        let position = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scroll);
+        let link = position(cx);
+        cx.simulate_click(start, Modifiers::none());
+        cx.run_until_parked();
+        let landing = position(cx);
+        assert!(
+            landing.top > link.top + 400.,
+            "link must move to the footnote"
+        );
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.page, dest + 1);
+            assert_eq!(v.live_anchor().page, dest + 1);
+            if dest == 3 {
+                let g = v.geometry.as_ref().unwrap();
+                assert!((landing.top - (g.physical_scroll_height - g.viewport_height)).abs() < 1.);
+            }
+        });
+        if dest != 3 {
+            notch(cx);
+            assert!(position(cx).top > landing.top);
+        }
+        let note = position(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        for (direction, expected) in [
+            (gpui::NavigationDirection::Back, link),
+            (gpui::NavigationDirection::Forward, note),
+        ] {
+            cx.simulate_mouse_down(start, MouseButton::Navigate(direction), Modifiers::none());
+            cx.run_until_parked();
+            let actual = position(cx);
+            assert!(
+                (actual.top - expected.top).abs() < 1. && (actual.left - expected.left).abs() < 1.,
+                "{direction:?}: {actual:?} expected {expected:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zoomed_same_page_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Single, 0);
+    }
+
+    #[gpui::test]
+    fn next_page_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Single, 1);
+    }
+
+    #[gpui::test]
+    fn last_page_footnote_clamps_and_returns_without_another_scroll(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Single, 3);
+    }
+
+    #[gpui::test]
+    fn facing_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Facing, 0);
+    }
+
     #[gpui::test]
     fn link_tab_clicks_keep_the_place_and_side_buttons_step_through_history(
         cx: &mut gpui::TestAppContext,
@@ -1533,6 +1639,51 @@ mod pointer_tests {
 mod link_tests {
     use super::*;
     use crate::selection::tests::linked_page;
+
+    #[gpui::test]
+    fn destination_zoom_xyz_link_lands_at_the_requested_scale(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            // At 250% the 612-point page needs 300 px of horizontal scroll to put
+            // x = 120 at the left edge. A wide window centres the entire page instead.
+            let bounds = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(700.), px(400.)));
+            viewer.prepare(bounds, 1., false, cx);
+            let text = linked_page(json!([
+                {"subtype":"Link","id":"zoom","rect":[100,680,150,720],
+                 "dest":[1,{"name":"XYZ"},120,600,2.5]}
+            ]));
+            viewer.document.as_mut().unwrap().text = text;
+            let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
+            viewer.activate_link(hit.link.unwrap(), "pointer", cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(2.5));
+            let [x, y] = viewer.reading_point(2, false).unwrap();
+            assert!(
+                (x - 120.).abs() < 0.01 && (y - 600.).abs() < 0.01,
+                "{x}, {y}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn destination_zoom_null_and_invalid_values_keep_the_last_zoom(cx: &mut gpui::TestAppContext) {
+        use crate::selection::layer::Destination;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(2.);
+            for (kind, coords) in [
+                ("XYZ", json!([40, 710, 3])),
+                ("XYZ", json!([40, 710, null])),
+                ("XYZ", json!([40, 710, 0])),
+                ("XYZ", json!([40, 710, -1])),
+                ("FitR", json!([40, 500, 40, 710])),
+                ("FitH", json!([550])),
+            ] {
+                let dest = Destination::bookmark(&json!({"kind":kind,"coordinates":coords}));
+                viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
+                if coords[2] != 3 {
+                    assert_eq!(viewer.zoom, Zoom::Manual(3.), "{kind} {coords}");
+                }
+            }
+        });
+    }
 
     #[gpui::test]
     fn xyz_keeps_null_axes_and_back_replays_columns(cx: &mut gpui::TestAppContext) {

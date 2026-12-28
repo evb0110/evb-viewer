@@ -185,11 +185,13 @@ export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
     }
 }
 
-/** @param {{tag: string, channel?: string, requireAndroid?: boolean, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */
+/** @param {{tag: string, channel?: string, requireAndroid?: boolean, common?: string, sums?: {name: string, sha256: string}[], drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */
 async function verifyMirrorObjects({
     tag,
     channel: requestedChannel,
     requireAndroid = false,
+    common,
+    sums,
     drillRunId,
     env = process.env,
     fetchFn = fetch,
@@ -209,8 +211,9 @@ async function verifyMirrorObjects({
         const channelResponse = await readPublic(transport, metadataUrl);
         publicRoute = true;
         metadata = await channelResponse.json();
-        if (metadata?.release?.tag !== tag) {
-            throw new Error(`Mirror channel points to ${metadata?.release?.tag ?? 'no tag'}, expected ${tag}`);
+        const pointer = common ?? tag;
+        if (metadata?.release?.tag !== pointer) {
+            throw new Error(`Mirror channel points to ${metadata?.release?.tag ?? 'no tag'}, expected ${pointer}`);
         }
         const manifestResponse = await readPublic(transport, `${releaseBase}/${encodeURIComponent(tag)}/manifest.json`);
         manifest = await manifestResponse.json();
@@ -219,6 +222,20 @@ async function verifyMirrorObjects({
         }
         if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
             throw new Error('Mirror channel has no release asset');
+        }
+        const files = manifest.assets;
+        if (
+            common &&
+            (!sums ||
+                channel !== 'stable' ||
+                drillRunId ||
+                files.length !== sums.length + 1 ||
+                !files.some((/** @type {{name:string}} */ asset) => asset.name === 'SHA256SUMS') ||
+                !sums.every(({ name, sha256 }) =>
+                    files.some((/** @type {{name:string, sha256:string}} */ asset) => asset.name === name && asset.sha256 === sha256),
+                ))
+        ) {
+            throw new Error('Mac mirror differs from the release checksums');
         }
         await runOrderedWithConcurrency(manifest.assets, ASSET_VERIFY_CONCURRENCY, async (asset) => {
             if (

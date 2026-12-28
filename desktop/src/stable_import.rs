@@ -1576,8 +1576,19 @@ fn sanitize_provider_instance(raw: &Value) -> Option<(String, Value, bool)> {
             let is_secret = entry_obj.get("secret") == Some(&Value::Bool(true))
                 || entry_obj.get("encrypted").is_some_and(|v| !v.is_null());
             if is_secret {
-                // Keep only the variable name + secret flag; strip encrypted blob and value.
-                sanitized_env.push(json!({ "name": name, "secret": true }));
+                // Keep only the variable name + secret flag; mark untransferred values so
+                // prepare() blocks until re-entered (distinct from an intentionally blank secret).
+                let had_value = ["encrypted", "value"].into_iter().any(|k| {
+                    entry_obj
+                        .get(k)
+                        .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()))
+                }) || entry_obj.get("needsReauthorization")
+                    == Some(&Value::Bool(true));
+                sanitized_env.push(if had_value {
+                    json!({ "name": name, "secret": true, "needsReauthorization": true })
+                } else {
+                    json!({ "name": name, "secret": true })
+                });
             } else if let Some(value) = entry_obj.get("value").and_then(Value::as_str) {
                 sanitized_env.push(json!({ "name": name, "secret": false, "value": value }));
             }
@@ -2177,7 +2188,7 @@ mod tests {
             work["environment"],
             json!([
                 {"name": "PLAIN_VAR", "secret": false, "value": "visible"},
-                {"name": "API_KEY", "secret": true}
+                {"name": "API_KEY", "secret": true, "needsReauthorization": true}
             ])
         );
 
@@ -2226,7 +2237,66 @@ mod tests {
         assert_eq!(work_loaded.environment[1].name, "API_KEY");
         assert!(work_loaded.environment[1].secret);
         assert!(work_loaded.environment[1].value.is_none());
-        assert!(!work_loaded.environment[1].legacy_blob);
+        assert!(work_loaded.environment[1].legacy_blob);
+
+        // An imported secret whose value was not carried over must block prepare() with
+        // Reauthorize, whereas an intentionally blank secret does not block.
+        let secrets = crate::assistant::secrets::Store::open(
+            &next,
+            Box::new(crate::assistant::secrets::double::Memory::new()),
+        );
+        let shell = crate::assistant::shell_environment::ShellEnvironment::new(Vec::new());
+        assert_eq!(
+            crate::assistant::providers::prepare(work_loaded, &secrets, &shell, &next)
+                .err()
+                .expect("untransferred secret launch args must block launch"),
+            crate::assistant::providers::Blocked::SecretArguments
+        );
+        let mut env_only = work_loaded.clone();
+        env_only.launch_args_secret = false;
+        assert_eq!(
+            crate::assistant::providers::prepare(&env_only, &secrets, &shell, &next)
+                .err()
+                .expect("untransferred env secret must block launch"),
+            crate::assistant::providers::Blocked::Reauthorize("API_KEY".into())
+        );
+
+        let blank_dir = tempfile::tempdir().unwrap();
+        let blank_stable = blank_dir.path().join("EVB Viewer");
+        let blank_next = blank_dir.path().join("EVB Viewer Next");
+        write_json(
+            &blank_stable.join("assistant/providers.json"),
+            &json!({
+                "version": 1,
+                "instances": [{
+                    "id": "blank-secret-codex",
+                    "driver": "codex",
+                    "displayName": "Blank Secret",
+                    "enabled": true,
+                    "environment": [{ "name": "OPTIONAL_KEY", "secret": true }]
+                }]
+            }),
+        );
+        assert_eq!(
+            run_sync(&blank_stable, &blank_next).copied,
+            vec![Part::AssistantProviders]
+        );
+        let crate::assistant::providers::Load::Ok(blank_loaded) =
+            crate::assistant::providers::load(&blank_next)
+        else {
+            panic!("blank-secret providers.json must load cleanly");
+        };
+        let blank_inst = blank_loaded
+            .iter()
+            .find(|inst| inst.id == "blank-secret-codex")
+            .expect("blank-secret-codex imported");
+        assert!(!blank_inst.environment[0].legacy_blob);
+        assert_ne!(
+            crate::assistant::providers::prepare(blank_inst, &secrets, &shell, &blank_next).err(),
+            Some(crate::assistant::providers::Blocked::Reauthorize(
+                "OPTIONAL_KEY".into()
+            ))
+        );
     }
 
     #[test]

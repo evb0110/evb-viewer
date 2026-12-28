@@ -1,6 +1,6 @@
 //! What the next start finds after a crash: the session files are real, and so is the kill.
 use super::*;
-use crate::{pilot_edit::NoteDraft, store::drill::testing as drill};
+use crate::{pilot_edit::NoteDraft, store::drill::testing as drill, workspace::recent};
 use gpui::{TestAppContext, VisualTestContext};
 use std::{io, path::PathBuf, process::Command, time::Duration};
 
@@ -452,32 +452,183 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
             fields.retain(|name, _| name != "current" && !name.starts_with("evbOpened"));
             std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
         }
-        std::fs::write(root.join("Book.pdf"), b"%PDF-1.4\nanother version\n").unwrap();
+        let book = root.join("Book.pdf");
+        let original = std::fs::read(&book).unwrap();
+        let modified = book.metadata().unwrap().modified().unwrap();
+        std::fs::write(&book, b"%PDF-1.4\nanother version\n").unwrap();
 
-        // The second start says the same.
-        for _ in 0..2 {
+        // Before checking whether the edits fit, the changed file has to be copied.
+        for full in [!own_version, false, false] {
+            if full {
+                drill::on("recovery-copy", || Err(io::ErrorKind::StorageFull.into()));
+            }
             disk.restore(cx);
+            drill::clear();
             let note = own_version.then(|| "Mine".to_owned());
             assert_eq!(disk.shown(cx), [[("Book.pdf".to_owned(), note)]]);
-            let key = if own_version {
+            let key = if full {
+                "errors.workspace.unsavedWorkKeptDescription"
+            } else if own_version {
                 "errors.workspace.earlierVersionShownDescription"
             } else {
                 "errors.workspace.changesDoNotFitDescription"
             };
             let (notices, expected) = cx.read(|cx| {
-                let text = cx.global::<Settings>().active.strings.text(key).to_owned();
                 (
                     workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-                    text.replace("{fileName}", "Book.pdf")
-                        .replace("{path}", &place.to_string_lossy()),
+                    window::restore_notice(key, &place, "Book.pdf", true, cx),
                 )
             });
             assert_eq!(notices, [expected]);
             assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
             end(cx);
         }
+        if !own_version {
+            std::fs::write(&book, original).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&book)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            disk.restore(cx);
+            assert_eq!(
+                disk.shown(cx),
+                [[("Book.pdf".to_owned(), Some("Mine".to_owned()))]]
+            );
+            end(cx);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[gpui::test]
+fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut TestAppContext) {
+    let export = crate::output::Interrupted::of("one.pdf");
+    let path = &export.target;
+    std::fs::remove_file(path).unwrap();
+    let (found, groups) = crate::output::pending([export.root.as_path()]);
+    assert!(found.problems.is_empty());
+    assert!(!recent::is_missing(path));
+    assert!(crate::store::lease::lock_destination(path).is_err());
+    #[cfg(unix)]
+    let alias = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let path = &{
+        let link = alias.path().join("alias");
+        std::os::unix::fs::symlink(path.parent().unwrap(), &link).unwrap();
+        assert!(recent::is_missing(&alias.path().join("one.pdf")));
+        link.join(path.file_name().unwrap())
+    };
+    assert!(!recent::is_missing(path));
+    let stored = Stored {
+        directories: BTreeMap::new(),
+        partial: false,
+        workspace: checkpoint::Workspace {
+            version: 1,
+            captured_at: 1,
+            active_pane_id: None,
+            active_tab_id: None,
+            layout: None,
+            panes: vec![],
+            native_placement: None,
+            not_reopened: None,
+            restoring: false,
+            tabs: vec![TabState {
+                tab_id: "waiting".to_owned(),
+                source_ref: Some(path.display().to_string()),
+                current_page: Some(3),
+                ..Default::default()
+            }],
+        },
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds = window::seeds(
+            &stored,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &export.root,
+            cx,
+        );
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let tab = cx.read(|cx| {
+        workspaces(cx)[0].read(cx).unwrap().agent_tabs().1[0]
+            .3
+            .clone()
+    });
+    assert_eq!(
+        cx.read(|cx| tab.read(cx).silent_file().map(Path::to_owned)),
+        Some(path.clone())
+    );
+    for records in groups.into_values() {
+        assert!(crate::output::settle(records, ()).problems.is_empty());
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"old one.pdf");
+    crate::store::lease::lock_destination(path).unwrap();
+    let _reader = cx.update(|cx| {
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE; 5])
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = tab.read(cx);
+        assert!(viewer.opened_ok());
+        assert_eq!(
+            viewer.checkpoint_tab("waiting", "pane", cx).current_page,
+            Some(3)
+        );
+    });
+    std::fs::remove_file(path).unwrap();
+    assert!(recent::is_missing(path));
+}
+
+#[gpui::test]
+fn export_notices_deduplicate_only_the_same_receipt(cx: &mut TestAppContext) {
+    let first = crate::output::Interrupted::new();
+    let second = crate::output::Interrupted::new();
+    let receipt = |export: &crate::output::Interrupted| {
+        crate::output::recover([export.root.as_path()])
+            .messages(&crate::shell::catalog::Strings::default())
+            .into_iter()
+            .find_map(|(_, receipt)| receipt)
+            .unwrap()
+    };
+    let a = receipt(&first);
+    let b = receipt(&second);
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options, vec![], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| {
+                workspace.push_notices(
+                    [
+                        ("same message".into(), Some(a.clone())),
+                        ("same message".into(), Some(a)),
+                        ("same message".into(), Some(b)),
+                        ("same message".into(), None),
+                    ],
+                    true,
+                    cx,
+                );
+                assert_eq!(
+                    workspace
+                        .notice_texts()
+                        .iter()
+                        .filter(|text| text.as_str() == "same message")
+                        .count(),
+                    3
+                );
+            })
+            .unwrap();
+    });
 }
 
 /// Three tabs of one window on drives that do not answer. The unsaved work that is whole in the store shows
@@ -752,6 +903,72 @@ fn quit_ends_the_app_while_recovered_work_still_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn first_draft_receipt_checkpoints_both_windows_before_a_crash(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("Book.pdf");
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let (shared, tab) = cx.update(|cx| {
+        // Hold the first draft write until the edit's own checkpoint has drained.
+        let writer = cx.global_mut::<Session>().writer.take();
+        let first = disk.seed("Book.pdf", None, cx);
+        cx.global_mut::<Session>().writer = writer;
+        let shared = first.tab.shared.clone().unwrap();
+        let tab = first.tab.tab_id.clone().unwrap();
+        let mut second = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        second.tab.shared = Some(shared.clone());
+        for seed in [first, second] {
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+        (shared, tab)
+    });
+    disk.settle(cx);
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.set_note(&tab, Some(written("First edit")), cx)
+        });
+    });
+    disk.settle(cx);
+    let records = || {
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        assert_eq!(files.len(), 2);
+        files
+            .into_iter()
+            .map(|(_, record)| record.unwrap().unwrap())
+    };
+    assert!(records().all(|record| record.directories.is_empty()));
+    assert!(disk.store.document_ids().unwrap().is_empty());
+
+    let receipt = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.enable_draft_persistence_for_test();
+            doc.flush_drafts(cx)
+        })
+    });
+    disk.settle(cx);
+    assert!(receipt.now_or_never().unwrap().unwrap());
+    let ids = disk.store.document_ids().unwrap();
+    assert_eq!(ids.len(), 1);
+    for record in records() {
+        assert_eq!(record.workspace.tabs.len(), 1);
+        let id = &record.workspace.tabs[0].tab_id;
+        assert_eq!(record.directories.get(id), Some(&ids[0]));
+    }
+
+    drop(shared);
+    end(cx);
+    disk.restore(cx);
+    assert_eq!(
+        disk.shown(cx),
+        [
+            vec![("Book.pdf".to_owned(), None)],
+            vec![("Book.pdf".to_owned(), Some("First edit".to_owned()))],
+        ]
+    );
+    end(cx);
+}
+
 /// The drive goes silent after the document opened and before its first edit. The edit is stored without
 /// the drive, so nothing holds a Quit, and it comes back.
 #[gpui::test]
@@ -887,7 +1104,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let viewer = handle.read(cx).unwrap().agent_tabs().1[0].3.clone();
             viewer.update(cx, |viewer, cx| {
-                viewer.type_note_for_test(written("During the Save"), cx)
+                viewer.type_note_for_test("During the Save", cx)
             });
         });
         // From then on the tab names the way out.
@@ -946,13 +1163,19 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppContext) {
     use crate::{application::shutdown::QuitPreserve, workspace::document::FailedSave};
-    for (case, is_kept) in [("written", true), ("hangs", true), ("fails", false)] {
+    for (case, is_kept) in [
+        ("written", true),
+        ("hangs", true),
+        ("fails", false),
+        ("siblings", false),
+    ] {
         let root = crate::store::testing::scratch(&format!("last-words-{case}"));
         let disk = Disk::open(&root, cx);
         let file = root.join("Book.pdf");
         std::fs::write(&file, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let before = written("Before the Save");
         let shared = cx.update(|cx| {
-            let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
+            let seed = disk.seed("Book.pdf", Some(before.clone()), cx);
             let shared = seed.tab.shared.clone().unwrap();
             register(&shared, cx);
             window::open(disk.options.clone(), vec![seed], None, cx);
@@ -986,7 +1209,11 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
         let type_on = |text: &str, cx: &mut App| {
             viewer.update(cx, |viewer, cx| {
-                viewer.type_note_for_test(written(text), cx)
+                if case == "siblings" {
+                    viewer.restore_note_for_test(written(text), cx);
+                } else {
+                    viewer.type_note_for_test(text, cx);
+                }
             });
         };
         cx.update(|cx| {
@@ -1030,8 +1257,29 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         drop(answer);
         save.join().unwrap();
         disk.restore(cx);
-        let expected = ("Book.pdf".to_owned(), Some("The last words".to_owned()));
-        assert_eq!(disk.shown(cx), [[expected]], "{case}");
+        if case != "siblings" {
+            let expected = ("Book.pdf".to_owned(), Some("The last words".to_owned()));
+            assert_eq!(disk.shown(cx), [[expected]], "{case}");
+        }
+        cx.read(|cx| {
+            let windows = workspaces(cx);
+            assert_eq!(windows.len(), 1, "{case}");
+            let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 1, "{case}");
+            let restored = tabs[0].3.read(cx);
+            let mut texts = restored.open_note_texts(cx);
+            if case == "siblings" {
+                // Presenting the refusal can refocus the original field. All three must survive.
+                texts.sort();
+                assert_eq!(
+                    texts,
+                    ["Before the Save", "During the Save", "The last words"]
+                );
+            } else {
+                assert_eq!(texts, ["The last words"], "{case}");
+                assert_eq!(restored.note_draft(cx).unwrap().id(), before.id(), "{case}");
+            }
+        });
         end(cx);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1077,17 +1325,34 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
             })
             .unwrap();
         viewer.update(cx, |viewer, cx| {
-            viewer.type_note_for_test(written("Unsaved note"), cx);
+            viewer.type_note_for_test("Unsaved note", cx);
         });
         ticket
     });
     cx.run_until_parked();
+    let mut early = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(early.try_recv().unwrap(), None);
     cx.update(|cx| {
         shared.update(cx, |shared, cx| {
             shared.age_save_for_test();
+            shared.settle_flushes();
             cx.notify();
         });
     });
+    assert_eq!(early.try_recv().unwrap(), Some(false));
+
+    // Tab close and update restart stop before preservation. Quit and system
+    // end ask for a flush, which must answer without an outer deadline.
+    for scope in [
+        crate::workspace::close::Scope::Tab,
+        crate::workspace::close::Scope::UpdateRestart,
+    ] {
+        assert!(cx.read(|cx| viewer.read(cx).is_close_blocked(scope, false, cx)));
+    }
+    let mut stalled = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(stalled.try_recv().unwrap(), Some(false));
 
     let long_save_title = |cx: &mut TestAppContext| -> String {
         cx.update(|cx| {
@@ -1200,7 +1465,7 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     drill::on("meanwhile", || Err(io::Error::other("full")));
     cx.update(|cx| {
         viewer.update(cx, |viewer, cx| {
-            viewer.type_note_for_test(written("After disk full"), cx);
+            viewer.type_note_for_test("After disk full", cx);
         });
     });
     cx.run_until_parked();
@@ -1212,6 +1477,14 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     );
 
     drill::clear();
+    let mut retry = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        retry.try_recv().unwrap(),
+        Some(true),
+        "no edit or retry timer"
+    );
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
     drop(answer);
     save.join().unwrap();
     drop((shared, viewer));
@@ -2753,6 +3026,22 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!is_refused(cx), "the words are on the disk");
 
+    // Disk space returns before the window has received the failed write.
+    testing::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let mut retry = cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Retry unchanged"), cx);
+            assert_eq!(during.write(), Some(false));
+            testing::clear();
+            document.flush_drafts(cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(retry.try_recv().unwrap(), Some(true));
+    assert!(!is_refused(cx));
+
     // A write fails, but the reader has typed on, and those words arrive.
     testing::on("manifest-temp-written", || {
         Err(std::io::ErrorKind::StorageFull.into())
@@ -2760,7 +3049,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         shared.update(cx, |document, cx| {
             document.set_note(&tab, write("Typed on"), cx);
-            assert!(!during.write());
+            assert_eq!(during.write(), Some(false));
             testing::clear();
             document.set_note(&tab, write("And on"), cx);
         })

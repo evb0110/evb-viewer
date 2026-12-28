@@ -465,6 +465,7 @@ pub(super) struct Rail {
     bar_height: f32,
     /// Whether the last layout had the selection footer below the rail.
     bar_shown: bool,
+    had_selection: bool,
     /// The page just ticked, kept in view if the appearing footer would cover it.
     ticked: Option<usize>,
     /// How far past its end the list may stay scrolled, so that a leaving footer moves no row.
@@ -581,6 +582,7 @@ impl Rail {
         self.items.clear();
         self.shown = None;
         self.bar_shown = false;
+        self.had_selection = false;
         self.bar_height = 0.0;
         self.ticked = None;
         self.held = 0.0;
@@ -643,6 +645,7 @@ impl Rail {
             return;
         }
         self.bar_shown = bar;
+        self.had_selection |= bar;
         if !bar {
             self.bar_height = 0.0;
             self.held = self.scroll;
@@ -1385,6 +1388,7 @@ impl Viewer {
         if count == 0 {
             return;
         }
+        use super::pages::{RailKey::*, rail_key};
         let cols = self.rail.columns();
         let arrow = |page: usize| match key {
             "right" => (page + 1).min(count),
@@ -1393,41 +1397,30 @@ impl Viewer {
             "up" if page > cols => page - cols,
             _ => page,
         };
-        if m.shift
-            && !(m.control || m.platform || m.alt)
-            && matches!(key, "up" | "left" | "down" | "right")
-        {
-            let page = self
-                .rail
-                .selection
-                .extend(self.page.clamp(1, count), count, arrow);
-            self.rail.ticked = Some(page);
-            self.rested = false;
-            self.sidebar_jump(page, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if m.modified() {
-            return;
-        }
-        if key == "space" {
-            let page = self.page.clamp(1, count);
-            self.rail.selection.toggle(page);
-            self.rail.ticked = Some(page);
-            self.rested = false;
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
         let page = self.page.clamp(1, count);
-        let page_step = self.rail.page_step();
-        let target = match key {
-            "up" | "down" | "left" | "right" => arrow(page),
-            "pagedown" => (page + page_step).min(count),
-            "pageup" => page.saturating_sub(page_step).max(1),
-            "home" => 1,
-            "end" => count,
-            _ => return,
+        let target = match rail_key(key, m) {
+            Some(Move(_)) if key == "pagedown" => (page + self.rail.page_step()).min(count),
+            Some(Move(_)) if key == "pageup" => page.saturating_sub(self.rail.page_step()).max(1),
+            Some(Move(_)) => arrow(page),
+            Some(First) => 1,
+            Some(Last) => count,
+            Some(Extend(_)) => {
+                let end = self.rail.selection.extend(page, count, arrow);
+                self.rail.ticked = Some(end);
+                self.rested = false;
+                self.sidebar_jump(end, cx);
+                cx.stop_propagation();
+                return;
+            }
+            Some(Toggle) => {
+                self.rail.selection.toggle(page);
+                self.rail.ticked = Some(page);
+                self.rested = false;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            None => return,
         };
         self.rail.selection.move_cursor(target);
         self.sidebar_jump(target, cx);
@@ -1472,13 +1465,19 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
-        if selected_count == 0 {
-            return None;
-        }
         let active = &cx.global::<Settings>().active;
+        let strings = &active.strings;
+        let selected_label = strings.count("pageOps.pagesSelected", selected_count);
+        if selected_count == 0 {
+            return self.rail.had_selection.then(|| {
+                div()
+                    .id("page-selection-status")
+                    .message(Voice::Status, selected_label)
+                    .into_any_element()
+            });
+        }
         let dark = active.dark;
         let theme = Theme::new(dark);
-        let strings = &active.strings;
         let scale = active.scale();
         let is_djvu = self
             .document
@@ -1488,7 +1487,6 @@ impl Viewer {
         let ops_disabled = is_djvu || busy;
         let target = self.document.as_ref().map(|doc| doc.id);
 
-        let selected_label = strings.count("pageOps.pagesSelected", selected_count);
         let deselect_label = strings.text("pageOps.deselect").to_owned();
         let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
         let rotate_cw_label = strings.text("pageOps.rotateCw").to_owned();
@@ -2669,6 +2667,46 @@ mod tests {
             viewer.platform(Action::SelectAll, window, cx);
             assert_eq!(viewer.rail.selection.pages.len(), count);
         });
+    }
+
+    #[gpui::test]
+    fn space_toggles_separate_pages_and_speaks_the_count(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = grid_tab("rail-space", cx);
+        cx.simulate_accessibility_activation();
+        for (keys, pages) in [
+            ("right space", vec![2]),
+            ("end space", vec![2, 5]),
+            ("space", vec![2]),
+            ("home right space", vec![]),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                assert!(
+                    viewer
+                        .rail
+                        .selection
+                        .pages
+                        .iter()
+                        .copied()
+                        .eq(pages.iter().copied())
+                );
+                let label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .count("pageOps.pagesSelected", pages.len());
+                assert!(
+                    crate::ui::a11y_nodes(window)
+                        .values()
+                        .any(|node| node["aria"]["role"] == "Status"
+                            && node["aria"]["value"] == label)
+                );
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

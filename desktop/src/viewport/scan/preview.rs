@@ -495,7 +495,7 @@ fn turned_image(image: &Arc<RenderImage>, rotation: u16) -> Arc<RenderImage> {
 /// Resolves the turned original for `rotation`, reusing a cached turned copy when present and
 /// otherwise rotating `raw` (called on the preview worker thread so UI never blocks on rotation).
 pub(super) fn resolve_turned_original(
-    cached_turned: &[(u16, Arc<RenderImage>)],
+    cached_turned: &mut super::TurnedOriginals,
     raw: Option<&Arc<RenderImage>>,
     rotation: u16,
 ) -> Option<Arc<RenderImage>> {
@@ -506,7 +506,11 @@ pub(super) fn resolve_turned_original(
     if let Some((_, existing)) = cached_turned.iter().find(|(deg, _)| *deg == rotation) {
         return Some(existing.clone());
     }
-    raw.map(|raw| turned_image(raw, rotation))
+    // The early and final frames share this worker snapshot. The window's
+    // cache may already hold the early frame, but cannot update the snapshot.
+    let turned = turned_image(raw?, rotation);
+    cached_turned.push((rotation, turned.clone()));
+    Some(turned)
 }
 
 pub(super) fn image_bytes(image: &RenderImage) -> u64 {
@@ -1613,7 +1617,7 @@ impl Viewer {
                     finished,
                 ))
             },
-            move |(basis, lease, raw_key, cached_raw, cached_turned, page, finished)| {
+            move |(basis, lease, raw_key, cached_raw, mut cached_turned, page, finished)| {
                 let mut reused_raw = cached_raw.is_some() || !cached_turned.is_empty();
                 let res = (|| {
                     let supervisor = jobs::app().map_err(|error| {
@@ -1634,7 +1638,7 @@ impl Viewer {
                         ));
                     }
                     if let Some(early) =
-                        resolve_turned_original(&cached_turned, raw.as_ref(), early_turn)
+                        resolve_turned_original(&mut cached_turned, raw.as_ref(), early_turn)
                     {
                         let _ = raw_tx.send(EarlyRaw {
                             owner,
@@ -1650,7 +1654,7 @@ impl Viewer {
                         .unwrap_or(0) as u16
                         % 360;
                     let (raw, turned) = if let Some(turned) =
-                        resolve_turned_original(&cached_turned, raw.as_ref(), rotation)
+                        resolve_turned_original(&mut cached_turned, raw.as_ref(), rotation)
                     {
                         (raw, turned)
                     } else {
@@ -2758,6 +2762,31 @@ impl Viewer {
 
                 div()
                     .id("scan-original")
+                    .when(
+                        self.scan.zone_editing && !options.preserve_original_quality,
+                        |el| {
+                            el.focusable()
+                                .tab_stop(true)
+                                .role(Role::Group)
+                                .aria_label(
+                                    strings.text("scanCleanup.zones.editorLabel").to_owned(),
+                                )
+                                .focus_visible(move |s| {
+                                    s.border_2().border_color(theme_copy.primary)
+                                })
+                                .on_key_down(cx.listener(
+                                    |viewer, e: &gpui::KeyDownEvent, window, cx| {
+                                        if e.keystroke.key == "enter"
+                                            && !e.keystroke.modifiers.modified()
+                                            && viewer.scan_focused_handle(window).is_none()
+                                        {
+                                            viewer.scan_new_zone(window, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
+                        },
+                    )
                     .debug_selector(|| "scan-original".into())
                     .relative()
                     .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))

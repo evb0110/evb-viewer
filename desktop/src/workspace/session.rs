@@ -28,7 +28,7 @@ use super::{
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
-use crate::store::installed::next::Notice as NextNotice;
+use crate::store::installed::next::{Exports, Notice as NextNotice};
 use crate::{
     application::{PictureSelection, grant::Grant},
     assistant::providers::store::UnreadSecrets,
@@ -424,8 +424,8 @@ pub struct Session {
     /// A window can go away without the reader dismissing its notices.
     next_notices: HashMap<&'static str, (NextNotice, Option<WindowId>)>,
     next_folders_read: Option<oneshot::Sender<()>>,
-    /// What the start did with the exports that Next did not finish.
-    next_exports: crate::output::Recovered,
+    /// Locations of Next journals after its profile moved.
+    next_exports: Exports,
     memory: memory::MemoryReleaser,
     pub options: Options,
     pub size: Option<(f32, f32)>,
@@ -637,7 +637,7 @@ pub(super) fn dismiss_next(id: &str, cx: &mut App) {
         .detach();
 }
 
-pub fn set_next_exports(exports: crate::output::Recovered, cx: &mut App) {
+pub fn set_next_exports(exports: Exports, cx: &mut App) {
     cx.global_mut::<Session>().next_exports = exports;
 }
 
@@ -1846,10 +1846,76 @@ pub(super) fn ends_in_order(cx: &App) -> bool {
     cx.global::<Session>().orderly_end
 }
 
+pub(crate) fn needs_comparison(grant: &Grant, cx: &App) -> bool {
+    documents(cx).any(|owner| {
+        let doc = owner.read(cx);
+        doc.shows(grant) && doc.changed_on_disk(grant) && doc.reopen_content(grant).is_some()
+    })
+}
+
+pub(crate) type Digests = (String, String);
+
+pub(crate) fn compare_opening(
+    opened: Opened,
+    cx: &App,
+) -> files::Answer<Option<(Opened, Digests)>> {
+    let readers = cx.global::<Session>().readers.clone();
+    files::run(
+        opened.grant().path.clone(),
+        cx.background_executor(),
+        move || {
+            use crate::store::witness;
+            let g = opened.grant();
+            let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
+            if g.lasting && stamp.as_deref() == Some(g.version()) {
+                g.accept_reader().ok()?;
+                return Some((opened, content));
+            }
+            // A weak approval cannot tie an earlier reader to this comparison.
+            // Open a fresh engine between matching reads instead.
+            let grant = Grant::acquire(g.path.clone()).ok()?;
+            let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
+            let after = witness::reader_proof(&g.path, fresh.grant().version()).ok()??;
+            if content != after {
+                return None;
+            }
+            fresh.grant().accept_reader().ok()?;
+            Some((fresh, content))
+        },
+    )
+}
+
 pub(crate) fn present_in(
     opened: Opened,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let grant = opened.grant();
+    if needs_comparison(grant, cx) {
+        let path = grant.path.clone();
+        let check = compare_opening(opened, cx);
+        cx.spawn(async move |cx| {
+            let result = check.await;
+            cx.update(|cx| {
+                if let Some((opened, content)) = result {
+                    present_checked(opened, new_tab, target, Some(content), cx);
+                } else {
+                    show_error_in("errors.file.changedWhileOpening", Some(path), target, cx);
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+    present_checked(opened, new_tab, target, None, cx);
+}
+
+fn present_checked(
+    opened: Opened,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    digests: Option<(String, String)>,
     cx: &mut App,
 ) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
@@ -1861,6 +1927,82 @@ pub(crate) fn present_in(
             })
             .unwrap_or(false)
     });
+    // Check the whole linked document before a dirty split can request a
+    // separate disk view. A draft in any pane keeps all its views together.
+    let mut changed = Vec::new();
+    let mut equal = Vec::new();
+    for window in workspaces(cx) {
+        let Ok(workspace) = window.read(cx) else {
+            continue;
+        };
+        for (tab, pane, _, viewer) in workspace.agent_tabs().1 {
+            if let Some(owner) = viewer.read(cx).shared() {
+                let doc = owner.read(cx);
+                if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
+                    let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
+                    let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
+                    let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
+                    if doc.matches_content(opened.grant(), digests.as_ref()) {
+                        equal.push(entry);
+                    } else {
+                        changed.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    // Classify all linked views before updating their shared grant.
+    if let Some((content, _)) = &digests {
+        for (_, _, view, ..) in &equal {
+            view.update(cx, |v, cx| {
+                v.shared()
+                    .unwrap()
+                    .update(cx, |doc, _| doc.touched(opened.grant(), content));
+                v.refresh_reader(&opened, cx);
+            });
+        }
+    }
+    if !changed.is_empty() {
+        changed.sort_by_key(|entry| (!entry.4, !entry.3));
+        let (window, tab, viewer, _, dirty) = changed[0].clone();
+        if dirty {
+            viewer.update(cx, Viewer::disk_conflict);
+        } else if !changed
+            .iter()
+            .any(|entry| entry.2.read(cx).is_eviction_protected(cx))
+        {
+            let mut ready = opened;
+            for (_, _, view, ..) in &changed {
+                view.update(cx, |v, cx| {
+                    v.release_cold(cx);
+                    v.resume_with(Some((ready.for_view(), digests.as_ref())), cx);
+                });
+            }
+            // A targeted open is also a new view when the refreshed document
+            // was only open in another pane. Use that same admitted reader.
+            if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    if !workspace.reveal_in_pane(pane, ready.grant(), false, window, cx) {
+                        workspace.open_document(
+                            ready.for_view(),
+                            false,
+                            new_tab,
+                            Some(pane),
+                            window,
+                            cx,
+                        );
+                        activate_if_inactive(window);
+                    }
+                });
+                return;
+            }
+        }
+        let _ = window.update(cx, |w, window, cx| {
+            w.activate(&tab, window, cx);
+            window.activate_window();
+        });
+        return;
+    }
     if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
         let shown = handle
             .update(cx, |workspace, window, cx| {
@@ -3341,7 +3483,7 @@ struct Reopen {
 fn recover_document(
     store: &Store,
     wanted: Reopen,
-    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    pages: impl Fn(&Path) -> PageBoxes + Clone + Send + 'static,
 ) -> (Result<Recovered, Unrecovered>, Vec<KeptOriginal>) {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let taken = kept.clone();
@@ -3358,19 +3500,16 @@ fn recover_document(
         if state.damaged {
             return Err("the working copy is missing or cut short".into());
         }
-        let lease = document.lease_current();
         let source = match state.destination {
             Some(destination) => PathBuf::from(destination),
-            None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+            None if state.current.is_some() => PathBuf::from(checkpoint::recovered_name(
                 document.snapshot(),
                 wanted.file_name.as_deref(),
             )),
             None => return Err("the generated document has no working copy".into()),
         };
-        let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
-        let page = pages(view);
-        let (mut edits, mut notes) =
-            PilotEdit::recover(source.clone(), store, document, &wanted.tab, &page)?;
+        let (mut edits, mut notes, page) =
+            PilotEdit::recover_reading(source.clone(), store, document, &wanted.tab, &pages)?;
         let owners: Vec<_> = wanted.owners.iter().collect();
         edits.seat_notes(&mut notes, &wanted.tab, &owners);
         edits.regenerate_previews(page);
@@ -3390,12 +3529,12 @@ fn recover_document(
     (found, kept)
 }
 
-type PageBoxes<'a> = Box<dyn Fn(u32) -> Option<crate::layout::PageBox> + 'a>;
+type PageBoxes = Box<dyn Fn(u32) -> Option<crate::layout::PageBox>>;
 
 fn claim_reading(
     checkpoints: &Checkpoints,
     waiting: &Waiting,
-    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    pages: impl Fn(&Path) -> PageBoxes + Clone + Send + 'static,
 ) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
@@ -3467,20 +3606,19 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    let mut recovery = match profile_dir.clone() {
-        Some(profile) => {
-            cx.background_executor()
-                .spawn(async move {
-                    // A log saved without the store leaves its record in the profile.
-                    let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
-                    crate::output::recover(roots.into_iter().flatten())
-                })
-                .await
-        }
-        None => Default::default(),
-    };
-    let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
-    recovery.extend(from_next);
+    let mut exports = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
+    if let Some(profile) = profile_dir.clone() {
+        exports
+            .roots
+            .extend(store.map(|store| store.root().to_owned()));
+        exports.roots.push(profile);
+    }
+    let exports = Arc::new(exports);
+    let roots = exports.clone();
+    let (recovery, groups) = cx
+        .background_executor()
+        .spawn(async move { crate::output::pending(roots.roots.iter().map(PathBuf::as_path)) })
+        .await;
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
@@ -3752,26 +3890,6 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    // At every start, so that the reader finds the files also after the notice was shown.
-    for problem in &recovery.problems {
-        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
-        stderr_line!(
-            "evb-viewer-next: export recovery waits, record {}: {}",
-            record.display(),
-            problem.error
-        );
-        for (file, hidden) in &problem.hidden {
-            stderr_line!(
-                "evb-viewer-next: the earlier version of {} is {}",
-                file.display(),
-                hidden.display()
-            );
-        }
-    }
-    startup_notices.extend(cx.update(|cx| {
-        let settings = cx.global::<crate::shell::settings::Settings>();
-        recovery.notices(&settings.active.strings)
-    }));
     if !startup_notices.is_empty()
         || !kept_originals.is_empty()
         || !copies.is_empty()
@@ -3809,11 +3927,6 @@ pub async fn start(
                     .is_ok()
             })
         });
-        if shown {
-            cx.background_executor()
-                .spawn(async move { recovery.told() })
-                .await;
-        }
         if shown && let Some(unread) = unread_secrets {
             // On this thread, as every other change of that file.
             cx.update(|_| unread.told());
@@ -3835,7 +3948,47 @@ pub async fn start(
     finish_stable_import(cx);
     cx.update(finish_next_import);
     cx.update(|cx| finished::run(pending, cx));
+    tell_exports(recovery, cx);
+    for (folder, records) in groups {
+        let exports = exports.clone();
+        cx.spawn(async move |cx| {
+            let answer = files::run(folder.join("export"), cx.background_executor(), move || {
+                crate::output::settle(records, exports)
+            });
+            tell_exports(answer.await, cx);
+        })
+        .detach();
+    }
     empty_start
+}
+
+fn tell_exports(recovery: crate::output::Recovered, cx: &mut AsyncApp) {
+    // At every start, so that the reader finds the files also after the notice was shown.
+    for problem in &recovery.problems {
+        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
+        let (record, error) = (record.display(), &problem.error);
+        stderr_line!("evb-viewer-next: export recovery waits, record {record}: {error}");
+        for (file, hidden) in &problem.hidden {
+            let (file, hidden) = (file.display(), hidden.display());
+            stderr_line!("evb-viewer-next: the earlier version of {file} is {hidden}");
+        }
+    }
+    let shown = cx.update(|cx| {
+        let Some(handle) = front(cx) else {
+            return false;
+        };
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let notices = recovery.messages(&settings.active.strings);
+        !notices.is_empty()
+            && handle
+                .update(cx, |w, _, cx| w.push_notices(notices, true, cx))
+                .is_ok()
+    });
+    if shown && !recovery.problems.is_empty() {
+        cx.background_executor()
+            .spawn(async move { recovery.told_problems() })
+            .detach();
+    }
 }
 
 /// Recovery copies that existed at start but could not be checked yet are checked again
@@ -4067,14 +4220,14 @@ pub fn ask_drive_again(viewer: &Entity<Viewer>, cx: &mut App) {
 
 fn ask_drive_reading(
     viewer: &Entity<Viewer>,
-    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    pages: impl Fn(&Path) -> PageBoxes + Clone + Send + 'static,
     cx: &mut App,
 ) {
     let shown = viewer.read(cx);
     let Some(path) = shown.silent_file().map(Path::to_owned) else {
         return;
     };
-    if shown.silent().is_none_or(|silent| silent.asking) {
+    if crate::store::lease::restoring(&path) || shown.silent().is_none_or(|silent| silent.asking) {
         return;
     }
     let work = shown.silent_work().map(str::to_owned);
@@ -4100,7 +4253,10 @@ fn ask_drive_reading(
         if let Some((wanted, store)) = &wanted {
             files.extend(store.files_of(&wanted.directory));
         }
-        if !reach::ask_again(&files) || !reach::silent(files).is_empty() {
+        if !reach::ask_again(&files)
+            || crate::store::lease::restoring_on_disk(&files[0])
+            || !reach::silent(files).is_empty()
+        {
             return Asked::Silent;
         }
         let Some((wanted, store)) = wanted else {
@@ -4250,12 +4406,14 @@ fn restore_windows(
     }
     let mut ids = Vec::with_capacity(claim.windows.len());
     let mut pictures = BTreeMap::<_, Rc<PictureGroup>>::new();
+    let links = window::RestoreLinks::new(&claim.windows);
     for mut stored in claim.windows {
         // The restored window takes its tabs over from the claimed file, which may stay behind.
         for tab in &mut stored.workspace.tabs {
             tab.holders += 1;
         }
         let mut seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
+        links.prepare(&mut seeds);
         for (seed, tab) in seeds.iter_mut().zip(&stored.workspace.tabs) {
             if tab.picture && seed.tab.shared.is_none() {
                 let lost = seed.tab.lost_work.as_ref();

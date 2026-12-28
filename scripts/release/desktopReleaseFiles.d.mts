@@ -15,6 +15,10 @@ export function assertDesktopAssetSize(name: string, size: number): void;
 
 export function assertReleaseRecordSize(label: string, record: string | Uint8Array): void;
 
+export function macOnlyFiles(version: string): string[];
+
+export function macOnlyMarker(version: string, commit: string, common: string): string;
+
 export function nativeMarker(version: string, commit: string): string;
 
 export function builtDesktopApp(version: string, files: readonly string[]): TDesktopApp;

@@ -904,8 +904,8 @@ export function requireWorkflowGates(needs, event) {
         !desktopOnly &&
         !reusedBaseline &&
         jobs.has('rust') &&
-        [...jobs].every(
-            (job) => job === 'publication_policy' || job === 'rust' || job === 'scan_cleanup_catastrophe' || job === 'desktop_native',
+        [...jobs].every((job) =>
+            ['publication_policy', 'rust', 'scan_cleanup_catastrophe', 'desktop_native', 'native_pdf_integration'].includes(job),
         );
     const coreJobs = docsOnly
         ? ['lint']
@@ -1195,15 +1195,27 @@ export function classifyChangedFiles(files, options = {}) {
         };
     }
 
-    // In the merge gate, edits confined to native/ Rust sources (optionally
-    // paired with desktop/ or docs/) run only publication_policy, Rust tests
-    // (+ scan_cleanup_catastrophe when relevant), and desktop_native when
-    // desktop/ changed. The push run on main covers every consumer of the crates.
+    // The native PDF tests exercise the engine, OCR policy and pinned reader
+    // together. Keep that check for both native-only and mixed pull requests.
+    const nativeMergeJobs = ['rust'];
+    const pdfInputs = [
+        'native/evb-engine/**',
+        'native/ocr-policy/**',
+        'native/Cargo.toml',
+        'native/Cargo.lock',
+        'native/evb-native-support/Cargo.toml',
+        'native/pdf-page-ops/Cargo.toml',
+        'native/pdf-search/Cargo.toml',
+        'native/scan-job/Cargo.toml',
+    ];
     const isNativeFocusCodeFile = (/** @type {string} */ file) =>
         !isDocsPath(file) &&
         !matchesAny(file, DESKTOP_NATIVE_PATTERNS) &&
         !matchesAny(file, NATIVE_FUZZ_PATTERNS) &&
         matchesAny(file, ['native/**', ...RUST_WORKSPACE_PATTERNS]);
+    if (mergeGateOnly && normalizedFiles?.some((file) => isNativeFocusCodeFile(file) && matchesAny(file, pdfInputs))) {
+        nativeMergeJobs.push('native_pdf_integration');
+    }
     const nativeOnlyFocus =
         mergeGateOnly &&
         Boolean(
@@ -1218,7 +1230,7 @@ export function classifyChangedFiles(files, options = {}) {
             ),
         );
     if (nativeOnlyFocus && normalizedFiles) {
-        const selected = new Set(['rust']);
+        const selected = new Set(nativeMergeJobs);
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
@@ -1523,7 +1535,7 @@ export function classifyChangedFiles(files, options = {}) {
 
         if (matchesAny(file, NATIVE_PATTERNS)) {
             if (mergeGateOnly && file.startsWith('native/')) {
-                selected.add('rust');
+                addJobs(selected, nativeMergeJobs);
             } else {
                 addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
                 selectAllRealAppTests();
