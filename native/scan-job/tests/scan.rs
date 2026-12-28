@@ -5764,6 +5764,9 @@ fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
             let pages = evb_pdf_page_ops::ScanSource::open(&out)?.outline()?;
             assert_eq!(pages.len(), if split { 2 } else { 1 });
             assert_eq!(report.summary.unwrap().output_pages as usize, pages.len());
+            // The placed image and the output box use four decimal places.
+            // Rasterizing the box can add one source pixel on either axis.
+            let pixel = (width / w as f64).max(height / h as f64);
             let (width, height) = if split {
                 (width / 4., height / 2.)
             } else {
@@ -5772,7 +5775,7 @@ fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
             for page in pages {
                 for (key, expected) in [("widthPoints", width), ("heightPoints", height)] {
                     assert!(
-                        (page[key].as_f64().unwrap() / expected - 1.).abs() < 0.002,
+                        (page[key].as_f64().unwrap() - expected).abs() <= pixel + 0.0001,
                         "{name} split={split} {page}"
                     );
                 }
