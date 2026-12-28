@@ -679,8 +679,26 @@ fn prepare_annotation_parse_scan(
     })
 }
 
+/// The viewer resolves optional content against the same PDF objects as the scan.
+pub(crate) trait AnnotationSource: PdfObjectSource {
+    fn layer_document(&self) -> &Document;
+}
+
+impl AnnotationSource for IncrementalDocument {
+    fn layer_document(&self) -> &Document {
+        self.get_prev_documents()
+    }
+}
+
+#[cfg(test)]
+impl AnnotationSource for Document {
+    fn layer_document(&self) -> &Document {
+        self
+    }
+}
+
 fn emit_parsed_annotations<F>(
-    document: &impl PdfObjectSource,
+    document: &impl AnnotationSource,
     prepared: PreparedAnnotationParseScan,
     mut on_entry: F,
 ) -> Result<AnnotationParseScan>
@@ -701,6 +719,24 @@ where
     let mut text_box_bytes = MAX_RECOVERY_BYTES;
     let mut markup_bytes = 16 * 1024 * 1024;
     let mut visited_replies = HashSet::new();
+    // Resolve once, only for layer-bound shapes. An uncertain layer must
+    // never make an invisible drawing a destructive pointer target.
+    let layers = std::cell::OnceCell::new();
+    let shape_visible = |dict: &Dictionary| {
+        use evb_pdf_reader::pdf_source::viewer::layers::ResolvedLayers;
+        if !dict.has(b"OC") {
+            return true;
+        }
+        let pdf = document.layer_document();
+        layers
+            .get_or_init(|| {
+                ResolvedLayers::from_document(pdf, pdf.root_id().ok()?, Default::default())
+                    .ok()
+                    .flatten()
+            })
+            .as_ref()
+            .is_some_and(|state| state.is_annotation_visible(pdf, dict).unwrap_or(false))
+    };
     for page in &readable_pages {
         scan_page_annotations(
             document,
@@ -715,6 +751,7 @@ where
             &unreadable_annotations,
             &mut unreadable_pages,
             &mut visited_replies,
+            &shape_visible,
         )?;
     }
     emit_unvisited_relationships(
@@ -739,7 +776,7 @@ where
 /// replies and names then come from those pages alone.
 #[cfg(test)]
 pub(crate) fn scan_parsed_annotations<F>(
-    document: &impl PdfObjectSource,
+    document: &impl AnnotationSource,
     _modified_at: &str,
     scope: Option<&LocatedPages>,
     on_entry: F,
@@ -756,7 +793,7 @@ where
 /// owns the destination-specific byte limit.
 #[cfg(test)]
 pub(crate) fn write_annotation_parse_stream<F>(
-    document: &impl PdfObjectSource,
+    document: &impl AnnotationSource,
     modified_at: &str,
     scope: Option<&LocatedPages>,
     chunk_limit: usize,
@@ -776,7 +813,7 @@ where
 }
 
 fn write_annotation_parse_stream_with_unreadable<F>(
-    document: &impl PdfObjectSource,
+    document: &impl AnnotationSource,
     _modified_at: &str,
     scope: Option<&LocatedPages>,
     initial_unreadable_pages: &BTreeSet<u64>,
@@ -964,7 +1001,7 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
 
 #[cfg(test)]
 pub(crate) fn serialize_annotation_parse(
-    document: &impl PdfObjectSource,
+    document: &impl AnnotationSource,
     modified_at: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
@@ -1000,7 +1037,7 @@ pub(crate) fn serialize_annotation_parse(
 
 #[cfg(test)]
 pub(crate) fn collect_parsed_annotations(
-    document: &impl PdfObjectSource,
+    document: &impl AnnotationSource,
     modified_at: &str,
 ) -> Result<Vec<PdfAnnotationParseEntry>> {
     let mut entries = Vec::new();
@@ -1068,6 +1105,7 @@ fn scan_page_annotations<F>(
     unreadable_annotations: &HashSet<ObjectId>,
     unreadable_pages: &mut BTreeSet<u64>,
     visited_replies: &mut HashSet<ObjectId>,
+    shape_visible: &impl Fn(&Dictionary) -> bool,
 ) -> Result<()>
 where
     F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
@@ -1247,7 +1285,13 @@ where
                     kind,
                     &name,
                 )
-                .map(PdfAnnotationParseEntry::Shape),
+                .and_then(|shape| {
+                    if shape_visible(dict) {
+                        Ok(PdfAnnotationParseEntry::Shape(shape))
+                    } else {
+                        Err("Shape is on a hidden or unreadable layer".into())
+                    }
+                }),
                 _ => Err(format!("Unsupported annotation subtype /{subtype}")),
             }
         };
@@ -3900,7 +3944,11 @@ mod tests {
 
     #[test]
     fn only_visible_shapes_are_available_to_the_eraser() {
-        for visible in [true, false] {
+        for (enabled, view, visible) in [
+            (true, "ON", true),
+            (false, "ON", false),
+            (true, "OFF", false),
+        ] {
             let square = dictionary! {
                 "Type" => "Annot", "Subtype" => "Square", "F" => 4,
                 "Rect" => rect(20., 20., 120., 60.), "Border" => vec![0.into(), 0.into(), 2.into()],
@@ -3915,21 +3963,27 @@ mod tests {
             let id = get_page_annots(&doc, page).unwrap()[0]
                 .as_reference()
                 .unwrap();
-            let group = doc.add_object(dictionary! {"Type" => "OCG", "Name" => text("Layer")});
+            let group = doc.add_object(dictionary! {
+                "Type" => "OCG", "Name" => text("Layer"),
+                "Usage" => dictionary! {"View" => dictionary! {"ViewState" => view}},
+            });
             doc.get_dictionary_mut(id).unwrap().set("OC", group);
-            let off = if visible {
+            let off = if enabled {
                 vec![]
             } else {
                 vec![Object::Reference(group)]
             };
-            doc.catalog_mut().unwrap().set(
-                "OCProperties",
-                dictionary! {
-                    "OCGs" => vec![Object::Reference(group)],
-                    "D" => dictionary! {"BaseState" => "ON", "OFF" => off}
-                },
-            );
-            let entries = collect_parsed_annotations(&doc, "").unwrap();
+            let config = doc.add_object(dictionary! {"BaseState" => "ON", "OFF" => off});
+            let props = doc.add_object(dictionary! {
+                "OCGs" => vec![Object::Reference(group)], "D" => config
+            });
+            doc.catalog_mut().unwrap().set("OCProperties", props);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let indexed =
+                annotation_parse_base(bytes.as_slice(), bytes.len() as u64, None).unwrap();
+            let entries = collect_parsed_annotations(&indexed, "").unwrap();
+            assert_eq!(entries, collect_parsed_annotations(&doc, "").unwrap());
             assert!(matches!(entries[1], PdfAnnotationParseEntry::Shape(_)));
             assert_eq!(
                 matches!(entries[0], PdfAnnotationParseEntry::Shape(_)),
@@ -4403,6 +4457,12 @@ mod tests {
             fail_id: ObjectId,
         }
 
+        impl AnnotationSource for FailingSource {
+            fn layer_document(&self) -> &Document {
+                &self.document
+            }
+        }
+
         impl PdfObjectSource for FailingSource {
             fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
                 self.document.stored_object(object_id)
@@ -4545,6 +4605,12 @@ mod tests {
             drop_id: ObjectId,
             reads: std::cell::Cell<usize>,
         }
+        impl AnnotationSource for DropOnSecondRead {
+            fn layer_document(&self) -> &Document {
+                &self.document
+            }
+        }
+
         impl PdfObjectSource for DropOnSecondRead {
             fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
                 if object_id == self.drop_id {

@@ -386,8 +386,10 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             check_indexed_page_count(&target.document)?;
 
             let mut seeds = Vec::new();
-            if let Ok(form) = target.document.catalog().and_then(|c| c.get(b"AcroForm")) {
-                collect_object_references(form, &mut seeds);
+            for key in [b"AcroForm".as_slice(), b"OCProperties"] {
+                if let Ok(value) = target.document.catalog().and_then(|c| c.get(key)) {
+                    collect_object_references(value, &mut seeds);
+                }
             }
             let mut owners = Vec::new();
             let mut readable_pages = Vec::new();
