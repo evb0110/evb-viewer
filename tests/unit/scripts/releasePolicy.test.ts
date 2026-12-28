@@ -912,10 +912,15 @@ ${publicationCheck?.run}`,
                 : 'refused';
         };
         const pair = { PAIRED_STABLE: 'true', INPUT_CANDIDATE_SHA: '1'.repeat(40) };
+        for (const version of ['0.1.1000', '0.2.0']) {
+            expect(outputs({ ...pair, INPUT_VERSION: version })).toContain('version=' + version);
+        }
         expect(outputs(pair)).toBe('desktop=native complete=false tag=v0.0.0-drill.42 version=1.2.4 drill=true');
         for (const patch of [
             { DRY_RUN: 'false' },
             { STABLE_DESKTOP: 'electron' },
+            { INPUT_VERSION: '0.0.1000' },
+            { INPUT_VERSION: '0.1.998' },
             { INPUT_VERSION: '0.1.999' },
             { INPUT_CANDIDATE_SHA: '' },
             { GITHUB_REF_PROTECTED: 'false' },

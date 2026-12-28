@@ -164,8 +164,9 @@ jobs:
           fi
           if [[ "${PAIRED_STABLE:-false}" == true ]]; then
             if [[ "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable || "$DRY_RUN" != true ||
-                  -z "$INPUT_CANDIDATE_SHA" || "$INPUT_VERSION" == 0.1.999 ]]; then
-              echo '::error::Paired rehearsals require a native Stable dry run, exact candidate SHA and separate incoming version.'
+                  -z "$INPUT_CANDIDATE_SHA" ]] ||
+               ! printf '0.1.999\n%s\n' "$INPUT_VERSION" | sort -V -C -u; then
+              echo '::error::Paired rehearsals require a native Stable dry run, exact candidate SHA and an incoming version above 0.1.999.'
               exit 1
             fi
           fi
