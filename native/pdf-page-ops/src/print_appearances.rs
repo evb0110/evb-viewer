@@ -43,7 +43,7 @@ fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) 
 
 /// The stored normal appearance print draws. Structural sources keep stream
 /// dictionaries without reading their bytes.
-pub(super) fn annotation_normal_appearance<'a>(
+pub(crate) fn annotation_normal_appearance<'a>(
     document: &'a impl PdfObjectSource,
     annotation: &'a Dictionary,
 ) -> Option<&'a Stream> {

@@ -24,8 +24,10 @@ mod print_annotations;
 mod viewer_flatten;
 #[cfg(test)]
 use evb_native_support::output::AtomicOutput;
-pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
+pub(crate) use print_annotations::{
+    annotation_normal_appearance, write_print_appearances_to_source,
+};
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
 /// Print layout places each selected page, with its printable annotations

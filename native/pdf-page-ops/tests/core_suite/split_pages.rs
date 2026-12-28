@@ -4872,3 +4872,85 @@ fn split_pages_keeps_notes_in_overlapping_source_clips_on_one_output() {
     let _ = remove_file(output);
     let _ = remove_file(instructions);
 }
+
+#[test]
+fn cleanup_keeps_attached_file_and_catalog_association() {
+    let mut source = review_catalog_source();
+    let mut stream = Stream::new(dictionary! {"Type"=>"EmbeddedFile"}, vec![42; 4096]);
+    stream.compress().unwrap();
+    let encoded = stream.content.clone();
+    let data = source.add_object(stream);
+    let file = source.add_object(dictionary! {
+        "Type"=>"Filespec", "F"=>Object::string_literal("notes.bin"), "EF"=>dictionary!{"F"=>data},
+    });
+    let names = source
+        .catalog()
+        .unwrap()
+        .get(b"Names")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    source.get_dictionary_mut(names).unwrap().set(
+        "EmbeddedFiles",
+        dictionary! {
+            "Names"=>vec![Object::string_literal("notes.bin"), Object::Reference(file)],
+        },
+    );
+    source
+        .catalog_mut()
+        .unwrap()
+        .set("AF", vec![Object::Reference(file)]);
+    let saved = r9_compact(&mut source, &[(0, false, 0, 200)]);
+    let catalog = saved.catalog().unwrap();
+    let names = catalog
+        .get_deref(b"Names", &saved)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let tree = names
+        .get_deref(b"EmbeddedFiles", &saved)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let entries = tree
+        .get_deref(b"Names", &saved)
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(entries[0].as_str().unwrap(), b"notes.bin");
+    assert_eq!(
+        catalog
+            .get_deref(b"AF", &saved)
+            .unwrap()
+            .as_array()
+            .unwrap()[0],
+        entries[1]
+    );
+    let file = saved.dereference(&entries[1]).unwrap().1.as_dict().unwrap();
+    let ef = file.get_deref(b"EF", &saved).unwrap().as_dict().unwrap();
+    let payload = ef.get_deref(b"F", &saved).unwrap().as_stream().unwrap();
+    assert_eq!(payload.content, encoded);
+}
+
+#[test]
+fn cleanup_keeps_page_only_association_on_first_output() {
+    let mut source = review_catalog_source();
+    let data = source.add_object(Stream::new(
+        dictionary! {"Type"=>"EmbeddedFile"},
+        b"sheet".to_vec(),
+    ));
+    let file = source.add_object(dictionary! {"Type"=>"Filespec", "F"=>Object::string_literal("sheet.xml"), "EF"=>dictionary!{"F"=>data}});
+    source
+        .get_dictionary_mut((3, 0))
+        .unwrap()
+        .set("AF", vec![Object::Reference(file)]);
+    let saved = r9_compact(&mut source, &[(0, false, 0, 100), (0, false, -100, 100)]);
+    let page = saved.get_dictionary(saved.get_pages()[&1]).unwrap();
+    let files = page.get_deref(b"AF", &saved).unwrap().as_array().unwrap();
+    let spec = saved.dereference(&files[0]).unwrap().1.as_dict().unwrap();
+    assert_eq!(spec.get(b"F").unwrap().as_str().unwrap(), b"sheet.xml");
+    assert!(!saved
+        .get_dictionary(saved.get_pages()[&2])
+        .unwrap()
+        .has(b"AF"));
+}

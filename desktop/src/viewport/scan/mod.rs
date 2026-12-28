@@ -1730,6 +1730,13 @@ fn summary_text(
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
+    if summary.signed_source == Some(true) {
+        lines.push(strings.text("pageOps.rewrittenSignatures").to_owned());
+    }
+    if let Some(names) = &summary.omitted_attachments {
+        lines.push(strings.text("pageOps.attachmentsDamaged").to_owned());
+        lines.extend(names.iter().cloned());
+    }
     if summary.accessibility_tags_removed == Some(true) {
         lines.push(
             strings
@@ -1856,6 +1863,20 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn summary_names_missing_files_and_explains_original_signatures() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            omitted_attachments: Some(vec!["missing.csv".into()]),
+            signed_source: Some(true),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, false, &strings);
+        assert!(line.contains("missing.csv"));
+        assert!(line.contains(strings.text("pageOps.rewrittenSignatures")));
+        assert!(summary.lost_source_content());
     }
 
     #[test]

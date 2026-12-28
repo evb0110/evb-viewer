@@ -1104,6 +1104,8 @@ pub struct Summary {
     pub flattening_skipped: Option<Omission>,
     #[serde(default)]
     pub accessibility_tags_removed: Option<bool>,
+    pub signed_source: Option<bool>,
+    pub omitted_attachments: Option<Vec<String>>,
     #[serde(default)]
     pub source_layers_reconstructed: Option<bool>,
     #[serde(default)]
@@ -1118,6 +1120,8 @@ impl Summary {
             .into_iter()
             .flatten()
             .any(|o| o.count > 0)
+            || self.signed_source == Some(true)
+            || self.omitted_attachments.is_some()
             || self.accessibility_tags_removed == Some(true)
             || self.source_layers_reconstructed == Some(true)
     }
