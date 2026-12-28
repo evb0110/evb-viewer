@@ -1876,8 +1876,8 @@ impl DocumentDirectory {
                     Some(&prepared),
                 )
             })
-            .map_err(|error| self.name_full_disk(error))?
-            .expect("a rewrite needs no append base")
+            .map(|result| result.expect("a rewrite needs no append base"))
+            .map_err(|error| self.name_full_disk(error))
         } else {
             self.publish_revision(
                 current,
