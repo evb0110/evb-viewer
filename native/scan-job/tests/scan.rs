@@ -1848,6 +1848,7 @@ fn a_raw_preview_reads_the_record_of_no_other_page() -> Result<(), Box<dyn std::
         src,
     };
     let settings = serde_json::json!({
+        "readingOrder": "auto",
         "layoutMode": "force-single",
         "outputMode": "auto",
         "crop": true,
@@ -1911,6 +1912,7 @@ fn a_cleaned_preview_told_the_matched_size_reads_the_record_of_no_other_page(
         src,
     };
     let settings = serde_json::json!({
+        "readingOrder": "auto",
         "layoutMode": "force-single",
         "outputMode": "grayscale",
         "crop": true,
@@ -5073,6 +5075,55 @@ fn an_uncropped_original_scan_recovers_the_page_size_while_direct_split_uses_its
     let mut expected = original;
     expected["mediaBox"]["height"] = json!(height);
     assert_eq!(split, expected);
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn automatic_order_survives_resume_and_yields_to_an_explicit_choice(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-order-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: dir.join("input.pdf"),
+        dir,
+    };
+    let spread = |left: u32, right: u32| {
+        (300.,200.,format!("30 40 80 120 re f 180 40 80 120 re f BT /F1 10 Tf 60 12 Td ({left}) Tj ET BT /F1 10 Tf 210 12 Td ({right}) Tj ET"))
+    };
+    fs::write(
+        &host.src,
+        build_vector_pages_pdf(&[spread(2, 1), spread(4, 3)]),
+    )?;
+    let mut settings = serde_json::json!({"layoutMode":"force-two-page","outputMode":"auto","readingOrder":"auto","pageOverrides":{}});
+    let detect_options = DetectOptions {
+        settings: settings.clone(),
+    };
+    detect(&host, &detect_options)?;
+    let first = host.scratch("output")?;
+    detect(&host, &detect_options)?;
+    assert_eq!(host.scratch("output")?, first);
+    for (choice, expected) in [("auto", "right"), ("ltr", "left"), ("rtl", "right")] {
+        // Each conversion job has its own resumable output checkpoints.
+        let host = Files {
+            dir: host.dir.join(choice),
+            src: host.src.clone(),
+        };
+        fs::create_dir(&host.dir)?;
+        fs::write(host.dir.join("records"), first.as_deref().unwrap())?;
+        settings["readingOrder"] = serde_json::json!(choice);
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(report.output_mappings.len(), 4);
+        assert_eq!(report.output_mappings[0]["half"], expected, "{choice}");
+        assert_eq!(report.output_mappings[2]["half"], expected, "{choice}");
+    }
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }

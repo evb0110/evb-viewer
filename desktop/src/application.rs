@@ -631,7 +631,7 @@ pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
 
 /// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
 pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
-    let Written { path, content } = written;
+    let Written { path, content, .. } = written;
     submit_with(vec![path], Some(target), true, Some(content), false, cx);
 }
 

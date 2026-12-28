@@ -85,7 +85,37 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
         || witness::same_length(Some(own), Some(fact))
 }
 
+pub struct Original {
+    pub path: PathBuf,
+    pub version: Option<String>,
+}
+
+impl Original {
+    pub fn matches(&self, path: &Path, fact: Option<&str>) -> bool {
+        fact.is_some_and(|fact| {
+            may_be_one_file(self.version.as_deref(), fact) || {
+                let (path, own) = (path.to_owned(), self.path.clone());
+                reach::within(&self.path, reach::BRIEF, move || {
+                    signed::is_same(&path, &signed::capture(&own))
+                })
+                .unwrap_or(true)
+            }
+        })
+    }
+}
+
 impl SharedDocument {
+    pub fn originals(&self) -> Vec<Original> {
+        let mut originals = Vec::new();
+        if self.protected {
+            originals.push(Original {
+                path: self.destination(),
+                version: self.version.clone(),
+            });
+        }
+        originals
+    }
+
     /// Whether the file of `grant` is this document's and still the version it was opened from or
     /// saved as: another program can have replaced it. Only exactly the same version is shared: at worst
     /// a file its volume renumbered gets a second document, but a new file never shows the old one.
@@ -111,18 +141,7 @@ impl SharedDocument {
     /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
     /// Only asked of a protected PDF. When its drive does not answer, the file may be its own.
     pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
-        // Without a fact nothing is there to lose.
-        self.protected
-            && fact.is_some_and(|fact| {
-                may_be_one_file(self.version.as_deref(), fact)
-                    || self.published_path().is_some_and(|own| {
-                        let (path, own) = (path.to_owned(), own.to_owned());
-                        reach::within(&own.clone(), reach::BRIEF, move || {
-                            signed::is_same(&path, &signed::capture(&own))
-                        })
-                        .unwrap_or(true)
-                    })
-            })
+        self.originals().iter().any(|own| own.matches(path, fact))
     }
 
     /// The name Save As proposes: the document's own, except where that would invite writing over a file

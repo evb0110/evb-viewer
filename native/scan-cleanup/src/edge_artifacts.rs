@@ -192,10 +192,47 @@ pub(crate) fn horizontal_edge_rails(binary: &BinaryImage) -> (BinaryImage, [Opti
     horizontal_edge_rails_with_map(width, height, &components)
 }
 
+/// An inset rule may meet the raster sliver through a single diagonal
+/// corner contact. Its bounding box alone cannot certify an edge rail.
+pub(crate) fn corner_connected_rule(map: &ComponentMap, c: &Component, height: usize) -> bool {
+    let thickness = c.bottom + 1 - c.top;
+    if thickness * 40 > height || c.right + 1 - c.left < 8 * thickness {
+        return false;
+    }
+    let edge = if c.top == RASTER_EDGE_SLIVER_PX {
+        c.top
+    } else if c.bottom + 1 + RASTER_EDGE_SLIVER_PX == height {
+        c.bottom
+    } else {
+        return false;
+    };
+    let mut contacts = (c.left..=c.right).filter(|&x| map.label_at(x, edge) == c.label);
+    contacts.next().is_some_and(|x| x == c.left || x == c.right) && contacts.next().is_none()
+}
+
 pub(crate) fn horizontal_edge_rails_with_map(
     width: usize,
     height: usize,
     components: &ComponentMap,
+) -> (BinaryImage, [Option<usize>; 2]) {
+    horizontal_rails(width, height, components, true)
+}
+
+/// Grouping can locate a broken border for cropping, but a short piece
+/// cannot establish its own scanner strip for erasing an entire leaf.
+pub(crate) fn horizontal_rails_for_blankness(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+) -> BinaryImage {
+    horizontal_rails(width, height, components, false).0
+}
+
+fn horizontal_rails(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+    allow_grouping: bool,
 ) -> (BinaryImage, [Option<usize>; 2]) {
     if width == 0 || height == 0 {
         return (BinaryImage::new(width, height), [None, None]);
@@ -227,6 +264,8 @@ pub(crate) fn horizontal_edge_rails_with_map(
             .components()
             .iter()
             .filter(|component| piece(component))
+            .filter(|component| allow_grouping || single_rail(component))
+            .filter(|c| !corner_connected_rule(components, c, height))
             .filter(|component| {
                 let columns = component.left.saturating_sub(clearance)
                     ..=(component.right + clearance).min(width - 1);
@@ -298,7 +337,7 @@ pub(crate) fn scanner_bed_labels(
     components: &ComponentMap,
     binary: &BinaryImage,
     nominal_height: f64,
-) -> Vec<bool> {
+) -> (Vec<bool>, BinaryImage) {
     let (width, height) = (binary.width(), binary.height());
     let solid_radius = ((nominal_height - 1.0) / 2.0).ceil().max(1.0) as usize;
     let solid = open(binary, solid_radius, 0).and(&open(binary, 0, solid_radius));
@@ -314,7 +353,7 @@ pub(crate) fn scanner_bed_labels(
             >= component.area
             && (behind_a_margin || is_scanner_border_shadow(component, width, height));
     }
-    beds
+    (beds, solid)
 }
 
 /// The solid scanner beds of the raw scan. Normalization can hollow a bed to a
@@ -322,8 +361,10 @@ pub(crate) fn scanner_bed_labels(
 pub(crate) fn scanner_bed_mask(raw: &GrayImage, nominal_height: f64) -> BinaryImage {
     let binary = threshold_global(raw, otsu_threshold(raw));
     let components = ComponentMap::from_binary(&binary);
-    let beds = scanner_bed_labels(&components, &binary, nominal_height);
-    components.retain(|component| beds[component.label as usize])
+    let (beds, solid) = scanner_bed_labels(&components, &binary, nominal_height);
+    components
+        .retain(|component| beds[component.label as usize])
+        .and(&solid)
 }
 
 /// Reconstructs the long, edge-attached objects used by content detection as
