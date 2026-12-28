@@ -10,8 +10,8 @@ use std::{
     env,
     fs::File,
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-    sync::{mpsc, Arc},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::{mpsc, Arc, Mutex, Weak},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -23,14 +23,16 @@ const WAIT: Duration = Duration::from_millis(100);
 type Directory = (usize, Paths);
 type Remaining = Option<mpsc::Receiver<Directory>>;
 type Match = Poll<Option<SystemGlyph>>;
+type Notify = Arc<dyn Fn() + Send + Sync>;
 
 enum Work {
-    Lookup(SystemFontQuery, Instant, mpsc::Sender<Match>),
-    Complete(Vec<Directory>),
+    Lookup(SystemFontQuery, Instant, mpsc::Sender<Match>, Arc<AtomicU8>),
+    Complete(Option<Directory>),
+    Wake,
 }
 
-/// One owner for cache and file I/O. A stalled drive cannot hold a renderer
-/// lock. Expired requests never start another file read.
+/// One owner for the cache, with bounded independent file reads.
+/// Expired requests never start another file read.
 pub fn install(interactive: Arc<AtomicBool>, notify: impl Fn() + Send + 'static) {
     let lookup = watch(|| Resolver::new(folders()), interactive, notify);
     set_system_fonts(Arc::new(lookup));
@@ -42,42 +44,57 @@ fn watch(
     notify: impl Fn() + Send + 'static,
 ) -> impl Fn(&SystemFontQuery) -> Match + Send + Sync {
     let (send, requests) = mpsc::sync_channel(8);
+    let notify = Mutex::new(notify);
+    let notify: Notify = Arc::new(move || notify.lock().unwrap()());
+    let missed = Arc::new(AtomicBool::new(false));
+    let wake = missed.clone();
     let listed = Arc::new(AtomicBool::new(false));
     let ready = listed.clone();
     let late = send.clone();
     let _ = std::thread::Builder::new().spawn(move || {
         let (mut resolver, rest) = discover();
-        let mut pending = rest.is_some();
         if let Some(rest) = rest {
             let _ = std::thread::Builder::new().spawn(move || {
-                let _ = late.send(Work::Complete(rest.into_iter().collect()));
+                for path in rest {
+                    if late.send(Work::Complete(Some(path))).is_err() {
+                        return;
+                    }
+                }
+                let _ = late.send(Work::Complete(None));
             });
         } else {
             drop(late);
         }
         ready.store(true, Ordering::Release);
         notify();
-        for request in requests {
-            match request {
-                Work::Complete(paths) => {
-                    for (i, files) in paths {
-                        resolver.roots[i] = files;
+        while let Ok(first) = requests.recv() {
+            for request in std::iter::once(first).chain(requests.try_iter().take(7)) {
+                match request {
+                    Work::Complete(path) => {
+                        if let Some((i, files)) = path {
+                            resolver.roots[i] = files;
+                            resolver.pending_roots -= 1;
+                        } else if resolver.pending_roots == 0 {
+                            continue;
+                        } else {
+                            resolver.pending_roots = 0;
+                        }
+                        resolver.orders.clear();
+                        notify();
                     }
-                    resolver.orders.clear();
-                    pending = false;
-                    notify();
-                }
-                Work::Lookup(query, deadline, reply) => {
-                    let mut glyph = resolver.lookup(&query, deadline);
-                    if let Some(hit) = &mut glyph {
-                        hit.pending = pending;
+                    Work::Lookup(query, deadline, reply, state) => {
+                        let (result, deferred) = resolver.lookup(&query, deadline, &notify);
+                        let retry = deferred || result.is_ready();
+                        let _ = reply.send(result);
+                        if retry && state.fetch_or(2, Ordering::AcqRel) == 1 {
+                            wake.store(true, Ordering::Release);
+                        }
                     }
-                    let _ = reply.send(if pending && glyph.is_none() {
-                        Poll::Pending
-                    } else {
-                        Poll::Ready(glyph)
-                    });
+                    Work::Wake => {}
                 }
+            }
+            if wake.swap(false, Ordering::AcqRel) {
+                notify();
             }
         }
     });
@@ -87,14 +104,22 @@ fn watch(
         }
         let deadline = Instant::now() + WAIT;
         let (reply, rx) = mpsc::channel();
-        if send
-            .try_send(Work::Lookup(query.clone(), deadline, reply))
-            .is_err()
-        {
-            return Poll::Ready(None);
+        let state = Arc::new(AtomicU8::new(0));
+        let retry = || {
+            missed.store(true, Ordering::Release);
+            // If the queue is full, an admitted request will observe the flag.
+            let _ = send.try_send(Work::Wake);
+            Poll::Pending
+        };
+        match send.try_send(Work::Lookup(query.clone(), deadline, reply, state.clone())) {
+            Ok(()) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(_) if state.fetch_or(1, Ordering::AcqRel) == 2 => retry(),
+                Err(_) => Poll::Pending,
+            },
+            Err(mpsc::TrySendError::Full(_)) => retry(),
+            Err(mpsc::TrySendError::Disconnected(_)) => Poll::Ready(None),
         }
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or(Poll::Ready(None))
     }
 }
 
@@ -286,10 +311,23 @@ type Paths = HashMap<String, Vec<PathBuf>>;
 type Candidate = (Face, PathBuf, bool);
 type Matches = (Arc<Vec<Candidate>>, HashMap<Form, Option<SystemGlyph>>);
 const LIMIT: usize = 32 << 20;
+const LIVE_LIMIT: usize = 3 * LIMIT;
+
+// The completion and a deferred consumer rendezvous exactly once.
+fn signal(read: &AtomicU8, bit: u8, notify: &Notify) {
+    if read.fetch_or(bit, Ordering::AcqRel) == 3 - bit {
+        notify();
+    }
+}
+
+type Read = (mpsc::Receiver<Option<Vec<u8>>>, Arc<AtomicU8>);
 
 #[derive(Default)]
 struct Resolver {
     roots: Vec<Paths>,
+    pending_roots: usize,
+    reads: HashMap<PathBuf, Read>,
+    live: HashMap<PathBuf, (Weak<Vec<u8>>, usize)>,
     files: HashMap<PathBuf, Option<Arc<Vec<u8>>>>,
     faces: HashMap<(PathBuf, &'static str, bool), Option<SystemFont>>,
     orders: HashMap<Style, Matches>,
@@ -311,10 +349,14 @@ impl Resolver {
 
     fn snapshot(count: usize, rx: mpsc::Receiver<Directory>) -> (Self, Remaining) {
         let mut roots = vec![Paths::new(); count];
+        let mut pending_roots = count;
         let deadline = Instant::now() + WAIT;
         let rest = loop {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok((i, paths)) => roots[i] = paths,
+                Ok((i, paths)) => {
+                    roots[i] = paths;
+                    pending_roots -= 1;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => break Some(rx),
                 Err(_) => break None,
             }
@@ -322,6 +364,7 @@ impl Resolver {
         (
             Self {
                 roots,
+                pending_roots: if rest.is_some() { pending_roots } else { 0 },
                 ..Self::default()
             },
             rest,
@@ -354,7 +397,39 @@ fn style_key(query: &SystemFontQuery) -> Style {
 }
 
 impl Resolver {
-    fn lookup(&mut self, query: &SystemFontQuery, deadline: Instant) -> Option<SystemGlyph> {
+    fn used(&mut self) -> usize {
+        self.live.retain(|_, (data, _)| data.strong_count() != 0);
+        self.live.values().map(|(_, bytes)| bytes).sum::<usize>() + self.reads.len() * LIMIT
+    }
+
+    fn loaded(&mut self, path: PathBuf, data: Option<Vec<u8>>) {
+        self.reads.remove(&path);
+        let data = data.map(Arc::new);
+        if let Some(data) = &data {
+            self.live
+                .insert(path.clone(), (Arc::downgrade(data), data.len()));
+        }
+        self.files.insert(path, data);
+    }
+
+    fn lookup(
+        &mut self,
+        query: &SystemFontQuery,
+        deadline: Instant,
+        notify: &Notify,
+    ) -> (Match, bool) {
+        let completed: Vec<_> = self
+            .reads
+            .iter()
+            .filter_map(|(path, (read, _))| match read.try_recv() {
+                Ok(data) => Some((path.clone(), data)),
+                Err(mpsc::TryRecvError::Disconnected) => Some((path.clone(), None)),
+                Err(_) => None,
+            })
+            .collect();
+        for (path, data) in completed {
+            self.loaded(path, data);
+        }
         let key = style_key(query);
         let query = &SystemFontQuery {
             collection: key.1,
@@ -382,22 +457,72 @@ impl Resolver {
         });
         let form = (query.character, query.selector, query.vertical);
         if let Some(hit) = forms.get(&form) {
-            return hit.clone();
+            let mut hit = hit.clone();
+            if let Some(glyph) = &mut hit {
+                glyph.pending = self.pending_roots != 0;
+            }
+            let hit = if self.pending_roots != 0 && hit.is_none() {
+                Poll::Pending
+            } else {
+                Poll::Ready(hit)
+            };
+            return (hit, false);
         }
+        let mut pending = false;
+        let mut deferred = false;
+        let mut cacheable = true;
         let mut found = None;
         for &(face, ref path, uncertain) in candidates.clone().iter() {
             if !self.files.contains_key(path) {
-                if Instant::now() >= deadline {
-                    return None;
+                if let Some(data) = self.live.get(path).and_then(|(data, _)| data.upgrade()) {
+                    self.files.insert(path.clone(), Some(data));
                 }
-                let used: usize = self.files.values().flatten().map(|b| b.len()).sum();
-                if used > 2 * LIMIT {
-                    self.files.clear();
-                    self.faces.clear();
-                    self.orders.clear();
+            }
+            if !self.files.contains_key(path) {
+                let new = !self.reads.contains_key(path);
+                if new {
+                    if Instant::now() >= deadline {
+                        pending = true;
+                        deferred = true;
+                        continue;
+                    }
+                    if self.used() + LIMIT > LIVE_LIMIT {
+                        self.files.clear();
+                        self.faces.clear();
+                        self.orders.clear();
+                    }
+                    if self.used() + LIMIT > LIVE_LIMIT {
+                        cacheable = false;
+                        pending |= !self.reads.is_empty();
+                        continue;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let state = Arc::new(AtomicU8::new(0));
+                    let complete = state.clone();
+                    let file = path.clone();
+                    let notify = notify.clone();
+                    let _ = std::thread::Builder::new().spawn(move || {
+                        let _ = tx.send(read_font(file, LIMIT));
+                        signal(&complete, 2, &notify);
+                    });
+                    self.reads.insert(path.clone(), (rx, state));
                 }
-                let data = read_font(path.clone(), LIMIT);
-                self.files.insert(path.clone(), data.map(Arc::new));
+                let (read, state) = &self.reads[path];
+                let wait = if new {
+                    deadline.saturating_duration_since(Instant::now())
+                } else {
+                    Duration::ZERO
+                };
+                let data = match read.recv_timeout(wait) {
+                    Ok(data) => data,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        signal(state, 1, notify);
+                        pending = true;
+                        continue;
+                    }
+                };
+                self.loaded(path.clone(), data);
             }
             let id = (path.clone(), face.1, query.bold);
             let weight = if query.bold { 700. } else { 400. };
@@ -407,17 +532,23 @@ impl Resolver {
                 .or_insert_with(|| SystemFont::new(self.files[path].clone()?, face.1, weight));
             if let Some(mut glyph) = font.as_ref().and_then(|f| f.resolve(query)) {
                 glyph.uncertain = uncertain;
+                glyph.pending = pending || self.pending_roots != 0;
                 found = Some(glyph);
                 break;
             }
         }
-        if let Some((_, forms)) = self.orders.get_mut(&key) {
+        if cacheable && !pending && let Some((_, forms)) = self.orders.get_mut(&key) {
             if forms.len() >= 512 {
                 forms.clear();
             }
             forms.insert(form, found.clone());
         }
-        found
+        let result = if (pending || self.pending_roots != 0) && found.is_none() {
+            Poll::Pending
+        } else {
+            Poll::Ready(found)
+        };
+        (result, deferred)
     }
 }
 
@@ -428,24 +559,6 @@ fn read_font(path: PathBuf, remaining: usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = vec![0; meta.len() as usize];
-    #[cfg(unix)]
-    {
-        use rayon::prelude::*;
-        use std::os::unix::fs::FileExt;
-        use std::sync::LazyLock;
-        static POOL: LazyLock<Option<rayon::ThreadPool>> =
-            LazyLock::new(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok());
-        let chunk = bytes.len().div_ceil(4).max(4 << 20);
-        POOL.as_ref()?
-            .install(|| {
-                bytes
-                    .par_chunks_mut(chunk)
-                    .enumerate()
-                    .try_for_each(|(i, part)| file.read_exact_at(part, (i * chunk) as u64))
-            })
-            .ok()?;
-    }
-    #[cfg(not(unix))]
     std::io::Read::read_exact(&mut &file, &mut bytes).ok()?;
     let after = file.metadata().ok()?;
     (meta.len() == after.len() && meta.modified().ok()? == after.modified().ok()?).then_some(bytes)
@@ -758,12 +871,58 @@ mod tests {
             Some(CjkCollection::SimplifiedChinese)
         );
     }
-    fn resolved(result: Option<SystemGlyph>) -> SystemGlyph {
-        result.expect("expected a resident glyph")
+    fn resolved(result: (Match, bool)) -> SystemGlyph {
+        match result.0 {
+            Poll::Ready(Some(glyph)) => glyph,
+            _ => panic!("expected a resident glyph"),
+        }
+    }
+
+    fn silent() -> Notify {
+        Arc::new(|| {})
     }
 
     fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/boxes.ttf")
+    }
+
+    #[test]
+    fn saturated_or_expired_requests_are_pending_not_misses() {
+        let (finish, wait) = mpsc::channel();
+        let lookup = watch(
+            move || {
+                wait.recv().unwrap();
+                (Resolver::default(), None)
+            },
+            Default::default(),
+            || {},
+        );
+        std::thread::scope(|scope| {
+            let lookup = &lookup;
+            let callers: Vec<_> = (0..16)
+                .map(|_| scope.spawn(move || lookup(&query(b"Arial", 'Б', None))))
+                .collect();
+            for call in callers {
+                assert!(matches!(call.join().unwrap(), Poll::Pending));
+            }
+        });
+        finish.send(()).unwrap();
+    }
+
+    #[test]
+    fn deferred_read_notifies_once_in_either_order() {
+        for order in [[1, 2], [2, 1]] {
+            let (tx, rx) = mpsc::channel();
+            let notify: Notify = Arc::new(move || tx.send(()).unwrap());
+            let state = AtomicU8::new(0);
+            signal(&state, order[0], &notify);
+            assert!(rx.try_recv().is_err());
+            signal(&state, order[1], &notify);
+            rx.try_recv().unwrap();
+            signal(&state, 1, &notify);
+            signal(&state, 2, &notify);
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -864,7 +1023,11 @@ mod tests {
         std::fs::write(root.join("a/arial.ttf"), b"damaged").unwrap();
         std::fs::copy(fixture(), root.join("c/arial.ttf")).unwrap();
         let mut resolver = Resolver::new(vec![root.clone()]).0;
-        resolved(resolver.lookup(&query(b"Arial", 'Б', None), Instant::now() + WAIT));
+        resolved(resolver.lookup(
+            &query(b"Arial", 'Б', None),
+            Instant::now() + Duration::from_secs(3),
+            &silent(),
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -881,18 +1044,37 @@ mod tests {
         for (_, file) in fonts {
             let path = root.join(file);
             std::fs::copy(fixture(), &path).unwrap();
-            File::options().write(true).open(path).unwrap().set_len(25 << 20).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_len(25 << 20)
+                .unwrap();
         }
         let mut resolver = Resolver::new(vec![root.clone()]).0;
         let mut held = Vec::new();
         for (name, _) in &fonts[..3] {
-            held.push(resolved(resolver.lookup(&query(name.as_bytes(), 'Б', None), Instant::now() + WAIT)));
+            held.push(resolved(resolver.lookup(
+                &query(name.as_bytes(), 'Б', None),
+                Instant::now() + Duration::from_secs(3),
+                &silent(),
+            )));
         }
-        let _ = resolver.lookup(&query(b"Georgia", 'Б', None), Instant::now() + WAIT);
+        let _ = resolver.lookup(
+            &query(b"Georgia", 'Б', None),
+            Instant::now() + Duration::from_secs(3),
+            &silent(),
+        );
         assert!(!resolver.files.contains_key(&root.join("georgia.ttf")));
         drop(held);
-        let _ = resolver.lookup(&query(b"Georgia", 'Б', None), Instant::now() + WAIT);
-        assert!(resolver.files.get(&root.join("georgia.ttf")).is_some_and(Option::is_some));
+        let _ = resolver.lookup(
+            &query(b"Georgia", 'Б', None),
+            Instant::now() + Duration::from_secs(3),
+            &silent(),
+        );
+        assert!(
+            resolver.files.get(&root.join("georgia.ttf")).is_some_and(Option::is_some)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -924,14 +1106,19 @@ mod tests {
             move || tx.send(()).unwrap(),
         );
         rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        // Four 25 MiB fonts evict the first face. A reload is not a list change.
+        // Four 25 MiB fonts evict the first face. A slow read may arrive late.
         for (name, _) in families.into_iter().chain([families[0]]) {
-            assert!(matches!(
-                lookup(&query(name.as_bytes(), 'Б', None)),
-                Poll::Ready(Some(_))
-            ));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match lookup(&query(name.as_bytes(), 'Б', None)) {
+                    Poll::Ready(Some(glyph)) if !glyph.pending => break,
+                    Poll::Ready(None) => panic!("font unavailable"),
+                    _ => rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap(),
+                }
+            }
         }
-        assert!(rx.try_recv().is_err());
         for a in 0..4 {
             for b in 0..4 {
                 for c in 0..4 {
@@ -941,10 +1128,11 @@ mod tests {
                     let mut resolver = Resolver::new(vec![root.clone()]).0;
                     for i in [a, b, c, 6 - a - b - c] {
                         let (name, file) = families[i];
-                        resolved(
-                            resolver
-                                .lookup(&query(name.as_bytes(), 'Б', None), Instant::now() + WAIT),
-                        );
+                        resolved(resolver.lookup(
+                            &query(name.as_bytes(), 'Б', None),
+                            Instant::now() + Duration::from_secs(3),
+                            &silent(),
+                        ));
                         assert!(
                             resolver
                                 .files
