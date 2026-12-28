@@ -275,10 +275,8 @@ impl Assistant {
         }
     }
 
-    /// Reads or writes a file, so it is for a worker.
-    fn external_token(&self, profile: PathBuf) -> TokenRead {
-        let configured = self.var("EVB_MCP_TOKEN");
-        Box::new(move || super::token::external(&profile, configured))
+    fn external_token(&self) -> Option<String> {
+        self.external.as_ref()?.token.clone()
     }
 
     /// Ends the access to the external server. Its port is released by the worker.
@@ -286,12 +284,12 @@ impl Assistant {
         if let Some(access) = self.access.take() {
             access.cancel();
             self.external = None;
+            self.guide.snippets.clear();
             let _ = self.servers.unbounded_send(ServerJob::Close);
         }
     }
 }
 
-type TokenRead = Box<dyn FnOnce() -> std::io::Result<String> + Send>;
 /// `None`: External MCP was switched off before the server served.
 type Started = Box<dyn FnOnce(Option<Result<(), String>>, &mut App)>;
 
@@ -679,6 +677,9 @@ fn start_servers(
                     let assistant = cx.global_mut::<Assistant>();
                     assistant.external = Some(running);
                     assistant.guide.error = None;
+                    if !assistant.guide.url.is_empty() && !assistant.registering {
+                        refresh_guide(cx);
+                    }
                     Ok(())
                 });
                 started(result, cx);
@@ -809,33 +810,28 @@ fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
 
 fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
+    let Some(profile) = assistant.profile.as_deref() else {
         return;
     };
     let port = assistant.port();
-    let identity = server::identity(port, false, Some(&profile));
+    let identity = server::identity(port, false, Some(profile));
     let url = format!("http://127.0.0.1:{port}");
     let launch = std::env::current_exe().map(|exe| codex::launch(&exe, &url));
-    let token = assistant.external_token(profile);
+    let token = assistant.external_token();
     let guide = &mut assistant.guide;
     guide.server = identity.name.clone();
     guide.url = url;
     guide.codex = codex.as_ref().map(|cli| cli.program.clone());
     guide.registration = None;
     let name = identity.name;
-    let token = cx.background_executor().spawn(async move { token() });
+    guide.snippets = match (&launch, &token) {
+        (Ok(launch), Some(token)) => codex::snippets(&name, launch, token).into(),
+        _ => super::panel::fallback_snippets(&name, &guide.url),
+    };
+    let (Some(codex), Ok(launch), Some(token)) = (codex, launch, token) else {
+        return;
+    };
     cx.spawn(async move |cx| {
-        let token = token.await;
-        cx.update(|cx| {
-            cx.global_mut::<Assistant>().guide.snippets = match (&launch, &token) {
-                (Ok(launch), Ok(token)) => codex::snippets(&name, launch, token).into(),
-                _ => Vec::new(),
-            };
-            cx.refresh_windows();
-        });
-        let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
-            return;
-        };
         let state = cx
             .background_executor()
             .spawn(async move { codex.state(&name, &launch, &token) })
@@ -894,13 +890,10 @@ fn register_external(cx: &mut App) {
         let assistant = cx.global_mut::<Assistant>();
         assistant.registering = false;
         assistant.guide.busy = false;
-        match error {
-            None => unregister_external(cx),
-            Some(error) => {
-                assistant.guide.error = Some(error);
-                if !was_on {
-                    put_back(cx);
-                }
+        if let Some(error) = error {
+            assistant.guide.error = Some(error);
+            if !was_on {
+                put_back(cx);
             }
         }
     };
@@ -916,7 +909,10 @@ fn put_back(cx: &mut App) {
 }
 
 fn register_codex(cx: &mut App) {
-    let task = change_codex(true, cx);
+    let Some(token) = cx.global::<Assistant>().external_token() else {
+        return;
+    };
+    let task = change_codex(true, token.clone(), cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
@@ -926,7 +922,7 @@ fn register_codex(cx: &mut App) {
             assistant.guide.busy = false;
             match result {
                 // Switched off while Codex took the entry.
-                _ if !enabled => unregister_external(cx),
+                _ if !enabled => unregister_external(token, cx),
                 Ok(state) => assistant.guide.registration = state,
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
@@ -947,6 +943,7 @@ pub fn end_external(cx: &mut App) {
         return Settings::set_agent_mcp(false, cx);
     }
     let assistant = cx.global_mut::<Assistant>();
+    let token = assistant.external_token();
     assistant.close_external();
     assistant.applied.1 = false;
     assistant.pending = None;
@@ -954,21 +951,21 @@ pub fn end_external(cx: &mut App) {
     assistant.guide.error = None;
     let registering = assistant.registering;
     Settings::set_agent_mcp(false, cx);
-    if !registering {
-        unregister_external(cx);
+    if !registering && let Some(token) = token {
+        unregister_external(token, cx);
     }
     trace_guide(cx);
     cx.refresh_windows();
 }
 
-fn unregister_external(cx: &mut App) {
+fn unregister_external(token: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     if assistant.profile.is_none() {
         return;
     }
     assistant.guide.busy = true;
     let name = server::identity(assistant.port(), false, assistant.profile.as_deref()).name;
-    let task = change_codex(false, cx);
+    let task = change_codex(false, token, cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
@@ -996,20 +993,21 @@ fn unregister_external(cx: &mut App) {
 }
 
 /// Adds or removes EVB's entry in Codex's settings. `None`: there is no Codex.
-fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registration>, String>> {
+fn change_codex(
+    add: bool,
+    token: String,
+    cx: &mut App,
+) -> gpui::Task<Result<Option<Registration>, String>> {
     let assistant = cx.global::<Assistant>();
-    let profile = assistant.profile.clone().unwrap_or_default();
     let port = assistant.port();
     let url = format!("http://127.0.0.1:{port}");
-    let name = server::identity(port, false, Some(&profile)).name;
+    let name = server::identity(port, false, assistant.profile.as_deref()).name;
     let shell = assistant.shell.clone();
     let launch = std::env::current_exe()
         .map(|exe| codex::launch(&exe, &url))
         .map_err(|e| e.to_string());
-    let token = assistant.external_token(profile);
     cx.background_executor().spawn(async move {
         let launch = launch?;
-        let token = token().map_err(|e| e.to_string())?;
         let Some(codex) = providers::codex_cli(&shell) else {
             return Ok(None);
         };

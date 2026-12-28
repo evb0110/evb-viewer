@@ -27,7 +27,7 @@ pub(crate) struct OpenGuide {
     pub(crate) choice: usize,
 }
 
-fn fallback_snippets(server: &str, url: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn fallback_snippets(server: &str, url: &str) -> Vec<(&'static str, String)> {
     let cursor = serde_json::json!({
         "mcpServers": {
             server: {

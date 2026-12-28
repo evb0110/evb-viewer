@@ -147,6 +147,7 @@ impl Handler for McpHandler {
 
 pub struct Running {
     pub server: http::Server,
+    pub(super) token: Option<String>,
 }
 
 impl Running {
@@ -235,7 +236,10 @@ fn start_external_inner(
     #[cfg(not(test))]
     let server =
         http::Server::bind_until_retrying(access.clone(), port, rebind_retry, make_handler)?;
-    Ok(Running { server })
+    Ok(Running {
+        server,
+        token: Some(token),
+    })
 }
 
 pub fn start_embedded(
@@ -252,7 +256,10 @@ pub fn start_embedded(
             auth: Auth::Scoped(scopes),
         })
     })?;
-    Ok(Running { server })
+    Ok(Running {
+        server,
+        token: None,
+    })
 }
 
 #[cfg(test)]

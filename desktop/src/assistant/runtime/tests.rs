@@ -291,8 +291,10 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     assert_eq!(rig.codex_config(), before);
 
     rig.ask(cx);
-    // The guide has read it for its commands.
-    std::fs::remove_file(rig.token()).unwrap();
+    assert!(
+        !rig.token().exists(),
+        "opening the guide must not create a key"
+    );
     cx.update(|cx| {
         answer(true, cx);
         assert!(!rig.token().exists(), "no file on the UI thread");
@@ -1111,5 +1113,53 @@ fn a_blocked_token_replacement_turns_off_saved_external_access(cx: &mut gpui::Te
         );
     });
     assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    cx.update(shutdown);
+}
+
+#[gpui::test]
+fn guide_keeps_the_running_key_when_the_file_becomes_shared(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    let (listener, port) = reserve_port();
+    profile_with(profile.path(), false, true);
+    let env = vec![
+        ("TERM".into(), "xterm".into()),
+        ("EVB_MCP_PORT".into(), port.to_string().into()),
+        ("PATH".into(), profile.path().into()),
+    ];
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with_reserved_listener(Some(profile.path().to_owned()), false, env, listener, cx);
+    });
+    cx.run_until_parked();
+    let path = crate::assistant::token::path(profile.path());
+    let original = std::fs::read_to_string(&path).unwrap();
+    #[cfg(windows)]
+    {
+        let grant = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(grant.status.success(), "{grant:?}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.snippets.len(), 3);
+        assert!(
+            guide
+                .snippets
+                .iter()
+                .all(|(_, command)| command.contains(original.trim()))
+        );
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(serves_http(port));
     cx.update(shutdown);
 }

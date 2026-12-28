@@ -41,7 +41,7 @@ pub fn generate() -> io::Result<String> {
 
 enum Found {
     Missing,
-    Token(String),
+    Token(String, bool), // Value and whether parent permissions can no longer propagate.
     Rotate,
 }
 
@@ -70,7 +70,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn open_private(path: &Path) -> io::Result<Option<File>> {
+fn open_private(path: &Path) -> io::Result<Option<(File, bool)>> {
     let check = |meta: &fs::Metadata| {
         if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
             return Err(io::Error::other(
@@ -97,7 +97,7 @@ fn open_private(path: &Path) -> io::Result<Option<File>> {
         check(&opened)?;
         let same = |m: fs::Metadata| m.dev() == opened.dev() && m.ino() == opened.ino();
         if same(before) && same(fs::symlink_metadata(path)?) {
-            return Ok(Some(file));
+            return Ok(Some((file, true)));
         }
     }
     Err(io::Error::other(
@@ -106,7 +106,7 @@ fn open_private(path: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(windows)]
-fn open_private(path: &Path) -> io::Result<Option<File>> {
+fn open_private(path: &Path) -> io::Result<Option<(File, bool)>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     // A directory writer can swap the entry, so verify the handle we actually read.
@@ -116,12 +116,11 @@ fn open_private(path: &Path) -> io::Result<Option<File>> {
         Err(e) if e.raw_os_error() == Some(5) => return Ok(None), // ERROR_ACCESS_DENIED
         opened => opened?,
     };
-    let meta = file.metadata()?;
-    Ok((meta.is_file() && windows::private(&file, &meta)?).then_some(file))
+    windows::private(file)
 }
 
 fn read(path: &Path) -> io::Result<Found> {
-    let file = match open_private(path) {
+    let (file, protected) = match open_private(path) {
         Ok(Some(file)) => file,
         Err(e) if cfg!(windows) && e.raw_os_error() != Some(2) => return Err(e),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
@@ -131,7 +130,7 @@ fn read(path: &Path) -> io::Result<Found> {
     let mut text = String::new();
     match file.take(MAX_BYTES + 1).read_to_string(&mut text) {
         Ok(n) if n as u64 <= MAX_BYTES && is_token(text.trim()) => {
-            Ok(Found::Token(text.trim().to_owned()))
+            Ok(Found::Token(text.trim().to_owned(), protected))
         }
         Err(e) if cfg!(windows) && e.kind() != io::ErrorKind::InvalidData => Err(e),
         _ => Ok(Found::Rotate),
@@ -173,11 +172,13 @@ pub fn ensure(profile: &Path) -> io::Result<String> {
     private_dir(&dir)?;
     for _ in 0..RETRIES {
         let found = read(&file)?;
-        if let Found::Token(token) = found {
-            return Ok(token);
-        }
-        let token = generate()?;
-        if !cfg!(windows) && matches!(found, Found::Missing) {
+        let missing = matches!(found, Found::Missing);
+        let token = match found {
+            Found::Token(token, true) => return Ok(token),
+            Found::Token(token, false) => token,
+            _ => generate()?,
+        };
+        if !cfg!(windows) && missing {
             match write_new(&file, &token) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 result => result?,
@@ -196,7 +197,7 @@ pub fn ensure(profile: &Path) -> io::Result<String> {
         }
         #[cfg(all(test, windows))]
         crate::store::drill::point("mcp-token-published")?;
-        if matches!(read(&file)?, Found::Token(value) if value == token) {
+        if matches!(read(&file)?, Found::Token(value, true) if value == token) {
             return Ok(token);
         }
         if cfg!(windows) {

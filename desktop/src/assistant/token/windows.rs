@@ -56,11 +56,13 @@ pub(super) fn volume_flags(file: &File) -> io::Result<u32> {
     Ok(flags)
 }
 
-pub(super) fn private(file: &File, meta: &std::fs::Metadata) -> io::Result<bool> {
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || volume_flags(file)? & FILE_PERSISTENT_ACLS == 0
+pub(super) fn private(file: File) -> io::Result<Option<(File, bool)>> {
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || volume_flags(&file)? & FILE_PERSISTENT_ACLS == 0
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut buffer = [0; 32];
     let me = user(&mut buffer)?;
@@ -80,7 +82,7 @@ pub(super) fn private(file: &File, meta: &std::fs::Metadata) -> io::Result<bool>
             &mut sd,
         ) != 0
         {
-            return Ok(false);
+            return Ok(None);
         }
         let trusted = |sid| {
             EqualSid(sid, me) != 0
@@ -104,8 +106,10 @@ pub(super) fn private(file: &File, meta: &std::fs::Metadata) -> io::Result<bool>
                     _ => false,
                 }
             });
+        let mut control = 0;
+        let known = GetSecurityDescriptorControl(sd, &mut control, &mut 0) != 0;
         LocalFree(sd);
-        Ok(private)
+        Ok((private && known).then_some((file, control & SE_DACL_PROTECTED != 0)))
     }
 }
 

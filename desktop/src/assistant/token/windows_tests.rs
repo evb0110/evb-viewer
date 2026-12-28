@@ -39,7 +39,7 @@ fn check_private(path: &Path) {
 }
 
 #[test]
-fn inherited_private_token_is_reused_without_writing_or_replacing() {
+fn inherited_private_token_is_protected_once_without_changing_its_value() {
     let profile = tempfile::tempdir().unwrap();
     let path = path(profile.path());
     fs::create_dir(path.parent().unwrap()).unwrap();
@@ -59,6 +59,8 @@ fn inherited_private_token_is_reused_without_writing_or_replacing() {
         if (!(Get-Acl -LiteralPath $path).Access[0].IsInherited) { throw 'expected inheritance' }
     "#,
     );
+    assert_eq!(ensure(profile.path()).unwrap(), first);
+    check_private(&path);
     let _held = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
