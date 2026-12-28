@@ -928,6 +928,18 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
         });
     });
 
+    // Tab close and update restart stop before preservation. Quit and system
+    // end ask for a flush, which must answer without an outer deadline.
+    for scope in [
+        crate::workspace::close::Scope::Tab,
+        crate::workspace::close::Scope::UpdateRestart,
+    ] {
+        assert!(cx.read(|cx| viewer.read(cx).is_close_blocked(scope, false, cx)));
+    }
+    let mut stalled = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(stalled.try_recv().unwrap(), Some(false));
+
     let long_save_title = |cx: &mut TestAppContext| -> String {
         cx.update(|cx| {
             let notice = viewer
@@ -1051,6 +1063,14 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     );
 
     drill::clear();
+    let mut retry = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        retry.try_recv().unwrap(),
+        Some(true),
+        "no edit or retry timer"
+    );
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
     drop(answer);
     save.join().unwrap();
     drop((shared, viewer));
@@ -2432,6 +2452,22 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(31));
     cx.run_until_parked();
     assert!(!is_refused(cx), "the words are on the disk");
+
+    // Disk space returns before the window has received the failed write.
+    testing::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let mut retry = cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Retry unchanged"), cx);
+            assert_eq!(during.write(), Some(false));
+            testing::clear();
+            document.flush_drafts(cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(retry.try_recv().unwrap(), Some(true));
+    assert!(!is_refused(cx));
 
     // A write fails, but the reader has typed on, and those words arrive.
     testing::on("manifest-temp-written", || {
