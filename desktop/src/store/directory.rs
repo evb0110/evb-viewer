@@ -1557,7 +1557,7 @@ impl DocumentDirectory {
     )]
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        let protected = signed::capture(path);
+        let protected = signed::capture_opened(path, self.manifest.baseline.as_deref());
         // On a volume without file ids it can equal a record that ended.
         if self.manifest.has_ended_protection(&protected) {
             let mut next = self.manifest.clone();

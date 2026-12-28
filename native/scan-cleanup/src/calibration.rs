@@ -354,3 +354,7 @@ fn median(values: &mut [f64]) -> Option<f64> {
         values[middle]
     })
 }
+
+/// Bilevel binding marks extend into the head and foot margins. A printed
+/// column rule inside the type area is not independent evidence of a spread.
+pub(crate) const DIVIDER_MAX_WIDTH: f64 = 0.025;
