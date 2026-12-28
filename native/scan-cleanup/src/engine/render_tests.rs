@@ -5752,7 +5752,7 @@ mod tests {
     }
 
     #[test]
-    fn scanner_shadow_l_shape_is_removed_but_dark_printed_frame_survives() {
+    fn scanner_bed_stops_at_the_depth_limit_and_dark_frame_survives() {
         let mut shadow = BinaryImage::new(400, 600);
         for y in 0..460 {
             for x in 0..145 {
@@ -5773,7 +5773,9 @@ mod tests {
         let (cleaned_print, _) =
             suppress_scanner_edge_bands(&shadow, &dark_print, &picture_mask, None, 100.0);
 
-        assert_eq!(cleaned_shadow.count_black(), 0);
+        // The 145 px side exceeds 32 mm at 100 dpi. Only the 70 px top is eligible.
+        assert_eq!(cleaned_shadow.count_black(), 145 * (460 - 70));
+        assert!((0..70).all(|y| (0..400).all(|x| !cleaned_shadow.get(x, y))));
         assert_eq!(cleaned_print.count_black(), shadow.count_black());
     }
 

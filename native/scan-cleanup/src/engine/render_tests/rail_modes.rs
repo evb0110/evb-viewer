@@ -346,3 +346,61 @@ fn black_rail_pieces_share_coverage_but_not_pixels() {
     assert_eq!(clean.count_black(), 0);
     assert_eq!(removed.count_black(), 460 * 8);
 }
+
+fn panel_control(dark: bool, bed: bool) {
+    for s in [1, 2, 4] {
+        for w in [1240 * s, 800 * s] {
+            let h = 1754 * s;
+            let mask = BinaryImage::from_fn_parallel(w, h, |x, y| {
+                if dark {
+                    (47 * s..220 * s).contains(&x) && (50 * s..1700 * s).contains(&y)
+                } else if bed {
+                    x < 90 * s || y < 50 * s
+                } else {
+                    x < 480 * s || (x < 700 * s && y < 50 * s)
+                }
+            });
+            let (clean, removed) = suppress_scanner_edge_bands(
+                &mask,
+                &GrayImage::new(w, h, if dark { 20 } else { 140 }),
+                &BinaryImage::new(w, h),
+                None,
+                150. * s as f64,
+            );
+            if bed {
+                assert_eq!(clean.count_black(), 0);
+            } else {
+                assert_authored_pixels(&mask, |x, y| clean.get(x, y) && !removed.get(x, y));
+            }
+        }
+    }
+}
+#[test]
+fn broad_inset_dark_panel_survives() {
+    panel_control(true, false);
+}
+#[test]
+fn printed_pale_l_survives() {
+    panel_control(false, false);
+}
+#[test]
+fn physical_pale_bed_is_cleaned() {
+    panel_control(false, true);
+}
+
+#[test]
+fn dark_width_and_absolute_depth_are_independent_limits() {
+    for (tone, right) in [(20, 147), (140, 220)] {
+        let ink = BinaryImage::from_fn_parallel(1240, 1754, |x, y| {
+            (47..right).contains(&x) && (50..1700).contains(&y)
+        });
+        let (clean, removed) = suppress_scanner_edge_bands(
+            &ink,
+            &GrayImage::new(1240, 1754, tone),
+            &BinaryImage::new(1240, 1754),
+            None,
+            150.,
+        );
+        assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+    }
+}

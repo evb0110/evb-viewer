@@ -84,6 +84,14 @@ pub(super) fn mark_tracks(
         }
         let width = if n > rail + noise { rail - noise } else { n };
         let left = if from_start { start } else { start + n - width };
+        let inward = if from_start {
+            left + width
+        } else {
+            depth - left
+        };
+        if inward > *thickness.end() {
+            continue;
+        }
         let mid = left + width / 2;
         let (x, y) = if vertical { (mid, j) } else { (j, mid) };
         tones.push(gray.get(c.left + x, c.top + y));
