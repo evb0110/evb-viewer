@@ -5738,6 +5738,7 @@ fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
         "<< /Subtype /Widget /FT /Tx /T (empty) /V () /Rect [35 35 200 60] >>",
         "<< /Subtype /Widget /FT /Tx /T (hidden) /V (answer) /F 2 /Rect [35 35 200 60] >>",
         "<< /Subtype /Widget /FT /Tx /T (unplaced) /V (answer) /F 2 /Rect [0 0 0 0] >>",
+        "<< /Subtype /Widget /FT /Tx /T (zero) /V (answer) /Rect [0 0 0 0] >>",
     ]);
     let contents = b"/Contents 4 0 R";
     let offsets: Vec<_> = pdf
@@ -5745,7 +5746,7 @@ fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
         .enumerate()
         .filter_map(|(i, v)| (v == contents).then_some(i))
         .collect();
-    assert_eq!(offsets.len(), 5);
+    assert_eq!(offsets.len(), 6);
     for &offset in &offsets[1..] {
         pdf[offset..offset + contents.len()].fill(b' ');
     }
@@ -5757,10 +5758,10 @@ fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
         }),
     )?;
     assert_eq!(sizes.len(), 2);
-    assert_eq!(summary.blank_pages_skipped, 3);
+    assert_eq!(summary.blank_pages_skipped, 4);
     assert_eq!(
         summary.annotations_outside_crop.unwrap()["pages"],
-        serde_json::json!([4, 5])
+        serde_json::json!([4, 5, 6])
     );
     Ok(())
 }
@@ -5862,5 +5863,26 @@ fn odd_page_sizes_keep_the_scan_grid_and_written_extent() -> Checked<()> {
             fs::remove_dir_all(host.dir)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_blank_sheet_with_page_file() -> Checked<()> {
+    let mut pdf = scan_with_catalog(
+        &["", ""],
+        "/AF [<< /Type /Filespec /F (sheet.bin) /EF << /F 3 0 R >> >>]",
+        "",
+    );
+    let key = b"/Contents 4 0 R";
+    let at = pdf.windows(key.len()).rposition(|w| w == key).unwrap();
+    pdf[at..at + key.len()].fill(b' ');
+    let (sizes, summary) = cleaned_pdf_sizes(
+        "blank-file",
+        pdf,
+        serde_json::json!({"skipBlankPages":true,"crop":false,"preserveOriginalQuality":false}),
+    )?;
+    assert_eq!(sizes.len(), 2);
+    assert_eq!(summary.blank_pages_skipped, 0);
+    assert!(summary.omitted_attachments.is_none());
     Ok(())
 }
