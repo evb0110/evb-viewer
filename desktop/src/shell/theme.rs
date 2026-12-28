@@ -250,57 +250,48 @@ impl Theme {
         let accent = accent_rgb.map_or(tokens.warning, |[r, g, b]| {
             u32::from_be_bytes([r, g, b, 0xff])
         });
-        let (h, s, l) = rgb_to_hsl(accent);
-        if dark {
-            let bg_lum = 0.025 + 0.025 * l;
-            let title_lum = bg_lum + 0.022;
-            let border = color(tint_at_luminance(h, (s * 0.78).min(0.78), 0.20));
-            NoteTheme {
-                bg: color(tint_at_luminance(h, (s * 0.55).min(0.55), bg_lum)),
-                border,
-                card_outer_border: None,
-                title_bg: color(tint_at_luminance(h, (s * 0.65).min(0.65), title_lum)),
-                title_border: color(tint_at_luminance(h, (s * 0.60).min(0.60), 0.14)),
-                text: color(0xf7f6f2ff),
-                text_heading: color(0xffffffff),
-                text_secondary: color(0xe2e0d9ff),
-                text_dim: color(0xcbc8c0ff),
-                text_status: color(0xcbc8c0ff),
-                button_border: border.opacity(0.55),
-                button_bg: color(0x00000040),
-                button_fg: color(0xf7f6f2ff),
-                button_states,
-                pin_bg,
-                pin_fg,
-                pin_border,
-                pin_selected_bg,
-                pin_selected_border,
-            }
+        let (paper, ink, secondary, body, header) = if dark {
+            (0x302f2dff, 0xffffffff, 0xdcd9d2ff, 0.16, 0.30)
         } else {
-            let bg_lum = 0.84 + 0.08 * l;
-            let title_lum = bg_lum - 0.08;
-            let border = pin_border;
-            NoteTheme {
-                bg: color(tint_at_luminance(h, (s * 0.85).min(0.85), bg_lum)),
-                border,
-                card_outer_border: None,
-                title_bg: color(tint_at_luminance(h, (s * 0.90).min(0.90), title_lum)),
-                title_border: color(tint_at_luminance(h, (s * 0.65).min(0.65), 0.45)),
-                text: color(0x1c1b19ff),
-                text_heading: color(0x171816ff),
-                text_secondary: color(0x302f2dff),
-                text_dim: color(0x454541ff),
-                text_status: color(0x454541ff),
-                button_border: border.opacity(0.45),
-                button_bg: color(0xffffffa6),
-                button_fg: color(0x1c1b19ff),
-                button_states,
-                pin_bg,
-                pin_fg,
-                pin_border,
-                pin_selected_bg,
-                pin_selected_border,
-            }
+            (0xffffffff, 0x171816ff, 0x454541ff, 0.18, 0.34)
+        };
+        let bg = mix(paper, accent, body);
+        let title_bg = mix(paper, accent, header);
+        let readable = |start, minimum, surfaces: &[Hsla]| {
+            (0..=20)
+                .map(|i| mix(start, ink, i as f32 / 20.))
+                .find(|c| {
+                    surfaces.iter().all(|surface| {
+                        crate::ui::contrast::ratio(hsla_to_u32(*c), hsla_to_u32(*surface))
+                            >= minimum
+                    })
+                })
+                .unwrap_or_else(|| color(ink))
+        };
+        let border = readable(accent, 3.2, &[bg, title_bg]);
+        let detail = readable(secondary, 4.5, &[title_bg, bg]);
+        let text = color(ink);
+        NoteTheme {
+            bg,
+            border,
+            card_outer_border: (crate::ui::contrast::ratio(hsla_to_u32(border), 0xefe6d0ff) < 3.)
+                .then_some(pin_border),
+            title_bg,
+            title_border: border,
+            text,
+            text_heading: text,
+            text_secondary: detail,
+            text_dim: detail,
+            text_status: detail,
+            button_border: border.opacity(0.5),
+            button_bg: color(if dark { 0x00000040 } else { 0xffffffa6 }),
+            button_fg: text,
+            button_states,
+            pin_bg,
+            pin_fg,
+            pin_border,
+            pin_selected_bg,
+            pin_selected_border,
         }
     }
 }
@@ -415,26 +406,16 @@ mod tests {
             assert_ne!(amber.pin_selected_border, amber.border);
             // Light theme uses light card tints; dark theme uses dark card tints,
             // while pins on white paper stay light in both modes.
-            for note in [amber, blue, green] {
-                if dark {
-                    assert!(
-                        luminance(opaque(note.bg)) < 0.12,
-                        "dark note body must be dark"
-                    );
-                    assert!(
-                        luminance(opaque(note.title_bg)) < 0.15,
-                        "dark header must be dark"
-                    );
-                } else {
-                    assert!(
-                        luminance(opaque(note.bg)) > 0.70,
-                        "light note body must be light"
-                    );
-                    assert!(
-                        luminance(opaque(note.title_bg)) > 0.65,
-                        "light header must be light"
-                    );
-                }
+            for (note, pigment) in [(amber, 0xf59e0bff), (blue, 0x2563ebff), (green, 0x22c55eff)] {
+                let base = if dark { 0x302f2dff } else { 0xffffffff };
+                assert_eq!(
+                    note.bg,
+                    super::mix(base, pigment, if dark { 0.16 } else { 0.18 })
+                );
+                assert_eq!(
+                    note.title_bg,
+                    super::mix(base, pigment, if dark { 0.30 } else { 0.34 })
+                );
                 assert!(
                     luminance(opaque(note.pin_bg)) > 0.70,
                     "pin on white paper must stay light (dark={dark})"
@@ -524,6 +505,10 @@ mod tests {
             for accent in SAMPLE_NOTE_ACCENTS {
                 let note = Theme::note(dark, accent);
                 for (paper_name, paper) in PAPERS {
+                    let card = note.card_outer_border.unwrap_or(note.border);
+                    assert!(ratio(opaque(card), paper) >= 3.);
+                    assert!(ratio(opaque(note.border), opaque(note.title_bg)) >= 3.2);
+                    assert!(ratio(opaque(note.border), opaque(note.bg)) >= 3.2);
                     let edge = composite(note.pin_border, paper);
                     let edge_ratio = ratio(edge, paper);
                     assert!(

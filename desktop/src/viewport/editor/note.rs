@@ -14,10 +14,10 @@ use gpui::{
     Size, Window, canvas, container_query, div, point, prelude::*, px, size, svg,
 };
 
-const NOTE_DEFAULT_WIDTH: f32 = 380.0;
-const NOTE_DEFAULT_HEIGHT: f32 = 360.0;
+const NOTE_DEFAULT_WIDTH: f32 = 280.0;
+const NOTE_DEFAULT_HEIGHT: f32 = 140.0;
 const NOTE_MIN_WIDTH: f32 = 260.0;
-const NOTE_MIN_HEIGHT: f32 = 240.0;
+const NOTE_MIN_HEIGHT: f32 = 140.0;
 const NOTE_HEADER_ACTION_SIZE: f32 = 23.0;
 const NOTE_TEXTAREA_FONT_SIZE: f32 = 16.32;
 const NOTE_TEXTAREA_LINE_HEIGHT: f32 = 1.35 * NOTE_TEXTAREA_FONT_SIZE;
@@ -33,6 +33,7 @@ struct ResizeGrab {
 pub(super) struct Position {
     pub(super) anchor: Option<Point<f32>>,
     pub(super) size: Option<Size<Pixels>>,
+    hovered: bool,
     visible: bool,
     more: Option<gpui::FocusHandle>,
     grab: Option<Point<Pixels>>,
@@ -146,13 +147,67 @@ impl Frame {
     }
 
     fn resolve(self, anchor: Point<f32>) -> Point<Pixels> {
-        self.clamp(
-            self.page.origin
-                + point(
-                    self.page.size.width * anchor.x,
-                    self.page.size.height * anchor.y,
-                ),
-        )
+        let origin = self.page.origin
+            + point(
+                self.page.size.width * anchor.x,
+                self.page.size.height * anchor.y,
+            );
+        point(self.clamp(origin).x, origin.y.round())
+    }
+
+    // Use page coordinates vertically so scrolling cannot repack the cards.
+    fn place(mut self, marker: Point<Pixels>, occupied: &[Bounds<Pixels>]) -> Point<Pixels> {
+        self.pane.origin.y = self.page.top();
+        self.pane.size.height = self.page.size.height.max(self.size.height + px(16.));
+        let fallback = self.opening_origin(marker);
+        let gap = px(8.);
+        let mut sides = [
+            self.page.right() + gap,
+            self.page.left() - gap - self.size.width,
+        ];
+        if marker.x < self.page.center().x {
+            sides.swap(0, 1);
+        }
+        let blocked = Bounds::centered_at(marker, size(px(28.), px(28.)));
+        let top = self.pane.top() + gap;
+        let bottom = self.pane.bottom() - gap - self.size.height;
+        for x in sides.into_iter().chain([
+            fallback.x,
+            self.pane.left() + gap,
+            self.pane.right() - gap - self.size.width,
+        ]) {
+            if x < self.pane.left() + gap || x + self.size.width > self.pane.right() - gap {
+                continue;
+            }
+            let mut y = top;
+            let mut closest = None;
+            let mut distance = f32::INFINITY;
+            let mut consider = |lo: Pixels, hi: Pixels| {
+                if lo > hi {
+                    return;
+                }
+                let at = fallback.y.clamp(lo, hi);
+                let d = f32::from(at - fallback.y).abs();
+                if d < distance {
+                    distance = d;
+                    closest = Some(point(x, at))
+                }
+            };
+            for rect in occupied
+                .iter()
+                .filter(|r| r.left() < x + self.size.width + gap && r.right() + gap > x)
+            {
+                consider(y, (rect.top() - self.size.height - gap).min(bottom));
+                y = y.max(rect.bottom() + gap);
+            }
+            consider(y, bottom);
+            if let Some(at) = closest
+                && !Bounds::new(at, self.size).intersects(&blocked)
+            {
+                return at;
+            }
+        }
+        fallback
     }
 }
 
@@ -270,17 +325,27 @@ impl Viewer {
         Some(
             container_query(move |_, window, cx| {
                 view.update(cx, |viewer, cx| {
-                    let mut layer = div().absolute().inset_0();
+                    let mut layer = div().absolute().inset_0().overflow_hidden();
                     layer = layer.children(viewer.inline_label(window, cx));
                     let active = viewer.editor.active;
-                    for top in [false, true] {
+                    let mut occupied = Vec::with_capacity(viewer.editor.cards.len());
+                    let mut front = None;
+                    for manual in [true, false] {
                         for index in 0..viewer.editor.cards.len() {
                             let d = &viewer.editor.cards[index];
-                            if d.note.sticky_note() && (Some(d.id()) == active) == top {
-                                layer = layer.children(viewer.floating_note(index, window, cx));
+                            if !d.note.sticky_note() || d.window.anchor.is_some() != manual {
+                                continue;
+                            }
+                            let top = Some(d.id()) == active;
+                            let card = viewer.floating_note(index, &mut occupied, window, cx);
+                            if top {
+                                front = card
+                            } else {
+                                layer = layer.children(card)
                             }
                         }
                     }
+                    layer = layer.children(front);
                     layer.into_any_element()
                 })
             })
@@ -527,6 +592,7 @@ impl Viewer {
     fn floating_note(
         &mut self,
         index: usize,
+        occupied: &mut Vec<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -581,12 +647,15 @@ impl Viewer {
         if !page.intersects(&pane) {
             return None;
         }
-        draft.window.visible = true;
-        let desired = draft
-            .window
-            .size
-            .unwrap_or(size(px(NOTE_DEFAULT_WIDTH), px(NOTE_DEFAULT_HEIGHT)));
         let max_w = (pane.size.width - px(16.)).max(px(1.));
+        let desired = draft.window.size.unwrap_or_else(|| {
+            let width = NOTE_DEFAULT_WIDTH.min(f32::from(max_w));
+            let lines = draft.field.update(cx, |f, _| {
+                f.note_lines((width - 48.).max(1.), NOTE_TEXTAREA_FONT_SIZE, window)
+            });
+            let h = 78. + lines as f32 * NOTE_TEXTAREA_LINE_HEIGHT;
+            size(px(width), px(h.ceil().clamp(NOTE_DEFAULT_HEIGHT, 360.)))
+        });
         let max_h = (pane.size.height - px(16.)).max(px(1.));
         let min_w = px(NOTE_MIN_WIDTH).min(max_w);
         let min_h = px(NOTE_MIN_HEIGHT).min(max_h);
@@ -604,11 +673,23 @@ impl Viewer {
             let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
             a + (c - a) * 0.5
         };
-        let anchor = *draft
-            .window
-            .anchor
-            .get_or_insert_with(|| frame.anchor(frame.opening_origin(marker_center)));
-        let origin = frame.resolve(anchor);
+        let origin = draft.window.anchor.map_or_else(
+            || frame.place(marker_center, occupied),
+            |a| frame.resolve(a),
+        );
+        let card_bounds = Bounds::new(origin, frame.size);
+        occupied.insert(
+            occupied.partition_point(|r| r.top() < origin.y),
+            card_bounds,
+        );
+        if !card_bounds.intersects(&pane) {
+            return None;
+        }
+        draft.window.visible = true;
+        let focused = draft.field.focus_handle(cx).is_focused(window);
+        let paired = focused
+            || draft.window.hovered
+            || self.editor.note_tooltip.hovered.as_deref() == Some(draft.note.id());
         let offset = origin - pane.origin;
         let moving = draft.window.grab.is_some();
         let resizing = draft.window.resize.is_some();
@@ -658,7 +739,6 @@ impl Viewer {
         let snapped_lines = (raw_field_h / NOTE_TEXTAREA_LINE_HEIGHT).floor().max(1.0);
         let field_h = snapped_lines * NOTE_TEXTAREA_LINE_HEIGHT;
         draft.field.update(cx, |field, _| {
-            field.set_note_width(frame.size.width);
             field.set_label_layout(
                 size(field_w, px(field_h)),
                 NOTE_TEXTAREA_FONT_SIZE,
@@ -888,6 +968,12 @@ impl Viewer {
                 });
             })
             .id("note-window")
+            .on_hover(cx.listener(move |viewer, over: &bool, _, cx| {
+                if let Some(d) = viewer.editor.cards.iter_mut().find(|d| d.id() == field_id) {
+                    d.window.hovered = *over;
+                    cx.notify();
+                }
+            }))
             .debug_selector(|| "note-window".into())
             .role(Role::Group)
             .aria_label(format!("{title} · {details}"))
@@ -908,6 +994,9 @@ impl Viewer {
             .bg(note_theme.bg)
             .border_1()
             .border_color(note_theme.border)
+            .when(focused, |el| {
+                el.border_2().border_color(note_theme.text_heading)
+            })
             .when(!moving && !resizing, |s| s.occlude())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .child(header)
@@ -928,15 +1017,11 @@ impl Viewer {
                 )
             });
 
-        let card_bounds = Bounds {
-            origin,
-            size: frame.size,
-        };
         let pin_size = tokens::NOTE_ANCHOR_SIZE;
         let pin_radius = pin_size * 0.5;
         let (connector, new_pin) = {
             let in_pane = pane.contains(&marker_center);
-            let connector = in_pane
+            let connector = (in_pane && paired)
                 .then(|| {
                     let edge = connector_edge(card_bounds, marker_center);
                     let dx = f32::from(marker_center.x - edge.x);
@@ -959,7 +1044,7 @@ impl Viewer {
                     })
                 })
                 .flatten();
-            let pin = (is_new_sticky && in_pane).then(|| {
+            let pin = ((is_new_sticky || paired) && in_pane).then(|| {
                 let pin_offset =
                     marker_center - pane.origin - point(px(pin_radius), px(pin_radius));
                 div()
@@ -972,6 +1057,17 @@ impl Viewer {
                     .rounded_full()
                     .border_1()
                     .border_color(note_theme.pin_selected_border)
+                    .when(paired, |pin| {
+                        pin.child(
+                            div()
+                                .absolute()
+                                .inset(px(-4.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(note_theme.pin_border)
+                                .debug_selector(|| "note-pin-ring".into()),
+                        )
+                    })
                     .bg(note_theme.pin_selected_bg)
                     .opacity(0.92)
                     .flex()
@@ -1026,6 +1122,15 @@ impl Viewer {
                 .children(connector)
                 .children(new_pin)
                 .child(note)
+                .child(
+                    div()
+                        .absolute()
+                        .left(corner.x - px(18.))
+                        .top(corner.y - px(18.))
+                        .text_color(note_theme.text_dim)
+                        .text_sm()
+                        .child("◢"),
+                )
                 .child(resize_grip)
                 .into_any_element(),
         )
@@ -1103,6 +1208,71 @@ mod tests {
     };
     use gpui::{Modifiers, VisualTestContext};
     use std::fs;
+
+    #[test]
+    fn crowded_notes_use_both_margins_and_follow_their_page() {
+        let mut frame = Frame {
+            page: Bounds::new(point(px(320.), px(90.)), size(px(640.), px(700.))),
+            pane: Bounds::new(point(px(0.), px(80.)), size(px(1280.), px(800.))),
+            size: size(px(280.), px(140.)),
+        };
+        let pack = |frame: Frame| {
+            let marker = frame.page.center();
+            let mut cards = Vec::new();
+            for _ in 0..8 {
+                let at = frame.place(marker, &cards);
+                let card = Bounds::new(at, frame.size);
+                assert!(!card.intersects(&frame.page), "{card:?}");
+                assert!(cards.iter().all(|other| !other.intersects(&card)));
+                cards.insert(cards.partition_point(|r| r.top() < at.y), card);
+            }
+            cards
+        };
+        let before = pack(frame);
+        frame.page.origin.y -= px(240.);
+        for (old, new) in before.iter().zip(pack(frame)) {
+            assert_eq!(old.origin - point(px(0.), px(240.)), new.origin);
+        }
+    }
+
+    #[gpui::test]
+    fn typing_grows_a_card_until_the_field_scrolls_and_hover_pairs_its_marker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("note-grow", cx);
+        cx.simulate_resize(size(px(1450.), px(990.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                v.tab.sidebar = None;
+                let page = v.document.as_ref().unwrap().pages[0];
+                v.open_draft(
+                    NoteDraft::sticky(0, page, [120., 620.], "#f59e0b"),
+                    window,
+                    cx,
+                );
+            });
+        });
+        let card = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("note-window").unwrap()
+        };
+        let first = card(cx);
+        assert_eq!(first.size, size(px(280.), px(140.)));
+        cx.simulate_input(&"An observation on the upper shore. ".repeat(30));
+        let long = card(cx);
+        assert_eq!(long.size.height, px(360.));
+        assert!(cx.debug_bounds("note-pin-ring").is_some());
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        card(cx);
+        assert!(cx.debug_bounds("note-pin-ring").is_none());
+        cx.simulate_mouse_move(long.center(), None, Modifiers::none());
+        card(cx);
+        assert!(cx.debug_bounds("note-pin-ring").is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn opening_position_keeps_each_corner_marker_visible() {

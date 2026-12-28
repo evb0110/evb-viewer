@@ -461,9 +461,14 @@ impl Field {
         field
     }
 
-    /// The containing note window reserves the space for its own controls.
-    pub(crate) fn set_note_width(&mut self, available: Pixels) {
-        self.width = (f32::from(available) - 12.).max(1.);
+    pub(crate) fn note_lines(&mut self, width: f32, em: f32, window: &mut Window) -> usize {
+        if self.width != width || self.font_size != em {
+            self.width = width;
+            self.font_size = em;
+            self.layout = None;
+        }
+        self.current_layout(window)
+            .map_or(1, |layout| layout.lines.len())
     }
 
     /// Updates the composer's layout width when its panel is resized.
