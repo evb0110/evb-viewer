@@ -2487,6 +2487,7 @@ export default {
             other: 'Удалить {count} выбранные закладки',
         }),
         defaultPageTitle: 'Страница {page}',
+        moved: 'Закладки перемещены',
         removed: 'Закладка удалена',
         removedMany: plural({
             one: '{count} закладка удалена',

@@ -2414,6 +2414,7 @@ export default {
             other: 'Eliminar {count} marcadores selecionados',
         }),
         defaultPageTitle: 'Página {page}',
+        moved: 'Marcadores movidos',
         removed: 'Marcador removido',
         removedMany: plural({
             one: '{count} marcador removido',
