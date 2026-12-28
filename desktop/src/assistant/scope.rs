@@ -63,7 +63,9 @@ impl Turn {
     /// Follow the current revision, but only for the turn that admitted this request.
     pub fn binding(&self) -> Option<Binding> {
         let (scopes, binding) = self.0.as_ref()?;
-        scopes.current(&binding.session).filter(|live| live.turn == binding.turn)
+        scopes
+            .current(&binding.session)
+            .filter(|live| live.turn == binding.turn)
     }
 
     pub fn over(&self) -> bool {
@@ -185,7 +187,6 @@ impl Scopes {
                 .map_or_else(Turn::default, |binding| Turn::of(self, binding)),
         )
     }
-
 
     pub fn current(&self, session: &str) -> Option<Binding> {
         self.0.lock().unwrap().bindings.get(session).cloned()

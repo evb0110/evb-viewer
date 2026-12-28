@@ -540,7 +540,11 @@ fn external_callers_see_the_window_and_navigate_by_page() {
 }
 
 fn internal(scopes: &Scopes, session: &str) -> Caller {
-    Caller::Internal(scopes.current(session).map_or_else(Turn::default, |binding| Turn::of(scopes, &binding)))
+    Caller::Internal(
+        scopes
+            .current(session)
+            .map_or_else(Turn::default, |binding| Turn::of(scopes, &binding)),
+    )
 }
 
 fn bound(scopes: &Scopes, guard: Guard) -> Binding {

@@ -2286,26 +2286,56 @@ fn queued_preset_and_ordinary_message_keep_separate_grants() {
     let key = rig.key("codex", "tab-a");
     let instance = instance("codex", Driver::Codex);
     let guard = rig.guard("tab-a");
-    rig.chats.send(&key, &instance, 1, guard.clone(), say("[slow] first", None)).unwrap();
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), say("[slow] first", None))
+        .unwrap();
     streaming(&mut rig, &key);
     let mut preset = say("Preset workflow", None);
     preset.shown = "Preset label".into();
     preset.leave_unsaved = true;
-    rig.chats.send(&key, &instance, 1, guard.clone(), preset).unwrap();
-    rig.chats.send(&key, &instance, 1, guard, say("Save", None)).unwrap();
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), preset)
+        .unwrap();
+    rig.chats
+        .send(&key, &instance, 1, guard, say("Save", None))
+        .unwrap();
     rig.pump(|chats| {
         let chat = chats.get(&key).unwrap();
-        chats.scopes.current(chat.session_key()).is_some_and(|b| b.leave_unsaved)
+        chats
+            .scopes
+            .current(chat.session_key())
+            .is_some_and(|b| b.leave_unsaved)
     });
     let chat = rig.chats.get(&key).unwrap();
     assert_eq!(chat.queued(), ["Save"]);
-    assert_eq!(chat.messages.iter().rev().find(|m| m.role == Role::User).unwrap().preset_text.as_deref(), Some("Preset workflow"));
+    assert_eq!(
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .unwrap()
+            .preset_text
+            .as_deref(),
+        Some("Preset workflow")
+    );
     rig.pump(|chats| {
         let chat = chats.get(&key).unwrap();
-        chat.queued().is_empty() && chats.scopes.current(chat.session_key()).is_some_and(|b| !b.leave_unsaved)
+        chat.queued().is_empty()
+            && chats
+                .scopes
+                .current(chat.session_key())
+                .is_some_and(|b| !b.leave_unsaved)
     });
     let chat = rig.chats.get(&key).unwrap();
-    assert_eq!(chat.messages.iter().rev().find(|m| m.role == Role::User).unwrap().text, "Save");
+    assert_eq!(
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .unwrap()
+            .text,
+        "Save"
+    );
     rig.settle(&key);
     rig.chats.shutdown();
 }

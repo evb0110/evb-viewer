@@ -543,7 +543,11 @@ impl Context<'_> {
             Caller::External => Turn::default(),
         };
         if let Some(binding) = &binding {
-            turn.prepared(&binding.guard.tab_id, binding.guard.instance, binding.guard.content.clone());
+            turn.prepared(
+                &binding.guard.tab_id,
+                binding.guard.instance,
+                binding.guard.content.clone(),
+            );
         }
         let outcome =
             self.workspace
