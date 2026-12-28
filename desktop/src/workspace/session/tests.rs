@@ -9586,6 +9586,51 @@ fn front_document(
 }
 
 #[gpui::test]
+fn reopen_proof_uses_the_published_bytes_after_save(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("reopen-published");
+    let (handle, saved) = saved_as(&root, cx);
+    let path = root.join("b.pdf");
+    cx.update(|cx| {
+        saved.update(cx, |doc, _| {
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "Added after Save".into();
+            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            assert!(doc.dirty());
+        })
+    });
+    // Force the same ambiguous comparison as an immediate Open on a coarse clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    present_path(&path, None, cx);
+    assert_eq!(front_document(handle, cx).1, saved);
+    handle
+        .update(cx, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            assert!(saved.read(cx).edits.as_ref().unwrap().can_undo());
+            assert!(
+                !viewer
+                    .read(cx)
+                    .collect_toasts("active", viewer, cx)
+                    .iter()
+                    .flat_map(|t| &t.actions)
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn after_save_as_the_original_opens_as_its_own_document(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("save-as-identity");
     let (handle, saved) = saved_as(&root, cx);
