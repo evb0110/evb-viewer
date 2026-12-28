@@ -134,6 +134,13 @@ pub(crate) struct OpenTarget {
     pub(crate) pane: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Ordinary,
+    Recent,
+    External,
+}
+
 #[derive(PartialEq)]
 pub(crate) struct PictureSelection {
     pub first: u64,
@@ -154,6 +161,7 @@ struct Request<G, T> {
     /// Arrived from outside the app (OS file open or second process): raise the notice window
     /// on failure and pause the failure toast while that window stays inactive.
     external: bool,
+    recent: bool,
     /// The `content-v2` fact of a file this app just wrote. Another file under its name is not opened.
     written: Option<String>,
     grant: Option<G>,
@@ -201,7 +209,7 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None, false, None, false)
+        self.enqueue_with(paths, None, false, None, Origin::Ordinary)
     }
 
     fn enqueue_with(
@@ -210,7 +218,7 @@ impl<G, T> Queue<G, T> {
         target: Option<OpenTarget>,
         new_tab: bool,
         written: Option<String>,
-        external: bool,
+        origin: Origin,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
         let mut duplicates = Vec::new();
@@ -221,7 +229,7 @@ impl<G, T> Queue<G, T> {
                     && p.new_tab == new_tab
                     && p.written == written
             }) {
-                if external {
+                if origin != Origin::Ordinary {
                     duplicates.push(index);
                 }
                 return false;
@@ -234,7 +242,8 @@ impl<G, T> Queue<G, T> {
         }
         // A rejected batch must not change the focus policy of an earlier request.
         for index in duplicates {
-            self.items[index].external = true;
+            self.items[index].external |= origin == Origin::External;
+            self.items[index].recent |= origin == Origin::Recent;
         }
         // Keep a selection together until the normal, bounded probes have identified
         // unfamiliar names. A document or a failed probe releases it to ordinary opening.
@@ -259,7 +268,8 @@ impl<G, T> Queue<G, T> {
                 pictures: pictures.clone(),
                 new_tab,
                 target: target.clone(),
-                external,
+                external: origin == Origin::External,
+                recent: origin == Origin::Recent,
                 written: written.clone(),
                 grant: None,
                 is_local: false,
@@ -639,24 +649,31 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
         .collect()
 }
 
-/// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
-/// cannot open leaves the tabs as they are.
-pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, None, false, cx);
+/// Opens a recent file. With `new_tab` its tab appears only once there is a document for it: a file
+/// that cannot open leaves the tabs as they are.
+pub(crate) fn submit_recent(path: PathBuf, new_tab: bool, cx: &mut App) {
+    submit_with(vec![path], None, new_tab, None, Origin::Recent, cx);
 }
 
 /// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
 pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
     let Written { path, content, .. } = written;
-    submit_with(vec![path], Some(target), true, Some(content), false, cx);
+    submit_with(
+        vec![path],
+        Some(target),
+        true,
+        Some(content),
+        Origin::Ordinary,
+        cx,
+    );
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, None, false, cx);
+    submit_with(paths, None, false, None, Origin::Ordinary, cx);
 }
 
 fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, None, true, cx);
+    submit_with(paths, None, false, None, Origin::External, cx);
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
@@ -685,7 +702,7 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), false, None, false, cx);
+    submit_with(paths, Some(target), false, None, Origin::Ordinary, cx);
 }
 
 fn submit_with(
@@ -693,7 +710,7 @@ fn submit_with(
     target: Option<OpenTarget>,
     new_tab: bool,
     written: Option<String>,
-    external: bool,
+    origin: Origin,
     cx: &mut App,
 ) -> bool {
     if paths.is_empty() {
@@ -715,11 +732,11 @@ fn submit_with(
     workspace.ahead.opening(&paths);
     let last = match workspace
         .queue
-        .enqueue_with(paths, target, new_tab, written, external)
+        .enqueue_with(paths, target, new_tab, written, origin)
     {
         Ok(last) => last,
         Err(attempted) => {
-            cx.defer(move |cx| report_limit(attempted, external, cx));
+            cx.defer(move |cx| report_limit(attempted, origin == Origin::External, cx));
             return false;
         }
     };
@@ -874,6 +891,7 @@ fn classify_open_error(path: &Path, mut error: Error) -> Error {
 pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
         "not-found" => "errors.file.openNotFound",
+        "recent-missing" => "errors.recent.notFoundDescription",
         "permission-denied" => "errors.file.openPermissionDenied",
         "online-only" => "errors.file.onlineOnly",
         "app-disk-full" => "errors.disk.appFull",
@@ -925,6 +943,9 @@ fn pump(cx: &mut App) {
     // A filesystem can block opening a handle indefinitely. Keep these
     // bounded probes off GPUI's executor and out of the four reader slots.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
+        let recent = session::recent_entries(cx)
+            .iter()
+            .any(|entry| Path::new(&entry.original_path) == path);
         let written = cx.global::<Workspace>().queue.written(id);
         #[cfg(test)]
         let probe_guard = {
@@ -940,11 +961,14 @@ fn pump(cx: &mut App) {
             #[cfg(test)]
             let _probe_guard = probe_guard;
             let grant = match written {
-                Some(written) => probe_written(path, &written),
-                None => probe(path),
+                Some(written) => probe_written(path.clone(), &written),
+                None => probe(path.clone()),
             };
             let is_local = (grant.as_ref()).is_ok_and(|grant| volume::is_local(&grant.path));
-            (grant, is_local)
+            let missing = recent
+                && matches!(&grant, Err(error) if error.code == "not-found")
+                && crate::workspace::recent::is_gone(&path);
+            (grant, is_local, missing)
         });
         cx.spawn(async move |cx| {
             let mut task = task.fuse();
@@ -959,10 +983,16 @@ fn pump(cx: &mut App) {
                 }
             };
             cx.update(|cx| {
-                let (grant, is_local) = result;
+                let (mut grant, is_local, missing) = result;
                 let queue = &mut cx.global_mut::<Workspace>().queue;
                 if is_local {
                     queue.found_local(id);
+                }
+                if missing
+                    && queue.items.iter().any(|r| r.id == id && r.recent)
+                    && let Err(error) = &mut grant
+                {
+                    error.code = "recent-missing".into();
                 }
                 queue.identified(id, grant);
                 pump(cx);
@@ -1037,6 +1067,9 @@ fn pump(cx: &mut App) {
                     session::open_image_in(path, target, external, cx)
                 }
                 Err(Refused { error, .. }) => {
+                    if error.code == "recent-missing" {
+                        session::remove_recent(path.clone(), cx);
+                    }
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
                         path.display(),
@@ -1749,18 +1782,18 @@ mod tests {
                 None,
                 false,
                 Some("written".into()),
-                false,
+                Origin::Ordinary,
             )
             .unwrap();
         let mut too_many = vec![path.clone()];
         too_many.extend((0..MAX_FILES).map(|i| PathBuf::from(format!("{i}.pdf"))));
         assert_eq!(
-            queue.enqueue_with(too_many, None, false, None, true),
+            queue.enqueue_with(too_many, None, false, None, Origin::External),
             Err(MAX_FILES + 2)
         );
         assert!(queue.items.iter().all(|item| !item.external));
         assert_eq!(
-            queue.enqueue_with(vec![path], None, false, None, true),
+            queue.enqueue_with(vec![path], None, false, None, Origin::External),
             Ok(2)
         );
         for (id, _) in queue.start_probes() {

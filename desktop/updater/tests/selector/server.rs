@@ -235,6 +235,12 @@ fn handle_connection(
     let reply = {
         let mut state = state.lock().unwrap();
         state.requests.push((path.to_owned(), headers));
+        // Stable returns the common release for all targets. Keep the original
+        // request above so tests can assert the exact wire format.
+        let path = match path.split_once('?') {
+            Some(("/landing/api/releases/latest", _)) => "/landing/api/releases/latest",
+            _ => path,
+        };
         state
             .first
             .get_mut(path)

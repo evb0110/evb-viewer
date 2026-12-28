@@ -421,11 +421,10 @@ impl Viewer {
                 {
                     return None;
                 }
-                Some(match view.export_result() {
-                    Some(Ok(())) => Ok(json!({})),
-                    Some(Err(message)) => Err(message),
-                    None => Err("The export did not complete.".into()),
-                })
+                Some(
+                    view.export_result()
+                        .unwrap_or_else(|| Err("The export did not complete.".into())),
+                )
             }),
             timeout: PAGE_OP_TIMEOUT,
         }))
@@ -1615,7 +1614,7 @@ mod tests {
             let finished = cx.update(|_, cx| {
                 view.update(cx, |viewer, _| {
                     viewer.set_exporting_for_test(false);
-                    viewer.set_export_result_for_test(Some(Ok(())));
+                    viewer.set_export_result_for_test(Some(Ok(json!({}))));
                 });
                 (wait.poll)(cx)
             });

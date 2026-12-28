@@ -2,7 +2,7 @@
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
 use crate::jobs::files;
-use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, is_missing};
+use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{
     collections::{HashMap, HashSet},
@@ -17,8 +17,6 @@ enum Request {
     Opened(PathBuf),
     /// Where the reader left the version of a file this store witness names.
     Position(PathBuf, String, ReadingView),
-    /// A recent file was chosen and is gone.
-    Missing(PathBuf),
     Remove(PathBuf),
     /// New answers for the files known as gone: remove those that still are.
     RemoveGone(HashMap<String, Availability>),
@@ -130,25 +128,6 @@ impl History {
                                     stderr_line!("Cannot save recent reading position: {error}")
                                 }
                             }
-                        }
-                        Request::Missing(path) => {
-                            let answer = match recent.remove(&path) {
-                                // Cleared or removed since the click.
-                                Ok(false) => continue,
-                                Ok(true) => {
-                                    publish(&recent);
-                                    Update::Error("errors.recent.notFoundDescription", Some(path))
-                                }
-                                Err(error) => {
-                                    stderr_line!(
-                                        "Cannot remove missing recent file {}: {error}",
-                                        path.display()
-                                    );
-                                    Update::Error("errors.recent.remove", Some(path))
-                                }
-                            };
-                            let _ = updates.unbounded_send(answer);
-                            continue;
                         }
                         Request::Remove(path) => {
                             if let Err(error) = recent.remove(&path) {
@@ -297,17 +276,16 @@ pub fn opened_file(path: &Path, cx: &App) {
     enqueue(Request::Opened(path.to_owned()), cx);
 }
 
-pub fn open_recent(path: PathBuf, cx: &App) {
+pub fn open_recent(path: PathBuf, cx: &mut App) {
     choose(path, false, cx);
 }
 
-pub fn open_recent_in_new_tab(path: PathBuf, cx: &App) {
+pub fn open_recent_in_new_tab(path: PathBuf, cx: &mut App) {
     choose(path, true, cx);
 }
 
-/// Opens a recent file, or takes it off the list when it is gone. A network folder can stall
-/// this check indefinitely, so neither the history writer nor the next file chosen waits for it.
-fn choose(path: PathBuf, new_tab: bool, cx: &App) {
+/// Submit the selected row directly to the application's cancellable file queue.
+fn choose(path: PathBuf, new_tab: bool, cx: &mut App) {
     let session = cx.global::<Session>();
     // A native menu can outlive a reorder or a clear.
     if session.profile.is_none()
@@ -319,27 +297,7 @@ fn choose(path: PathBuf, new_tab: bool, cx: &App) {
     {
         return;
     }
-    let (tx, rx) = oneshot::channel();
-    let file = path.clone();
-    // Without a thread the open itself reports what is wrong with the file.
-    let _ = std::thread::Builder::new()
-        .name("evb-recent-check".into())
-        .spawn(move || {
-            let _ = tx.send(is_missing(&file));
-        });
-    cx.spawn(async move |cx| {
-        let missing = rx.await.unwrap_or(false);
-        cx.update(|cx| {
-            if missing {
-                enqueue(Request::Missing(path), cx);
-            } else if new_tab {
-                crate::application::submit_in_new_tab(path, cx);
-            } else {
-                crate::application::submit(vec![path], cx);
-            }
-        });
-    })
-    .detach();
+    crate::application::submit_recent(path, new_tab, cx);
 }
 
 /// Ends the history writer: from here on it answers as little as one held up by a dead share.
@@ -377,7 +335,7 @@ pub fn has_gone_recent(cx: &App) -> bool {
 }
 
 /// Takes the files that are gone off the list. Each is checked again first, on a thread of its own
-/// as in `choose`, because a hint may be old and a network folder can stall.
+/// because a hint may be old and a network folder can stall.
 pub fn remove_gone_recent(cx: &App) {
     let mut checked: HashMap<_, _> = recent_entries(cx)
         .iter()

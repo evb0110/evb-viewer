@@ -1391,9 +1391,14 @@ impl Viewer {
         viewer
     }
 
-    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+    pub(crate) fn reconcile_visibility(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let resumed = !self.pane_visible && shown;
         if self.pane_visible != shown && self.in_all_search() {
             search_all::AllSearch::reconcile_consumers(cx);
+        }
+        self.set_pane_visible(shown);
+        if resumed {
+            self.refresh_pdf(false, cx);
         }
     }
 
@@ -1403,6 +1408,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
@@ -1716,6 +1722,12 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        if self.tab.picture_open.is_some()
+            || (self.owner().is_none() && crate::pilot_edit::combine::is_image(&path))
+        {
+            self.restore_picture(cx);
+            return;
+        }
         #[cfg(test)]
         if SLOW_FILES.get() {
             cx.notify();
@@ -1732,7 +1744,15 @@ impl Viewer {
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            let grant = Grant::acquire(path)?;
+            if lease.is_none()
+                && grant
+                    .format
+                    .is_some_and(crate::pilot_edit::combine::image_format)
+            {
+                return Ok(None);
+            }
+            Opened::from_grant(grant, edits, readers, lease).map(Some)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1740,7 +1760,11 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
+                Some(result) => viewer.opened(id, result, cx),
+                None if id == viewer.next_document => viewer.restore_picture(cx),
+                None => {}
+            });
         })
         .detach();
         cx.notify();
@@ -1974,8 +1998,12 @@ impl Viewer {
                     kind,
                     mut reply,
                     rejected,
+                    text_box,
                 } in replies
                 {
+                    if sender.is_closed() {
+                        break;
+                    }
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
                         Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
@@ -1987,7 +2015,9 @@ impl Viewer {
                     // Build the inventory off the UI thread after the worker
                     // admitted the envelope and checked its generation.
                     let text = match &mut reply {
-                        Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
+                        Ok(Reply::Data { data, .. }) => data
+                            .take()
+                            .and_then(|data| PageData::decode_for_page(data, text_box)),
                         _ => None,
                     };
                     if sender
@@ -2378,6 +2408,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
@@ -3541,6 +3572,12 @@ impl Viewer {
         }
         let before = self.scroll;
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
+        // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
+        // bubble and the fast strip read this same page until the next move.
+        if self.continuous && self.thumb_owns_page() && self.scroll != before {
+            let page = geometry.page_indicator(self.scroll, self.page);
+            self.set_current_page(page);
+        }
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -3961,7 +3998,7 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.jump_landing == Some(scroll) {
+        if self.thumb_owns_page() || self.jump_landing == Some(scroll) {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)
@@ -4937,9 +4974,10 @@ impl Viewer {
             && let Some(query) = document.text.request(read_id, self.page)
         {
             self.tile_request_id = read_id;
+            let text_box = document.text.pending_text_box(&document.pages);
             let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(read_id, query),
-                Source::Djvu(_) => document.session.read_djvu(read_id, query),
+                Source::Pdf(_) => document.session.read_viewer_data(read_id, query, text_box),
+                Source::Djvu(_) => document.session.read_djvu(read_id, query, text_box),
             };
             if let Err(error) = sent {
                 failed = Some(error.to_string());
