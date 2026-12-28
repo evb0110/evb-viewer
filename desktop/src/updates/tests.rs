@@ -559,6 +559,45 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
 }
 
 #[test]
+fn cancelling_slow_channel_check_drops_late_nightly_answer() {
+    let probe = Probe::new();
+    let server = Server::new();
+    server.set(
+        "/landing/api/releases/latest",
+        Response::ok(r#"{"release":{"tag":"v0.1.630"}}"#).header(
+            "Set-Cookie",
+            &format!("evb_release_cohort={COHORT}; Secure"),
+        ),
+    );
+    publish_as(
+        &server,
+        VERSION,
+        &format!("native-v{VERSION}"),
+        "/landing/api/releases/native-nightly?platform=all",
+        [
+            "native-nightly-win-x64.yml",
+            &format!("EVB-Viewer-{VERSION}-x64-setup.exe"),
+        ],
+        &[],
+    );
+    let mut app = viewer(&probe, &server, "0.1.630");
+    app.set_native_nightly(Some(true));
+    let nightly_job = app.check().unwrap();
+    // Switch back to Stable before the earlier Nightly check returns.
+    assert!(app.cancel_check());
+    app.set_native_nightly(Some(false));
+    let stable_job = app.check().unwrap();
+    // Even if the Nightly check finishes after switching back, its answer is dropped as stale.
+    assert_eq!(app.finish(nightly_job.run()), Event::Stale);
+    assert!(matches!(app.state(), State::Checking));
+    assert_eq!(
+        app.finish(stable_job.run()),
+        Event::UpToDate(Some(release("0.1.630")))
+    );
+    assert!(matches!(app.state(), State::Idle));
+}
+
+#[test]
 fn checking_next_never_downloads_or_visits_an_electron_feed() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");

@@ -1675,6 +1675,16 @@ pub fn close_updates_dialog(cx: &mut App) {
     }
 }
 
+pub fn updates_settings_visible(cx: &App) -> bool {
+    cx.has_global::<Session>()
+        && front(cx).and_then(|h| h.read(cx).ok()).is_some_and(|w| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .any(|(_, _, shown, v)| shown && v.read(cx).shows_updates_settings(cx))
+        })
+}
+
 /// Opens Settings at About in the front workspace window.
 #[cfg(test)]
 pub fn show_about(cx: &mut App) {

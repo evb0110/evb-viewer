@@ -308,6 +308,7 @@ struct MockUpdates {
     obstacle: Option<Blocked>,
     way: Way,
     performed: Vec<Command>,
+    attempt: u64,
 }
 
 enum Source {
@@ -488,6 +489,13 @@ impl Owner {
             seq: self.next_toast_seq,
             kind,
         });
+    }
+
+    fn record_toast(&mut self, kind: UpdateToastKind, show: bool) {
+        self.set_toast(kind);
+        if !show {
+            self.toast = None;
+        }
     }
 
     fn clear_check_error(&mut self) {
@@ -1322,7 +1330,11 @@ pub(crate) fn offer_description(version: &str, cx: &App) -> String {
 pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     let owner = cx.try_global::<Owner>()?;
     let strings = &cx.global::<Settings>().active.strings;
-    let summary = owner.summary();
+    let summary = if owner.checking_quietly() {
+        StateSummary::Idle
+    } else {
+        owner.summary()
+    };
     let mut status = project_panel_status(
         &summary,
         owner.download_failed,
@@ -2547,12 +2559,16 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
         let owner = cx.global_mut::<Owner>();
         match command {
             Command::Check => {
+                let was_quiet = owner.checking_quietly();
                 owner.check_origin = Origin::Manual;
                 owner.download_failed = false;
                 owner.last_up_to_date = None;
                 owner.last_error = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
+                    if !was_quiet {
+                        mock.attempt += 1;
+                    }
                     mock.state = StateSummary::Checking;
                 }
             }
@@ -2603,6 +2619,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.clear_toast();
                 let mut clear_restart = false;
                 if let Source::Mock(mock) = &mut owner.source {
+                    mock.attempt += 1;
                     clear_restart = matches!(
                         mock.state,
                         StateSummary::Preserving { .. }
@@ -2732,6 +2749,32 @@ fn check(origin: Origin, cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
+    #[cfg(test)]
+    if let Source::Mock(mock) = &mut owner.source {
+        let can_start = Command::Check.admitted_summary(&mock.state);
+        if taken_over || can_start {
+            if can_start {
+                mock.attempt += 1;
+                mock.state = StateSummary::Checking;
+                mock.performed.push(Command::Check);
+            }
+            owner.check_origin = origin;
+            owner.download_failed = false;
+            owner.last_up_to_date = None;
+            if origin == Origin::Manual {
+                owner.last_error = None;
+                if owner
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| !matches!(t.kind, UpdateToastKind::Applied { .. }))
+                {
+                    owner.clear_toast();
+                }
+            }
+            cx.refresh_windows();
+        }
+        return;
+    }
     let job = owner.source.live_mut().and_then(|updates| {
         updates.set_native_nightly(nightly);
         updates.set_skipped(skipped);
@@ -2803,10 +2846,20 @@ pub(crate) fn choice_changed(cx: &mut App) {
     }
     perform(Command::Cancel, cx);
     perform(Command::Defer, cx);
+    let owner = cx.global_mut::<Owner>();
+    owner.last_up_to_date = None;
+    owner.clear_check_error();
+    if let Some(t) = &owner.toast
+        && matches!(t.kind, UpdateToastKind::UpToDate(_))
+    {
+        owner.clear_toast();
+    }
     let ready = Command::Check.enabled(cx);
     cx.global_mut::<Owner>().recheck_choice = !ready;
     if ready {
-        perform(Command::Check, cx);
+        check(Origin::Auto, cx);
+    } else {
+        cx.refresh_windows();
     }
 }
 
@@ -3023,7 +3076,8 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             owner.last_error = None;
             owner.clear_toast();
             if !session::open_updates_dialog(cx) {
-                cx.global_mut::<Owner>().set_toast(toast);
+                let show = !session::updates_settings_visible(cx);
+                cx.global_mut::<Owner>().record_toast(toast, show);
             }
         }
         EventResolution::ShowToast {
@@ -3035,10 +3089,11 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             if close_modal {
                 session::close_updates_dialog(cx);
             }
+            let show = !session::updates_settings_visible(cx);
             let owner = cx.global_mut::<Owner>();
             owner.download_failed = mark_download_failed;
             owner.last_up_to_date = mark_up_to_date;
-            owner.set_toast(toast);
+            owner.record_toast(toast, show);
         }
     }
     cx.refresh_windows();
@@ -3209,6 +3264,7 @@ pub(crate) mod test_support {
                 obstacle: None,
                 way: Way::Itself,
                 performed: Vec::new(),
+                attempt: 0,
             }),
             check_origin: Origin::Auto,
             download_failed: false,
@@ -3328,6 +3384,21 @@ pub(crate) mod test_support {
             Source::Mock(mock) => mock.performed.clone(),
             Source::Live(_) => Vec::new(),
         }
+    }
+
+    pub(crate) fn check_attempt(cx: &App) -> u64 {
+        match &cx.global::<Owner>().source {
+            Source::Mock(mock) => mock.attempt,
+            Source::Live(_) => 0,
+        }
+    }
+
+    pub(crate) fn finish_check(attempt: u64, event: Event, next_state: StateSummary, cx: &mut App) {
+        if check_attempt(cx) != attempt {
+            return;
+        }
+        let origin = cx.global::<Owner>().check_origin;
+        simulate_event(event, next_state, origin, false, false, false, cx);
     }
 
     pub(crate) fn summary(cx: &App) -> StateSummary {
