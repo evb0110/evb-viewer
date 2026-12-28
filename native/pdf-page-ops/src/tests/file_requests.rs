@@ -1570,3 +1570,53 @@ fn check_opening_book(count: i64, padding: usize) {
         }
     }
 }
+
+#[test]
+fn extracting_reports_disabled_named_actions_for_the_saved_copy() {
+    let mut doc = Document::load_mem(include_bytes!(
+        "../../../../tests/fixtures/electron/pdf-preservation/forms.pdf"
+    ))
+    .unwrap();
+    let page = doc.get_pages()[&1];
+    for action in [
+        dictionary! { "S" => "Hide", "T" => Object::string_literal("removed") },
+        dictionary! { "S" => "ResetForm", "Fields" => vec![Object::string_literal("removed")] },
+    ] {
+        let link = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "P" => page,
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "A" => action,
+        });
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .get_mut(b"Annots")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(link.into());
+    }
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let host = MemoryHost::new(vec![bytes]);
+    let report = FileRequestRunner::new(host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::ExtractPages,
+            source_count: 1,
+            after_page: 0,
+            pages: &[1],
+            payload: &[],
+        })
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&report.data).unwrap();
+    let actions = data["disabledActions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2);
+    for action in ["reset", "visibility"] {
+        assert!(actions.contains(&serde_json::json!({"input": 0, "action": action})));
+    }
+    assert_eq!(
+        Document::load_mem(&host.sink_bytes())
+            .unwrap()
+            .get_pages()
+            .len(),
+        1
+    );
+}

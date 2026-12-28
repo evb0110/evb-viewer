@@ -2489,6 +2489,7 @@ export default {
         exportPages: 'Exporter les pages',
         extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
         extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        omittedAnswers: 'Impossible de supprimer ou d’extraire ces pages. Le PDF pourrait conserver les réponses des pages exclues.',
         extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
         extractIncludesBoth:
             'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',

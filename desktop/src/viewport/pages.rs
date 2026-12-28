@@ -545,6 +545,9 @@ impl Viewer {
                 .editor
                 .feedback_error("errors.annotation.finishPicture", error),
             "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+            _ if error.message.contains("Cannot omit form answers") => {
+                self.editor.feedback_key("pageOps.omittedAnswers")
+            }
             _ if error.message.contains("Cannot omit shared PDF data") => {
                 self.editor.feedback_key("pageOps.extractShared")
             }
@@ -1516,6 +1519,7 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
             let saved = Written {
+                losses: Vec::new(),
                 signature_warning: false,
                 path: std::env::temp_dir().join("extracted-p2.pdf"),
                 content: String::new(),
