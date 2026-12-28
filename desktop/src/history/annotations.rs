@@ -643,6 +643,17 @@ impl AnnotationStore {
             .is_some_and(|pdf_ref| self.locked_reply_refs.contains(&pdf_ref))
     }
 
+    pub(crate) fn holds_label_paint(
+        &self,
+        label: &Entity,
+        rounding: Option<super::semantic::PageRounding>,
+    ) -> bool {
+        label.identity.pdf_ref.is_some()
+            && self.working.get(label.id()).is_some_and(|entry| {
+                !entry.deleted() && entry.snapshot.matches_label_paint(label, rounding)
+            })
+    }
+
     /// The entities whose revision the working bytes do not hold.
     pub fn dirty_entities(&self) -> Vec<&Entity> {
         self.list().filter(|entity| entity.is_dirty()).collect()

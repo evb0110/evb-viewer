@@ -1078,6 +1078,7 @@ pub struct SaveTicket {
     document: Arc<Slot>,
     save_as: Option<PathBuf>,
     save_as_expected: Expected,
+    history: Arc<DocumentHistory>,
     pending: PendingSave,
     deletes: Vec<Removal>,
     /// The saved pictures among them, which Undo can bring back.
@@ -2208,7 +2209,7 @@ impl PilotEdit {
             };
             let id = note.identity.id.clone();
             let asked = crate::history::semantic::Snapshot::from_entity(&note);
-            match preview(&self.document, self.bytes, note, page, false) {
+            match preview(&self.document, &self.history, self.bytes, note, page, false) {
                 Ok(prepared) => {
                     self.shaped.insert(id.clone(), Shaped::Ready(asked));
                     self.appearances.insert(id, prepared.appearance);
@@ -2726,6 +2727,7 @@ impl PilotEdit {
     ) -> impl FnOnce() -> Result<PreparedNote, Error> + use<> {
         let document = self.document.clone();
         let byte_revision = self.bytes;
+        let history = self.history.clone();
         move || {
             if draft.text.trim().is_empty() {
                 return Err(Error::new("free-text", "Enter text for this FreeText note")
@@ -2746,7 +2748,7 @@ impl PilotEdit {
             note.fields.insert("text".into(), draft.text.into());
             let before = kinds::bounds(&note);
             note.fields.extend(draft.style.clone());
-            let mut prepared = preview(&document, byte_revision, note, page, changed)?;
+            let mut prepared = preview(&document, &history, byte_revision, note, page, changed)?;
             prepared.style = draft.style;
             if prepared.style.remove("rect").is_some() {
                 prepared.rect_before = before;
@@ -3516,6 +3518,7 @@ impl PilotEdit {
             document: self.document.clone(),
             save_as: save_as.map(Path::to_owned),
             save_as_expected,
+            history: self.history.clone(),
             pending,
             deletes,
             pictures,
@@ -3617,10 +3620,16 @@ pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
 
 /// The same portable shaper that writes the PDF supplies the line count and
 /// the actual type size. Its one-page PDF also serves as a display edit slice.
-fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
+fn shape_label(
+    slot: &Slot,
+    history: Option<&DocumentHistory>,
+    note: &Entity,
+    page: PageBox,
+) -> Result<(Vec<u8>, Value), Error> {
     let scratch = Scratch::create()?;
     let mut editor = kinds::text_box(note, page)?;
     let original = slot.restore_labels(
+        history,
         std::iter::once((&mut editor, note)),
         |_| Some(page),
         &scratch,
@@ -3653,12 +3662,20 @@ fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Va
 
 fn preview(
     document: &Arc<Slot>,
+    history: &DocumentHistory,
     byte_revision: u64,
     mut note: Entity,
     page: PageBox,
     fit_text: bool,
 ) -> Result<PreparedNote, Error> {
-    let (mut bytes, metrics) = shape_label(document, &note, page)?;
+    let shape = |note: &Entity| shape_label(document, None, note, page);
+    let rounding = Some(crate::history::semantic::PageRounding::for_page(page));
+    let (mut bytes, metrics) = match shape(&note) {
+        Err(_) if history.annotations().holds_label_paint(&note, rounding) => {
+            shape_label(document, Some(history), &note, page)?
+        }
+        result => result?,
+    };
     let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
     // shrank changed text, measure at its chosen width with the full page
@@ -3681,7 +3698,7 @@ fn preview(
             }
             .label_in(upright, page)
         );
-        let (_, full) = shape_label(document, &note, page)?;
+        let (_, full) = shape(&note)?;
         let lines = full["lineCount"]
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
@@ -3693,7 +3710,7 @@ fn preview(
         } else {
             note.fields["rect"] = json!(before);
         }
-        bytes = shape_label(document, &note, page)?.0;
+        bytes = shape(&note)?.0;
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let digest = Sha256::digest(encoded.as_bytes())
@@ -3729,6 +3746,7 @@ impl SaveTicket {
             document,
             save_as,
             save_as_expected,
+            history,
             pending,
             deletes,
             pictures,
@@ -3797,7 +3815,7 @@ impl SaveTicket {
                     }
                     let done = publish(
                         directory,
-                        &document,
+                        (&document, &history),
                         save_as.as_deref(),
                         save_as_expected,
                         &deletes,
@@ -4038,7 +4056,7 @@ fn keep_incomplete_original(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
-    slot: &Slot,
+    (slot, history): (&Slot, &DocumentHistory),
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
@@ -4097,7 +4115,8 @@ fn publish(
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
-        match write(&input, deletes, written, metadata, pages, Some(slot), None) {
+        let labels = Some((slot, history));
+        match write(&input, deletes, written, metadata, pages, labels, None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -4134,7 +4153,7 @@ fn publish(
                     written,
                     metadata,
                     pages,
-                    Some(slot),
+                    labels,
                     None,
                 );
                 rebuilt = Some(repaired);
@@ -4343,7 +4362,7 @@ fn write(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let stopped = || stop.is_some_and(Stop::stopped);
@@ -4502,7 +4521,7 @@ fn write_all(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let named = |error: Error, written: &[Entity]| match stop {
@@ -4575,7 +4594,7 @@ fn write_batch(
     written: &[Entity],
     mut payload: Value,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
@@ -4583,7 +4602,8 @@ fn write_batch(
         slot,
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
     ) {
-        (Some(slot), Some(boxes)) => slot.restore_labels(
+        (Some((slot, history)), Some(boxes)) => slot.restore_labels(
+            Some(history),
             boxes
                 .iter_mut()
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),

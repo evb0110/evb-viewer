@@ -489,6 +489,7 @@ mod tests {
                     upsert_text_boxes_with_counter(
                         &mut document,
                         std::slice::from_ref(&editor),
+                        &Default::default(),
                         "D:20261010000000Z",
                         &mut visits,
                         &mut None,
@@ -570,6 +571,7 @@ mod tests {
                     upsert_text_boxes_with_counter(
                         &mut document,
                         &mutations.text_boxes,
+                        &Default::default(),
                         "D:20261010000100Z",
                         &mut visits,
                         &mut None,
