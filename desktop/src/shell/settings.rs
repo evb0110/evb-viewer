@@ -1079,12 +1079,16 @@ fn aside(path: &Path) -> PathBuf {
 
 /// Stands in for settings that cannot be read, in memory and as the new file.
 /// The user may have refused what is on by default, so unreadable means no consent.
-fn unreadable() -> Value {
-    json!({
+fn unreadable(nightly: Option<bool>) -> Value {
+    let mut data = json!({
         "version": VERSION,
         "usageCountEnabled": false,
         "clientDiagnosticsPreference": "denied",
-    })
+    });
+    if let Some(on) = nightly {
+        UpdateEdit::Nightly(on).apply(&mut data);
+    }
+    data
 }
 
 impl Settings {
@@ -1099,6 +1103,10 @@ impl Settings {
     }
 
     pub fn load(profile: Option<&Path>) -> Self {
+        Self::load_profile(profile, None)
+    }
+
+    fn load_profile(profile: Option<&Path>, nightly: Option<bool>) -> Self {
         let profile = profile.map(Path::to_path_buf);
         let path = profile.as_deref().map(|dir| dir.join("settings.json"));
         let Some(file) = path.as_deref() else {
@@ -1123,7 +1131,7 @@ impl Settings {
                 return Self::from_state(
                     profile,
                     path,
-                    unreadable(),
+                    unreadable(nightly),
                     None,
                     Some(key),
                     Some(detail),
@@ -1145,7 +1153,7 @@ impl Settings {
         let quarantined = aside(file);
         match fsio::write_atomic(&quarantined, &bytes) {
             Ok(()) => {
-                let data = unreadable();
+                let data = unreadable(nightly);
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
                 let mut written = write(file, Some(&bytes), &default_bytes);
                 if written.is_err() {
@@ -1153,7 +1161,7 @@ impl Settings {
                         Ok(None) => written = write(file, None, &default_bytes),
                         // Another program, such as a sync tool, has put other settings there.
                         Ok(Some(now)) if now != bytes && now != default_bytes => {
-                            return Self::load(profile.as_deref());
+                            return Self::load_profile(profile.as_deref(), nightly);
                         }
                         _ => {}
                     }
@@ -1187,7 +1195,7 @@ impl Settings {
                 Self::from_state(
                     profile,
                     path,
-                    unreadable(),
+                    unreadable(nightly),
                     Some(bytes),
                     Some("errors.settings.load"),
                     Some(detail),
@@ -1205,7 +1213,7 @@ impl Settings {
         if store.saving || store.path.is_none() {
             return;
         }
-        let mut reloaded = Self::load(store.profile.as_deref());
+        let mut reloaded = Self::load_profile(store.profile.as_deref(), store.native_nightly());
         if store.pending && reloaded.error.is_none() && reloaded.saved == store.saved {
             Self::flush(cx);
             return;
@@ -1221,9 +1229,6 @@ impl Settings {
         reloaded.active.display_scale = shown.display_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
-        if !ok && store.native_nightly().is_some() {
-            reloaded.data["updateChannel"] = store.data["updateChannel"].clone();
-        }
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in cx.global_mut::<Self>().waiters.drain(..) {
             let _ = waiter.send(ok);

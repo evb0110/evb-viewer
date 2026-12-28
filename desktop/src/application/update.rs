@@ -2803,13 +2803,9 @@ pub(crate) fn choice_changed(cx: &mut App) {
     }
     perform(Command::Cancel, cx);
     perform(Command::Defer, cx);
-    let owner = cx.global_mut::<Owner>();
-    owner.recheck_choice = owner.changing
-        || matches!(
-            owner.summary(),
-            StateSummary::Stopping | StateSummary::Exiting { .. }
-        );
-    if !owner.recheck_choice {
+    let ready = Command::Check.enabled(cx);
+    cx.global_mut::<Owner>().recheck_choice = !ready;
+    if ready {
         perform(Command::Check, cx);
     }
 }
