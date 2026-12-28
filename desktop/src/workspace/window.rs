@@ -6817,6 +6817,7 @@ impl Render for WorkspaceWindow {
             commands::DeleteAnnotation => Action::DeleteAnnotation,
             commands::InsertPagesBefore => Action::InsertPagesBefore,
             commands::InsertPagesAfter => Action::InsertPagesAfter,
+            commands::InsertBlankPage => Action::InsertBlankPage,
             commands::AddWhiteboardPage => Action::AddWhiteboardPage,
             commands::RotatePagesClockwise => Action::RotatePagesClockwise,
             commands::RotatePagesCounterclockwise => Action::RotatePagesCounterclockwise,

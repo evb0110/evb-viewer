@@ -2470,6 +2470,7 @@ export default {
         rotateCcw: 'Gegen den Uhrzeigersinn drehen',
         insertBefore: 'Seiten davor einfügen',
         insertAfter: 'Seiten danach einfügen',
+        insertBlankPage: 'Leere Seite einfügen',
         setOpeningPage: 'Als Startseite festlegen',
         resetOpeningPage: 'Startseite zurücksetzen',
         selectAll: 'Alle auswählen',
@@ -2506,6 +2507,18 @@ export default {
         extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
         extractOmitMetadata: 'Dokument-Metadaten weglassen',
         extractAction: 'Extrahieren…',
+        deletedDone: plural({
+            one: '{count} Seite gelöscht',
+            other: '{count} Seiten gelöscht',
+        }),
+        movedDone: plural({
+            one: '{count} Seite verschoben',
+            other: '{count} Seiten verschoben',
+        }),
+        rotatedDone: plural({
+            one: '{count} Seite gedreht',
+            other: '{count} Seiten gedreht',
+        }),
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -3386,6 +3399,9 @@ export default {
         scopeSelectedPage: 'Ausgewählte Seite ({page})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
+        mirrorMargins: 'Linken und rechten Rand auf ungeraden und geraden Seiten spiegeln',
+        previewEven: 'Gerade',
+        previewOdd: 'Ungerade',
     },
     equalizeSizes: {
         dialogTitle: 'Seiten auf gleiche Größe bringen',

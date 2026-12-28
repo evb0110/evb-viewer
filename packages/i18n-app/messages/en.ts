@@ -2424,6 +2424,7 @@ export default {
         rotateCcw: 'Rotate Counterclockwise',
         insertBefore: 'Insert Pages Before',
         insertAfter: 'Insert Pages After',
+        insertBlankPage: 'Insert Blank Page',
         setOpeningPage: 'Set as Opening Page',
         resetOpeningPage: 'Reset Opening Page',
         selectAll: 'Select All',
@@ -2458,6 +2459,18 @@ export default {
         extractOmitAttachments: 'Leave out document-wide attachments',
         extractOmitMetadata: 'Leave out document metadata',
         extractAction: 'Extract…',
+        deletedDone: plural({
+            one: 'Deleted {count} page',
+            other: 'Deleted {count} pages',
+        }),
+        movedDone: plural({
+            one: 'Moved {count} page',
+            other: 'Moved {count} pages',
+        }),
+        rotatedDone: plural({
+            one: 'Rotated {count} page',
+            other: 'Rotated {count} pages',
+        }),
     },
     activity: {
         regionLabel: 'Running tasks',
@@ -3273,6 +3286,9 @@ export default {
         scopeSelectedPage: 'Selected page ({page})',
         apply: 'Apply Crop',
         removeCrop: 'Remove Crop',
+        mirrorMargins: 'Mirror left and right margins on odd and even pages',
+        previewEven: 'Even',
+        previewOdd: 'Odd',
     },
     equalizeSizes: {
         dialogTitle: 'Make Pages the Same Size',

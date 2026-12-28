@@ -941,14 +941,14 @@ impl Viewer {
             .change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete)))
         {
             Ok(true) => {
-                let generation = edits.generation();
+                let content = edits.content();
                 let can_undo = edits.can_undo();
                 if !self.commit_edits(edits, cx) {
                     return false;
                 }
                 self.editor.select(None);
                 if can_undo {
-                    self.record_annotation_removed(generation);
+                    self.record_undo_notice(content, None);
                 }
                 self.record(json!({"event":"annotation-deleted"}));
                 true
