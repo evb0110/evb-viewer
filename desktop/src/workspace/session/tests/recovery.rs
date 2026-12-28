@@ -504,7 +504,7 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut TestAppContext) {
-    let export = crate::output::Interrupted::new();
+    let export = crate::output::Interrupted::of("one.pdf");
     let path = &export.target;
     std::fs::remove_file(path).unwrap();
     let (found, groups) = crate::output::pending([export.root.as_path()]);
@@ -517,7 +517,7 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
     let path = &{
         let link = alias.path().join("alias");
         std::os::unix::fs::symlink(path.parent().unwrap(), &link).unwrap();
-        assert!(recent::is_missing(&alias.path().join("one.png")));
+        assert!(recent::is_missing(&alias.path().join("one.pdf")));
         link.join(path.file_name().unwrap())
     };
     assert!(!recent::is_missing(path));
@@ -566,7 +566,7 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
     for records in groups.into_values() {
         assert!(crate::output::settle(records, ()).problems.is_empty());
     }
-    assert_eq!(std::fs::read(path).unwrap(), b"old one.png");
+    assert_eq!(std::fs::read(path).unwrap(), b"old one.pdf");
     crate::store::lease::lock_destination(path).unwrap();
     let _reader = cx.update(|cx| {
         cx.global::<Session>()

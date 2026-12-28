@@ -44,10 +44,13 @@ impl Batch {
         )
     }
     fn prepare(&self) -> (OwnedScratch, Vec<Entry>) {
+        self.prepare_as("one.png")
+    }
+    fn prepare_as(&self, first: &str) -> (OwnedScratch, Vec<Entry>) {
         let journal = OwnedScratch::create(&self.store.join("export-recovery")).unwrap();
         let mut files = Vec::new();
         let mut input = File::open(&self.output).unwrap();
-        for (name, size) in [("one.png", 5), ("two.png", 6)] {
+        for (name, size) in [(first, 5), ("two.png", 6)] {
             fs::write(self.path(name), format!("old {name}")).unwrap();
             let mut entry = Entry::reserve(self.select(name)).unwrap();
             entry
@@ -768,10 +771,14 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
 
 /// A batch whose owner died after it installed its first file.
 fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
+    abandoned_as("one.png")
+}
+
+fn abandoned_as(first: &str) -> (Batch, Vec<Entry>, PathBuf) {
     let batch = Batch::new();
-    let (journal, files) = batch.prepare();
+    let (journal, files) = batch.prepare_as(first);
     files[0].install(&|| Ok(())).unwrap();
-    assert_eq!(fs::read(batch.path("one.png")).unwrap(), b"first");
+    assert_eq!(fs::read(batch.path(first)).unwrap(), b"first");
     let folder = journal.path().with_file_name("evb-job-abandoned");
     fs::create_dir(&folder).unwrap();
     File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
@@ -1141,7 +1148,12 @@ pub(crate) struct Interrupted {
 
 impl Interrupted {
     pub fn new() -> Self {
-        let (batch, files, record) = abandoned();
+        Self::of("one.png")
+    }
+
+    /// The first file has this name; an image would open as a picture.
+    pub fn of(first: &str) -> Self {
+        let (batch, files, record) = abandoned_as(first);
         Self {
             root: batch.store.clone(),
             target: files[0].target.clone(),

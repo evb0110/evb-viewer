@@ -1362,7 +1362,8 @@ fn a_failed_next_move_hands_the_actual_locked_folder_to_export_recovery() {
         let recovered = crate::output::recover(exports.roots.iter().map(PathBuf::as_path));
         assert_eq!(fs::read(&recovered.kept[0].copy).unwrap(), b"old");
         assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"first");
-        drop(exports);
+        // The start that failed also holds the store it had chosen.
+        drop((exports, chosen));
         lock.try_lock().unwrap();
         lock.unlock().unwrap();
         drop(lock);
@@ -1589,7 +1590,12 @@ fn a_backup_of_next_with_a_cut_export_brings_nothing_twice() {
         assert!(pair.run().unwrap());
         let work = work_in(&pair.root);
         copy_tree(&backup, &pair.next);
-        assert!(!pair.run().unwrap(), "{at}");
+        // Only the export record, which is settled after the move, stays aside for the notice.
+        let Some(Notice::Moved(left)) = pair.run_with(plenty).unwrap() else {
+            panic!("{at}");
+        };
+        assert_eq!(left.len(), 1, "{at}");
+        assert!(pair.asides().contains(&left[0]), "{at}");
         assert_eq!(work_in(&pair.root), work, "{at}");
         assert_eq!(cut.files(), cut.settled(), "{at}");
     }
