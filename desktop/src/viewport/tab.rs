@@ -649,12 +649,11 @@ impl Viewer {
     fn join_picture(&mut self, group: Rc<session::PictureGroup>, cx: &mut Context<Self>) {
         let tab = cx.weak_entity();
         self.tab.picture_open = Some(group.clone());
-        if group.result.get().is_some() {
+        group.tabs.borrow_mut().push(tab.clone());
+        if group.result.borrow().is_some() {
             cx.defer(move |cx| {
                 let _ = tab.update(cx, |v, cx| v.picture_ready(&group, cx));
             });
-        } else {
-            group.tabs.borrow_mut().push(tab);
         }
     }
 
@@ -663,7 +662,8 @@ impl Viewer {
             self.join_picture(Default::default(), cx);
         }
         let group = self.tab.picture_open.as_ref().unwrap();
-        group.work.get_or_init(|| {
+        group.work.borrow().get_or_init(|| {
+            group.result.take();
             let weak = Rc::downgrade(group);
             let restore: session::ImageRestore = Box::new(move |made, cx| {
                 let Some(group) = weak.upgrade() else {
@@ -674,8 +674,11 @@ impl Viewer {
                 };
                 let result = made
                     .map(|(edits, name)| document::recovered(name, edits, Default::default(), cx));
-                let _ = group.result.set(result);
-                for tab in group.tabs.take() {
+                if result.is_err() {
+                    group.work.borrow_mut().take();
+                }
+                group.result.replace(Some(result));
+                for tab in group.tabs.borrow().iter() {
                     let _ = tab.update(cx, |v, cx| v.picture_ready(&group, cx));
                 }
             });
@@ -688,9 +691,13 @@ impl Viewer {
         if !pending.is_some_and(|g| Rc::ptr_eq(g, group)) {
             return;
         }
-        self.tab.picture_open = None;
-        match group.result.get().unwrap().clone() {
+        let Some(result) = group.result.borrow().clone() else {
+            return;
+        };
+        match result {
             Ok(owner) => {
+                self.tab.picture_open = None;
+                self.clear_error(cx);
                 let path = owner.read(cx).view_path();
                 self.tab.silent = None;
                 self.bind_owner(owner, cx);
@@ -701,14 +708,23 @@ impl Viewer {
                 }
             }
             Err(error) => {
-                self.tab.cold = None;
-                if let Some(error) = error {
-                    self.opened(self.next_document, Err(error), cx);
-                } else {
-                    self.status = Status::Empty;
-                    self.open_failed(cx);
-                    cx.notify();
+                if let Some(cold) = self.tab.cold.take() {
+                    self.options.file = Some(cold.path);
+                    self.tab.pending_view = Some(cold.view);
                 }
+                self.status = Status::Empty;
+                if let Some(error) = error {
+                    let path = self.options.file.clone();
+                    self.open_error(
+                        crate::application::open_error_key(&error.code, path.as_deref()),
+                        path,
+                        cx,
+                    );
+                }
+                let view = self.tab.pending_view.take();
+                self.open_failed(cx);
+                self.tab.pending_view = view;
+                cx.notify();
             }
         }
     }

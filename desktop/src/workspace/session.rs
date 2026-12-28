@@ -1964,11 +1964,13 @@ pub(crate) fn convert_image(
 
 pub(crate) struct PictureOpen(Stop, files::Cancel);
 
+type PictureReply = Result<Entity<SharedDocument>, Option<Error>>;
+
 #[derive(Default)]
 pub(crate) struct PictureGroup {
-    pub work: std::cell::OnceCell<Option<PictureOpen>>,
+    pub work: std::cell::RefCell<std::cell::OnceCell<Option<PictureOpen>>>,
     pub tabs: std::cell::RefCell<Vec<WeakEntity<Viewer>>>,
-    pub result: std::cell::OnceCell<Result<Entity<SharedDocument>, Option<Error>>>,
+    pub result: std::cell::RefCell<Option<PictureReply>>,
 }
 
 #[cfg(test)]

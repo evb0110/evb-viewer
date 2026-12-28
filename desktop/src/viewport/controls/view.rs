@@ -2711,10 +2711,18 @@ impl Viewer {
                 ToastItem::error(id, title, Option::<String>::None, details)
             };
             if let Some(path) = retry {
+                let picture = self.tab.picture_open.as_ref().map(|_| self.next_document);
                 let retry_viewer = weak.clone();
                 item = item.action(
                     ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| {
+                            if let Some(id) = picture {
+                                if viewer.next_document == id && viewer.tab.picture_open.is_some() {
+                                    viewer.controls.error = None;
+                                    viewer.start_open(path.clone(), cx);
+                                }
+                                return;
+                            }
                             viewer.controls.error = None;
                             if viewer.document.is_none() {
                                 viewer.status = Status::Empty;

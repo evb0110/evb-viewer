@@ -2979,10 +2979,21 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_restored_split_picture_converts_once_and_keeps_one_note_history(cx: &mut TestAppContext) {
+    restore_split_picture(false, cx);
+}
+
+#[gpui::test]
+fn linked_extensionless_picture_retries_once_for_both_panes(cx: &mut TestAppContext) {
+    restore_split_picture(true, cx);
+}
+
+fn restore_split_picture(retry: bool, cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let disk = Disk::open(root.path(), cx);
-    let source = root.path().join("photo.jpg");
-    image::RgbImage::new(16, 16).save(&source).unwrap();
+    let source = root.path().join(if retry { "photo" } else { "photo.jpg" });
+    image::RgbImage::new(16, 16)
+        .save_with_format(&source, image::ImageFormat::Jpeg)
+        .unwrap();
     let converted = || {
         let pdf = root.path().join("converted.pdf");
         std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
@@ -3022,6 +3033,34 @@ fn a_restored_split_picture_converts_once_and_keeps_one_note_history(cx: &mut Te
     disk.restore(cx);
     let mut replies = PICTURE_REPLIES.take().unwrap();
     assert_eq!(replies.len(), 1);
+    if retry {
+        cx.update(|cx| {
+            replies.pop().unwrap()(Err(Some(Error::new("not-found", "Disconnected"))), cx)
+        });
+        disk.settle(cx);
+        PICTURE_REPLIES.set(Some(Vec::new()));
+        cx.read(|cx| workspaces(cx)[0])
+            .update(cx, |workspace, window, cx| {
+                let tabs = workspace.agent_tabs().1;
+                assert_eq!(tabs.len(), 2);
+                for tab in tabs {
+                    let notice = tab
+                        .3
+                        .update(cx, |v, cx| v.notice(cx))
+                        .expect("failed pane has Retry");
+                    let retry = notice
+                        .actions
+                        .iter()
+                        .find(|action| action.id.as_ref() == "retry-open")
+                        .unwrap();
+                    (retry.on_click)(window, cx);
+                }
+            })
+            .unwrap();
+        disk.settle(cx);
+        replies = PICTURE_REPLIES.take().unwrap();
+        assert_eq!(replies.len(), 1, "two Retry clicks share one new attempt");
+    }
     let edits = converted();
     let _reader = cx.update(|cx| {
         let reader = cx
@@ -3086,5 +3125,29 @@ fn cancelling_picture_restore_answers_both_windows(cx: &mut TestAppContext) {
             assert!(viewer.settled() && !viewer.opened_ok() && viewer.owner().is_none());
         }
     });
+    end(cx);
+}
+
+#[gpui::test]
+fn an_unclassified_extensionless_jpeg_is_converted_on_open(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let path = root.path().join("scan");
+    image::RgbImage::new(16, 16)
+        .save_with_format(&path, image::ImageFormat::Jpeg)
+        .unwrap();
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    cx.update(|cx| {
+        let seed = Seed::of(crate::viewport::TabSeed {
+            path: Some(path),
+            ..Default::default()
+        });
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
+    disk.settle(cx);
     end(cx);
 }

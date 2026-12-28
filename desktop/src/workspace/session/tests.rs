@@ -19342,7 +19342,7 @@ fn viewed_picture_dropped_restore_leaves_the_bounded_queue(cx: &mut gpui::TestAp
         )
     });
     let first = Rc::new(PictureGroup::default());
-    assert!(first.work.set(pending).is_ok());
+    assert!(first.work.borrow().set(pending).is_ok());
     let second = first.clone();
     assert_eq!(lanes.waiting_count(), 1);
     drop(first);
