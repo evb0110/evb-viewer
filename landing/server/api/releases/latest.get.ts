@@ -45,6 +45,8 @@ const stableBuild = v.object({
 const loadStableCatalog = createReleaseCatalogLoader<TPublishedGithubRelease[]>();
 const RECENT_RELEASE_COUNT = 5;
 const CATALOG_PAGE_SIZE = 100;
+const loadOptionalPins = createReleaseCatalogLoader<TPublishedGithubRelease[]>({ staleForMs: 0 });
+const PIN_TIMEOUT_MS = 500;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
 const MIRROR_PROBE_TIMEOUT_MS = 1_200;
 // Nightly witness reads traverse two sequential HTTPS hops (mirror 307 redirect
@@ -289,8 +291,8 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const windows = String(config.releaseWindowsTag || '').trim();
     const linux = String(config.releaseLinuxTag || '').trim();
     const partial = (item: IGithubRelease) => isMacOnly(item) || item.tag_name === macCanary;
-    const configuredTags = Array.from(new Set([...stableTags, macCanary, windows, linux, ...(canaryTag ? [canaryTag] : [])])).filter(
-        (tag) => isReleaseTagForChannel(tag, 'stable'),
+    const configuredTags = Array.from(new Set([...stableTags, ...(canaryTag ? [canaryTag] : [])])).filter((tag) =>
+        isReleaseTagForChannel(tag, 'stable'),
     );
 
     const headers: Record<string, string> = {
@@ -440,13 +442,49 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const query = getQuery(event);
     const target = v.safeParse(stableBuild, query);
     const newer = (tag: string) => isReleaseTagForChannel(tag, 'stable') && compareSemverTags(tag, release.tag_name) > 0;
+    // Resolve optional pins only after the common release is available. A slow
+    // tag must never consume the common catalog's retry budget or poison its cache.
+    const missing = getMissingConfiguredReleaseTags(catalog, [macCanary, windows, linux].filter(newer));
+    const pins = [...catalog];
+    if (stableTags.length && missing.length && (target.success || query.view === 'downloads')) {
+        const result = await loadOptionalPins({
+            cacheKey: JSON.stringify([githubRepositoryApiUrl, missing]),
+            fetchCatalog: async () => {
+                const results = await Promise.all(
+                    missing.map(async (tag) => {
+                        try {
+                            const item = await fetchReleaseDataWithRetry({
+                                retries: 0,
+                                totalTimeoutMs: PIN_TIMEOUT_MS,
+                                fetchResult: (signal) =>
+                                    $fetch<IGithubRelease>(githubRepositoryApiUrl + '/releases/tags/' + encodeURIComponent(tag), {
+                                        headers,
+                                        retry: 0,
+                                        signal,
+                                    }),
+                            });
+                            if (item.tag_name !== tag || !isPublishedGithubRelease(item)) {
+                                throw new Error('Invalid optional release');
+                            }
+                            return item;
+                        } catch (error) {
+                            console.warn('Optional Stable release unavailable', { tag, status: getReleaseFetchStatusCode(error) });
+                            return null;
+                        }
+                    }),
+                );
+                return results.filter((item) => item !== null);
+            },
+        });
+        pins.push(...result.catalog);
+    }
     const offer = (os: 'windows' | 'linux' | 'macos', downloads: boolean) => {
         const mac = os === 'macos';
         const tag = mac ? macCanary : os === 'windows' ? windows : linux;
         if (!stableTags.length || !newer(tag)) {
             return release;
         }
-        const pinned = catalog.find((item) => item.tag_name === tag && isMacOnly(item) === mac);
+        const pinned = pins.find((item) => item.tag_name === tag && isMacOnly(item) === mac);
         if (!pinned || !isEligibleChannelRelease(pinned, 'stable', withdrawnTags)) {
             return release;
         }

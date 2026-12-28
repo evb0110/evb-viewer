@@ -90,6 +90,20 @@ function edit(files: TFiles, name: string, change: (text: string) => string) {
     return new Map(files).set(name, after);
 }
 
+it.each(['windows', 'linux'])('refuses a partial %s Stable release with or without a Mac order', async (os) => {
+    const files = release('native', stable);
+    for (const name of files.keys()) {
+        if (name !== marker && !(os === 'windows' ? name.endsWith('.exe') || name.startsWith('latest-win') : name.endsWith('.deb'))) {
+            files.delete(name);
+        }
+    }
+    expect((await check(files)).status).not.toBe(0);
+    expect(
+        (await check(files, stable, { EVB_RELEASE_DESKTOP: 'native', EVB_STABLE_MAC_COMMON: 'v0.1.9', EVB_RELEASE_TARGET_SHA: commit }))
+            .status,
+    ).not.toBe(0);
+});
+
 it('verifies only an explicitly ordered Mac set and keeps the complete gate intact', async () => {
     const files = release('native', stable);
     for (const name of files.keys()) {

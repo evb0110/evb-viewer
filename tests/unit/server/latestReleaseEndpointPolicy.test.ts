@@ -490,6 +490,30 @@ describe('latest release endpoint policy', () => {
             };
         }
 
+        describe.each(['failure', 'hang'])('optional pin %s', (mode) => {
+            it.each(['legacy', 'macos', 'windows', 'linux', 'downloads'])('serves common Stable on a cold %s request', async (os) => {
+                const { read, github } = await fixture();
+                const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+                github
+                    .mockResolvedValueOnce([record(common, ['latest-mac.yml'])])
+                    .mockImplementation(() => (mode === 'hang' ? new Promise(() => {}) : Promise.reject(new Error('unavailable'))));
+                vi.useFakeTimers();
+                try {
+                    const query: Record<string, string> = os === 'legacy' ? {} : os === 'downloads' ? { view: os } : { os, arch: 'arm64' };
+                    const first = read(query);
+                    await vi.advanceTimersByTimeAsync(500);
+                    expect((await first).release.tag).toBe(common);
+                    if (os === 'legacy') {
+                        expect(github).toHaveBeenCalledTimes(1);
+                    } else {
+                        expect(warn).toHaveBeenCalledWith('Optional Stable release unavailable', expect.objectContaining({ tag: mac }));
+                    }
+                } finally {
+                    vi.useRealTimers();
+                    warn.mockRestore();
+                }
+            });
+        });
         it('keeps old Macs and unrecognized targets on the common bridge', async () => {
             const { read } = await fixture();
             for (const query of [
