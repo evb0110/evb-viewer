@@ -1054,7 +1054,7 @@ impl Drafts {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn sequential_word_map(layout: &Layout) -> layout::WordMap {
@@ -1280,6 +1280,61 @@ Per"
             panic!("expected a non-empty OCR page");
         };
         page
+    }
+
+    /// Identical amounts, LTR endpoints. Correcting the sole Latin letter
+    /// makes the table read right first without moving any stored word.
+    pub(crate) fn ledger(right_first: bool, amount: &str) -> Page {
+        let mut lines = Vec::new();
+        for (row, values) in [["12", "12"], [amount, "ספר"]].into_iter().enumerate() {
+            for col in if right_first { [1, 0] } else { [0, 1] } {
+                let x = 100.0 + 200.0 * col as f64;
+                let mut line = ocr_line(
+                    lines.len() as u32,
+                    values[col],
+                    x,
+                    x + 40.0,
+                    700.0 - row as f64 * 50.0,
+                );
+                line.role = Some(layout::Role::Table);
+                line.table_cell = Some(layout::TableCell {
+                    table_id: 0,
+                    row: row as u32,
+                    col: col as u32,
+                    row_span: None,
+                    col_span: None,
+                });
+                lines.push(line);
+            }
+        }
+        ocr_page(&lines)
+    }
+
+    #[test]
+    fn word_keeps_manual_direction_on_the_same_cell_when_apply_reorders_the_table() {
+        let page = ledger(false, "1O");
+        let updated = ledger(false, "10");
+        let mut drafts = Drafts::default();
+        let mut draft = drafts.get(&page);
+        draft.edit(0, "12".into(), Choice::Rtl);
+        draft.edit(2, "10".into(), Choice::Auto);
+        drafts.put(&page, draft);
+        assert_eq!(drafts.correction(&page).unwrap()["words"][0]["index"], 2);
+        drafts
+            .applied(&page, || {
+                Ok(crate::ocr::catalog::Read::Page(updated.clone()))
+            })
+            .unwrap();
+
+        let reopened = drafts.get(&updated);
+        let mut xml = crate::ocr::docx::DocumentXml::new(false);
+        let word = xml.page(&reviewed_page(&updated, &reopened.paragraphs)) + &xml.end();
+        let mut cells = word.split("<w:tc>").skip(1);
+        for rtl in [true, false] {
+            let cell = cells.next().unwrap().split_once("</w:tc>").unwrap().0;
+            assert!(cell.contains("12"));
+            assert_eq!(cell.contains("<w:bidi/>"), rtl, "{cell}");
+        }
     }
 
     #[test]
