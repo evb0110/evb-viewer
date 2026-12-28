@@ -1000,6 +1000,8 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    /// Pending JSON held apart from the no-consent defaults while the profile is unreadable.
+    deferred: Option<Value>,
     /// Explicit local refusals until a successful flush contains them.
     refused: Privacy,
     installed_mcp: bool,
@@ -1210,6 +1212,23 @@ impl Settings {
             Self::flush(cx);
             return;
         }
+        if !reloaded.writable && (store.pending || store.deferred.is_some()) {
+            reloaded.saved = store.saved.clone();
+            reloaded.deferred = Some(store.deferred.as_ref().unwrap_or(&store.data).clone());
+            reloaded.active = Preferences {
+                usage_count: false,
+                error_reports: Consent::Denied,
+                agent_mcp: false,
+                ..store.active.clone()
+            };
+        } else if reloaded.error.is_none()
+            && reloaded.saved == store.saved
+            && let Some(data) = &store.deferred
+        {
+            reloaded.data = data.clone();
+            reloaded.active = Preferences::from_json(data);
+            reloaded.pending = true;
+        }
         // An outside edit belongs to its writer. Reapply only outstanding refusals.
         let refused = store.refused;
         if store.refusal_unsaved() {
@@ -1304,6 +1323,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            deferred: None,
             refused: Privacy::default(),
             pending_placement: None,
             proposed: None,
@@ -1872,8 +1892,10 @@ mod tests {
             assert_eq!(store.error, Some("errors.settings.fileUnusable"));
             assert!(!store.active.usage_count);
             assert_eq!(store.active.error_reports, Consent::Denied);
+            assert!(!crate::assistant::usage::State::from_settings(store.raw()).enabled);
             assert_eq!(store.active.author_name, "Bea");
         });
+        cx.update(Settings::reload);
         fs::remove_dir(&file).unwrap();
         fs::write(&file, original).unwrap();
         cx.update(Settings::reload);
