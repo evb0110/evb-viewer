@@ -464,6 +464,11 @@ pub(crate) fn keep_beside(
         lost += 1;
         if lost > 8 { Err(error) } else { Ok(()) }
     };
+    let same = if folder.is_some() {
+        fsio::linked
+    } else {
+        fsio::is_proved_same_file
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -478,7 +483,7 @@ pub(crate) fn keep_beside(
             found = fsio::entry(&kept);
         }
         // One that is not proved to be this file, also because it cannot be read, is another file.
-        if found.is_ok() && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+        if found.is_ok() && !same(&kept, source).unwrap_or(false) {
             continue;
         }
         // Held until the other name is gone: another Save may take this one as soon as it is there.
@@ -542,7 +547,7 @@ pub(crate) fn keep_beside(
         }
         // Again, now that no other Save can replace it before the other name is gone. A share can also say
         // that the name is taken of the file that it has just moved.
-        if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+        if same(&kept, source).unwrap_or(false) {
             drill::point("kept-proved")?;
             fsio::remove_on_drive(source)?;
             return Ok(finish(notice, kept));

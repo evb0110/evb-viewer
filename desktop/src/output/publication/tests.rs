@@ -736,12 +736,14 @@ fn bytes_added_to_an_empty_reservation_are_not_ours_to_delete() {
     assert_eq!(result.unfinished, [file.temp]);
 }
 
-#[cfg(unix)]
 #[test]
 fn restoring_a_missing_target_cannot_replace_a_racing_writer() {
     let (b, files, folder) = abandoned();
     let target = &files[0].target;
     fs::remove_file(target).unwrap();
+    testing::on("move-write-through", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
     testing::on("move-hard-link", || Err(io::ErrorKind::Unsupported.into()));
     testing::on("move-exclusive-rename", || {
         Err(io::ErrorKind::Unsupported.into())
@@ -761,11 +763,33 @@ fn restoring_a_missing_target_cannot_replace_a_racing_writer() {
     assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
 }
 
-#[cfg(unix)]
+#[test]
+fn restoring_over_a_link_does_not_unlink_a_later_writer() {
+    let (b, files, folder) = abandoned();
+    let original = &files[0];
+    fs::remove_file(&original.target).unwrap();
+    testing::on("move-write-through", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
+    let backup = original.backup.clone();
+    testing::on("move-linked", move || {
+        fs::remove_file(&backup)?;
+        fs::write(&backup, b"later")
+    });
+    let recovery = recover([b.store.as_path()]);
+    testing::clear();
+    assert_eq!(fs::read(&original.target).unwrap(), b"old one.png");
+    assert_eq!(fs::read(&original.backup).unwrap(), b"later");
+    assert!(folder.join(PLAN).exists() && !recovery.problems.is_empty());
+}
+
 #[test]
 fn a_beside_name_waits_for_an_exclusive_move() {
     let (b, files, folder) = abandoned();
     fs::write(&files[0].target, b"later").unwrap();
+    testing::on("move-write-through", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
     testing::on("move-hard-link", || Err(io::ErrorKind::Unsupported.into()));
     testing::on("move-exclusive-rename", || {
         Err(io::ErrorKind::Unsupported.into())

@@ -639,18 +639,23 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    move_by(source, target, keep_source_on_error, |source, target| {
-        super::drill::point("move-plain-rename")?;
+    let fallback = |source: &Path, target: &Path| {
         super::reach::still_wanted()?;
         fs::rename(source, target)
-    })
+    };
+    move_by(source, target, keep_source_on_error, Some(fallback))
+}
+
+pub(crate) fn linked(source: &Path, target: &Path) -> io::Result<bool> {
+    Ok(
+        witness::path_stat(source)?.is_some_and(|s| s.nlink > 1 && s.told_ino() != 0)
+            && is_proved_same_file(source, target)?,
+    )
 }
 
 /// A crash left the names unguarded. No check followed by a replacing rename is safe.
 pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
-    move_by(source, target, false, |_, _| {
-        Err(io::ErrorKind::Unsupported.into())
-    })
+    move_by(source, target, false, None)
 }
 
 /// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
@@ -661,8 +666,7 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
 /// Only for one that holds the lock of `target`: a Save As or an export to a new name, and `keep_original_beside`.
 /// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
-    move_by(source, target, false, |source, target| {
-        super::drill::point("move-plain-rename")?;
+    let fallback = |source: &Path, target: &Path| {
         super::reach::still_wanted()?;
         let made = witness::stat(
             &OpenOptions::new()
@@ -689,14 +693,17 @@ pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
                 let _ = fs::remove_file(target);
             }
         })
-    })
+    };
+    move_by(source, target, false, Some(fallback))
 }
+
+type Fallback = fn(&Path, &Path) -> io::Result<()>;
 
 fn move_by(
     source: &Path,
     target: &Path,
     keep_source_on_error: bool,
-    last_way: fn(&Path, &Path) -> io::Result<()>,
+    last_way: Option<Fallback>,
 ) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
@@ -742,7 +749,9 @@ fn move_by(
                         format!("file exists: {}", target.display()),
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        last_way(source, target)
+                        let rename = last_way.ok_or(io::ErrorKind::Unsupported)?;
+                        super::drill::point("move-plain-rename")?;
+                        rename(source, target)
                     }
                     Err(error) => Err(error),
                 }
@@ -750,6 +759,12 @@ fn move_by(
         }
     }
     super::drill::point("move-linked")?;
+    if last_way.is_none() {
+        if !linked(source, target)? {
+            return Err(invalid("The linked file changed"));
+        }
+        return remove_on_drive(source);
+    }
     match retry_windows(|| fs::remove_file(source)) {
         Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
         _ => Ok(()),
