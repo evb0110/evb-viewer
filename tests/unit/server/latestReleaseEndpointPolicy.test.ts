@@ -506,7 +506,10 @@ describe('latest release endpoint policy', () => {
                     if (os === 'legacy') {
                         expect(github).toHaveBeenCalledTimes(1);
                     } else {
-                        expect(warn).toHaveBeenCalledWith('Optional Stable release unavailable', expect.objectContaining({ tag: mac }));
+                        const expected =
+                            os === 'downloads' ? [mac, windows, linux] : [os === 'windows' ? windows : os === 'linux' ? linux : mac];
+                        expect(github.mock.calls.slice(1).map(([url]) => new URL(url).pathname.split('/').at(-1))).toEqual(expected);
+                        expect(warn).toHaveBeenCalledTimes(expected.length);
                     }
                 } finally {
                     vi.useRealTimers();
@@ -514,6 +517,20 @@ describe('latest release endpoint policy', () => {
                 }
             });
         });
+        it('skips withdrawn pins and unsupported architectures even when pins are outside the first page', async () => {
+            const { read, github } = await fixture(mac);
+            github.mockResolvedValueOnce([record(common, ['latest-mac.yml'])]).mockRejectedValue(new Error('unexpected pin'));
+            for (const query of [
+                { os: 'macos', arch: 'arm64' },
+                { os: 'macos', arch: 'x64' },
+                { os: 'windows', arch: 'ia32' },
+                { os: 'linux', arch: 'unknown' },
+            ]) {
+                expect((await read(query)).release.tag).toBe(common);
+            }
+            expect(github).toHaveBeenCalledTimes(1);
+        });
+
         it('keeps old Macs and unrecognized targets on the common bridge', async () => {
             const { read } = await fixture();
             for (const query of [

@@ -444,9 +444,16 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const newer = (tag: string) => isReleaseTagForChannel(tag, 'stable') && compareSemverTags(tag, release.tag_name) > 0;
     // Resolve optional pins only after the common release is available. A slow
     // tag must never consume the common catalog's retry budget or poison its cache.
-    const missing = getMissingConfiguredReleaseTags(catalog, [macCanary, windows, linux].filter(newer));
+    const tags = { macos: macCanary, windows, linux };
+    const downloads = query.view === 'downloads' && query.os === undefined && query.arch === undefined;
+    const supported = target.success && (target.output.os !== 'macos' || target.output.arch === 'arm64');
+    const requested = supported ? [tags[target.output.os]] : downloads ? Object.values(tags) : [];
+    const missing = getMissingConfiguredReleaseTags(
+        catalog,
+        requested.filter((tag) => newer(tag) && !withdrawnTags.has(tag)),
+    );
     const pins = [...catalog];
-    if (stableTags.length && missing.length && (target.success || query.view === 'downloads')) {
+    if (stableTags.length && missing.length) {
         const result = await loadOptionalPins({
             cacheKey: JSON.stringify([githubRepositoryApiUrl, missing]),
             fetchCatalog: async () => {
@@ -480,7 +487,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     }
     const offer = (os: 'windows' | 'linux' | 'macos', downloads: boolean) => {
         const mac = os === 'macos';
-        const tag = mac ? macCanary : os === 'windows' ? windows : linux;
+        const tag = tags[os];
         if (!stableTags.length || !newer(tag)) {
             return release;
         }
@@ -514,13 +521,11 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
             ) ?? release
         );
     };
-    if (target.success) {
-        const { os, arch } = target.output;
-        const selected = os === 'macos' && arch !== 'arm64' ? release : offer(os, false);
-        return releaseResponse(selected, releaseMirrorBaseUrl, githubOwner, githubRepo);
+    if (supported) {
+        return releaseResponse(offer(target.output.os, false), releaseMirrorBaseUrl, githubOwner, githubRepo);
     }
     const response = await releaseResponse(release, releaseMirrorBaseUrl, githubOwner, githubRepo);
-    if (query.view === 'downloads') {
+    if (downloads) {
         for (const os of ['macos', 'windows', 'linux'] as const) {
             const selected = offer(os, true);
             if (selected === release) {
