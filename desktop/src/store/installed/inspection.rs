@@ -9,7 +9,7 @@ use crate::{
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
         meanwhile, publication, reach, replace, signed, witness,
     },
-    workspace::checkpoint::{Stored, WORKSPACES_DIR},
+    workspace::checkpoint::{Record, Stored, WORKSPACES_DIR},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -219,11 +219,9 @@ fn is_out_of_reach(
     Ok(!matches!(is_same, Ok(Some(true))))
 }
 
-pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
+pub(super) fn window(path: &Path) -> io::Result<(Record, u64)> {
     let bytes = read(path)?;
-    let stored = Stored::record(&bytes)
-        .map_err(fsio::invalid)?
-        .ok_or_else(|| fsio::invalid("unrecognized workspace layout"))?;
+    let stored = Stored::record(&bytes).map_err(fsio::invalid)?;
     Ok((stored, bytes.len() as u64))
 }
 
@@ -674,6 +672,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         }
     }
 
+    let mut directory_only = false;
     for name in windows {
         let path = root.join(WORKSPACES_DIR).join(&name);
         let read = checked.patience.read(|| {
@@ -688,10 +687,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 continue;
             }
         };
-        checked.named.extend(stored.directories.values().cloned());
+        directory_only |= matches!(&stored, Record::DirectoryOnly(_));
+        checked.named.extend(stored.directories().values().cloned());
         // The old app removes a discarded document before it rewrites the window record, or only
         // its manifest while a reader holds the directory. Neither holds unsaved work for it.
-        for id in stored.directories.values().filter(|id| !ids.contains(*id)) {
+        for id in stored.directories().values().filter(|id| !ids.contains(*id)) {
             if !checked.unclaimed.contains(id) {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
@@ -704,10 +704,12 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);
     }
-    if !checked.unread_windows.is_empty()
+    if directory_only
+        || !checked.unread_windows.is_empty()
         || checked.unread_folders.contains(&root.join(WORKSPACES_DIR))
     {
-        // A record that cannot be read may name any of these. Nothing says that one was open.
+        // Keep the same conservative protection of unclaimed directories even when a
+        // directory-only checkpoint is recognized as sound rather than unreadable.
         checked.settle_unclaimed();
     }
     checked
