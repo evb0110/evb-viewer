@@ -3719,3 +3719,31 @@ fn losing_the_decision_channel_aborts_without_charging_the_install() {
     assert!(matches!(worker.join().unwrap().result, Ok(Done::Cancelled)));
     probe.uncharged();
 }
+
+#[test]
+fn a_dropped_current_decision_unseals_the_owner_and_allows_a_new_check() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut app, ticket));
+    drop(decision);
+    let event = app.finish(worker.join().unwrap());
+    assert!(matches!(event, Event::InstallFailed(_)), "{event:?}");
+    assert!(app.accepts_mutations() && app.check().is_some());
+    probe.uncharged();
+}
+
+#[test]
+fn a_dropped_decision_after_the_successor_started_still_exits_once() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let ticket = moving.app.begin_install().unwrap();
+    let (decision, worker) = waiting(preserved(&mut moving.app, ticket));
+    assert_eq!(moving.starts(), 1);
+    assert!(!moving.app.can_cancel());
+    drop(decision);
+    assert_eq!(moving.app.finish(worker.join().unwrap()), Event::Exit);
+    assert_eq!(moving.starts(), 1);
+    moving.probe.uncharged();
+}

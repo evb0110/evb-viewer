@@ -831,3 +831,67 @@ echo '{{"state":"installed"}}'
     assert!(matches!(app.state(), State::Exiting(_)));
     eventually("no installer answer", || root.join("answers").exists());
 }
+
+#[test]
+fn committed_shutdown_waits_for_linux_acceptance_or_refusal_until_its_deadline() {
+    use futures::{FutureExt, executor::block_on, future};
+    for (accept, expired) in [(true, false), (false, false), (true, true)] {
+        let (probe, server) = (Probe::new(), feed());
+        let root = probe.root.path();
+        let reply = if accept { "committed" } else { "refused" };
+        let script = format!(
+            r#"{TAKE}
+echo '{{"state":"ready"}}'
+head -c 7 > "$1/commit"
+while [ ! -e "$1/answer" ]; do sleep 0.01; done
+echo '{{"state":"{reply}"}}'
+echo '{{"state":"installed"}}'
+"#
+        );
+        let mut app = start(&probe, &server, &script);
+        let ticket = app.begin_install().unwrap();
+        let (decision, worker) = waiting(preserved(&mut app, ticket));
+        app.authorize(decision);
+        eventually("no commit", || {
+            fs::read(root.join("commit")).is_ok_and(|s| s == b"commit\n")
+        });
+        let settlement = app.begin_shutdown().expect("approved handoff");
+        let (expire, deadline) = futures::channel::oneshot::channel::<()>();
+        let mut wait = Box::pin(settlement.wait(deadline.map(|_| ())));
+        assert!(wait.as_mut().now_or_never().is_none());
+        assert!(!app.cancel_install() && !app.accepts_mutations());
+        if expired {
+            expire.send(()).unwrap();
+            assert_eq!(wait.as_mut().now_or_never(), Some(false));
+            assert_eq!(
+                probe.store().legacy_marker().unwrap().pending_version,
+                VERSION
+            );
+            assert!(matches!(app.state(), State::Rechecking(_)));
+        }
+        fs::write(root.join("answer"), "").unwrap();
+        let completion = worker.join().unwrap();
+        if !expired {
+            assert!(
+                wait.as_mut().now_or_never().is_none(),
+                "the owner has not settled"
+            );
+        }
+        let event = app.finish(completion);
+        if !expired {
+            assert!(block_on(wait));
+        }
+        if accept {
+            assert_eq!(event, Event::Exit);
+            assert_eq!(
+                probe.store().legacy_marker().unwrap().pending_version,
+                VERSION
+            );
+            eventually("no answer", || root.join("answers").exists());
+        } else {
+            assert!(matches!(event, Event::InstallFailed(_)), "{event:?}");
+            probe.uncharged();
+        }
+        assert!(app.begin_shutdown().is_none());
+    }
+}
