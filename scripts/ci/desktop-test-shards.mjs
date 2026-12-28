@@ -17,6 +17,7 @@ export const LAYOUT_TESTS = Object.freeze([
     'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one',
     'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area',
 ]);
+/** @type {readonly [string, string]} */
 export const EARLY_START_TESTS = Object.freeze([
     'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back',
     'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place',

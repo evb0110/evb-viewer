@@ -149,7 +149,9 @@ export async function runEngineTests({ program, tools, work, concurrency = DEFAU
     assertEveryModuleHasTests(names);
 
     const serialSet = new Set(SERIAL_ENGINE_TESTS);
+    /** @type {Array<{index: number, name: string}>} */
     const parallel = [];
+    /** @type {Array<{index: number, name: string}>} */
     const serial = [];
     for (const [index, name] of names.entries()) {
         (serialSet.has(name) ? serial : parallel).push({ index, name });
