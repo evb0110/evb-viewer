@@ -144,6 +144,7 @@ pub struct PageTicket {
     source: PathBuf,
     revision: String,
     document: Arc<Slot>,
+    history: Arc<super::DocumentHistory>,
     /// The page count the view showed: a different document refuses the operation.
     count: u32,
     deletes: Vec<Removal>,
@@ -293,6 +294,7 @@ impl PilotEdit {
             source: self.source.clone(),
             revision: revision.to_owned(),
             document: self.document.clone(),
+            history: self.history.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
             metadata: self
@@ -436,6 +438,7 @@ impl Removal {
 /// PDF and never advances the save frontier or adopts a working revision.
 pub struct OutputEdits {
     document: Arc<Slot>,
+    history: Arc<super::DocumentHistory>,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
     metadata: serde_json::Map<String, Value>,
@@ -452,6 +455,7 @@ impl PilotEdit {
             .partition(|entity| entity.deleted);
         OutputEdits {
             document: self.document.clone(),
+            history: self.history.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
             metadata: self
@@ -466,7 +470,7 @@ impl PilotEdit {
 impl OutputEdits {
     pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
-            &self.document,
+            (&self.document, &self.history),
             input,
             &self.deletes,
             &self.written,
@@ -480,7 +484,7 @@ impl OutputEdits {
 /// The current bytes with every unsaved edit in them, read where `input` is: `input` itself when there
 /// is none. The private copy lives in the returned scratch.
 fn with_edits(
-    slot: &Slot,
+    slot: (&Slot, &super::DocumentHistory),
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
@@ -698,6 +702,7 @@ impl PageTicket {
             source,
             revision,
             document,
+            history,
             count,
             deletes,
             written,
@@ -720,7 +725,7 @@ impl PageTicket {
         let expected = directory.state().current.map(|current| current.id);
         let input = document.base(directory)?;
         let (_edited, base) = with_edits(
-            &document,
+            (&document, &history),
             &input.path,
             &deletes,
             &written,

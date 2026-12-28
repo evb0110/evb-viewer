@@ -1805,7 +1805,7 @@ fn labels_bookmarks_and_the_opening_page_save_and_follow_a_page_operation() {
 
 /// Two independently editable FreeText labels share a painted form. The resource
 /// graph fits the inline recovery allowance once, but not a second time.
-fn painted_labels(path: &Path) {
+fn painted_labels(path: &Path, extra: &str) {
     let appearance = "0.8 0.9 1 rg 0 0 200 55 re f 0 0.15 0.6 rg 0 0 8 55 re f BT /F 18 Tf 0 g 15 18 Td (Original label) Tj ET";
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
@@ -1817,7 +1817,7 @@ fn painted_labels(path: &Path) {
         ));
     }
     for i in 0..2 {
-        objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (label-{i}) /Contents (Original label) /Rect [30 60 230 115] /DA (/F 18 Tf 0 g) /AP << /N 7 0 R >> >>", 3 + i));
+        objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (label-{i}) {extra} /Contents (Original label) /Rect [30 60 230 115] /DA (/F 18 Tf 0 g) /AP << /N 7 0 R >> >>", 3 + i));
     }
     objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 200 55] /Resources << /Font << /F 8 0 R >> /Extra 9 0 R >> /Length {} >>\nstream\n{appearance}\nendstream", appearance.len()));
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>".into());
@@ -1827,6 +1827,21 @@ fn painted_labels(path: &Path) {
         "x".repeat(size)
     ));
     write_pdf(path, objects);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_previews_a_move_when_the_original_graph_reaches_a_page() {
+    let mut doc = check_pdf("private-label", |path| {
+        painted_labels(path, "/Private 3 0 R")
+    });
+    let pages = boxes(&doc);
+    let id = "label-0";
+    assert!(doc.edits.move_by(id, 0.1, 0.).unwrap());
+    doc.edits
+        .regenerate_previews(|i| pages.get(i as usize).copied());
+    assert!(doc.edits.preview(doc.edits.get(id).unwrap()).is_some());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
 }
 
 #[test]
@@ -1873,7 +1888,7 @@ fn label_write_turns_a_moved_foreign_label_and_undo_saves_its_old_angle() {
 #[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
 fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
     use base64::Engine as _;
-    let mut doc = check_pdf("painted-labels", painted_labels);
+    let mut doc = check_pdf("painted-labels", |path| painted_labels(path, ""));
     let pages = boxes(&doc);
     let render = |path: &Path, page: usize| {
         let result = Command::new("pdftoppm")

@@ -65,6 +65,7 @@
         upsert_text_boxes_with_counter(
             &mut document,
             &[binding_editor()],
+            &Default::default(),
             "D:20260830130000Z",
             &mut 0,
             &mut Some(&mut bindings),
@@ -97,6 +98,7 @@
         upsert_text_boxes_with_counter(
             &mut incremental,
             &[binding_editor()],
+            &Default::default(),
             "D:20260830130000Z",
             &mut 0,
             &mut Some(&mut bindings),
@@ -121,6 +123,7 @@
         upsert_text_boxes_with_counter(
             &mut document,
             &[binding_editor()],
+            &Default::default(),
             "D:20260830130000Z",
             &mut 0,
             &mut None,
