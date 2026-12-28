@@ -2099,6 +2099,7 @@ mod tests {
             })
         };
         crate::store::drill::testing::no_file_ids();
+        crate::store::drill::testing::stop_clock();
         put("1 0 0");
         let (owner, old) = show(open(), cx);
         cx.read(|cx| {
@@ -2113,9 +2114,11 @@ mod tests {
         put("0 0 1");
         let other = open();
         assert!(first_page(&other.reader) != expected);
+        let transient = other.reader.clone();
         put("1 0 0");
         let (current, reader) = show(other, cx);
         crate::store::drill::testing::clear();
+        assert!(!Arc::ptr_eq(&transient, &reader));
         assert_eq!(owner, current);
         assert!(first_page(&reader) == expected);
     }
