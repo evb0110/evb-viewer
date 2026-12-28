@@ -2249,7 +2249,15 @@ mod tests {
         assert_eq!(
             crate::assistant::providers::prepare(work_loaded, &secrets, &shell)
                 .err()
-                .expect("untransferred secret must block launch"),
+                .expect("untransferred secret launch args must block launch"),
+            crate::assistant::providers::Blocked::SecretArguments
+        );
+        let mut env_only = work_loaded.clone();
+        env_only.launch_args_secret = false;
+        assert_eq!(
+            crate::assistant::providers::prepare(&env_only, &secrets, &shell)
+                .err()
+                .expect("untransferred env secret must block launch"),
             crate::assistant::providers::Blocked::Reauthorize("API_KEY".into())
         );
 

@@ -19829,7 +19829,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     let (handle, tabs) = three_tabs(&root, cx);
     let win1_id = handle.window_id().as_u64();
 
-    let mut codex = Instance::slot(Driver::Codex, "codex");
+    let mut codex = Instance::slot(Driver::Codex, "test-codex");
     codex.binary_path = Some(root.join("missing-codex-cli"));
     codex.customized = true;
 
@@ -19855,9 +19855,12 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             };
             panel::toggle(Some(tabs[1].clone()), Some(viewer.clone()), window, cx);
             let assistant = cx.global_mut::<Assistant>();
+            assistant.probes.clear();
             assistant.instances = Some(vec![codex.clone()]);
-            assistant.selected = Some("codex".into());
-            assistant.catalogs.insert("codex".into(), Catalog::Checking);
+            assistant.selected = Some("test-codex".into());
+            assistant
+                .catalogs
+                .insert("test-codex".into(), Catalog::Checking);
             let panel = assistant.panels.get_mut(&owner).expect("panel opened");
             let field = panel.field.clone();
             field.update(cx, |f, cx| {
@@ -19868,7 +19871,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 .get_mut(&owner)
                 .unwrap()
                 .pending_send = Some(PendingSend {
-                instance: Some("codex".into()),
+                instance: Some("test-codex".into()),
                 viewer: viewer.clone(),
                 window_id: win1_id,
                 outgoing: Outgoing {
@@ -19901,7 +19904,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     cx.run_until_parked();
 
     let key = Key {
-        instance: "codex".into(),
+        instance: "test-codex".into(),
         owner: owner.clone(),
     };
     let ready_status = AccountStatus {
@@ -19916,7 +19919,7 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     // 1) PendingSend created in Window 1 must resolve and bind live Window 2.
     cx.update(|cx| {
         runtime::finish_probe(
-            "codex",
+            "test-codex",
             ready_status.clone(),
             Catalog::Ready(Vec::new()),
             cx,
@@ -19955,40 +19958,41 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
         );
     });
 
-    // 3) Closing the tab's window refuses both PendingSend (preserving draft) and queued steer.
+    // 3a) Closing the tab refuses PendingSend before deferred panel retirement, preserving draft.
     destination
-        .update(cx, |_, window, cx| {
+        .update(cx, |w, window, cx| {
             let field = cx.global::<Assistant>().panels[&owner].field.clone();
             field.update(cx, |f, cx| {
                 f.replace_text_in_range(None, "keep my draft", window, cx);
             });
-            window.remove_window();
+            let assistant = cx.global_mut::<Assistant>();
+            assistant
+                .catalogs
+                .insert("test-codex".into(), Catalog::Checking);
+            let panel = assistant.panels.get_mut(&owner).unwrap();
+            panel.error = None;
+            panel.pending_send = Some(PendingSend {
+                instance: Some("test-codex".into()),
+                viewer: viewer1.clone(),
+                window_id: win2_id,
+                outgoing: Outgoing {
+                    shown: "keep my draft".into(),
+                    text: "keep my draft".into(),
+                    ..Outgoing::default()
+                },
+                draft: Some(DraftSnapshot("keep my draft".into(), Vec::new())),
+            });
+            let chats = assistant.chats.as_mut().unwrap();
+            chats
+                .open_for_test(&key, Driver::Codex)
+                .last_dispatched_window = None;
+            w.close_tab(&tabs[1], window, cx);
         })
         .unwrap();
-    cx.run_until_parked();
 
     cx.update(|cx| {
-        let chats = runtime::chats(cx).expect("chats");
-        chats
-            .open_for_test(&key, Driver::Codex)
-            .last_dispatched_window = None;
-        let assistant = cx.global_mut::<Assistant>();
-        assistant.catalogs.insert("codex".into(), Catalog::Checking);
-        let panel = assistant.panels.get_mut(&owner).unwrap();
-        panel.error = None;
-        panel.pending_send = Some(PendingSend {
-            instance: Some("codex".into()),
-            viewer: viewer1.clone(),
-            window_id: win2_id,
-            outgoing: Outgoing {
-                shown: "keep my draft".into(),
-                text: "keep my draft".into(),
-                ..Outgoing::default()
-            },
-            draft: Some(DraftSnapshot("keep my draft".into(), Vec::new())),
-        });
         runtime::finish_probe(
-            "codex",
+            "test-codex",
             ready_status.clone(),
             Catalog::Ready(Vec::new()),
             cx,
@@ -20012,20 +20016,28 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
             "expected localized noDocumentTab notice, got: {err}"
         );
     });
+    cx.run_until_parked();
 
+    // 3b) Queued steer for an owner absent from all live workspaces is refused with noDocumentTab.
+    let closed_owner = DocumentTab {
+        tab: "closed-tab".into(),
+        document: Some(999),
+    };
+    let closed_key = Key {
+        instance: "test-codex".into(),
+        owner: closed_owner.clone(),
+    };
     cx.update(|cx| {
-        let assistant = cx.global_mut::<Assistant>();
-        assistant.panels.get_mut(&owner).unwrap().error = None;
-        let chats = assistant.chats.as_mut().unwrap();
+        let chats = runtime::chats(cx).expect("chats");
         chats
-            .open_for_test(&key, Driver::Codex)
+            .open_for_test(&closed_key, Driver::Codex)
             .last_dispatched_window = None;
-        chats.queue_followup_for_test(&key, codex, win2_id, guard1, "steer after close");
+        chats.queue_followup_for_test(&closed_key, codex, win2_id, guard1, "steer after close");
     });
     cx.run_until_parked();
     cx.read(|cx| {
         let assistant = cx.global::<Assistant>();
-        let conv = assistant.chats.as_ref().unwrap().get(&key).unwrap();
+        let conv = assistant.chats.as_ref().unwrap().get(&closed_key).unwrap();
         assert_eq!(
             conv.last_dispatched_window, None,
             "closed tab must not dispatch queued steer"
@@ -20041,13 +20053,6 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
                 )
             }),
             "queued steer for closed tab must record noDocumentTab notice"
-        );
-        assert!(
-            assistant.panels[&owner]
-                .error
-                .as_deref()
-                .is_some_and(|e| e.contains("Open a document tab")),
-            "queued steer for closed tab must set panel.error"
         );
     });
 
