@@ -147,6 +147,8 @@ pub(crate) enum AnnotationRelationship {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PdfAnnotationParseHighlight {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) generated_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u64,
@@ -1593,6 +1595,7 @@ fn parse_highlight_entry(
         return Err("Text markup has rich text without plain text contents".into());
     }
     Ok(PdfAnnotationParseHighlight {
+        generated_name: read_annotation_name(dict).as_deref() != Some(name),
         recovery_data: None,
         replies: Vec::new(),
         page_index,

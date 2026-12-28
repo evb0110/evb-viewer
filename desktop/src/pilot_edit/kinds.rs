@@ -367,6 +367,12 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
                 .unwrap_or(Value::Null),
         );
     }
+    if matches!(kind, Kind::Note | Kind::TextMarkup)
+        && (entry.get("generatedName") == Some(&Value::Bool(true))
+            || entry.get("name")?.as_str()? != name)
+    {
+        put("generatedName", Value::Bool(true));
+    }
     if matches!(kind, Kind::Note | Kind::TextBox | Kind::TextMarkup)
         && let Some(data) = entry.get("recoveryData")
     {
@@ -390,11 +396,6 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
             }
         }
         Kind::Note => {
-            if entry.get("generatedName") == Some(&Value::Bool(true))
-                || entry.get("name")?.as_str()? != name
-            {
-                put("generatedName", Value::Bool(true));
-            }
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
             }

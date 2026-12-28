@@ -398,6 +398,14 @@ fn subtype_hints_have_distinct_identity(
         return false;
     }
 
+    if let (Some(a), Some(b)) = (
+        normalize_hint_annotation_ref(left),
+        normalize_hint_annotation_ref(right),
+    ) {
+        if a != b {
+            return true;
+        }
+    }
     let left_app_id = normalize_hint_identity(left.app_annotation_id.as_deref());
     let right_app_id = normalize_hint_identity(right.app_annotation_id.as_deref());
     if left_app_id.is_some() && left_app_id == right_app_id {

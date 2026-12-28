@@ -304,7 +304,7 @@ impl NamedMarkupHintIndex {
         let mut by_name: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
         let mut has_legacy_prefix = false;
         for (index, state) in page_hints.iter().enumerate() {
-            if state.consumed {
+            if state.consumed || state.annotation_ref.is_some() {
                 continue;
             }
             if let Some(hint_name) = markup_annotation_name(&state.hint) {
@@ -892,55 +892,19 @@ fn rewrite_page_markup_subtypes_with_listing(
     let mut hints_by_name = NamedMarkupHintIndex::new(page_hints);
 
     for candidate in candidates {
-        if let Some(hint_index) = hints_by_name.find_for_candidate(document, candidate, page_hints)
-        {
-            page_hints[hint_index].consumed = true;
-            let hint = page_hints[hint_index].hint.clone();
-            rewritten = apply_markup_rewrite_to_object_with_options(
-                document,
-                candidate,
-                MarkupRewrite {
-                    target_subtype: &hint.subtype,
-                    color: hint.color.as_deref(),
-                    opacity: hint.opacity,
-                    contents: hint.contents.as_deref(),
-                    author: hint.author.as_deref(),
-                    identity_name: markup_annotation_name(&hint).as_deref(),
-                    modified_at,
-                    geometry: Some((&hint, page_view, page_rotation)),
-                },
-                listing,
-            )? || rewritten;
-            continue;
-        }
-
-        if let Some(hint_index) =
-            find_exact_ref_highlight_preservation_hint(page_hints, candidate, &hints_by_ref)
-        {
-            let hint = page_hints[hint_index].hint.clone();
-            consume_exact_ref_hints(page_hints, candidate, &hints_by_ref);
-            rewritten = apply_markup_rewrite_to_object_with_options(
-                document,
-                candidate,
-                MarkupRewrite {
-                    target_subtype: &hint.subtype,
-                    color: hint.color.as_deref(),
-                    opacity: hint.opacity,
-                    contents: hint.contents.as_deref(),
-                    author: hint.author.as_deref(),
-                    identity_name: markup_annotation_name(&hint).as_deref(),
-                    modified_at,
-                    geometry: Some((&hint, page_view, page_rotation)),
-                },
-                listing,
-            )? || rewritten;
-            continue;
-        }
-
-        if let Some(hint_index) =
-            find_best_exact_ref_hint_for_candidate(page_hints, candidate, &hints_by_ref)
-        {
-            page_hints[hint_index].consumed = true;
+        let preservation =
+            find_exact_ref_highlight_preservation_hint(page_hints, candidate, &hints_by_ref);
+        let matched = preservation
+            .or_else(|| {
+                find_best_exact_ref_hint_for_candidate(page_hints, candidate, &hints_by_ref)
+            })
+            .or_else(|| hints_by_name.find_for_candidate(document, candidate, page_hints));
+        if let Some(hint_index) = matched {
+            if preservation.is_some() {
+                consume_exact_ref_hints(page_hints, candidate, &hints_by_ref);
+            } else {
+                page_hints[hint_index].consumed = true;
+            }
             let hint = page_hints[hint_index].hint.clone();
             rewritten = apply_markup_rewrite_to_object_with_options(
                 document,

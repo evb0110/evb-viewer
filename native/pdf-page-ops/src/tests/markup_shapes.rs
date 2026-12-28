@@ -2022,6 +2022,12 @@ fn test_markup_hint(index: usize) -> MarkupSubtypeHint {
 
 #[test]
 fn preserves_distinct_markup_identities_when_geometry_is_identical() {
+    let mut bound = test_markup_hint(0);
+    bound.annotation_id = Some("5 0 R".into());
+    let mut other = bound.clone();
+    other.annotation_id = Some("5 1 R".into());
+    assert_eq!(dedupe_markup_subtype_hints(&[bound, other]).unwrap().len(), 2);
+
     for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
         let mut first = test_markup_hint(0);
         first.subtype = subtype.to_string();

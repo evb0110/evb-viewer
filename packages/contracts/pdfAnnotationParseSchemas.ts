@@ -276,6 +276,8 @@ const noteSchema = v.union([indirectNoteSchema, inlineNoteSchema], (issue) => {
 const highlightSchema = v.strictObject(
     {
         kind: v.literal('highlight'),
+        generatedName: noteCommon.generatedName,
+        recoveryData: indirectNoteSchema.entries.recoveryData,
         ...parseIdentity,
         subtype: v.picklist(PDF_ANNOTATION_MARKUP_SUBTYPES, 'annotation parse highlight.subtype is unsupported'),
         quadPoints: v.pipe(
