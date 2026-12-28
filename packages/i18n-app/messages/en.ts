@@ -1404,6 +1404,7 @@ export default {
             io: 'The PDF could not be read or the cleaned result could not be written.',
             timeout: 'Scan cleanup timed out. Try again.',
             panic: 'The native scan cleanup engine failed unexpectedly.',
+            omittedAnswers: 'Scan Cleanup stopped because the PDF could keep form answers from pages you left out.',
             nativeFailure: 'The native scan cleanup engine could not complete the operation.',
             toolsUnavailable: 'The tools required for scan cleanup are unavailable on this system.',
             temporaryFolderUnavailable:

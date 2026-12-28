@@ -371,9 +371,8 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
     })
 }
 
-/// Host-file `split-pages`: below `MAX_ENCODED_PDF_BYTES` writes the pruned
-/// full rewrite to `sink`; above the budget appends an incremental page-tree
-/// revision to `sink` starting at `len` (reporting `incrementalRevision: true`).
+/// Large inputs normally append a revision. A published form subset needs a
+/// full rewrite so that omitted answers cannot survive in the original bytes.
 pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
@@ -382,24 +381,37 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>)> {
     let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
-    if len <= MAX_ENCODED_PDF_BYTES as u64 {
-        let pdf = SourcePdf::open_plaintext(source, len).map_err(parse_err)?;
+    let large = len > MAX_ENCODED_PDF_BYTES as u64;
+    let mut pdf = if large {
+        SourcePdf::open_append_base(source, len)
+    } else {
+        SourcePdf::open_plaintext(source, len)
+    }
+    .map_err(parse_err)?;
+    let rewrite = |pdf| {
         let (pages, accessibility_tags_removed, sink) =
             crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
         sink.flush().map_err(io_domain_error)?;
-        return Ok((
+        Ok((
             pages,
             scan_cleanup_page_ops_report(accessibility_tags_removed, &[], None)?,
-        ));
+        ))
+    };
+    if !large {
+        return rewrite(pdf);
     }
-
-    let mut pdf = SourcePdf::open_append_base(source, len).map_err(parse_err)?;
-    let mut incremental = pdf.take_append_base().map_err(parse_err)?;
-    split_pages_incremental(
+    // Keep the source spellings available if clipping forces a full rewrite.
+    crate::pdf_source::validate_append_tree(&pdf.document).map_err(parse_err)?;
+    let mut incremental = pdf.take_append_base_unchecked().map_err(parse_err)?;
+    if !split_pages_incremental(
         &mut incremental,
         Some(&pdf as StructuralSource),
         instructions,
-    )?;
+    )? {
+        pdf.document = incremental.previous_document;
+        drop(incremental.new_document);
+        return rewrite(pdf);
+    }
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     validate_incremental_append_bytes(
@@ -447,14 +459,15 @@ pub(crate) fn scan_cleanup_page_ops_report(
     Ok(serde_json::to_vec(&report)?)
 }
 
+/// False means the prepared revision would retain an omitted answer in its base.
 pub(crate) fn split_pages_incremental(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &SplitPagesFile,
-) -> Result<()> {
+) -> Result<bool> {
     incremental.preserve_trailer_id = matches!(instructions.catalog, SplitCatalog::Assembly);
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
-    crate::split_output::build_split_output(
+    let (origins, fields) = crate::split_output::build_split_output(
         &incremental.previous_document,
         Some(&incremental.base_reals),
         &mut incremental.new_document,
@@ -462,8 +475,19 @@ pub(crate) fn split_pages_incremental(
         instructions,
         structural,
         Some(&incremental.unavailable_base_streams),
-    )
-    .map(|_| ())
+    )?;
+    if matches!(instructions.catalog, SplitCatalog::Source) {
+        if fields.dropped > 0 {
+            return Ok(false);
+        }
+        let source = &incremental.previous_document;
+        if crate::conformance::catalog_xfa_form(source).is_some()
+            && origins.values().collect::<HashSet<_>>().len() < source.get_pages().len()
+        {
+            fields.original_answers(source)?;
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) use crate::types::PdfMatrix;

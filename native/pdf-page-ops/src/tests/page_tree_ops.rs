@@ -5548,3 +5548,93 @@ fn subset_answers_disable_only_a_script_naming_the_removed_field() {
         assert_eq!(pdf_string_to_text(widget.get(b"V").unwrap()).unwrap(), "saved total");
     }
 }
+
+#[test]
+fn split_subset_refuses_an_omitted_answer_reachable_from_the_catalog() {
+    let (mut doc, _, live, gone) = subset_family();
+    let answer = doc.add_object(Object::string_literal("private"));
+    doc.catalog_mut().unwrap().set("Extra", answer);
+    doc.get_dictionary_mut(gone).unwrap().set("V", answer);
+    let first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+    let bytes = ws09_save(&mut doc);
+    let result = crate::split_pages::split_pages_bytes(&bytes, &first);
+    assert!(result.err().is_some_and(|e| e.to_string().contains("Cannot omit form answers")));
+
+    doc.get_dictionary_mut(live).unwrap().set("V", answer);
+    let shared = crate::split_pages::split_pages_bytes(&ws09_save(&mut doc), &first).unwrap();
+    let out = Document::load_mem(&shared.data).unwrap();
+    let kid = &subset_group(&out).get(b"Kids").unwrap().as_array().unwrap()[0];
+    let widget = out.resolved(kid).unwrap().as_dict().unwrap();
+    assert_eq!(pdf_string_to_text(widget.get_deref(b"V", &out).unwrap()).as_deref(), Some("private"));
+}
+
+#[test]
+fn split_subset_drops_unused_inherited_answers_and_refuses_an_append_that_keeps_them() {
+    let (mut doc, parent, live, gone) = subset_family();
+    doc.get_dictionary_mut(parent).unwrap().set("V", Object::string_literal("private"));
+    doc.get_dictionary_mut(live).unwrap().set("T", Object::string_literal("live"));
+    doc.get_dictionary_mut(live).unwrap().set("V", Object::string_literal("visible"));
+    doc.get_dictionary_mut(gone).unwrap().set("T", Object::string_literal("gone"));
+    let bytes = ws09_save(&mut doc);
+    let first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+    let split = crate::split_pages::split_pages_bytes(&bytes, &first).unwrap();
+    let out = Document::load_mem(&split.data).unwrap();
+    assert!(!subset_group(&out).has(b"V"));
+    let mut source = SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
+    let mut inc = source.take_append_base().unwrap();
+    let instructions: SplitPagesFile = serde_json::from_slice(&first).unwrap();
+    assert!(!split_pages_incremental(&mut inc, Some(&source as StructuralSource), &instructions).unwrap());
+}
+
+#[test]
+fn split_subset_refuses_xfa_but_preserves_a_complete_form() {
+    let bytes = include_bytes!("../../tests/fixtures/ws03/forms-xfa.pdf");
+    let first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+    let all = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+    let result = crate::split_pages::split_pages_bytes(bytes, &first);
+    assert!(result.err().is_some_and(|e| e.to_string().contains("XFA")));
+    let split = crate::split_pages::split_pages_bytes(bytes, &all).unwrap();
+    let out = Document::load_mem(&split.data).unwrap();
+    assert_eq!(crate::conformance::catalog_xfa_form(&out), Some("hybrid"));
+}
+
+#[test]
+fn subset_answers_do_not_select_an_unselected_namesake() {
+    let (mut doc, parent, live, gone) = subset_family();
+    let field = doc.get_dictionary_mut(parent).unwrap();
+    field.set("FT", "Btn");
+    field.set("Ff", 32768);
+    field.set("V", "A");
+    for (id, state) in [(live, "Off"), (gone, "A")] {
+        let on = doc.add_object(Stream::new(Dictionary::new(), b"0 0 m".to_vec()));
+        let widget = doc.get_dictionary_mut(id).unwrap();
+        widget.set("AS", state);
+        widget.set("AP", dictionary! { "N" => dictionary! { "A" => on } });
+    }
+    let bytes = ws09_save(&mut doc);
+    for page in [1, 2] {
+        let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
+        assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).ok(), (page == 2).then_some(b"A".as_slice()));
+    }
+
+    doc.get_dictionary_mut(live).unwrap().remove(b"AS");
+    let other = doc.add_object(Stream::new(Dictionary::new(), b"0 0 m".to_vec()));
+    let removed = doc.get_dictionary_mut(gone).unwrap();
+    removed.set("AS", "Off");
+    removed.set("AP", dictionary! { "N" => dictionary! { "B" => other } });
+    let bytes = ws09_save(&mut doc);
+    let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[1]).unwrap().data).unwrap();
+    assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).unwrap(), b"A");
+
+    let nested = doc.add_object(dictionary! {
+        "Parent" => parent, "T" => Object::string_literal("nested"),
+        "Kids" => vec![Object::Reference(live), Object::Reference(gone)],
+    });
+    for id in [live, gone] {
+        doc.get_dictionary_mut(id).unwrap().set("Parent", nested);
+    }
+    doc.get_dictionary_mut(parent).unwrap().set("Kids", vec![Object::Reference(nested)]);
+    let bytes = ws09_save(&mut doc);
+    let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[1]).unwrap().data).unwrap();
+    assert_eq!(subset_group(&out).get(b"V").and_then(Object::as_name).unwrap(), b"A");
+}
