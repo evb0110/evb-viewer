@@ -285,7 +285,7 @@ impl Viewer {
                         for index in 0..viewer.editor.cards.len() {
                             let d = &viewer.editor.cards[index];
                             if d.note.sticky_note() && (Some(d.id()) == active) == top {
-                                layer = layer.children(viewer.floating_note(index, window, cx));
+                                layer = layer.children(viewer.floating_note(index, cx));
                             }
                         }
                     }
@@ -494,12 +494,7 @@ impl Viewer {
         }
     }
 
-    fn floating_note(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn floating_note(&mut self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let note_notice_key = match self
             .editor
             .feedback_state()
