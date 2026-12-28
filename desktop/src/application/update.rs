@@ -2514,14 +2514,10 @@ impl Command {
 
 /// The version and action phase actually painted in this window.
 pub(crate) fn offer_frame(cx: &App) -> Option<StateSummary> {
+    use StateSummary::{Available, Ready};
     cx.try_global::<Owner>()
         .map(Owner::summary)
-        .filter(|state| {
-            matches!(
-                state,
-                StateSummary::Available { .. } | StateSummary::Ready { .. }
-            )
-        })
+        .filter(|s| matches!(s, Available { .. } | Ready { .. }))
 }
 
 pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: &mut App) {
@@ -2798,6 +2794,7 @@ pub(crate) fn choose_nightly(on: bool, cx: &mut App) {
 }
 
 fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
+    let shown = offer_frame(cx);
     cx.global_mut::<Owner>().changing = true;
     cx.refresh_windows();
     let saved = Settings::save_update(edit, cx);
@@ -2811,7 +2808,7 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
             let owner = cx.global_mut::<Owner>();
             owner.changing = false;
             if committed && next == Some(Command::Install) {
-                perform(Command::Install, cx);
+                perform_shown(Command::Install, &shown, cx);
             } else if committed {
                 owner.download_failed = false;
                 owner.last_error = None;
@@ -2829,7 +2826,10 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
                 crate::app_log::error(&reason);
                 owner.set_toast(UpdateToastKind::Error {
                     key: "errors.settings.save",
-                    version: None,
+                    version: match shown {
+                        Some(StateSummary::Ready { version }) => Some(version),
+                        _ => None,
+                    },
                     reason,
                     step: UpdateStep::Check,
                     occurred_at: local_time_now(),

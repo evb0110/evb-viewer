@@ -3241,6 +3241,13 @@ impl Viewer {
                     Some(details),
                 );
                 if let Some(command) = retry {
+                    if command == update::Command::Install
+                        && let Some(expected) = version
+                        && update::offer_frame(cx)
+                            != Some(update::StateSummary::Ready { version: expected })
+                    {
+                        return None;
+                    }
                     let label = match command {
                         update::Command::DownloadPage => command.label(cx),
                         _ => "common.retry",
@@ -6377,6 +6384,47 @@ mod tests {
             (current.actions[0].on_click)(window, cx);
             assert_eq!(test_support::performed(cx), [Command::Download]);
         });
+    }
+
+    #[gpui::test]
+    fn a_failed_update_preference_retry_is_bound_to_the_original_ready_version(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{Command, StateSummary, test_support};
+        let (dir, _view, cx) = crate::viewport::tab::tests::editable_tab("update-retry", cx);
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("settings.json");
+        cx.update(|_, cx| {
+            cx.set_global(Settings::load(Some(profile.path())));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            test_support::native_build(true, cx);
+            std::fs::write(&file, b"external edit").unwrap();
+            update::perform(Command::Install, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let retry = Viewer::update_toast(false, cx).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.2".into(),
+                },
+                cx,
+            );
+            (retry.actions[0].on_click)(window, cx);
+            assert!(Viewer::update_toast(false, cx).is_none());
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(test_support::performed(cx).is_empty());
+            assert_eq!(cx.global::<Settings>().native_nightly(), None);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
