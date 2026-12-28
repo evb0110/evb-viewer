@@ -209,14 +209,8 @@ impl SharedDocument {
             .scan
             .records_for(self.generation, &self.scan.options)
             .is_none()
-            && self
-                .scan
-                .detecting
-                .as_ref()
-                .is_none_or(|d| d.stop.stopped())
-            && let Some(edits) = &self.edits
         {
-            edits.leave_busy_scan_base();
+            self.leave_stopped_scan_base();
         }
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
         if let (Some(shown), Some(current)) = (shown_revision, basis.file_revision.as_deref())
@@ -644,16 +638,28 @@ impl SharedDocument {
         ))
     }
 
+    /// A check that runs hands its base over soon, also when new choices replace it.
+    /// Only one that was stopped can hang with it for good.
+    fn leave_stopped_scan_base(&self) {
+        if self
+            .scan
+            .detecting
+            .as_ref()
+            .is_none_or(|d| d.stop.stopped())
+            && let Some(edits) = &self.edits
+        {
+            edits.leave_busy_scan_base();
+        }
+    }
+
     /// Starts detection when the review has no records for the bytes the views show and its choices.
     pub fn ensure_scan_detection(&mut self, pages: u32, cx: &mut Context<Self>) {
         if self.pending_scan.is_some() || !self.scan.wants_detection(self.generation) {
             return;
         }
         // A queued run already has its lease on the base, and the check reads the same one.
-        if !self.scan.has_queued_run()
-            && let Some(edits) = &self.edits
-        {
-            edits.leave_busy_scan_base();
+        if !self.scan.has_queued_run() {
+            self.leave_stopped_scan_base();
         }
         let Some((basis, lease)) = self.scan_basis() else {
             return;
