@@ -609,11 +609,8 @@ impl Slot {
         let renumbered = held && !witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
         let found = if self.recovery_file == RecoveryFile::Changed {
-            if held {
-                Some(baseline)
-            } else {
-                witness::path_fact(&path)?
-            }
+            // Even when size and time match, the old file id need not name the reopened PDF.
+            witness::path_fact(&path)?
         } else if differs && !by_content {
             None
         } else if held && !by_content && !renumbered {
@@ -755,7 +752,17 @@ impl Slot {
                 return Err(changed());
             }
             self.describe_opened(directory, proof)?;
-            let known = self.opened_content(directory);
+            let known = if self.recovery_file == RecoveryFile::Changed {
+                // The manifest still protects the pre-crash destination from overwrite.
+                // The edits were reconciled against the file opened at recovery.
+                let recovered = self.content.get().ok_or_else(changed)?;
+                if self.unchanged(&path).as_deref() != Some(before.fact()) {
+                    return Err(changed());
+                }
+                Some(recovered.clone())
+            } else {
+                self.opened_content(directory)
+            };
             return Ok(Base {
                 path,
                 kept: Kept::Destination(before, known),
@@ -2468,6 +2475,9 @@ impl PilotEdit {
             if recovered.unread {
                 keep_draft_copies(store, &directory)?;
             }
+        }
+        if edits.changed_since_crash() {
+            edits.remember_content(u64::MAX);
         }
         directory
             .finish_recovery()
