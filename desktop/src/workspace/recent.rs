@@ -40,11 +40,31 @@ pub struct ReadingView {
     pub page_count: usize,
     pub zoom: f64,
     pub zoom_mode: String,
-    pub view_mode: String,
+    #[serde(flatten)]
+    pub view_mode: ReadingMode,
     pub continuous_scroll: bool,
     pub view_rotation: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+}
+
+/// Keep the shared viewMode values readable by earlier versions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingMode {
+    #[serde(rename = "viewMode")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_to_left: Option<bool>,
+}
+
+impl From<&str> for ReadingMode {
+    fn from(mode: &str) -> Self {
+        Self {
+            name: mode.into(),
+            right_to_left: None,
+        }
+    }
 }
 
 impl ReadingView {

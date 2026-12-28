@@ -535,6 +535,7 @@ export default {
             failed: 'Não foi possível guardar estas definições. Aplicam-se até fechar o documento.',
         },
         notSavedYet: 'Ainda não foi guardado.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Guardar como já não está disponível nesta notificação. Use Guardar como no separador do PDF limpo ou reabra o PDF.',
@@ -1104,6 +1105,7 @@ export default {
         singlePage: 'Página única',
         facingPages: 'Páginas opostas',
         facingWithFirstSingle: 'Opostas (primeira página única)',
+        rightToLeftPages: 'Páginas da direita para a esquerda',
         continuousScroll: 'Deslocamento contínuo',
         handTool: 'Ferramenta de mão',
         textSelect: 'Selecionar texto',
@@ -1637,6 +1639,7 @@ export default {
         preparing: 'A preparar impressão...',
         waitingForSystem: 'A aguardar o serviço de impressão…',
         submitted: 'Trabalho de impressão enviado.',
+        reducedResolution: 'Folhas com resolução reduzida: {count}. Resolução mínima: {dpi} ppp.',
         unconfirmed: 'O serviço de impressão não confirmou a receção do trabalho. Verifique a fila antes de tentar novamente.',
         cancelled: 'Impressão cancelada.',
         noService: 'Não foi encontrada nenhuma janela de impressão ou impressora disponível.',
@@ -2684,6 +2687,7 @@ export default {
         channel: 'Canal de atualizações',
         stable: 'Estável',
         nightly: 'Nightly',
+        getNightly: 'Receber versões Nightly',
         channelHelp: 'As versões Nightly incluem as alterações mais recentes, mas podem ser menos fiáveis.',
         androidChannelHelp:
             'Mudar de canal mantém os seus ficheiros e definições. O canal Nightly inclui alterações que ainda estão a ser testadas.',

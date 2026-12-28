@@ -63,6 +63,7 @@ actions!(
         FitWidth,
         FitHeight,
         EqualizePageWidths,
+        RightToLeftPages,
         ZoomToArea,
         ContinuousScroll,
         CycleViewMode,
@@ -147,6 +148,7 @@ pub enum Action {
     ViewModeSingle,
     ViewModeFacing,
     ViewModeFacingFirstSingle,
+    RightToLeftPages,
     EqualizePageWidths,
     Highlight,
     /// Text markups over the selected text (M17).
@@ -277,6 +279,7 @@ pub struct Focus {
     pub fit_height: bool,
     pub equalize_widths: bool,
     pub view_mode: ViewMode,
+    pub right_to_left: bool,
     /// The hand tool pans instead of selecting text.
     pub hand: bool,
     /// Pages pair in rows (facing or facing with a single first page).
@@ -369,6 +372,11 @@ impl Action {
             Self::ViewModeFacingFirstSingle => (
                 "view-mode-facing-first-single",
                 "menu.facingWithFirstSingle",
+                "ph:book-open",
+            ),
+            Self::RightToLeftPages => (
+                "right-to-left-pages",
+                "zoom.rightToLeftPages",
                 "ph:book-open",
             ),
             Self::EqualizePageWidths => (
@@ -697,6 +705,7 @@ impl Action {
                 | ViewModeSingle
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
+                | RightToLeftPages
                 | RotateLeft
                 | RotateRight
                 | Find
@@ -756,6 +765,7 @@ impl Action {
                 | ViewModeSingle
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
+                | RightToLeftPages
                 | RotateLeft
                 | RotateRight
                 | Find
@@ -796,6 +806,7 @@ impl Action {
             ViewModeFacingFirstSingle => {
                 Some(focus.view_mode == crate::layout::ViewMode::FacingFirstSingle)
             }
+            RightToLeftPages => Some(focus.right_to_left),
             EqualizePageWidths => Some(focus.equalize_widths),
             ZoomToArea => Some(focus.zoom_area),
             Reader(ToggleSidebar) => Some(focus.sidebar),
@@ -833,6 +844,8 @@ impl Action {
             | ZoomToArea
             | RotateLeft
             | RotateRight => (open, !composing),
+            // A page alone in its row has no left or right neighbour.
+            RightToLeftPages => (open, focus.facing && !composing),
             Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
             | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
                 (focus.pdf, annotating)
@@ -969,6 +982,7 @@ impl Action {
             Self::ViewModeSingle => Box::new(ViewModeSingle),
             Self::ViewModeFacing => Box::new(ViewModeFacing),
             Self::ViewModeFacingFirstSingle => Box::new(ViewModeFacingFirstSingle),
+            Self::RightToLeftPages => Box::new(RightToLeftPages),
             Self::EqualizePageWidths => Box::new(EqualizePageWidths),
             Self::Highlight => Box::new(Highlight),
             Self::Underline => Box::new(Underline),
@@ -1118,6 +1132,8 @@ impl Action {
             Some(Self::ViewModeFacing)
         } else if any.is::<ViewModeFacingFirstSingle>() {
             Some(Self::ViewModeFacingFirstSingle)
+        } else if any.is::<RightToLeftPages>() {
+            Some(Self::RightToLeftPages)
         } else if any.is::<EqualizePageWidths>() {
             Some(Self::EqualizePageWidths)
         } else if any.is::<Highlight>() {
@@ -1698,6 +1714,20 @@ mod tests {
     }
 
     #[test]
+    fn the_page_order_can_be_switched_only_where_pages_stand_in_pairs() {
+        let focus = |facing| Focus {
+            document: Some(7),
+            facing,
+            right_to_left: facing,
+            ..Focus::default()
+        };
+        let pairs = Action::RightToLeftPages.state(focus(true));
+        assert!(pairs.enabled && pairs.selected);
+        let single = Action::RightToLeftPages.state(focus(false));
+        assert!(!single.enabled && !single.selected);
+    }
+
+    #[test]
     fn saving_disables_only_conflicting_commands_and_keeps_reading_working() {
         use Action::*;
         use Command::*;
@@ -2209,6 +2239,7 @@ mod tests {
             ViewModeSingle,
             ViewModeFacing,
             ViewModeFacingFirstSingle,
+            RightToLeftPages,
             EqualizePageWidths,
             Highlight,
             Underline,
@@ -2285,6 +2316,7 @@ mod tests {
                 | ViewModeSingle
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
+                | RightToLeftPages
                 | EqualizePageWidths
                 | Highlight
                 | Underline

@@ -367,6 +367,11 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
+                if waiting.adoptions.contains(id) {
+                    *tab = TabState::blank(tab.tab_id.clone(), tab.pane_id.clone());
+                    stored.directories.remove(&tab.tab_id);
+                    continue;
+                }
                 if uncopied.contains(id)
                     || waiting.copies.contains(id)
                     || self.store.stays_closed(id)
@@ -549,6 +554,7 @@ impl Checkpoints {
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
             if !manifest::is_store_id(&id)
                 || self.store.leaves_alone(&id)
+                || waiting.adoptions.contains(&id)
                 || waiting.unsaved(root, &id)
             {
                 continue;
@@ -589,7 +595,8 @@ impl Checkpoints {
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
         for id in fsio::list(&dir).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || named.contains(&id) {
+            if !manifest::is_store_id(&id) || named.contains(&id) || waiting.adoptions.contains(&id)
+            {
                 continue;
             }
             // A manifest that exists but cannot be read is offered too: its recovery fails, which the

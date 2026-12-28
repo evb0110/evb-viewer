@@ -546,7 +546,7 @@ fn an_axis_resolution_below_one_dpi_takes_the_other_axis() {
         image.y_resolution(y);
         image.write_data(&[0]).unwrap();
         let mut decoder = Decoder::new(std::io::Cursor::new(bytes.into_inner())).unwrap();
-        read_tiff_dpi_axes(&mut decoder, 1)
+        read_tiff_dpi_axes(&mut decoder, 1, f64::from(crate::DEFAULT_DPI))
     };
     let below_one = || Rational { n: 2, d: 5 };
 
@@ -1724,4 +1724,21 @@ fn rejects_hostile_cyclic_tiff_ifd_chain_immediately() {
         probe_tiff_pdf_peak_bytes_from_bytes(&cyclic, 1_000_000, DEFAULT_MAX_TIFF_FRAMES),
         0
     );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn tiff_worker_budget_includes_every_frame_and_retained_stream() {
+    let mut book = Vec::new();
+    {
+        let mut enc = TiffEncoder::new(Cursor::new(&mut book)).unwrap();
+        for _ in 0..3 {
+            enc.write_image::<colortype::Gray8>(128, 128, &[128; 128 * 128])
+                .unwrap();
+        }
+    }
+    let weight = probe_tiff_weight(&book, u64::MAX).unwrap();
+    assert!(weight >= book.len() as u64 + 6 * 128 * 128);
+    assert_eq!(probe_tiff_weight(&book, weight), Some(weight));
+    assert_eq!(probe_tiff_weight(&book, weight - 1), None);
 }

@@ -2650,7 +2650,7 @@ impl WorkspaceWindow {
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
-        let mut items: Vec<ui::ToastItem> = Vec::new();
+        let mut items = session::finished::items(cx);
         let mut seen_ids: std::collections::HashSet<gpui::SharedString> =
             std::collections::HashSet::new();
         let mut seen_tabs = BTreeSet::new();
@@ -6796,6 +6796,7 @@ impl Render for WorkspaceWindow {
             commands::ActualSize => Action::Reader(Command::ActualSize),
             commands::FitWidth => Action::Reader(Command::FitWidth),
             commands::FitHeight => Action::Reader(Command::FitHeight),
+            commands::RightToLeftPages => Action::RightToLeftPages,
             commands::EqualizePageWidths => Action::EqualizePageWidths,
             commands::ZoomToArea => Action::ZoomToArea,
             commands::ContinuousScroll => Action::Reader(Command::ContinuousScroll),

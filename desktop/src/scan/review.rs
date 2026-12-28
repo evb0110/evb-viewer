@@ -1593,18 +1593,12 @@ impl Review {
         true
     }
 
-    /// Cleanup `serial` ended; only the one running settles. A stop requested before the
-    /// UI accepted the completion wins over an `Opened` outcome.
+    /// The engine's completed result survives a late Stop.
     pub fn end_run(&mut self, serial: u64, end: RunEnd) -> bool {
         if self.run.as_ref().is_none_or(|run| run.serial != serial) {
             return false;
         }
-        let run = self.run.take().expect("checked above");
-        let end = if run.stop.stopped() && matches!(end, RunEnd::Opened(_)) {
-            RunEnd::Stopped
-        } else {
-            end
-        };
+        self.run = None;
         if matches!(end, RunEnd::Opened(_)) {
             self.filled.finished = 1.0;
         } else {
@@ -1969,7 +1963,7 @@ mod tests {
         review.stop_run();
         assert!(!review.run_progress(old, &converted(3, 3, 4)));
         assert!(review.end_run(old, RunEnd::Opened(Summary::default())));
-        assert_eq!(review.ran, Some(RunEnd::Stopped));
+        assert!(matches!(review.ran, Some(RunEnd::Opened(_))));
         let new = review.begin_run(vec![1], Options::default()).serial;
         assert!(!review.run_progress(old, &converted(1, 1, 1)));
         assert!(review.run_progress(
