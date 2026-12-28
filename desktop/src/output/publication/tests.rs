@@ -2932,6 +2932,23 @@ fn dismissing_a_kept_copy_before_retirement_preserves_the_new_batch_notice() {
 }
 
 #[test]
+fn a_stale_batch_dismissal_does_not_clear_a_later_identical_outcome() {
+    let (batch, _, folder) = abandoned();
+    let start = || recover([batch.store.as_path()]);
+    let shown = start();
+    assert_eq!(shown.batches.len(), 1);
+    let lock = scratch::lock_owner(&folder).unwrap().unwrap();
+    let outcome = kept_notices::batch(&folder).unwrap();
+    kept_notices::record_batch(&folder, &outcome).unwrap();
+    scratch::release(lock);
+    shown.told();
+    let later = start();
+    assert_eq!(later.batches.len(), 1);
+    later.told();
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_retry_that_finds_the_whole_batch_clears_the_old_partial_notice() {
     let (batch, files, folder) = abandoned();
     let journal = folder.clone();
