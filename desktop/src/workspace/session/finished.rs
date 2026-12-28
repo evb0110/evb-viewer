@@ -96,11 +96,10 @@ fn run(choice: Option<(PathBuf, Value, bool)>, cx: &mut App) {
                 {
                     return Err(io::Error::other("invalid scan result"));
                 }
-                let name = r["name"]
-                    .as_str()
-                    .ok_or_else(|| io::Error::other("missing name"))?;
+                let name = r["name"].as_str().unwrap_or_default();
                 let id = r["id"].as_str().unwrap().to_owned();
                 PilotEdit::generated_as(&store, name.into(), file, Some(id))
+                    .map(|edits| (PathBuf::from(name), edits))
                     .map_err(|e| io::Error::other(e.to_string()))
             })
         });
@@ -119,7 +118,7 @@ fn run(choice: Option<(PathBuf, Value, bool)>, cx: &mut App) {
             match result {
                 Ok(made) if cx.global::<Session>().quitting.is_none() => {
                     let doc =
-                        made.map(|e| document::recovered(e.source(), e, Default::default(), cx));
+                        made.map(|(name, e)| document::recovered(name, e, Default::default(), cx));
                     if let Some(doc) = doc.or(existing) {
                         let name = doc.read(cx).destination();
                         open_shared_in(doc, &name, None, cx);

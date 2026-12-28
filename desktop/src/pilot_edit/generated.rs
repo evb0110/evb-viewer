@@ -4,12 +4,12 @@
 //! a name, and a crash keeps it for the next start. `name` is where Save As proposes to write it; no file
 //! is there.
 use super::{Error, PilotEdit};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 impl PilotEdit {
     /// A new unsaved document holding a copy of `bytes`, in this document's store.
     #[cfg(test)]
-    pub fn generated(&self, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+    pub fn generated(&self, name: PathBuf, bytes: &std::path::Path) -> Result<PilotEdit, Error> {
         Self::generated_in(self.document.store()?, name, bytes)
     }
 
