@@ -3,15 +3,51 @@
 param([Parameter(Mandatory = $true)][string]$Executable,
       [Parameter(ValueFromRemainingArguments = $true)][string[]]$Keys)
 $ErrorActionPreference = 'Stop'
+$stable = $env:EVB_INSTALLED_UPDATE_CHECK -eq 'true'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
-    $env:EVB_RELEASE_DESKTOP -ne 'rehearsal' -or $env:EVB_RELEASE_DRY_RUN -ne 'true') {
+    (!$stable -and ($env:EVB_RELEASE_DESKTOP -ne 'rehearsal' -or $env:EVB_RELEASE_DRY_RUN -ne 'true'))) {
     throw 'Expected a disposable Windows rehearsal runner'
 }
-$reader = @(Get-Process -Name 'evb-viewer-next' -ErrorAction SilentlyContinue |
+$name = if ($stable) { 'EVB Viewer' } else { 'evb-viewer-next' }
+$reader = @(Get-Process -Name $name -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $Executable -and $_.MainWindowHandle -ne 0 })
 if ($reader.Count -gt 1) { throw 'Multiple installed reader windows' }
 if (!$reader.Count) { Write-Output 0; exit 0 }
 $process = $reader[0]
+if ($process.SessionId -ne (Get-Process -Id $PID).SessionId) { throw 'Wrong reader session' }
+$click = $null
+if ($stable -and $Keys.Count -eq 1 -and $Keys[0].Contains(':')) {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $verb, $label = $Keys[0] -split ':', 2
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    # One request brings the whole tree. Asking each element by itself takes many seconds on Windows on ARM.
+    $cache = New-Object System.Windows.Automation.CacheRequest
+    foreach ($property in 'NameProperty', 'ControlTypeProperty', 'BoundingRectangleProperty') {
+        $cache.Add([System.Windows.Automation.AutomationElement]::$property)
+    }
+    $active = $cache.Activate()
+    try {
+        $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    } finally { $active.Dispose() }
+    if ($verb -eq 'names') {
+        foreach ($element in $nodes) { Write-Output ($element.Cached.ControlType.ProgrammaticName + ' ' + $element.Cached.Name) }
+        exit 0
+    }
+    $target = $null
+    foreach ($element in $nodes) {
+        $text = [string]$element.Cached.Name
+        $role = $element.Cached.ControlType.ProgrammaticName
+        if ($verb -eq 'see' -and $text.Contains($label)) { $target = $element; break }
+        if ($verb -eq 'press' -and $role -eq 'ControlType.Button' -and $text -eq $label) { $target = $element }
+        if ($verb -eq 'tab' -and $role -eq 'ControlType.TabItem' -and ($text -eq $label -or $text.StartsWith("$label,"))) { $target = $element }
+    }
+    if (!$target) { Write-Output 0; exit 0 }
+    if ($verb -eq 'see') { Write-Output $process.Id; exit 0 }
+    # Tab headers and buttons expose geometry even without a selection pattern.
+    $click = $target.Current.BoundingRectangle
+    if ($click.IsEmpty -or $click.Width -le 0 -or $click.Height -le 0) { throw 'Empty reader control' }
+}
 if ($Keys.Count -ne 0) {
     # Hosted runners can paint in a non-interactive session without a foreground
     # window. Post only to this reader's queue. GPUI translates queued keydown
@@ -22,6 +58,8 @@ using System.Runtime.InteropServices;
 using System.Threading;
 public static class ReaderInput {
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point p);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect r);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -45,7 +83,15 @@ public static class ReaderInput {
         Rect r;
         Owner(hwnd, pid);
         if (!GetClientRect(hwnd, out r) || r.Right < 400 || r.Bottom < 300) throw new InvalidOperationException("Reader bounds");
-        int point = (r.Bottom * 3 / 5 << 16) | (r.Right / 2);
+        Click(hwnd, pid, r.Right / 2, r.Bottom * 3 / 5, false);
+    }
+    public static void Click(IntPtr hwnd, int pid, int x, int y, bool screen) {
+        Owner(hwnd, pid);
+        Point p = new Point { X = x, Y = y };
+        Rect r;
+        if ((screen && !ScreenToClient(hwnd, ref p)) || !GetClientRect(hwnd, out r) ||
+            p.X < 0 || p.Y < 0 || p.X >= r.Right || p.Y >= r.Bottom) throw new InvalidOperationException("Outside reader");
+        int point = (p.Y << 16) | p.X;
         Post(hwnd, pid, 0x200, 0, point);
         Post(hwnd, pid, 0x201, 1, point);
         Post(hwnd, pid, 0x202, 0, point);
@@ -78,6 +124,12 @@ public static class ReaderInput {
 }
 '@
     $window = $process.MainWindowHandle
+    if ($null -ne $click) {
+        $dx = if ($verb -eq 'tab') { [Math]::Min(30.0, $click.Width / 2) } else { $click.Width / 2 }
+        [ReaderInput]::Click($window, $process.Id, ($click.Left + $dx), ($click.Top + $click.Height / 2), $true)
+        Write-Output $process.Id
+        exit 0
+    }
     $bindings = @{
         settings = 0xbc; 'select-all' = 0x41; save = 0x53; close = 0x57; quit = 0x51; commit = 0x0d
         up = 0x26; down = 0x28; tab = 0x09; enter = 0x0d; escape = 0x1b; end = 0x23
