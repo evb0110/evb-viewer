@@ -187,13 +187,23 @@ fn same_version(left: &str, right: &str) -> bool {
 }
 
 /// The version at `target`, if exactly that bundle has reported its own start.
-fn reported_start(dir: &Path, target: &Path) -> Option<String> {
-    let ack: Ack = serde_json::from_slice(&fs::read(dir.join(ACK_FILE)).ok()?).ok()?;
-    let installed = installed_version(target)?;
-    (same_version(&ack.version, &installed)
+fn reported_start(dir: &Path, target: &Path) -> Result<Option<String>, Error> {
+    let path = dir.join(ACK_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !is_left(&path)? => return Ok(None),
+        Err(e) => return Err(Error::io("reading launch acknowledgement", e)),
+    };
+    let (Ok(ack), Some(installed)) = (
+        serde_json::from_slice::<Ack>(&bytes),
+        installed_version(target),
+    ) else {
+        return Ok(None);
+    };
+    Ok((same_version(&ack.version, &installed)
         && ack.code_hash.is_some()
         && ack.code_hash == code_hash(target))
-    .then_some(installed)
+    .then_some(installed))
 }
 
 fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -574,6 +584,12 @@ impl Session {
         reason: Option<Reason>,
         detail: Option<String>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "fixture")]
+        if phase == Phase::Committed
+            && std::env::var_os(fixture::STOP_ENV).is_some_and(|value| value == "fail-committed")
+        {
+            return Err(Error::new(Reason::Io, "failed commit write"));
+        }
         let next = Journal {
             phase,
             reason,
@@ -609,7 +625,11 @@ impl Session {
         // Whatever keeps the target from opening says nothing about another app.
         if let Some(launcher) = relaunch
             && (self.asked_by_another()
-                || matches!(outcome, Outcome::NotApplied { .. }) && self.can_replace())
+                || matches!(outcome, Outcome::NotApplied { .. })
+                    && self.can_replace()
+                    && self
+                        .verify_version(&self.journal.target, &self.journal.old_version)
+                        .is_ok())
         {
             self.relaunch(launcher);
         }
@@ -670,11 +690,11 @@ impl Session {
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
-            let other = self.asked_by_another()
-                && wait_until(timeouts.app_exit, timeouts.poll, || {
-                    self.app.and_then(image).is_none()
-                });
-            return self.not_applied(error.reason, error.detail, other.then_some(launcher));
+            let other = self.asked_by_another();
+            let exited = wait_until(timeouts.app_exit, timeouts.poll, || {
+                self.app.and_then(image).is_none() && (other || bundle_idle(&target))
+            });
+            return self.not_applied(error.reason, error.detail, exited.then_some(launcher));
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
@@ -756,8 +776,16 @@ impl Session {
             let elapsed = started.elapsed();
             // First whether it has ended: it can leave its word right before that.
             let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
-            if reported_start(&self.dir, &target)
-                .is_some_and(|started| same_version(&started, &self.journal.new_version))
+            let started = match reported_start(&self.dir, &target) {
+                Ok(started) => started,
+                Err(error) => {
+                    return Outcome::Pending {
+                        phase: self.journal.phase,
+                        detail: error.detail,
+                    };
+                }
+            };
+            if started.is_some_and(|started| same_version(&started, &self.journal.new_version))
                 || electron
                     .as_mut()
                     .is_some_and(|process| process.has_run_for(timeouts.stays_up))
@@ -1034,7 +1062,8 @@ fn recover_with(
             let (settled, other) = settled_versions(journal);
             let version = match installed_version(&journal.target) {
                 Some(found) if !same_version(&found, settled) => {
-                    if reported_start(dir, &journal.target).as_ref() != Some(&found) {
+                    if reported_start(dir, &journal.target).ok().flatten().as_ref() != Some(&found)
+                    {
                         return Ok(Recovery::Pending {
                             phase: journal.phase,
                         });
@@ -1077,9 +1106,21 @@ fn recover_with(
     // The installed version itself says that it runs, so the previous one is no
     // longer needed once the whole bundle has passed its check too. It may be
     // another version than this transaction brought. In doubt both stay.
-    if !matches!(journal.phase, Phase::Verified | Phase::Committed)
-        && !is(&at_target, &journal.old_version)
-        && let Some(started) = reported_start(dir, &journal.target)
+    let started = if matches!(journal.phase, Phase::Verified | Phase::Committed)
+        || is(&at_target, &journal.old_version)
+    {
+        None
+    } else {
+        match reported_start(dir, &journal.target) {
+            Ok(started) => started,
+            Err(_) => {
+                return Ok(Recovery::Pending {
+                    phase: journal.phase,
+                });
+            }
+        }
+    };
+    if let Some(started) = started
         && policy()
             .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
             .is_ok()
