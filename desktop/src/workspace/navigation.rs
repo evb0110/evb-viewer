@@ -320,6 +320,53 @@ mod tests {
     }
 
     #[test]
+    fn a_footnote_below_the_link_survives_the_indicator_advancing() {
+        for mode in [ViewMode::Single, ViewMode::Facing] {
+            let rows = Rows { mode, total: 20 };
+            let link = at(9);
+            let note = Position {
+                page: 11,
+                point: Some([80., 40.]),
+                ..link
+            };
+            let stack = [(at(1), Distance::Far), (link, Distance::Any)];
+            assert_eq!(prior(&stack, note, rows), Some(1));
+            assert_eq!(prior(&stack, Position { page: 11, ..link }, rows), Some(0));
+            assert_eq!(prior(&[(link, Distance::Far)], note, rows), None);
+            for settled in [false, true] {
+                let mut h = History::default();
+                h.initial(1, at(1));
+                h.explicit_jump(1, link, rows);
+                if settled {
+                    h.settle(1, note, rows, Distance::Far);
+                }
+                assert_eq!(h.step(1, Step::Back, note, rows), Some(link));
+                h.initial(1, link);
+                assert_eq!(h.step(1, Step::Forward, link, rows), Some(note));
+            }
+        }
+    }
+
+    #[test]
+    fn following_the_return_link_before_settle_keeps_both_starts() {
+        let rows = single(20);
+        let link = at(8);
+        let note = Position {
+            page: 9,
+            point: Some([80., 30.]),
+            ..link
+        };
+        let mut h = History::default();
+        h.initial(1, at(7));
+        h.explicit_jump(1, link, rows);
+        h.explicit_jump(1, note, rows);
+        h.settle(1, link, rows, Distance::Far);
+        assert_eq!(h.step(1, Step::Back, link, rows), Some(note));
+        h.initial(1, note);
+        assert_eq!(h.step(1, Step::Back, note, rows), Some(link));
+    }
+
+    #[test]
     fn stepping_through_search_hits_remembers_one_start_but_other_jumps_keep_each_stop() {
         let mut hits = History::default();
         hits.initial(1, at(1));

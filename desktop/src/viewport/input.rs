@@ -1332,6 +1332,94 @@ mod pointer_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn footnote_round_trip(
+        cx: &mut gpui::TestAppContext,
+        mode: crate::layout::ViewMode,
+        dest: usize,
+    ) {
+        let (dir, view, cx) = editable_tab("footnote", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.set_view_mode(mode);
+                v.set_continuous(true);
+                v.zoom = super::Zoom::Manual(1.5);
+                v.jump(1);
+                v.scroll.left = 0.;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let notch = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.on_wheel(
+                        &gpui::ScrollEvent {
+                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-24.))),
+                            touch_phase: gpui::TouchPhase::Started,
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                })
+            });
+            cx.run_until_parked();
+        };
+        notch(cx);
+        let start = cx.update(|_, cx| view.update(cx, |v, cx| {
+            let doc = v.document.as_mut().unwrap();
+            let place = doc.text.placement(1).unwrap();
+            doc.text = linked_page(json!([{"subtype":"Link","id":"footnote","rect":[100,680,150,720],"dest":[dest,{"name":"XYZ"},0,64,null]}]));
+            doc.text.place(std::iter::once(place));
+            cx.notify();
+            let [a, _, _, d, x, y] = place.matrix;
+            point(px((a * 110. + x) as f32), px((d * 700. + y) as f32))
+        }));
+        cx.run_until_parked();
+        let position = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scroll);
+        let link = position(cx);
+        cx.simulate_click(start, Modifiers::none());
+        cx.run_until_parked();
+        let landing = position(cx);
+        assert!(
+            landing.top > link.top + 400.,
+            "link must move to the footnote"
+        );
+        notch(cx);
+        let note = position(cx);
+        assert!(note.top > landing.top);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        for (direction, expected) in [
+            (gpui::NavigationDirection::Back, link),
+            (gpui::NavigationDirection::Forward, note),
+        ] {
+            cx.simulate_mouse_down(start, MouseButton::Navigate(direction), Modifiers::none());
+            cx.run_until_parked();
+            let actual = position(cx);
+            assert!(
+                (actual.top - expected.top).abs() < 1. && (actual.left - expected.left).abs() < 1.,
+                "{direction:?}: {actual:?} expected {expected:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zoomed_same_page_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Single, 0);
+    }
+
+    #[gpui::test]
+    fn next_page_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Single, 1);
+    }
+
+    #[gpui::test]
+    fn facing_footnote_after_scrolling(cx: &mut gpui::TestAppContext) {
+        footnote_round_trip(cx, crate::layout::ViewMode::Facing, 0);
+    }
+
     #[gpui::test]
     fn link_tab_clicks_keep_the_place_and_side_buttons_step_through_history(
         cx: &mut gpui::TestAppContext,
