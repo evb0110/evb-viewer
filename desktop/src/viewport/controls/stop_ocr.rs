@@ -263,7 +263,7 @@ mod tests {
         };
         let (dir, view, cx) = editable_tab("stopped-save-as", cx);
         let (scopes, turn) = admitted(&view, cx);
-        scopes.clear();
+        scopes.revoke_session("reader");
         view.update_in(cx, |viewer, window, cx| {
             let _ = viewer.agent_action_for_turn(
                 "file.save_as",
@@ -318,7 +318,7 @@ mod tests {
         });
         assert!(asking(&view, cx));
         if stop {
-            scopes.clear();
+            scopes.revoke_session("reader");
             view.update_in(cx, |viewer, window, cx| {
                 viewer.stop_ocr_and_go_on(window, cx)
             });
@@ -584,7 +584,7 @@ mod tests {
             });
             assert!(asking(&view, cx));
             if stop {
-                scopes.clear();
+                scopes.revoke_session("reader");
             } else {
                 highlight(&view, cx);
             }
@@ -627,10 +627,10 @@ mod tests {
             if bookmark {
                 viewer.type_bookmark_title("Pending title", window, cx);
             } else {
-                let mut note =
+                let note =
                     crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                note.text = "Pending note".into();
-                viewer.type_note_for_test(note, cx);
+                viewer.restore_note_for_test(note, cx);
+                viewer.type_note_for_test("Pending note", cx);
             }
         });
         cx.run_until_parked();
@@ -665,10 +665,10 @@ mod tests {
         use crate::viewport::tab::tests::PAGE;
         let (dir, view, cx) = editable_tab("scoped-save-as-preparation", cx);
         view.update_in(cx, |viewer, _, cx| {
-            let mut note =
+            let note =
                 crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-            note.text = "Prepared note".into();
-            viewer.type_note_for_test(note, cx);
+            viewer.restore_note_for_test(note, cx);
+            viewer.type_note_for_test("Prepared note", cx);
         });
         cx.run_until_parked();
         let (_scopes, turn) = admitted(&view, cx);

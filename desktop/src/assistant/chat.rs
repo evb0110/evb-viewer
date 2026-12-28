@@ -731,7 +731,7 @@ impl Chats {
                 text: text.into(),
                 ..Outgoing::default()
             },
-            shown: vec![(text.into(), images)],
+            shown: vec![(text.into(), images, None)],
             instance,
             window: stale_window,
             guard,
