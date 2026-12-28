@@ -186,11 +186,9 @@ export function getViewportVisibilityFromLayout(
     if (resolvedFirst === null || resolvedLast === null) {
         return null;
     }
-    const resolvedMost =
-        resolvedLast === totalPages &&
-        atDocumentEnd(container.scrollTop + physicalScrollOrigin, container.clientHeight, getLayoutContentHeight(metrics))
-            ? resolvedLast
-            : (mostVisiblePage ?? mostVerticalPage);
+    const resolvedMost = atDocumentEnd(container.scrollTop + physicalScrollOrigin, container.clientHeight, getLayoutContentHeight(metrics))
+        ? requirePageNumber(totalPages)
+        : (mostVisiblePage ?? mostVerticalPage);
     return {
         range: {
             start: requirePageNumber(clamp(resolvedFirst, 1, totalPages), totalPages),
@@ -276,8 +274,8 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
             }
 
             const visible = collectVisiblePageMetrics(container);
-            if (visible.range?.end === totalPages && atDocumentEnd(container.scrollTop, container.clientHeight, container.scrollHeight)) {
-                visible.mostVisiblePage = visible.range.end;
+            if (atDocumentEnd(container.scrollTop, container.clientHeight, container.scrollHeight)) {
+                visible.mostVisiblePage = requirePageNumber(totalPages);
             }
             return {
                 range: visible.range

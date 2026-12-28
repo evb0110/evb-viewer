@@ -313,12 +313,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         getGeometryRevision: options.getGeometryRevision,
         resolveIndicatorPage: (anchor, previousPage) => {
             const container = options.viewerContainer.value;
-            // A tap can end a command without moving off its clamped destination.
             if (
                 jumpLanding &&
                 jumpLanding.documentRevision === options.getDocumentRevision() &&
-                jumpLanding.left === container?.scrollLeft &&
-                jumpLanding.top === container.scrollTop
+                jumpLanding.page <= options.numPages.value
             ) {
                 return jumpLanding.page;
             }
@@ -451,7 +449,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             };
         },
         onPositionCommitted: (commit) => {
-            jumpLanding = commit.intentKind === 'relayout' || commit.intentKind === 'user-scroll' ? null : commit;
+            // Relayout moves the same destination to new physical coordinates.
+            if (commit.intentKind !== 'relayout' || jumpLanding) {
+                jumpLanding = commit.intentKind === 'user-scroll' ? null : commit;
+            }
             options.onViewportPositionCommitted?.(commit);
         },
         // The point is placed again only when the released layout moved it
@@ -1012,6 +1013,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 ? resolveAnchorForViewport(snapshot, toBoundedPageNumber(viewportAuthority.currentPage.value))
                 : getRequestAnchor(undefined, options.currentPage.value));
         if (!holdOpeningTicket) {
+            // Taps also interrupt navigation. Only movement releases the landing.
+            if (jumpLanding && container && (jumpLanding.left !== container.scrollLeft || jumpLanding.top !== container.scrollTop)) {
+                jumpLanding = null;
+            }
             viewportAuthority.observeUserScroll(anchor);
         }
         if (container && observeWritePort) {
