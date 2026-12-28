@@ -6,7 +6,7 @@
 use crate::job_source::Source as HostSource;
 use crate::ocr_layer::{
     ocr_text_layer_to_source_batched, parse_ocr_page_layer,
-    visibility::{evb_ocr_strip_increment_json_from_source, OcrTextVisibilitySession},
+    visibility::{evb_ocr_strip_increment_json_from_source, OcrTextVisibilitySession, ScanRegions},
 };
 pub use crate::ocr_layer_contents::StripHiddenText;
 use crate::pdf_source::viewer::ViewerSourceSession;
@@ -123,6 +123,7 @@ pub struct PageVisibility {
     pub uncertain: Option<String>,
     pub unsupported: Option<String>,
     pub image_coverage: f64,
+    pub scans: Option<ScanRegions>,
     pub bitonal_image_coverage: f64,
 }
 
@@ -244,6 +245,7 @@ pub struct ExistingText {
     /// characters have no known meaning, or 0 when the lost part has no count
     /// (damaged content).
     pub unreadable: Option<usize>,
+    pub uncovered_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +323,7 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                 uncertain: p.uncertain,
                 unsupported: p.unsupported,
                 image_coverage: p.image_coverage,
+                scans: p.scans,
                 bitonal_image_coverage: p.bitonal_image_coverage,
             })
             .collect())
@@ -360,6 +363,14 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     /// returned as such. Pages whose probe fails, returns `null`, or reports
     /// unsupported `/ActualText` are omitted (distinct from an empty page).
     pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, ExistingText>> {
+        self.probe_page_texts_with_scans(page_numbers, &HashMap::new())
+    }
+
+    pub fn probe_page_texts_with_scans(
+        &mut self,
+        page_numbers: &[u32],
+        scans: &HashMap<u32, ScanRegions>,
+    ) -> Result<HashMap<u32, ExistingText>> {
         let options = TextOptions {
             text_box: TextBox::Media,
             // A note on a scan says nothing about the scan under it.
@@ -393,6 +404,10 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                         page_number,
                         ExistingText {
                             text: concat_text_items(&content),
+                            uncovered_scan: !content.has_unmapped_text
+                                && scans
+                                    .get(&page_number)
+                                    .is_some_and(|s| s.uncovered(&content)),
                             unreadable: content
                                 .has_unmapped_text
                                 .then_some(content.unmapped_glyphs),
@@ -830,6 +845,24 @@ fn collect_painted_boxes<S: ByteSource>(
     }
 }
 
+impl ScanRegions {
+    // Compare in the unrotated crop box during the existing census. Only
+    // selected pages need the displayed boxes for duplicate suppression.
+    fn uncovered(&self, content: &TextContentResponse) -> bool {
+        let page = PageQueryResponse {
+            view: self.view,
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let boxes = project_painted_boxes(&page, content).unwrap_or_default();
+        self.images.iter().any(|[l, t, r, b]| {
+            !boxes
+                .iter()
+                .any(|[x, y, u, v]| x < r && u > l && y < b && v > t)
+        })
+    }
+}
+
 fn project_painted_boxes(
     page: &PageQueryResponse,
     content: &TextContentResponse,
@@ -860,11 +893,9 @@ fn project_painted_boxes(
         if content.has_unmapped_text && !item.str.contains(char::is_alphanumeric) {
             continue;
         }
-        let Some([ta, tb, tc, td, te, tf]) = item.transform else {
-            continue;
-        };
+        let [ta, tb, tc, td, te, tf] = item.transform?;
         if ![ta, tb, tc, td, te, tf].into_iter().all(f64::is_finite) {
-            continue;
+            return None;
         }
         let sx = ta.hypot(tb);
         let sy = tc.hypot(td);
@@ -886,7 +917,7 @@ fn project_painted_boxes(
             finite_pos(item.height).unwrap_or(if sy > 0.0 { sy } else { sx })
         };
         if !(advance > 0.0 && cross > 0.0) {
-            continue;
+            return None;
         }
         let raw_ascent = finite_metric(style.and_then(|s| s.ascent));
         let raw_descent = finite_metric(style.and_then(|s| s.descent));

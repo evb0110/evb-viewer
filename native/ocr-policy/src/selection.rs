@@ -9,6 +9,8 @@ pub struct Visibility {
     pub uncertain: Option<String>,
     pub unsupported: Option<String>,
     pub image_coverage: f64,
+    #[serde(skip)]
+    pub uncovered_scan: bool,
     pub bitonal_image_coverage: f64,
 }
 
@@ -130,7 +132,9 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
     if v.painted_text
         && !v.hidden_text
         && v.uncertain.is_none()
-        && ((v.bitonal_image_coverage >= 0.15 && n <= 40) || (v.image_coverage >= 0.45 && n <= 300))
+        && (v.uncovered_scan
+            || (v.bitonal_image_coverage >= 0.15 && n <= 40)
+            || (v.image_coverage >= 0.45 && n <= 300))
     {
         NoText
     } else {

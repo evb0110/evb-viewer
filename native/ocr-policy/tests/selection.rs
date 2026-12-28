@@ -325,3 +325,20 @@ fn replacing_foreign_ocr_on_a_numbered_scan_keeps_the_folio_box() {
         }
     }
 }
+
+#[test]
+fn a_scan_beside_typed_text_needs_the_positions_of_the_existing_words() {
+    for policy in [Policy::MissingOnly, Policy::ReplaceAll] {
+        let mut input: SelectionInput = serde_json::from_value(json!({
+            "pages": [{"pageNumber": 1, "languages": ["eng"]}],
+            "supersessionPolicy": policy,
+            "visibility": {"1": {"paintedText": true, "imageCoverage": 0.5}},
+            "texts": {"1": "Long typeset commentary. ".repeat(20)},
+        }))
+        .unwrap();
+        input.visibility.get_mut(&1).unwrap().uncovered_scan = true;
+        let result = select(input);
+        assert!(result.pages.is_empty());
+        assert!(result.warnings[0].contains("painted-text geometry probe was unavailable"));
+    }
+}

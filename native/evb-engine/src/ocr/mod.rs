@@ -1154,36 +1154,47 @@ fn run_existing_text_selection(
     diagnostics: &mut MessageCollector<OcrDiagnostic>,
 ) -> Result<(Vec<PolicyPageRequest>, PageOutcomes)> {
     let page_numbers: Vec<u32> = requested.iter().map(|p| p.page_number).collect();
-    let visibility_map: HashMap<u32, Visibility> = match pdf.inspect_text_visibility(&page_numbers)
-    {
-        Ok(pages) => pages
-            .into_iter()
-            .map(|p: PageVisibility| {
-                (
-                    p.page_number,
-                    Visibility {
-                        evb_ocr_layer: p.evb_ocr_layer,
-                        painted_text: p.painted_text,
-                        hidden_text: p.hidden_text,
-                        uncertain: p.uncertain,
-                        unsupported: p.unsupported,
-                        image_coverage: p.image_coverage,
-                        bitonal_image_coverage: p.bitonal_image_coverage,
-                    },
-                )
-            })
-            .collect(),
-        Err(error) => {
-            warnings.push(format!(
-                "OCR text visibility inspection failed; using conservative defaults: {error}"
-            ));
-            HashMap::new()
-        }
-    };
+    let mut scans = HashMap::new();
+    let mut visibility_map: HashMap<u32, Visibility> =
+        match pdf.inspect_text_visibility(&page_numbers) {
+            Ok(pages) => pages
+                .into_iter()
+                .map(|p: PageVisibility| {
+                    if let Some(regions) = p.scans {
+                        scans.insert(p.page_number, regions);
+                    }
+                    (
+                        p.page_number,
+                        Visibility {
+                            evb_ocr_layer: p.evb_ocr_layer,
+                            painted_text: p.painted_text,
+                            hidden_text: p.hidden_text,
+                            uncertain: p.uncertain,
+                            unsupported: p.unsupported,
+                            image_coverage: p.image_coverage,
+                            uncovered_scan: false,
+                            bitonal_image_coverage: p.bitonal_image_coverage,
+                        },
+                    )
+                })
+                .collect(),
+            Err(error) => {
+                warnings.push(format!(
+                    "OCR text visibility inspection failed; using conservative defaults: {error}"
+                ));
+                HashMap::new()
+            }
+        };
 
     let mut texts = HashMap::new();
     let mut unreadable = HashMap::new();
-    for (page, existing) in pdf.probe_page_texts(&page_numbers).unwrap_or_default() {
+    for (page, existing) in pdf
+        .probe_page_texts_with_scans(&page_numbers, &scans)
+        .unwrap_or_default()
+    {
+        if let Some(vis) = visibility_map.get_mut(&page) {
+            vis.uncovered_scan = existing.uncovered_scan;
+        }
         texts.insert(page, existing.text);
         if let Some(count) = existing.unreadable {
             unreadable.insert(page, count);

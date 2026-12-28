@@ -1630,3 +1630,35 @@ fn ocr_reports_every_page_without_recognized_text_including_empty_pages() {
         );
     }
 }
+
+#[test]
+fn a_scanned_letter_beside_long_typed_notes_is_selected() {
+    use OcrSupersessionPolicy::{MissingOnly, ReplaceAll};
+    let notes = "BT /F 11 Tf 30 740 Td 16 TL ".to_owned()
+        + &"(The committee met on the first Monday to examine the original letter.) Tj T* "
+            .repeat(8)
+        + "ET";
+    for (height, bottom, expected) in [
+        (396, 0, OcrOutcome::Selected),
+        (198, 0, OcrOutcome::Selected),
+        (197, 0, OcrOutcome::NoPagesToProcess),
+        (396, 396, OcrOutcome::NoPagesToProcess),
+    ] {
+        let content = format!("q 612 0 0 {height} 0 {bottom} cm /I Do Q\n{notes}");
+        let pdf = image_page_pdf(&[("I", 612, 396)], &content, None);
+        for policy in [MissingOnly, ReplaceAll] {
+            let host = MemoryHost::new(vec![pdf.clone()], 1);
+            let mut options = incomplete_text_options(policy, true);
+            if policy == MissingOnly {
+                options.pages = OcrPageSelection::Pages {
+                    pages: vec![OcrPageRequest {
+                        page_number: 1,
+                        languages: vec!["eng".into()],
+                    }],
+                };
+            }
+            let report = run(&host, &options).unwrap();
+            assert_eq!(report.outcome, expected, "{policy:?} {height} {bottom}");
+        }
+    }
+}
