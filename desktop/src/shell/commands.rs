@@ -909,11 +909,8 @@ impl Action {
                 focus.pdf,
                 !composing && !focus.saving && (!focus.exporting || focus.exporting_docx),
             ),
-            Reader(Print | PrintCurrentPage)
-            | ExportPdf
-            | ExportImages
-            | ExportTiff
-            | ConvertDjvu => (
+            ExportPdf => (focus.pdf, !composing && !focus.exporting && !focus.saving),
+            Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
                 !composing && !focus.exporting && !focus.saving,
             ),

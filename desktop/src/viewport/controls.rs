@@ -2487,7 +2487,10 @@ impl Viewer {
     ) -> ui::MenuItem<Choice> {
         // With no page selected a crop is for the page it is drawn on, not for the current page.
         // Export also needs the explicit selection, since no checks means all pages.
-        let pages = if matches!(action, Action::Reader(Command::Crop) | Action::ExportPdf) {
+        let pages = if matches!(
+            action,
+            Action::Reader(Command::Crop) | Action::ExportPdf | Action::ConvertDjvu
+        ) {
             self.selected_page_targets()
         } else {
             pages

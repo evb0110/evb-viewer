@@ -342,13 +342,12 @@ impl Export {
         selected.sort_unstable();
         let slots = indices.map(|slot| slot.map(|i| usize::from(self.pages[i] != selected[0])));
         // A literal copy must not depend on a stricter subset rewrite just for its preview.
-        let ordinal =
-            if source.components.is_none() && !layout.rewrites(self.pages.len(), source.total) {
-                number
-            } else {
-                self.pages = selected;
-                1
-            };
+        let ordinal = if !layout.rewrites(self.pages.len(), source.total) {
+            number
+        } else {
+            self.pages = selected;
+            1
+        };
         let (pdf, _) = self.selected_pdf(source, snapshot, layout.extras, stop, &mut |_, _| {})?;
         if !layout.imposed() && !layout.marks {
             let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
@@ -434,10 +433,9 @@ impl Export {
     ) -> super::Outcome {
         let result = (|| {
             let (source, snapshot) = source.layout_input(stop)?;
-            let warn = source.components.is_none()
-                && (layout.rewrites(self.pages.len(), source.total)
-                    || snapshot.edited
-                    || !source.originals.is_empty())
+            let warn = (layout.rewrites(self.pages.len(), source.total)
+                || snapshot.edited
+                || !source.originals.is_empty())
                 && snapshot.signature_warning(stop)?;
             let (file, mut report) =
                 self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
@@ -750,49 +748,6 @@ mod tests {
         assert!(
             matches!(result,super::super::Outcome::Warning(warning) if warning.line.contains("copy.pdf"))
         );
-    }
-
-    #[test]
-    #[ignore = "requires evb-engine beside the test executable"]
-    fn export_pdf_preserves_lost_text_notice_after_imposition() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let path = super::super::tests::fixture_source(&root, "djvu/sources/search-marker.djvu")
-            .destination;
-        let mut bytes = fs::read(&path).unwrap();
-        let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
-        bytes[at + 3] = b'a';
-        fs::write(&path, bytes).unwrap();
-        let mut source = super::super::tests::local_source(&root, path);
-        source.total = 1;
-        let strings = crate::shell::catalog::Strings::default();
-        for paper in [Paper::Original, Paper::A4] {
-            let copy = source
-                .choose_copy(
-                    std::time::SystemTime::now(),
-                    root.join(format!("converted-{}.pdf", paper == Paper::A4)),
-                    &strings,
-                )
-                .unwrap();
-            let request = Export {
-                pages: vec![1],
-                format: Format::Pdf,
-                conversion: Conversion::CompactBalanced,
-                bookmarks: false,
-            };
-            let result = request.save_layout(
-                PdfLayout {
-                    paper,
-                    ..Default::default()
-                },
-                source.clone(),
-                copy,
-                &Stop::default(),
-                &strings,
-                &mut |_, _| {},
-            );
-            assert!(matches!(result,super::super::Outcome::Saved{text_lost,..} if text_lost==[1]));
-        }
     }
 
     #[test]

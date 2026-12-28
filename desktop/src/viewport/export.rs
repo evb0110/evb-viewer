@@ -665,8 +665,10 @@ impl Viewer {
             );
         }
         if let Some(path) = reveal.clone() {
-            // Offer to open the saved file alongside the source.
-            if !self.extraction_notice() {
+            // Offer to open the saved file alongside the source, unless it is already open here.
+            if !self.extraction_notice()
+                && !self.document.as_ref().is_some_and(|doc| doc.path == path)
+            {
                 let open_path = path.clone();
                 item = item.action(
                     ToastAction::new(
@@ -1244,9 +1246,7 @@ impl Viewer {
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
-        let stem = if let Some(layout) = layout
-            && (source.components.is_none() || layout.imposed())
-        {
+        let stem = if let Some(layout) = layout {
             let key = if layout.print.layout != crate::layout::ViewMode::Single {
                 "print.layoutFacing"
             } else if layout.imposed() || layout.marks {
@@ -1273,13 +1273,13 @@ impl Viewer {
             let Some(id) = self.suspend_pdf(None, window, cx) else {
                 return;
             };
-            if self.pane_visible {
-                window.focus(&self.focus, cx);
-            }
             Some(id)
         } else {
             None
         };
+        if (layout.is_some() || format == output::Format::Pdf) && self.pane_visible {
+            window.focus(&self.focus, cx);
+        }
         let stop = Stop::default();
         let (abort, registration) = futures::future::AbortHandle::new_pair();
         self.export.running = Some((Running::Choosing(stop.clone(), format, abort), 0, count));
@@ -1479,7 +1479,8 @@ impl Viewer {
                         ));
                         detail = message.detail;
                         let retry = match format {
-                            output::Format::Pdf => Action::ExportPdf,
+                            output::Format::Pdf if layout.is_some() => Action::ExportPdf,
+                            output::Format::Pdf => Action::ConvertDjvu,
                             output::Format::MultipageTiff => Action::ExportTiff,
                             _ => Action::ExportImages,
                         };
@@ -3274,6 +3275,387 @@ print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=da
                 assert_eq!(bytes, fs::read(&book).unwrap());
             }
         }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[gpui::test]
+    fn djvu_banner_opens_small_convert_dialog_and_hides_export_pdf(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            commands::{Action, Focus},
+            menus::{self, MenuContext},
+        };
+        use crate::ui::tokens;
+        use gpui::{Modifiers, px, size};
+
+        let (dir, view, cx) = editable_tab("djvu-banner-small-dialog", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.become_djvu_for_test(cx);
+        });
+        cx.run_until_parked();
+
+        // Export PDF is PDF-only; Convert to PDF replaces it in menus for DjVu.
+        cx.update(|window, cx| {
+            let focus: Focus = view.read(cx).focus_state(window, cx);
+            assert!(!focus.pdf);
+            assert!(
+                !Action::ExportPdf.state(focus).visible,
+                "Export PDF must be hidden on DjVu"
+            );
+            assert!(
+                Action::ConvertDjvu.state(focus).visible
+                    && Action::ConvertDjvu.state(focus).enabled,
+                "Convert to PDF must be available on DjVu"
+            );
+            let strings = &cx.global::<Settings>().active.strings;
+            let file_actions = |focus: Focus| -> Vec<Action> {
+                let menus = menus::build(
+                    MenuContext {
+                        focus,
+                        has_window: true,
+                        is_mac: false,
+                        text_edit: None,
+                        scan_undo: false,
+                        scan_redo: false,
+                        updates_supported: false,
+                        recent: vec![],
+                        move_targets: vec![],
+                        merge_targets: vec![],
+                        has_other_windows: false,
+                    },
+                    strings,
+                );
+                let file = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.file"))
+                    .expect("File menu");
+                file.items
+                    .iter()
+                    .filter_map(|item| match item {
+                        gpui::MenuItem::Action { action, .. } => {
+                            Action::from_gpui_action(action.as_ref())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let djvu_file = file_actions(focus);
+            assert!(djvu_file.contains(&Action::ConvertDjvu));
+            assert!(!djvu_file.contains(&Action::ExportPdf));
+            let pdf_file = file_actions(Focus { pdf: true, ..focus });
+            assert!(pdf_file.contains(&Action::ExportPdf));
+            assert!(!pdf_file.contains(&Action::ConvertDjvu));
+        });
+
+        // Clicking ExportPdf directly on DjVu does not open a dialog.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.open_output(Action::ExportPdf, window, cx);
+            assert!(
+                viewer.output_dialog_ids_for_test().is_none(),
+                "ExportPdf must not open on a DjVu document"
+            );
+        });
+
+        // Clicking the DjVu banner button opens the small Convert DjVu to PDF window.
+        let banner_btn = cx
+            .debug_bounds("djvu-banner-convert")
+            .expect("DjVu banner Convert button");
+        cx.simulate_click(banner_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("djvu-convert-meta").is_some());
+        assert!(cx.debug_bounds("dialog-button-0").is_some());
+        assert!(cx.debug_bounds("dialog-button-1").is_some());
+        assert!(
+            cx.debug_bounds("dialog-button-2").is_none(),
+            "DjVu Convert dialog must not show the PDF Export Print-this-layout button"
+        );
+        let body = cx.debug_bounds("dialog-body").expect("dialog body");
+        assert!(
+            f32::from(body.size.width) <= tokens::MODAL_MAX_WIDTH + 1.0,
+            "DjVu Convert dialog must keep its compact width, got {:?}",
+            body.size.width
+        );
+        cx.read(|cx| {
+            let ids = view
+                .read(cx)
+                .output_dialog_ids_for_test()
+                .expect("DjVu Convert dialog open");
+            assert!(
+                !ids.iter()
+                    .any(|id| id == "Layout" || id == "Paper" || id == "PrintLayout"),
+                "unexpected PDF layout rows in DjVu Convert: {ids:?}"
+            );
+            assert!(ids.iter().any(|id| id == "Conversion"));
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn djvu_banner_conversion_opens_optimized_pdf_and_handles_range_replace_cancel_and_open_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{Opened, Source, TabSeed};
+        use crate::workspace::session::{Session, tests::test_session};
+        use gpui::{Modifiers, px, size};
+
+        cx.executor().allow_parking();
+        let base = crate::store::testing::scratch("djvu-banner-real");
+        let djvu_path = base.join("sample.djvu");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu"),
+            &djvu_path,
+        )
+        .unwrap();
+        let store = crate::store::Store::open(&base.join("store")).unwrap();
+        let (options, readers) = cx.update(|cx| {
+            let options = test_session(cx);
+            cx.global_mut::<Session>().store = Some(store);
+            let readers = cx.global::<Session>().readers.clone();
+            (options, readers)
+        });
+        let opened = Opened::open(djvu_path.clone(), None, readers.clone(), None).unwrap();
+        let (viewer, view) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options,
+                TabSeed {
+                    tab_id: Some("tab-djvu-real".into()),
+                    initial: Some(Ok(opened)),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        view.simulate_resize(size(px(1280.), px(800.)));
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+
+        let reopen_djvu = |viewer: &gpui::Entity<Viewer>,
+                           view: &mut gpui::VisualTestContext,
+                           page: usize,
+                           zoom: f64| {
+            let opened = Opened::open(djvu_path.clone(), None, readers.clone(), None).unwrap();
+            viewer.update_in(view, |v, _, cx| {
+                v.release(cx);
+                v.accept(opened, cx);
+                v.zoom = super::super::Zoom::Manual(zoom);
+                v.jump(page);
+                cx.notify();
+            });
+            view.run_until_parked();
+        };
+
+        let click_banner_and_wait_meta = |view: &mut gpui::VisualTestContext| {
+            let banner = view
+                .debug_bounds("djvu-banner-convert")
+                .expect("DjVu banner Convert button");
+            view.simulate_click(banner.center(), Modifiers::none());
+            view.run_until_parked();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if view.read(|cx| viewer.read(cx).output_dialog_djvu_ready_for_test()) {
+                    break;
+                }
+                std::thread::yield_now();
+                view.run_until_parked();
+            }
+            assert!(
+                view.read(|cx| viewer.read(cx).output_dialog_djvu_ready_for_test()),
+                "DjVu metadata should finish loading"
+            );
+        };
+
+        let wait_until_idle = |view: &mut gpui::VisualTestContext| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                if !view.read(|cx| viewer.read(cx).exporting()) {
+                    break;
+                }
+                std::thread::yield_now();
+                view.run_until_parked();
+            }
+            view.run_until_parked();
+            assert!(!view.read(|cx| viewer.read(cx).exporting()));
+        };
+
+        // 1. Full conversion from the banner: opens PDF in same tab, keeps page & zoom, runs optimize.
+        // browser-tiff-5-pages.djvu pages are 512 px @ 300 DPI (~123 pt), so 5.0× fills the pane.
+        viewer.update_in(view, |v, _, cx| {
+            v.zoom = super::super::Zoom::Manual(5.0);
+            v.jump(3);
+            cx.notify();
+        });
+        view.run_until_parked();
+        view.read(|cx| assert_eq!(viewer.read(cx).page, 3));
+        click_banner_and_wait_meta(view);
+        assert!(view.debug_bounds("dialog-button-2").is_none());
+        let convert_btn = view
+            .debug_bounds("dialog-button-1")
+            .expect("Convert button");
+        view.simulate_click(convert_btn.center(), Modifiers::none());
+        view.run_until_parked();
+        assert!(view.did_prompt_for_new_path());
+        let out_all = base.join("all.pdf");
+        view.simulate_new_path_selection(|_| Some(out_all.clone()));
+        wait_until_idle(view);
+        view.read(|cx| {
+            let v = viewer.read(cx);
+            let doc = v.document.as_ref().expect("converted PDF open");
+            assert!(
+                matches!(doc.source, Source::Pdf(_)),
+                "tab must switch to the converted PDF"
+            );
+            assert_eq!(doc.path, out_all);
+            assert_eq!(doc.pages.len(), 5);
+            assert_eq!(v.page, 3);
+            assert_eq!(v.zoom, super::super::Zoom::Manual(5.0));
+            let toast = v.export_toast("t", &viewer, cx).expect("saved toast");
+            assert!(
+                !toast.actions.iter().any(|a| a.id.as_ref() == "export-open"),
+                "converted PDF is already open in this tab"
+            );
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                "converted PDF toast still offers Reveal in Folder"
+            );
+        });
+        // Re-running lossless-rewrite must not shrink an already-optimized converted PDF.
+        let saved_len = fs::metadata(&out_all).unwrap().len();
+        assert!(saved_len > 0);
+        let rewrite = crate::jobs::app()
+            .unwrap()
+            .run_named(
+                crate::jobs::Spec {
+                    owner: 1,
+                    inputs: vec![out_all.clone()],
+                    job: serde_json::json!({"kind":"pdf-structure","options":{"kind":"lossless-rewrite"}}),
+                    storage: crate::jobs::Storage::Scratch,
+                },
+                None,
+                &Stop::default(),
+                &mut |_, _| {},
+            )
+            .unwrap();
+        if let Some(candidate) = rewrite.0 {
+            let candidate_len = fs::metadata(&candidate.path).unwrap().len();
+            assert!(
+                saved_len <= candidate_len,
+                "converted PDF ({saved_len} B) should already be optimized (lossless-rewrite gave {candidate_len} B)"
+            );
+        }
+
+        // 2. Page range 2-4 from page 3 at zoom 4.5 -> opens 3-page PDF at page 2, zoom 4.5.
+        reopen_djvu(&viewer, view, 3, 4.5);
+        view.read(|cx| assert_eq!(viewer.read(cx).page, 3));
+        click_banner_and_wait_meta(view);
+        let range_radio = view.debug_bounds("output-row-2").expect("Range radio");
+        view.simulate_click(range_radio.center(), Modifiers::none());
+        view.run_until_parked();
+        view.simulate_input("2-4");
+        view.run_until_parked();
+        let convert_btn = view
+            .debug_bounds("dialog-button-1")
+            .expect("Convert button");
+        view.simulate_click(convert_btn.center(), Modifiers::none());
+        view.run_until_parked();
+        let out_range = base.join("range.pdf");
+        view.simulate_new_path_selection(|_| Some(out_range.clone()));
+        wait_until_idle(view);
+        view.read(|cx| {
+            let v = viewer.read(cx);
+            let doc = v.document.as_ref().expect("range PDF open");
+            assert!(matches!(doc.source, Source::Pdf(_)));
+            assert_eq!(doc.path, out_range);
+            assert_eq!(doc.pages.len(), 3);
+            assert_eq!(v.page, 2);
+            assert_eq!(v.zoom, super::super::Zoom::Manual(4.5));
+        });
+
+        // 3. Replacing an existing file of that name replaces it cleanly and opens it.
+        reopen_djvu(&viewer, view, 1, 1.0);
+        let out_replace = base.join("replace.pdf");
+        fs::write(&out_replace, b"older pdf bytes").unwrap();
+        click_banner_and_wait_meta(view);
+        let convert_btn = view
+            .debug_bounds("dialog-button-1")
+            .expect("Convert button");
+        view.simulate_click(convert_btn.center(), Modifiers::none());
+        view.run_until_parked();
+        view.simulate_new_path_selection(|_| Some(out_replace.clone()));
+        wait_until_idle(view);
+        assert!(!base.join("replace (original).pdf").exists());
+        view.read(|cx| {
+            let doc = viewer
+                .read(cx)
+                .document
+                .as_ref()
+                .expect("replaced PDF open");
+            assert!(matches!(doc.source, Source::Pdf(_)));
+            assert_eq!(doc.path, out_replace);
+            assert_eq!(doc.pages.len(), 5);
+        });
+
+        // 4. Cancelled file picker stays on the DjVu with no error.
+        reopen_djvu(&viewer, view, 2, 1.0);
+        click_banner_and_wait_meta(view);
+        let convert_btn = view
+            .debug_bounds("dialog-button-1")
+            .expect("Convert button");
+        view.simulate_click(convert_btn.center(), Modifiers::none());
+        view.run_until_parked();
+        view.simulate_new_path_selection(|_| None);
+        wait_until_idle(view);
+        viewer.update_in(view, |v, _, cx| {
+            let doc = v.document.as_ref().expect("DjVu still open");
+            assert!(matches!(doc.source, Source::Djvu(_)));
+            assert_eq!(doc.path, djvu_path);
+            assert!(v.output_dialog_ids_for_test().is_none());
+            assert!(v.notice(cx).is_none());
+        });
+
+        // 5. Failed opening of the saved PDF keeps the DjVu open and reports errors.file.open.
+        reopen_djvu(&viewer, view, 2, 1.0);
+        let out_broken = base.join("broken.pdf");
+        let corrupt = out_broken.clone();
+        crate::store::drill::testing::on("export-plan-removed", move || {
+            fs::write(&corrupt, b"not a valid pdf")?;
+            Ok(())
+        });
+        click_banner_and_wait_meta(view);
+        let convert_btn = view
+            .debug_bounds("dialog-button-1")
+            .expect("Convert button");
+        view.simulate_click(convert_btn.center(), Modifiers::none());
+        view.run_until_parked();
+        view.simulate_new_path_selection(|_| Some(out_broken.clone()));
+        wait_until_idle(view);
+        crate::store::drill::testing::clear();
+        viewer.update_in(view, |v, _, cx| {
+            let doc = v.document.as_ref().expect("DjVu stays open on open error");
+            assert!(matches!(doc.source, Source::Djvu(_)));
+            assert_eq!(doc.path, djvu_path);
+            let toast = v.notice(cx).expect("open error notice");
+            assert!(
+                toast.title.contains(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("errors.file.open")
+                ),
+                "unexpected error toast: {:?}",
+                toast.title
+            );
+        });
+
         let _ = fs::remove_dir_all(base);
     }
 
