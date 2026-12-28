@@ -1093,17 +1093,21 @@ impl Viewer {
         self.scan.rail.followed_page = 0;
         self.record(json!({"event": "scan-rail-filter", "needsReviewOnly": review}));
         if review {
-            let flagged = self.scan_flagged_pages(cx);
-            let hidden = |page: &u32| flagged.binary_search(page).is_err();
-            if hidden(&self.scan.page) {
-                if let Some(&first) = flagged.first() {
-                    self.scan_select_page(first, Modifiers::none(), cx);
-                }
-            } else if self.scan.selected.iter().any(hidden) {
-                self.scan_select_page(self.scan.page, Modifiers::none(), cx);
-            }
+            self.scan_focus_findings(cx);
         }
         cx.notify();
+    }
+
+    fn scan_focus_findings(&mut self, cx: &mut Context<Self>) {
+        let flagged = self.scan_flagged_pages(cx);
+        let hidden = |page: &u32| flagged.binary_search(page).is_err();
+        if hidden(&self.scan.page) {
+            if let Some(&first) = flagged.first() {
+                self.scan_select_page(first, Modifiers::none(), cx);
+            }
+        } else if self.scan.selected.iter().any(hidden) {
+            self.scan_select_page(self.scan.page, Modifiers::none(), cx);
+        }
     }
 
     #[cfg(test)]
@@ -1789,7 +1793,11 @@ impl Viewer {
                                         )
                                         .on_click(
                                             cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                                viewer.scan_filter_pages(true, cx);
+                                                if viewer.scan.rail.needs_review_only {
+                                                    viewer.scan_focus_findings(cx);
+                                                } else {
+                                                    viewer.scan_filter_pages(true, cx);
+                                                }
                                             }),
                                         ),
                                     )
