@@ -10,6 +10,7 @@ use std::{
     env,
     fs::File,
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
     task::Poll,
 };
@@ -223,6 +224,7 @@ struct Resolver {
     reads: mpsc::Sender<PathBuf>,
     results: mpsc::Receiver<Option<Vec<u8>>>,
     pending: Option<PathBuf>,
+    arrivals: Arc<AtomicU64>,
     files: HashMap<PathBuf, Option<Arc<Vec<u8>>>>,
     faces: HashMap<(PathBuf, &'static str, bool), Option<SystemFont>>,
     orders: HashMap<Style, Matches>,
@@ -230,18 +232,26 @@ struct Resolver {
 
 impl Resolver {
     fn new(roots: Vec<PathBuf>) -> Self {
+        let arrivals = Arc::new(AtomicU64::new(0));
         let (tx, scanning) = mpsc::channel();
         for (i, root) in roots.iter().cloned().enumerate() {
             let tx = tx.clone();
-            let _ = std::thread::Builder::new()
-                .spawn(move || tx.send((i, discover(vec![root], 20_000))));
+            let clock = arrivals.clone();
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = tx.send((i, discover(vec![root], 20_000)));
+                clock.fetch_add(1, Ordering::Release);
+            });
         }
         let (reads, requests) = mpsc::channel();
         let (send, results) = mpsc::channel();
+        let clock = arrivals.clone();
         let _ = std::thread::Builder::new().spawn(move || {
-            requests
-                .into_iter()
-                .try_for_each(|p| send.send(read_font(p, LIMIT)))
+            for path in requests {
+                if send.send(read_font(path, LIMIT)).is_err() {
+                    break;
+                }
+                clock.fetch_add(1, Ordering::Release);
+            }
         });
         Self {
             roots: vec![Paths::new(); roots.len()],
@@ -250,6 +260,7 @@ impl Resolver {
             reads,
             results,
             pending: None,
+            arrivals,
             files: HashMap::new(),
             faces: HashMap::new(),
             orders: HashMap::new(),
@@ -284,6 +295,8 @@ fn style_key(query: &SystemFontQuery) -> Style {
 impl Resolver {
     fn lookup(&mut self, query: &SystemFontQuery) -> Poll<Option<SystemGlyph>> {
         use std::time::{Duration, Instant};
+        // Snapshot before polling so a completion racing this lookup cannot be lost.
+        let seen = self.arrivals.load(Ordering::Acquire);
         let incomplete = loop {
             let wait = self.deadline.saturating_duration_since(Instant::now());
             match self.scanning.recv_timeout(wait) {
@@ -359,6 +372,9 @@ impl Resolver {
                 .or_insert_with(|| SystemFont::new(self.files[path].clone()?, face.1, weight));
             if let Some(mut glyph) = font.as_ref().and_then(|f| f.resolve(query)) {
                 glyph.uncertain = uncertain || skipped;
+                if skipped {
+                    glyph.provisional = Some((self.arrivals.clone(), seen));
+                }
                 found = Some(glyph);
                 break;
             }
