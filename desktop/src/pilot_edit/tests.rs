@@ -2475,6 +2475,62 @@ fn disk_retry_allows_save_after_an_identical_replacement_or_attribute_change() {
 }
 
 #[test]
+fn save_checks_the_selected_file_and_keeps_opening_evidence_on_a_weak_clock() {
+    use store::drill::testing;
+    for swap in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        let target = root.path().join("saved.pdf");
+        std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &source).unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        let boxes = recovery::pages(&source);
+        let pages = [boxes(0).unwrap(), boxes(1).unwrap()];
+        let store = Store::open(&root.path().join("store")).unwrap();
+        if !swap {
+            testing::on(
+                "change-time",
+                || Err(std::io::ErrorKind::Unsupported.into()),
+            );
+        }
+        let mut edits = PilotEdit::new(source.clone(), Some(store));
+        edits
+            .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+            .unwrap();
+        if swap {
+            let path = source.clone();
+            testing::on("save-destination-selected", move || {
+                let other = path.with_extension("replacement");
+                std::fs::write(&other, other_program_pdf())?;
+                std::fs::rename(other, &path)
+            });
+        } else {
+            edits.remember_content(u64::MAX);
+            touch(&source);
+        }
+        let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
+        note.text = "Mine".into();
+        edits.accept_sticky(note).unwrap();
+        store::fsio::NO_CLONE.set(true);
+        let result = edits.save(swap.then_some(target.as_path()), &revision, &pages);
+        store::fsio::NO_CLONE.set(false);
+        testing::clear();
+        if swap {
+            assert_eq!(std::fs::read(&source).unwrap(), other_program_pdf());
+            assert!(
+                result.is_err() && edits.dirty() && !target.exists(),
+                "{result:?}"
+            );
+            let slot = edits.document.hold();
+            assert!(slot.as_ref().unwrap().snapshot().opened_content().is_none());
+        } else {
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(words(&source), (2, 0));
+            assert!(has_note(&source));
+        }
+    }
+}
+
+#[test]
 fn save_as_refuses_an_engine_result_after_the_original_returns_with_another_time() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
