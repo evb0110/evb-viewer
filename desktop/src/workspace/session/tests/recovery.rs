@@ -756,7 +756,6 @@ fn a_tab_on_a_silent_drive_waits_until_the_reader_asks_again(cx: &mut TestAppCon
     std::fs::remove_dir_all(root).unwrap();
 }
 
-
 /// Both the startup claim and the automatic wake must use the same draft owner, not a
 /// fresh reader of the file after the interrupted export relinquishes its reservation.
 fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bool) {
@@ -833,9 +832,8 @@ fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bo
         assert_eq!(!recovered.problems.is_empty(), failed);
     }
     assert!(!crate::store::lease::restoring(&path));
-    let _reader = (!failed).then(|| {
-        cx.update(|cx| cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE))
-    });
+    let _reader = (!failed)
+        .then(|| cx.update(|cx| cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE)));
 
     // No explicit Retry and no second start: the existing arrival timer must wake all owners.
     disk.settle(cx);
@@ -843,9 +841,17 @@ fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bo
         if failed {
             assert!(viewers.iter().all(|v| v.read(cx).silent().is_none()));
             let folder = manifest.parent().unwrap().display().to_string();
-            assert!(workspaces(cx).iter().any(|window| {
-                window.read(cx).unwrap().notice_texts().iter().any(|text| text.contains(&folder))
-            }), "the existing kept-work notice must name the draft");
+            assert!(
+                workspaces(cx).iter().any(|window| {
+                    window
+                        .read(cx)
+                        .unwrap()
+                        .notice_texts()
+                        .iter()
+                        .any(|text| text.contains(&folder))
+                }),
+                "the existing kept-work notice must name the draft"
+            );
         } else {
             let shared = viewers[0].read(cx).owner().unwrap();
             for viewer in &viewers {

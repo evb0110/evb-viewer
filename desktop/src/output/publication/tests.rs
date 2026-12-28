@@ -1143,7 +1143,9 @@ fn forget_contents(path: &Path) {
 pub(crate) fn displaced_original(store: &Path, target: &Path) -> (PathBuf, PathBuf) {
     let journal = OwnedScratch::create(&store.join("export-recovery")).unwrap();
     let mut entry = Entry::reserve(Destination::select(target, &[], store).unwrap()).unwrap();
-    entry.write(&|| Ok(()), |file| file.write_all(b"not installed")).unwrap();
+    entry
+        .write(&|| Ok(()), |file| file.write_all(b"not installed"))
+        .unwrap();
     record(journal.path(), std::slice::from_ref(&entry)).unwrap();
     fs::rename(&entry.target, &entry.backup).unwrap();
     let abandoned = journal.path().with_file_name("evb-job-displaced-draft");
