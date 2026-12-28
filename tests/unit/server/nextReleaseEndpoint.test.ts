@@ -250,6 +250,30 @@ describe('GET /api/releases/next', () => {
         expect(github).toHaveBeenCalledTimes(2);
     });
 
+    it('says that there is no Nightly for all systems once the list reaches releases from before the first one', async () => {
+        const before = { ...electronNightly, published_at: '2026-12-12T19:04:32Z' };
+        const fullPage = [...Array.from({ length: 99 }, () => electronNightly), before];
+        const all = await nextHandler(fullPage, {}, 'all');
+        await expect(all.handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(all.setHeader).toHaveBeenCalledWith(eventStub, 'x-evb-release-catalog', 'none-eligible');
+        expect(all.github).toHaveBeenCalledTimes(1);
+
+        const next = await nextHandler(fullPage);
+        await expect(next.handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
+    });
+
+    it('finds a Nightly on the second page although an old draft or release stands out of order on the first', async () => {
+        const version = '0.2.2-nightly.20261228.2';
+        const names = nextAssetNames(version).map((name) =>
+            name.replace('EVB-Viewer-Next-', 'EVB-Viewer-').replace(/^next-/u, 'native-nightly-'),
+        );
+        const old = { ...electronNightly, published_at: '2026-12-12T19:04:32Z' };
+        const firstPage = [old, ...Array.from({ length: 98 }, () => electronNightly), { ...old, draft: true }];
+        const { handler, github } = await nextHandler(firstPage, {}, 'all');
+        github.mockResolvedValueOnce(firstPage).mockResolvedValueOnce([githubRelease('native-v' + version, { names })]);
+        expect((await handler(eventStub)).release.tag).toBe('native-v' + version);
+    });
+
     it('answers 502 when GitHub returns a non-array catalog page', async () => {
         const { handler } = await nextHandler({ message: 'unexpected object' });
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
