@@ -3238,6 +3238,9 @@ export default {
             startupSameNameComputer:
                 'Este perfil está marcado como aberto, possivelmente noutro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
             startupOpenAnyway: 'Abrir mesmo assim',
+            checkingSavedWork: 'A verificar o trabalho guardado…',
+            stoppingStartup: 'A concluir a verificação antes de sair…',
+            quitWaitingDescription: 'Sair sem abrir os ficheiros pendentes?',
             cannotDraw:
                 'A aplicação não conseguiu desenhar a sua janela, com ou sem o controlador gráfico. Reinicie o computador. Se não resultar, instale o controlador gráfico mais recente e as atualizações do Windows e volte a abrir a aplicação.',
             reload: 'Recarregar aplicação',

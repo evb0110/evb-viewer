@@ -3292,6 +3292,9 @@ export default {
             startupSameNameComputer:
                 'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
             startupOpenAnyway: 'Trotzdem öffnen',
+            checkingSavedWork: 'Gespeicherte Arbeit wird geprüft…',
+            stoppingStartup: 'Prüfung wird vor dem Beenden abgeschlossen…',
+            quitWaitingDescription: 'Beenden, ohne die wartenden Dateien zu öffnen?',
             cannotDraw:
                 'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',

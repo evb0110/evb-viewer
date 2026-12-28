@@ -28,7 +28,7 @@ fn saved_language() -> Strings {
 }
 
 /// Only reads. A settings file that another process owns must stay as it is.
-fn language_of(profile: &Path) -> Strings {
+pub(super) fn language_of(profile: &Path) -> Strings {
     fs::read(profile.join("settings.json"))
         .ok()
         .and_then(|bytes| language_in(&bytes))
@@ -488,6 +488,228 @@ pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &St
             );
         }
     });
+}
+
+use super::Activation;
+use crate::shell::settings::Settings;
+use futures::channel::{mpsc, oneshot};
+use gpui::{App, Global, WindowHandle};
+
+/// Only a successful import and verified store can supply live settings.
+/// A failed start still owns the notices for exports it already settled.
+pub(crate) fn prepare<T>(
+    profile: Option<&Path>,
+    work: impl FnOnce(&mut crate::output::Recovered) -> io::Result<T>,
+) -> (io::Result<(T, Settings)>, crate::output::Recovered) {
+    let mut exports = Default::default();
+    let ready = work(&mut exports).map(|value| (value, Settings::load(profile)));
+    (ready, exports)
+}
+
+pub(crate) fn exit_message(
+    s: &Strings,
+    exports: &crate::output::Recovered,
+    error: Option<&io::Error>,
+    missed: bool,
+) -> String {
+    let mut messages = exports.notices(s);
+    if let Some(error) = error {
+        messages.insert(0, describe(s, error));
+    }
+    if missed {
+        messages.push(s.text("errors.file.open").to_owned());
+    }
+    messages.join("\n\n")
+}
+
+pub(crate) fn tell(message: &str) {
+    stderr_line!("evb-viewer-next: {message}");
+    dialog(crate::version::product_name(), message);
+}
+
+/// The receiver stays with the activation loop. No file moves until the workspace can open it.
+pub(crate) struct Checking {
+    initial: bool,
+    sender: mpsc::UnboundedSender<Activation>,
+    pub(super) shell: Option<WindowHandle<CheckWindow>>,
+    pub(super) quit: bool,
+    asking: bool,
+    pub(super) accepted: usize,
+    answer: Option<oneshot::Sender<()>>,
+}
+
+impl Global for Checking {}
+
+impl Checking {
+    pub(crate) fn new(initial: bool, sender: mpsc::UnboundedSender<Activation>) -> Self {
+        Self {
+            initial,
+            sender,
+            shell: None,
+            quit: false,
+            asking: false,
+            accepted: 0,
+            answer: None,
+        }
+    }
+
+    pub(super) fn close(&self) -> bool {
+        self.sender.close_channel();
+        (self.initial && !self.quit) || self.sender.len() > self.accepted
+    }
+}
+
+fn answer(quit: bool, cx: &mut App) {
+    let early = !cx.has_global::<crate::workspace::session::Session>();
+    let check = cx.global_mut::<Checking>();
+    if check.asking && quit {
+        check.accepted = check.sender.len();
+    }
+    check.asking = false;
+    check.quit = quit;
+    if quit && early {
+        check.sender.close_channel();
+    }
+    if !quit {
+        super::shutdown::quit_cancelled();
+    }
+    if let Some(wake) = check.answer.take() {
+        let _ = wake.send(());
+    }
+    cx.refresh_windows();
+}
+
+pub(crate) fn hold_quit(cx: &mut App) -> bool {
+    if !cx.has_global::<Checking>() {
+        return false;
+    }
+    let check = cx.global_mut::<Checking>();
+    if !check.quit && !check.asking {
+        if check.initial || !check.sender.is_empty() {
+            check.asking = true;
+            if let Some(shell) = check.shell {
+                let _ = shell.update(cx, |_, window, _| window.activate_window());
+            }
+            cx.refresh_windows();
+        } else {
+            answer(true, cx);
+        }
+    }
+    true
+}
+
+pub(super) fn display(language: Strings, cx: &mut App) {
+    // No path, writer, assistant, usage counter or live profile.
+    let mut display = Settings::load(None);
+    display.active.strings = language;
+    cx.set_global(display);
+    crate::ui::install(cx);
+}
+
+pub(super) async fn show_progress(cx: &mut gpui::AsyncApp) {
+    let opened = cx.update(open).await;
+    cx.update(|cx| match opened {
+        Ok(window) => cx.global_mut::<Checking>().shell = Some(window),
+        Err(error) => {
+            stderr_line!("evb-viewer-next: cannot show startup progress: {error}");
+            if cx.global::<Checking>().asking {
+                answer(false, cx);
+            }
+        }
+    });
+}
+
+/// An outstanding question survives both completion of the worker and the last restored window.
+pub(super) async fn decided(cx: &mut gpui::AsyncApp) {
+    if cx.update(|cx| {
+        let check = cx.global::<Checking>();
+        check.asking && check.shell.is_none()
+    }) {
+        show_progress(cx).await;
+    }
+    if let Some(wait) = cx.update(|cx| {
+        let check = cx.global_mut::<Checking>();
+        check.asking.then(|| {
+            let (send, wait) = oneshot::channel();
+            check.answer = Some(send);
+            wait
+        })
+    }) {
+        let _ = wait.await;
+    }
+}
+
+#[cfg(test)]
+#[path = "startup/tests.rs"]
+mod checking_tests;
+
+pub(crate) struct CheckWindow(gpui::FocusHandle);
+
+pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<CheckWindow>>> {
+    use gpui::*;
+    let bounds = Bounds::centered(None, size(px(520.), px(280.)), cx);
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(400.), px(220.))),
+        ..Default::default()
+    };
+    cx.open_window(opts, |window, cx| {
+        window.on_window_should_close(cx, |_, cx| !hold_quit(cx));
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            CheckWindow(focus)
+        })
+    })
+}
+
+impl gpui::Render for CheckWindow {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use crate::ui::{Dialog, DialogButton as Btn, ProgressBar};
+        use gpui::{div, prelude::*};
+        let s = &cx.global::<Settings>().active.strings;
+        let check = cx.global::<Checking>();
+        let quit_text = s.text("menu.quit").to_owned();
+        let title = crate::version::product_name();
+        let on_quit = |_: &mut gpui::Window, cx: &mut App| {
+            hold_quit(cx);
+        };
+        let cancel = |_: &mut gpui::Window, cx: &mut App| answer(false, cx);
+        let dialog = Dialog::new(&self.0, title).fullscreen(true);
+        let dialog = if check.asking {
+            let label = s.text("common.cancel").to_owned();
+            dialog
+                .description(s.text("errors.runtime.quitWaitingDescription").to_owned())
+                .on_dismiss(label.clone(), cancel)
+                .button(Btn::secondary(label, cancel))
+                .button(Btn::danger(quit_text, |_, cx| answer(true, cx)))
+        } else {
+            let text = s.text(if check.quit {
+                "errors.runtime.stoppingStartup"
+            } else {
+                "errors.runtime.checkingSavedWork"
+            });
+            dialog
+                .description(text.to_owned())
+                .child(ProgressBar::new("startup-progress", text.to_owned()))
+                .button(Btn::secondary(quit_text, on_quit).disabled(check.quit))
+        };
+        div()
+            .size_full()
+            .relative()
+            .on_key_down(|event, _, cx| {
+                let key = &event.keystroke;
+                if key.key == "q" && (key.modifiers.platform || key.modifiers.control) {
+                    cx.stop_propagation();
+                    hold_quit(cx);
+                }
+            })
+            .child(dialog)
+    }
 }
 
 #[cfg(test)]

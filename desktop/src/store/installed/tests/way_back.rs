@@ -806,3 +806,51 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         assert_eq!(recent.entries().len(), 12);
     }
 }
+
+/// An ordinary Quit cannot interrupt either verification or the work that follows it.
+/// Run the predecessor immediately, before any second native start could repair the store.
+#[gpui::test]
+fn quitting_during_start_keeps_unmarked_work_and_the_copy_list(cx: &mut gpui::TestAppContext) {
+    use crate::application::startup::Checking;
+    use crate::workspace::session;
+    for point in ["store-read", "profile-checked"] {
+        let copy = Copy::new();
+        copy.document("book");
+        unfinished(&copy, "draft", &["drafts-abc.json"]);
+        unfinished(&copy, "work", &["r2.pdf"]);
+        unfinished(&copy, "bare", &[]);
+        copy.window("one", &["book", "draft", "work", "bare"]);
+        let draft = copy.base.join("drafts-1.json");
+        fs::write(&draft, b"unsaved changes").unwrap();
+        let kept = left_out::keep_changes(&copy.root, "book", "drafts-1.json", &draft).unwrap();
+        let app = cx.new_app();
+        let (send, _receive) = futures::channel::mpsc::unbounded();
+        app.update(|cx| cx.set_global(Checking::new(false, send.clone())));
+        let ui = app.to_async();
+        hooks::on(point, move || {
+            ui.update(session::quit);
+            Ok(())
+        });
+        let opened = copy.start();
+        hooks::clear();
+        assert!(send.is_closed(), "Quit was accepted at {point}");
+        opened.unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"unsaved changes");
+        assert_eq!(
+            left_out::untold(&copy.root).take_copies(&copy.root),
+            std::slice::from_ref(&kept)
+        );
+        assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), [kept]);
+        assert!(left_out::name_again(&copy.root, "book").unwrap().is_empty());
+        if let Some(report) = go_back(&copy) {
+            assert_eq!(report["collected"], 1);
+            assert!(!folder(&copy, "bare").exists());
+            for (id, name) in [("draft", "drafts-abc.json"), ("work", "r2.pdf")] {
+                assert_eq!(
+                    fs::read(folder(&copy, id).join(name)).unwrap(),
+                    format!("{id} {name}").into_bytes()
+                );
+            }
+        }
+    }
+}

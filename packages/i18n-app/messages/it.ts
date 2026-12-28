@@ -3245,6 +3245,9 @@ export default {
             startupSameNameComputer:
                 'Questo profilo risulta aperto, forse su un altro computer con lo stesso nome di questo. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
             startupOpenAnyway: 'Apri comunque',
+            checkingSavedWork: 'Verifica del lavoro salvato…',
+            stoppingStartup: 'Completamento della verifica prima di uscire…',
+            quitWaitingDescription: 'Uscire senza aprire i file in attesa?',
             cannotDraw:
                 'L’app non è riuscita a disegnare la finestra, né con il driver grafico né senza. Riavvia il computer. Se non basta, installa il driver grafico più recente e gli aggiornamenti di Windows, poi avvia di nuovo l’app.',
             reload: 'Ricarica app',

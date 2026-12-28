@@ -3036,3 +3036,66 @@ fn a_new_name_counts_on_from_the_old_number() {
         assert_eq!(numbered(name, step), expected);
     }
 }
+
+#[test]
+fn first_session_reads_the_imported_author_and_opt_out_after_takeover() {
+    use crate::application::startup;
+    for chosen in [None, Some("Stable")] {
+        let pair = Pair::new();
+        write(
+            &pair.next.join("settings.json"),
+            br#"{"version":2,"authorName":"Next","usageCountEnabled":false}"#,
+        );
+        if let Some(author) = chosen {
+            write(
+                &pair.profile.join("settings.json"),
+                json!({"version":2,"authorName":author})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+        let (result, _) = startup::prepare(Some(&pair.profile), |exports| {
+            pair.run_exports(plenty, exports)
+        });
+        let (_, settings) = result.unwrap();
+        assert_eq!(settings.active.author_name, chosen.unwrap_or("Next"));
+        assert!(
+            !settings
+                .usage_consent()
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+}
+
+#[test]
+fn exit_before_session_names_the_settled_original_even_on_error() {
+    use crate::application::startup;
+    for fail in [false, true] {
+        let pair = Pair::filled();
+        let out = pair.base.join("out");
+        Cut::new(
+            out.clone(),
+            &pair.next.join("document-store"),
+            "export-installed",
+        );
+        fs::write(out.join("other"), b"third party").unwrap();
+        fs::rename(out.join("other"), out.join("old.tif")).unwrap();
+        let (result, exports) = startup::prepare(Some(&pair.profile), |exports| {
+            pair.run_exports(plenty, exports)?;
+            if fail {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        });
+        assert_eq!(result.is_err(), fail);
+        let copy = &exports.kept[0].copy;
+        let message =
+            startup::exit_message(&Default::default(), &exports, result.err().as_ref(), false);
+        assert!(message.contains(&copy.display().to_string()), "{message}");
+        assert_eq!(fs::read(copy).unwrap(), b"old");
+        assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
+        let mut again = Recovered::default();
+        pair.run_exports(plenty, &mut again).unwrap();
+        assert!(again.kept.is_empty());
+    }
+}

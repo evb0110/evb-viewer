@@ -2301,7 +2301,9 @@ pub fn add_unsaved_copy_notices(copies: Vec<PathBuf>, cx: &mut App) {
 /// Obtain every answer before releasing any window. While a prompt is
 /// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
-    start_quit(false, cx);
+    if !crate::application::startup::hold_quit(cx) {
+        start_quit(false, cx);
+    }
 }
 
 /// Quits after the user explicitly chooses to proceed despite a preservation failure.

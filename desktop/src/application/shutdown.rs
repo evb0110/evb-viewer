@@ -643,6 +643,7 @@ pub(crate) fn leave(
 ) {
     let preserved = match finish_quit {
         Some(clean) => gpui::Task::ready(clean),
+        None if !cx.has_global::<session::Session>() => gpui::Task::ready(true),
         None => session::preserve(cx),
     };
     cx.spawn(async move |cx| {
@@ -689,6 +690,7 @@ pub fn install(cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(request) = receiver.next().await {
             cx.update(|cx| match request {
+                Request::Preserve(done) if !cx.has_global::<session::Session>() => { let _ = done.send(true); }
                 Request::Preserve(done) => {
                     let preserved = session::preserve(cx);
                     cx.spawn(async move |cx| {
@@ -723,7 +725,7 @@ pub fn install(cx: &mut App) {
                     .detach();
                 }
                 Request::Unsaved(done) => {
-                    let reason = session::unsaved(cx).then(|| {
+                    let reason = (cx.has_global::<session::Session>() && session::unsaved(cx)).then(|| {
                         let strings = &cx
                             .global::<crate::shell::settings::Settings>()
                             .active
@@ -734,7 +736,7 @@ pub fn install(cx: &mut App) {
                     });
                     let _ = done.send(reason);
                 }
-                Request::EndCalledOff => session::end_called_off(cx),
+                Request::EndCalledOff => { if cx.has_global::<session::Session>() { session::end_called_off(cx); } },
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
                 Request::Exit { finish_quit, until } => {

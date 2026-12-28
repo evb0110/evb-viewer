@@ -3267,6 +3267,9 @@ export default {
             startupSameNameComputer:
                 'Ce profil est indiqué comme ouvert, peut-être sur un autre ordinateur portant le même nom que celui-ci. Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
             startupOpenAnyway: 'Ouvrir quand même',
+            checkingSavedWork: 'Vérification du travail enregistré…',
+            stoppingStartup: 'Fin de la vérification avant de quitter…',
+            quitWaitingDescription: 'Quitter sans ouvrir les fichiers en attente ?',
             cannotDraw:
                 'L’application n’a pas pu afficher sa fenêtre, avec ou sans le pilote graphique. Redémarrez l’ordinateur. Si cela ne suffit pas, installez le dernier pilote graphique et les mises à jour de Windows, puis relancez l’application.',
             reload: 'Recharger l’application',

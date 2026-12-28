@@ -1183,58 +1183,49 @@ pub fn run(
     for name in unknown_switches {
         stderr_line!("evb-viewer-next: unknown option {name}");
     }
-    // Before anything reads this profile, so that the first window shows what moved here.
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
-    let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
-    let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
-    if let Some(profile) = &profile {
-        crate::store::kept_notices::begin(profile);
-    }
-    // Before the first step on a file of the user, which is one of the takeover below.
-    if matches!(chosen, Some(Ok(_))) {
-        crate::store::Store::begin_name_locks()?;
-    }
-    let (next_import, next_exports) = match (installed_profile, &mut chosen) {
-        (Some(profile), Some(Ok(chosen))) if takes_over_next => {
-            crate::store::installed::next::run(profile, chosen)
-        }
-        // Without a store the start ends below, and says why.
-        _ => Default::default(),
-    };
-    let startup = owner
-        .as_ref()
-        .and_then(|owner| owner.startup(next_import.ready));
-    let takeover_receipt = next_import.takeover_receipt;
-    let next_import = next_import.notice;
-    let stable_import = profile
+    let language = profile
         .as_deref()
-        .map(crate::stable_import::run_sync_default);
-    let settings = Settings::load(profile.as_deref());
-    crate::crash_report::obey(settings.active.error_reports);
-    let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
-    crate::ledger::resources::set_start_mode(settings.active.performance_mode);
-    let failure = |error| startup::Failure(error, settings.active.strings.clone());
-    let is_installed = installed_profile.is_some();
-    // Before anything else that can end the start: it keeps unsaved work from an older version.
-    let chosen = chosen.transpose().map_err(failure)?;
-    let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
-    let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
-        .map_err(failure)?;
-    let store_root = store.as_ref().map(|store| store.root().to_owned());
-    let updates = match update::start(profile.clone(), &settings) {
-        Some(evb_desktop::updates::Launch::YieldToInstaller) => {
-            #[cfg(windows)]
-            startup::installing_notice(store, &settings.active.strings);
-            return Ok(());
-        }
-        Some(evb_desktop::updates::Launch::StillInstalling) => {
-            #[cfg(target_os = "linux")]
-            startup::still_installing(&settings.active.strings);
-            return Ok(());
-        }
-        Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
-        None => None,
+        .map_or_else(Default::default, startup::language_of);
+    let (done, result) = oneshot::channel();
+    let source = profile.clone();
+    // The worker owns the instance until the verified store takes over. No Quit
+    // signal can interrupt migration or escape into a later read of the copy list.
+    let work = move || {
+        let profile = source.as_deref();
+        startup::prepare(profile, |exports| {
+            let installed = owner.as_ref().and_then(Instance::installed_profile);
+            let mut chosen = installed
+                .map(crate::store::installed::Chosen::find)
+                .transpose()?;
+            if let Some(profile) = profile {
+                crate::store::kept_notices::begin(profile);
+            }
+            if chosen.is_some() {
+                crate::store::Store::begin_name_locks()?;
+            }
+            let mut next = crate::store::installed::next::Import::default();
+            if takes_over_next && let Some((profile, chosen)) = installed.zip(chosen.as_mut()) {
+                (next, *exports) = crate::store::installed::next::run(profile, chosen);
+            }
+            let startup = owner.as_ref().and_then(|owner| owner.startup(next.ready));
+            let stable = profile.map(crate::stable_import::run_sync_default);
+            let installed = installed.is_some();
+            let store = crate::store::Store::for_session(owner, chosen)?;
+            let recent = crate::workspace::recent::Recent::load(profile, installed)?;
+            Ok((store, recent, startup, next, stable))
+        })
     };
+    if diagnostic {
+        let (prepared, exports) = work();
+        let _ = done.send((Ok(prepared?), exports));
+    } else {
+        std::thread::Builder::new()
+            .name("evb-startup-store".into())
+            .spawn(move || {
+                let _ = done.send(work());
+            })?;
+    }
     #[cfg(target_os = "macos")]
     if let Some(log) = &options.log
         && let Err(error) = frame_log::start(log)
@@ -1244,12 +1235,16 @@ pub fn run(
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     #[cfg(windows)]
-    let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
+    let driver_failed = graphics::prepare(profile.as_deref(), &language);
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
+    let admission = tx.clone();
+    let refused = language.clone();
     let reopen = tx.clone();
     app.on_open_urls(move |urls| {
         let paths = urls.iter().filter_map(|url| file_url(url)).collect();
-        let _ = tx.unbounded_send(Activation::Open(paths));
+        if tx.unbounded_send(Activation::Open(paths)).is_err() {
+            startup::tell(refused.text("errors.file.open"));
+        }
     });
     app.on_reopen(move |_| {
         let _ = reopen.unbounded_send(Activation::Reopen);
@@ -1266,124 +1261,195 @@ pub fn run(
             );
         }
         field::install(cx);
-        cx.set_global(settings);
-        crate::ui::install(cx);
-        crate::ui::motion::follow_system(cx);
-        crate::ui::contrast::follow_system(cx);
-        if let Some(updates) = updates {
-            update::install(updates, cx);
-        }
-        // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
-        session::install(profile, store, recent, options.clone(), window_size, cx);
-        session::start_memory_pressure_watcher(cx);
-        if diagnostic {
-            session::log_folders(cx);
-        }
-        if let Some(import_outcome) = stable_import {
-            session::set_stable_import(import_outcome, cx);
-        }
-        let folders_read = next_import.and_then(|notice| session::set_next_import(notice, cx));
-        session::set_next_exports(next_exports, cx);
+        startup::display(language.clone(), cx);
+        cx.set_global(startup::Checking::new(!paths.is_empty(), admission));
         shutdown::install(cx);
-        crate::default_app::install(!diagnostic, takeover_receipt.as_deref(), cx);
-        if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
-            update::after_next_import(cx, move |cx| {
-                let (send, mut notices) = mpsc::unbounded();
-                cx.background_executor()
-                    .spawn(async move {
-                        crate::store::installed::next::completion(
-                            &profile,
-                            &root,
-                            folders_read,
-                            |notice| {
-                                let _ = send.unbounded_send(notice);
-                            },
-                        )
-                        .await;
-                    })
-                    .detach();
-                cx.spawn(async move |cx| {
-                    while let Some(notice) = notices.next().await {
-                        cx.update(|cx| session::tell_about_next_app(notice, cx));
-                    }
-                })
-                .detach();
-            });
-        }
-        stay_awake_for_jobs(crate::jobs::when_started(), cx);
-        // The first use sweeps what a session that crashed left in job scratch. The previews of
-        // protected PDFs that older versions stored go too.
-        if !diagnostic {
-            let profile = session::profile(cx);
-            cx.background_executor()
-                .spawn({
-                    let executor = cx.background_executor().clone();
-                    async move {
-                        let jobs = crate::jobs::app();
-                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
-                            crate::preview_cache::remove_other_versions(&root);
-                        }
-                        if let Ok(jobs) = jobs {
-                            crate::jobs::keep_swept(jobs, executor).await;
-                        }
-                    }
-                })
-                .detach();
-        }
-        update::observe_session(cx);
-        crate::shell::install(cx);
-        crate::assistant::runtime::install(
-            (!diagnostic).then(profile_root).and_then(Result::ok),
-            diagnostic,
-            cx,
-        );
-        // Xwayland can miss a redraw during mapping if an initial open fails
-        // quickly and there are no tiles to follow. Resolve that first item
-        // before presentation, within the same budget as any stalled batch.
-        let (ready, first) = oneshot::channel();
-        let no_file_argument = paths.is_empty();
-        let to_combine = if combine && !diagnostic {
-            std::mem::take(&mut paths)
-        } else {
-            Vec::new()
-        };
-        let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
-        cx.set_global(Workspace {
-            queue: Queue::default(),
-            initial_frame: wait.then_some(ready),
-            presenting: true,
-            ahead: Default::default(),
-            #[cfg(test)]
-            probe_tracker: Default::default(),
-        });
-        cx.on_window_closed(move |cx, _| {
-            if cx.windows().is_empty() && !session::quit_ended(cx) {
-                if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
-                    shutdown::quit(cx);
-                } else {
-                    crate::shell::menus(cx);
-                }
-            } else {
-                crate::shell::menus(cx);
-            }
-        })
-        .detach();
-        if wait {
-            submit(std::mem::take(&mut paths), cx);
-        } else if diagnostic && !paths.is_empty() {
-            options.file = Some(paths.remove(0));
-        }
-        let initial = options.file.clone().map(|path| {
-            let edits = options.edits.clone();
-            let readers = cx.global::<session::Session>().readers.clone();
-            files::run(path.clone(), cx.background_executor(), move || {
-                Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
-                    grant: Grant::acquire(path).ok().map(Box::new),
-                    error,
-                })
-            })
-        });
         cx.spawn(async move |cx| {
+            let mut result = result.fuse();
+            let mut delay = cx
+                .background_executor()
+                .timer(Duration::from_millis(200))
+                .fuse();
+            let outcome = futures::select_biased! {
+                outcome = result => outcome,
+                () = delay => {
+                    startup::show_progress(cx).await;
+                    result.await
+                }
+            };
+            let (prepared, next_exports) = outcome.unwrap_or_else(|_| {
+                (
+                    Err(std::io::Error::other("startup ended")),
+                    Default::default(),
+                )
+            });
+            startup::decided(cx).await;
+            let finish = |error: Option<&std::io::Error>, cx: &mut App| {
+                let missed = cx.global::<startup::Checking>().close();
+                let message = startup::exit_message(&language, &next_exports, error, missed);
+                if !message.is_empty() {
+                    startup::tell(&message);
+                }
+                #[cfg(windows)]
+                graphics::settled();
+                cx.quit();
+            };
+            if prepared.is_err() || cx.update(|cx| cx.global::<startup::Checking>().quit) {
+                cx.update(|cx| finish(prepared.as_ref().err(), cx));
+                return;
+            }
+            let ((store, recent, startup, next, stable_import), settings) = prepared.unwrap();
+            let next_import = next.notice;
+            let takeover_receipt = next.takeover_receipt;
+            let store_root = store.as_ref().map(|store| store.root().to_owned());
+            crate::crash_report::obey(settings.active.error_reports);
+            let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
+            crate::ledger::resources::set_start_mode(settings.active.performance_mode);
+            let updates = match update::start(profile.clone(), &settings) {
+                Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
+                Some(launch) => {
+                    cx.update(|cx| finish(None, cx));
+                    match launch {
+                        #[cfg(windows)]
+                        evb_desktop::updates::Launch::YieldToInstaller => {
+                            startup::installing_notice(store, &language)
+                        }
+                        #[cfg(target_os = "linux")]
+                        evb_desktop::updates::Launch::StillInstalling => {
+                            startup::still_installing(&language)
+                        }
+                        _ => drop(store),
+                    }
+                    return;
+                }
+                None => None,
+            };
+            let (first, wait, initial, no_file_argument, to_combine) = cx.update(|cx| {
+                cx.set_global(settings);
+
+                crate::ui::motion::follow_system(cx);
+                crate::ui::contrast::follow_system(cx);
+                if let Some(updates) = updates {
+                    update::install(updates, cx);
+                }
+                // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
+                session::install(profile, store, recent, options.clone(), window_size, cx);
+                session::start_memory_pressure_watcher(cx);
+                if diagnostic {
+                    session::log_folders(cx);
+                }
+                if let Some(import_outcome) = stable_import {
+                    session::set_stable_import(import_outcome, cx);
+                }
+                let folders_read =
+                    next_import.and_then(|notice| session::set_next_import(notice, cx));
+                session::set_next_exports(next_exports, cx);
+
+                crate::default_app::install(!diagnostic, takeover_receipt.as_deref(), cx);
+                if takes_over_next
+                    && let Some((profile, root)) = session::profile(cx).zip(store_root)
+                {
+                    update::after_next_import(cx, move |cx| {
+                        let (send, mut notices) = mpsc::unbounded();
+                        cx.background_executor()
+                            .spawn(async move {
+                                crate::store::installed::next::completion(
+                                    &profile,
+                                    &root,
+                                    folders_read,
+                                    |notice| {
+                                        let _ = send.unbounded_send(notice);
+                                    },
+                                )
+                                .await;
+                            })
+                            .detach();
+                        cx.spawn(async move |cx| {
+                            while let Some(notice) = notices.next().await {
+                                cx.update(|cx| session::tell_about_next_app(notice, cx));
+                            }
+                        })
+                        .detach();
+                    });
+                }
+                stay_awake_for_jobs(crate::jobs::when_started(), cx);
+                // The first use sweeps what a session that crashed left in job scratch. The previews of
+                // protected PDFs that older versions stored go too.
+                if !diagnostic {
+                    let profile = session::profile(cx);
+                    cx.background_executor()
+                        .spawn({
+                            let executor = cx.background_executor().clone();
+                            async move {
+                                let jobs = crate::jobs::app();
+                                if let Ok(root) =
+                                    crate::preview_cache::cache_root(profile.as_deref())
+                                {
+                                    crate::preview_cache::remove_other_versions(&root);
+                                }
+                                if let Ok(jobs) = jobs {
+                                    crate::jobs::keep_swept(jobs, executor).await;
+                                }
+                            }
+                        })
+                        .detach();
+                }
+                update::observe_session(cx);
+                crate::shell::install(cx);
+                crate::assistant::runtime::install(
+                    (!diagnostic).then(profile_root).and_then(Result::ok),
+                    diagnostic,
+                    cx,
+                );
+                // Xwayland can miss a redraw during mapping if an initial open fails
+                // quickly and there are no tiles to follow. Resolve that first item
+                // before presentation, within the same budget as any stalled batch.
+                let (ready, first) = oneshot::channel();
+                let no_file_argument = paths.is_empty();
+                let to_combine = if combine && !diagnostic {
+                    std::mem::take(&mut paths)
+                } else {
+                    Vec::new()
+                };
+                let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
+                cx.set_global(Workspace {
+                    queue: Queue::default(),
+                    initial_frame: wait.then_some(ready),
+                    presenting: true,
+                    ahead: Default::default(),
+                    #[cfg(test)]
+                    probe_tracker: Default::default(),
+                });
+                cx.on_window_closed(move |cx, _| {
+                    if cx.windows().is_empty() && !session::quit_ended(cx) {
+                        if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx))
+                        {
+                            shutdown::quit(cx);
+                        } else {
+                            crate::shell::menus(cx);
+                        }
+                    } else {
+                        crate::shell::menus(cx);
+                    }
+                })
+                .detach();
+                if wait {
+                    submit(std::mem::take(&mut paths), cx);
+                } else if diagnostic && !paths.is_empty() {
+                    options.file = Some(paths.remove(0));
+                }
+                let initial = options.file.clone().map(|path| {
+                    let edits = options.edits.clone();
+                    let readers = cx.global::<session::Session>().readers.clone();
+                    files::run(path.clone(), cx.background_executor(), move || {
+                        Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
+                            grant: Grant::acquire(path).ok().map(Box::new),
+                            error,
+                        })
+                    })
+                });
+                (first, wait, initial, no_file_argument, to_combine)
+            });
             let initial = if wait {
                 let _ = first.await;
                 cx.update(|cx| cx.global_mut::<Workspace>().queue.ready())
@@ -1403,7 +1469,12 @@ pub fn run(
             {
                 panic!("panic-after-start");
             }
-            cx.update(|cx| {
+            startup::decided(cx).await;
+            let checking = cx.update(|cx| {
+                let checking = cx.remove_global::<startup::Checking>();
+                if let Some(window) = checking.shell {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
                 #[cfg(windows)]
                 graphics::watch(driver_failed, cx);
                 if let Some(waiting) = crash_reports {
@@ -1411,6 +1482,7 @@ pub fn run(
                 }
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
+                checking
             });
             if let Some(cycles) = reader_teardown {
                 crate::workspace::window::teardown::run(paths.remove(0), cycles, cx).await;
@@ -1425,7 +1497,9 @@ pub fn run(
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
             cx.update(|cx| {
+                let mut delivered = 0;
                 while let Ok(event) = rx.try_recv() {
+                    delivered += 1;
                     empty_start &= !handle_activation(event, cx);
                 }
                 if let Some(startup) = startup {
@@ -1434,6 +1508,22 @@ pub fn run(
                 if empty_start {
                     update::set_empty_start(true, cx);
                     cx.refresh_windows();
+                }
+                if checking.quit {
+                    // A request arriving after the decision still owns its chance to open.
+                    if delivered > checking.accepted {
+                        shutdown::quit_cancelled();
+                        return;
+                    }
+                    let notices = session::workspaces(cx)
+                        .into_iter()
+                        .filter_map(|w| w.read(cx).ok())
+                        .flat_map(|w| w.notice_texts())
+                        .collect::<Vec<_>>();
+                    if !notices.is_empty() {
+                        startup::tell(&notices.join("\n\n"));
+                    }
+                    session::quit(cx);
                 }
             });
             while let Some(event) = rx.next().await {
