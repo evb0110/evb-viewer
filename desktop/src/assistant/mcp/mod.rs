@@ -277,6 +277,19 @@ pub fn contract() -> &'static Contract {
     })
 }
 
+/// Writes whose complete meaning is the whole target artifact on one document/tab,
+/// depending on no UI selection, current page, or undo/redo history.
+pub(crate) fn can_settle_write(action: &str) -> bool {
+    matches!(
+        action,
+        "file.save"
+            | "bookmarks.apply_plan"
+            | "bookmarks.set_tree"
+            | "page_labels.set_ranges"
+            | "page_labels.clear"
+    )
+}
+
 pub(crate) fn capability_info(id: &str) -> Option<(&'static str, &'static str)> {
     let t = template(alias(id))?;
     t["id"].as_str().zip(t["risk"].as_str())

@@ -806,23 +806,10 @@ fn role_argument() -> String {
     role_prompt().replace('\n', " ")
 }
 
-/// Writes whose complete meaning is the whole target artifact on one document/tab,
-/// depending on no UI selection, current page, or undo/redo history.
-pub(crate) fn can_settle_write(action: &str) -> bool {
-    matches!(
-        action,
-        "file.save"
-            | "bookmarks.apply_plan"
-            | "bookmarks.set_tree"
-            | "page_labels.set_ranges"
-            | "page_labels.clear"
-    )
-}
-
 /// Document/tab target for an allowlisted whole-artifact write. Returns `None`
 /// for non-allowlisted actions, non-object arguments, or conflicting tab IDs.
 pub(crate) fn action_target(action: &str, args: &serde_json::Value) -> Option<String> {
-    if !can_settle_write(action) {
+    if !crate::assistant::mcp::can_settle_write(action) {
         return None;
     }
     let map = args.as_object()?;

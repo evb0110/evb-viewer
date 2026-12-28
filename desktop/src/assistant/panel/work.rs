@@ -221,7 +221,7 @@ pub(super) fn write_settlements(items: &[WorkItem]) -> Settlements<'_> {
             && item.status == WorkItemStatus::Completed
             && write_label_key(item).is_some()
             && let (Some(action), Some(target)) = (item.action.as_deref(), item.target.as_deref())
-            && crate::assistant::providers::can_settle_write(action)
+            && crate::assistant::mcp::can_settle_write(action)
         {
             map.entry((item.turn, action, target))
                 .and_modify(|last| *last = (*last).max(item.id))
@@ -248,7 +248,7 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
                     && !matches!(
                         (i.action.as_deref(), i.target.as_deref()),
                         (Some(id), Some(target))
-                            if crate::assistant::providers::can_settle_write(id)
+                            if crate::assistant::mcp::can_settle_write(id)
                                 && settlements
                                     .get(&(i.turn, id, target))
                                     .is_some_and(|&last| last > i.id)
