@@ -43,8 +43,8 @@ pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
-/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. A larger
-/// one is read after its first edit.
+/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
+/// local files also get a whole read when their change time is too recent to trust.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
 /// A failure remembers the command, never a destination or a replacement approval.

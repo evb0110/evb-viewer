@@ -2786,7 +2786,10 @@ fn opening_handle_with_no_change_time_rejects_rewritten_bytes() {
 fn a_recent_large_local_opening_can_checkpoint_scan_choices() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("large.pdf");
-    File::create_new(&source).unwrap().set_len(65 << 20).unwrap();
+    File::create_new(&source)
+        .unwrap()
+        .set_len(65 << 20)
+        .unwrap();
     let edits = PilotEdit::new(source.clone(), None);
     let revision = engine::file_revision(&source).unwrap();
     edits.remember_opening(64 << 20);
