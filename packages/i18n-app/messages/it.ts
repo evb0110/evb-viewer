@@ -535,6 +535,7 @@ export default {
             failed: 'Non è stato possibile salvare queste impostazioni. Valgono finché non chiudi il documento.',
         },
         notSavedYet: 'Non ancora salvato.',
+        waitingCopyKept: 'La copia in attesa viene conservata finché non sarà possibile verificarla.',
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',
         outputClosedBeforeSaveAs:
             'Salva con nome non è più disponibile da questa notifica. Usa Salva con nome nella scheda del PDF pulito oppure riapri il PDF.',
@@ -1102,6 +1103,7 @@ export default {
         singlePage: 'Pagina singola',
         facingPages: 'Pagine affiancate',
         facingWithFirstSingle: 'Affiancate (prima pagina singola)',
+        rightToLeftPages: 'Pagine da destra a sinistra',
         continuousScroll: 'Scorrimento continuo',
         handTool: 'Strumento mano',
         textSelect: 'Selezione testo',
@@ -2858,12 +2860,11 @@ export default {
             failed: 'Impossibile copiare l’acquisizione dello schermo. Riprova.',
         },
         copy: {
-            partial: 'Il testo rimanente è stato copiato. Pagine selezionate di cui non è stato possibile leggere il testo: {count}.',
-            unreadable: 'Pagine selezionate di cui non è stato possibile leggere il testo: {count}.',
+            partial: 'Potrebbe mancare parte del testo. Pagine interessate ({count}): {pages}.',
+            unreadable: 'Non è stato possibile copiare il testo. Pagine interessate ({count}): {pages}.',
             notLoaded: 'Alcune pagine selezionate non sono caricate e non è stato possibile copiarle.',
             truncated: 'La selezione supera il limite di dimensione degli appunti. È stata copiata solo la prima parte.',
-            partialTotal:
-                'Il testo rimanente è stato copiato. Pagine selezionate di cui non è stato possibile leggere il testo: {count} su {total}.',
+            partialTotal: 'Potrebbe mancare parte del testo. Pagine interessate ({count} su {total}): {pages}.',
             failed: 'Impossibile copiare il testo. Riprova.',
         },
         recent: {

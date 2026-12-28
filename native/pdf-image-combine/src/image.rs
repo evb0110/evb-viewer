@@ -1218,19 +1218,20 @@ pub(crate) fn read_oriented_jpeg_page(
 fn read_jpx_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {
     let metadata = parse_jpx_metadata(&bytes)?;
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
-    validate_jpx_codestream(&bytes, metadata)?;
-    let dpi = default_dpi.unwrap_or(DEFAULT_DPI);
+    let icc_profile = validate_jpx_codestream(&bytes, metadata)?;
+    let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
+    let (dpi_x, dpi_y) = metadata.dpi.unwrap_or((dpi, dpi));
     Ok(ImagePage {
         width: metadata.width,
         height: metadata.height,
-        dpi_x: f64::from(dpi),
-        dpi_y: f64::from(dpi),
+        dpi_x,
+        dpi_y,
         color_space: if metadata.components == 1 {
             "DeviceGray"
         } else {
             "DeviceRGB"
         },
-        icc_profile: None,
+        icc_profile,
         payload: ImagePayload::Jpx { data: bytes },
     })
 }

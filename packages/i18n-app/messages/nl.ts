@@ -535,6 +535,7 @@ export default {
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
             failed: 'Deze instellingen konden niet worden opgeslagen. Ze gelden totdat u het document sluit.',
         },
+        waitingCopyKept: 'De wachtende kopie blijft bewaard totdat deze kan worden gecontroleerd.',
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         notSavedYet: 'Nog niet opgeslagen.',
         outputClosedBeforeSaveAs:
@@ -1103,6 +1104,7 @@ export default {
         singlePage: 'Enkele pagina',
         facingPages: 'Tegenoverliggende pagina’s',
         facingWithFirstSingle: 'Tegenoverliggend (eerste pagina los)',
+        rightToLeftPages: 'Pagina’s van rechts naar links',
         continuousScroll: 'Doorlopend scrollen',
         handTool: 'Handje',
         textSelect: 'Tekst selecteren',
@@ -2862,12 +2864,11 @@ export default {
             failed: 'De schermafbeelding kon niet worden gekopieerd. Probeer het opnieuw.',
         },
         copy: {
-            partial: 'De overige tekst is gekopieerd. Geselecteerde pagina’s waarvan de tekst niet kon worden gelezen: {count}.',
-            unreadable: 'Geselecteerde pagina’s waarvan de tekst niet kon worden gelezen: {count}.',
+            partial: 'Er kan tekst ontbreken. Betrokken pagina’s ({count}): {pages}.',
+            unreadable: 'Er kon geen tekst worden gekopieerd. Betrokken pagina’s ({count}): {pages}.',
             notLoaded: 'Sommige geselecteerde pagina’s zijn niet geladen en konden niet worden gekopieerd.',
             truncated: 'De selectie overschrijdt de maximale grootte van het klembord. Alleen het eerste deel is gekopieerd.',
-            partialTotal:
-                'De overige tekst is gekopieerd. Geselecteerde pagina’s waarvan de tekst niet kon worden gelezen: {count} van {total}.',
+            partialTotal: 'Er kan tekst ontbreken. Betrokken pagina’s ({count} van {total}): {pages}.',
             failed: 'De tekst kon niet worden gekopieerd. Probeer het opnieuw.',
         },
         recent: {

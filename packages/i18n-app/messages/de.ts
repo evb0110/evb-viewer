@@ -540,6 +540,7 @@ export default {
             failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
+        waitingCopyKept: 'Die wartende Kopie bleibt erhalten, bis sie geprüft werden kann.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
             '„Speichern unter“ ist über diese Benachrichtigung nicht mehr verfügbar. Verwenden Sie „Speichern unter“ im Tab des bereinigten PDFs oder öffnen Sie das PDF erneut.',
@@ -1109,6 +1110,7 @@ export default {
         singlePage: 'Einzelseite',
         facingPages: 'Doppelseiten',
         facingWithFirstSingle: 'Doppelseiten (erste Seite einzeln)',
+        rightToLeftPages: 'Seiten von rechts nach links',
         continuousScroll: 'Fortlaufend scrollen',
         handTool: 'Hand-Werkzeug',
         textSelect: 'Textauswahl',
@@ -2882,11 +2884,11 @@ export default {
             failed: 'Der Screenshot konnte nicht kopiert werden. Versuchen Sie es erneut.',
         },
         copy: {
-            partial: 'Der übrige Text wurde kopiert. Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count}.',
-            unreadable: 'Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count}.',
+            partial: 'Es kann Text fehlen. Betroffene Seiten ({count}): {pages}.',
+            unreadable: 'Es konnte kein Text kopiert werden. Betroffene Seiten ({count}): {pages}.',
             notLoaded: 'Einige ausgewählte Seiten sind nicht geladen und konnten nicht kopiert werden.',
             truncated: 'Die Auswahl überschreitet die Größenbeschränkung der Zwischenablage. Nur der erste Teil wurde kopiert.',
-            partialTotal: 'Der übrige Text wurde kopiert. Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count} von {total}.',
+            partialTotal: 'Es kann Text fehlen. Betroffene Seiten ({count} von {total}): {pages}.',
             failed: 'Der Text konnte nicht kopiert werden. Versuchen Sie es erneut.',
         },
         recent: {

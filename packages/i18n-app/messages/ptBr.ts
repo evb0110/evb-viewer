@@ -534,6 +534,7 @@ export default {
             failed: 'Não foi possível salvar estas configurações. Elas valem até você fechar o documento.',
         },
         notSavedYet: 'Ainda não foi salvo.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Salvar como não está mais disponível nesta notificação. Use Salvar como na aba do PDF limpo ou reabra o PDF.',
@@ -1102,6 +1103,7 @@ export default {
         singlePage: 'Página única',
         facingPages: 'Páginas opostas',
         facingWithFirstSingle: 'Opostas (primeira página única)',
+        rightToLeftPages: 'Páginas da direita para a esquerda',
         continuousScroll: 'Rolagem contínua',
         handTool: 'Ferramenta de mão',
         textSelect: 'Selecionar texto',
@@ -2852,11 +2854,11 @@ export default {
             failed: 'Não foi possível copiar a captura de tela. Tente novamente.',
         },
         copy: {
-            partial: 'O restante do texto foi copiado. Páginas selecionadas que não puderam ser lidas: {count}.',
-            unreadable: 'Páginas selecionadas cujo texto não pôde ser lido: {count}.',
+            partial: 'Pode faltar parte do texto. Páginas afetadas ({count}): {pages}.',
+            unreadable: 'Não foi possível copiar o texto. Páginas afetadas ({count}): {pages}.',
             notLoaded: 'Algumas páginas selecionadas não foram carregadas, por isso não foi possível copiar o texto delas.',
             truncated: 'A seleção excedeu o limite de tamanho da área de transferência. Apenas a primeira parte foi copiada.',
-            partialTotal: 'O restante do texto foi copiado. Páginas selecionadas que não puderam ser lidas: {count} de {total}.',
+            partialTotal: 'Pode faltar parte do texto. Páginas afetadas ({count} de {total}): {pages}.',
             failed: 'Não foi possível copiar o texto. Tente novamente.',
         },
         recent: {

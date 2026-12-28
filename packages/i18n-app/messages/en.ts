@@ -461,6 +461,7 @@ export default {
         singlePage: 'Single Page',
         facingPages: 'Facing Pages',
         facingWithFirstSingle: 'Facing (First Page Single)',
+        rightToLeftPages: 'Right-to-Left Pages',
         continuousScroll: 'Continuous Scroll',
         handTool: 'Hand Tool',
         textSelect: 'Text Select',
@@ -1421,6 +1422,7 @@ export default {
             failed: 'These settings could not be saved. They apply until you close the document.',
         },
         notSavedYet: 'Not saved yet.',
+        waitingCopyKept: 'The waiting copy is kept until it can be verified.',
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',
@@ -2817,11 +2819,11 @@ export default {
             failed: 'The screenshot could not be copied. Try again.',
         },
         copy: {
-            partial: 'The remaining text was copied. Selected pages that could not be read: {count}.',
-            unreadable: 'Selected pages whose text could not be read: {count}.',
+            partial: 'Some text may be missing. Affected pages ({count}): {pages}.',
+            unreadable: 'No text could be copied. Affected pages ({count}): {pages}.',
             notLoaded: 'Some selected pages are not loaded and could not be copied.',
             truncated: 'The selection exceeded the clipboard size limit. Only the first part was copied.',
-            partialTotal: 'The remaining text was copied. Selected pages that could not be read: {count} of {total}.',
+            partialTotal: 'Some text may be missing. Affected pages ({count} of {total}): {pages}.',
             failed: 'Text could not be copied. Try again.',
         },
         recent: {

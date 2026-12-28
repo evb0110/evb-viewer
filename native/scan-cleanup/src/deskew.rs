@@ -105,6 +105,20 @@ pub(crate) fn detect_skew_excluding(
     score_skew(&without_shadows)
 }
 
+/// Mask for checking a proposed OCR slope on its small analysis grid.
+/// Rule fragments and solid screen dots cannot establish a text baseline.
+pub fn print_samples(w: usize, h: usize, gray: Vec<u8>) -> Option<BinaryImage> {
+    let image = GrayImage::from_vec(w, h, w, gray)?;
+    let pictures = crate::picture::detect_continuous_tone_mask(&image, 75.);
+    let ink =
+        threshold_global(&image, deskew_threshold_excluding(&image, &pictures)).subtract(&pictures);
+    let letters = scan_primitives::ComponentMap::from_binary(&ink).retain(|c| {
+        crate::content::is_glyph_sized(c, 6.)
+            && c.area * 10 < 9 * (c.right + 1 - c.left) * (c.bottom + 1 - c.top)
+    });
+    Some(letters)
+}
+
 pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
     let runs = ColumnRuns::from_binary(binary);
     if runs.total_black < 32 {
