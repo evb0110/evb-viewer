@@ -317,19 +317,31 @@ pub(crate) fn analyze_page(
             && half == PageHalf::Full
             && options.rotation == OrthogonalRotation::None
             && options.crop_content;
+        // The acquisition mask already excludes protected print. An owned
+        // scanner rail changes the pixels to clean, not the physical frame.
+        let clear = |x: usize, y: usize| {
+            let value = source.get(x, y);
+            if value >= 225 {
+                return true;
+            }
+            let u = x * working.width() / w;
+            let v = y * working.height() / h;
+            acquisition_edge_mask.as_ref().is_some_and(|m| m.get(u, v))
+                || (value >= 200 && working.get(u, v) >= 225)
+        };
         let clear_frame = measure_sheet
             && w > 4
             && h > 4
             && (0..2).all(|i| {
-                (0..w).all(|x| source.get(x, i) >= 225 && source.get(x, h - 1 - i) >= 225)
-                    && (0..h).all(|y| source.get(i, y) >= 225 && source.get(w - 1 - i, y) >= 225)
-            })
-            && acquisition_edge_mask
-                .as_ref()
-                .is_none_or(|mask| mask.count_black() == 0);
+                (0..w).all(|x| clear(x, i) && clear(x, h - 1 - i))
+                    && (0..h).all(|y| clear(i, y) && clear(w - 1 - i, y))
+            });
         // Trim only dust at the original position. A larger outside mark may be print.
         let trim_margin_specks = clear_frame
-            && analysis_ink.is_some_and(|ink| {
+            && acquisition_edge_mask
+                .as_ref()
+                .is_none_or(|mask| mask.count_black() == 0)
+            && analysis_ink.as_ref().is_some_and(|ink| {
                 let outside = |l: usize, t: usize, r: usize, b: usize| {
                     (l as f64) < local_crop.x * prepared.scale_x
                         || (t as f64) < local_crop.y * prepared.scale_y
@@ -340,10 +352,10 @@ pub(crate) fn analyze_page(
                     mask.black_bounds()
                         .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
                 };
-                if !extends(&ink) || faint_stroke_masks[0].as_ref().is_some_and(extends) {
+                if !extends(ink) || faint_stroke_masks[0].as_ref().is_some_and(extends) {
                     return false;
                 }
-                for c in ComponentMap::from_binary(&ink).components() {
+                for c in ComponentMap::from_binary(ink).components() {
                     if outside(c.left, c.top, c.right, c.bottom)
                         && (!crate::content::filled_spot(c)
                             || ((c.right - c.left).max(c.bottom - c.top) + 1) as f64 * 25.4
@@ -372,19 +384,55 @@ pub(crate) fn analyze_page(
                     LeafKind::Blank
                 )
             });
-        let skew = measure_sheet.then(|| {
-            crate::deskew::detect_skew_excluding(
+        let paper_turn = clear_frame.then(|| {
+            let pictures = union_optional_masks(
+                prepared.content_picture_mask.as_ref(),
+                prepared.tonal_protection_mask.as_ref(),
+            );
+            let excluded =
+                union_optional_masks(pictures.as_ref(), prepared.acquisition_edge_mask.as_ref());
+            let skew = crate::deskew::detect_skew_excluding(
                 &working,
                 prepared.calibration.effective_dpi,
-                content_picture_mask.as_ref(),
-            )
+                excluded.as_deref(),
+            );
+            if !skew.accepted {
+                return PaperTurn::Unknown;
+            }
+            let turn = deskew_transform(w, h, skew);
+            let displacement = |x, y| {
+                let q = turn.apply(Point::new(x, y));
+                ((q.x - x) * prepared.scale_x).hypot((q.y - y) * prepared.scale_y)
+            };
+            if [local_crop.x, local_crop.right()].into_iter().all(|x| {
+                displacement(x, local_crop.y).max(displacement(x, local_crop.bottom())) < 0.5
+            }) {
+                return PaperTurn::Angle(0.);
+            }
+            // A positive claim can veto a turn even on equal-luminance paper.
+            let safe = region.expand(-2., -2., -2., -2.);
+            let crosses = |mask: &BinaryImage| {
+                mask.black_bounds().is_some_and(|(l, t, r, b)| {
+                    let (sx, sy) = (prepared.scale_x, prepared.scale_y);
+                    let p = |x: usize, y: usize| Point::new(x as f64 / sx, y as f64 / sy);
+                    [p(l, t), p(r + 1, t), p(l, b + 1), p(r + 1, b + 1)]
+                        .into_iter()
+                        .any(|q| !safe.contains(turn.apply(q)))
+                })
+            };
+            if pictures.as_deref().is_some_and(crosses)
+                || prepared.picture_mask.as_deref().is_some_and(crosses)
+                || manual_picture_crop_authority.as_ref().is_some_and(crosses)
+                || faint_stroke_masks[0].as_ref().is_some_and(crosses)
+            {
+                return PaperTurn::Held;
+            }
+            PaperTurn::Angle(skew.angle_degrees)
         });
-        // Abstention permits keeping the paper but must not suppress final deskew.
-        let zero = skew.is_some_and(|s| s.angle_degrees == 0.);
         Ok(AnalysisOutputMetadata {
-            intact_straight_frame: clear_frame && zero,
-            trim_margin_specks: trim_margin_specks && zero,
-            straight_confirmed: zero && skew.is_some_and(|s| s.accepted),
+            paper_turn,
+            trim_margin_specks: trim_margin_specks
+                && matches!(paper_turn, Some(PaperTurn::Angle(0.) | PaperTurn::Unknown)),
             blank_verdict,
             half,
             source_region: region,
