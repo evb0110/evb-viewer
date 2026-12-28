@@ -131,6 +131,10 @@ impl KeptOriginal {
     pub(crate) fn same_receipt(&self, other: &Self) -> bool {
         self.receipt == other.receipt
     }
+
+    pub(crate) fn receipt_id(&self) -> Option<&str> {
+        self.receipt.as_deref()
+    }
 }
 
 /// The names in the keys of copies beside the plain one.
@@ -1398,32 +1402,55 @@ fn export_list(folder: &Path) -> bool {
 // Export-only entries use the existing three-part key. They name paths for
 // display, never files to probe or remove. A real original has a nonempty path.
 const OUTCOMES: [&str; 3] = ["missing", "complete", "unfinished"];
-pub(crate) type ExportBatch = [Vec<String>; 3];
+const BATCH_RECEIPT: &str = "batch-receipt";
+const EXPORT_DISMISSED: &str = "dismissed-export-";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExportBatch {
+    pub paths: [Vec<String>; 3],
+    pub receipt: String,
+}
 
 pub(crate) fn batch(folder: &Path) -> io::Result<ExportBatch> {
+    Ok(read_batch(&read_map(&path(folder))?))
+}
+
+fn read_batch(list: &Notices) -> ExportBatch {
     let mut batch = ExportBatch::default();
-    for (key, file) in read_map(&path(folder))? {
-        if let ("", Some(name)) = parts(&key, &file)
-            && let Some(index) = OUTCOMES.iter().position(|&kind| kind == name)
-        {
-            batch[index].push(file);
+    for (key, file) in list {
+        if let ("", Some(name)) = parts(key, file) {
+            if name == BATCH_RECEIPT {
+                batch.receipt = file.clone();
+            } else if let Some(index) = OUTCOMES.iter().position(|&kind| kind == name) {
+                batch.paths[index].push(file.clone());
+            }
         }
     }
-    Ok(batch)
+    // A legacy outcome has a stable identity until it is superseded by a new receipt.
+    if batch.receipt.is_empty() && batch.paths.iter().any(|paths| !paths.is_empty()) {
+        let id = receipt_of("", "batch", &format!("{:?}", batch.paths));
+        batch.receipt = format!("batch-legacy-{id}");
+    }
+    batch
 }
 
 fn clear_batch(list: &mut Notices) {
-    list.retain(
-        |key, path| !matches!(parts(key, path), ("", Some(name)) if OUTCOMES.contains(&name)),
-    );
+    list.retain(|key, path| {
+        !matches!(parts(key, path), ("", Some(name))
+            if name == BATCH_RECEIPT || OUTCOMES.contains(&name))
+    });
 }
 
-// A retry can supersede an outcome if the plan had not been retired yet.
-pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<bool> {
+pub(crate) fn record_batch(folder: &Path, batch: &mut ExportBatch) -> io::Result<bool> {
     let file = path(folder);
     let mut list = read_map(&file)?;
     clear_batch(&mut list);
-    for (kind, paths) in OUTCOMES.into_iter().zip(batch) {
+    batch.receipt.clear();
+    if batch.paths.iter().any(|p| !p.is_empty()) {
+        batch.receipt = format!("batch-{}", fsio::random_hex(8));
+        list.insert(key_of("", BATCH_RECEIPT, &batch.receipt), batch.receipt.clone());
+    }
+    for (kind, paths) in OUTCOMES.into_iter().zip(&batch.paths) {
         for path in paths {
             list.insert(key_of("", kind, path), path.clone());
         }
@@ -1432,25 +1459,73 @@ pub(crate) fn record_batch(folder: &Path, batch: &ExportBatch) -> io::Result<boo
     Ok(list.is_empty())
 }
 
-/// One dismissal clears the batch and its verified copies together under the owner lock.
-pub(crate) fn acknowledge(folder: &Path, batch: bool, shown: &[KeptOriginal]) -> io::Result<bool> {
+fn dismissal_path(folder: &Path, receipt: &str) -> PathBuf {
+    use sha2::{Digest as _, Sha256};
+    folder.join(format!(
+        "{EXPORT_DISMISSED}{:x}",
+        Sha256::digest(receipt.as_bytes())
+    ))
+}
+
+pub(crate) fn export_dismissed(folder: &Path, receipt: &str) -> bool {
+    fs::symlink_metadata(dismissal_path(folder, receipt))
+        .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
+}
+
+/// Only local journal markers are written here: the owner may still need the copy as proof.
+pub(crate) fn dismiss_export(
+    folder: &Path,
+    batch: Option<&str>,
+    shown: &[KeptOriginal],
+) -> io::Result<()> {
+    let _write = super::gate::write()?;
+    for id in batch
+        .into_iter()
+        .chain(shown.iter().filter_map(|n| n.receipt.as_deref()))
+    {
+        match fs::File::create_new(dismissal_path(folder, id)) {
+            Ok(file) => fsio::sync_file(&file)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    fsio::sync_dir(folder)
+}
+
+/// Apply exact dismissals only once the plan is retired, while holding its owner lock.
+pub(crate) fn acknowledge(folder: &Path) -> io::Result<bool> {
     let file = path(folder);
     let mut list = read_map(&file)?;
-    if batch {
+    let before = list.len();
+    let id = read_batch(&list).receipt;
+    if !id.is_empty() && export_dismissed(folder, &id) {
         clear_batch(&mut list);
     }
-    let receipts: BTreeSet<_> = shown.iter().filter_map(|n| n.receipt.as_ref()).collect();
     for copy in copies(&list) {
         if copy
             .receipt
-            .as_ref()
-            .is_some_and(|id| receipts.contains(id))
+            .as_deref()
+            .is_some_and(|id| export_dismissed(folder, id))
         {
             remove(&mut list, &copy);
         }
     }
-    write_map(&file, &list)?;
+    if list.len() != before {
+        write_map(&file, &list)?;
+    }
     Ok(list.is_empty())
+}
+
+pub(crate) fn clear_export_dismissals(folder: &Path) -> io::Result<()> {
+    for name in fsio::list(folder)? {
+        if name
+            .strip_prefix(EXPORT_DISMISSED)
+            .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            fsio::remove_on_drive(&folder.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 /// A pre-move receipt names a possible second link. Its presence proves no ownership.

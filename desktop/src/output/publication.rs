@@ -932,7 +932,7 @@ impl From<io::Error> for Problem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExportReceipt {
     folder: PathBuf,
-    batch: bool,
+    batch: Option<String>,
     copies: Vec<KeptOriginal>,
 }
 
@@ -943,7 +943,8 @@ impl Recovered {
     ) -> Vec<(String, Option<ExportReceipt>)> {
         let mut notices = Vec::new();
         let mut batches = BTreeMap::new();
-        for (folder, [missing, complete, hidden]) in &self.batches {
+        for (folder, batch) in &self.batches {
+            let [missing, complete, hidden] = &batch.paths;
             let mut lines = Vec::new();
             if !missing.is_empty() {
                 let done = if complete.is_empty() {
@@ -964,7 +965,7 @@ impl Recovered {
             }));
             let receipt = ExportReceipt {
                 folder: folder.clone(),
-                batch: true,
+                batch: Some(batch.receipt.clone()),
                 copies: Vec::new(),
             };
             batches.insert(folder, (lines.join("\n"), receipt));
@@ -982,7 +983,7 @@ impl Recovered {
             } else {
                 let receipt = verified.map(|copy| ExportReceipt {
                     folder: folder.clone(),
-                    batch: false,
+                    batch: None,
                     copies: vec![copy],
                 });
                 notices.push((text, receipt));
@@ -1120,22 +1121,26 @@ impl ExportReceipt {
     pub fn acknowledge(&self) -> io::Result<()> {
         let folder = &self.folder;
         let owner = File::open(folder.join(scratch::OWNER_FILE))?;
-        owner.try_lock().map_err(io::Error::other)?;
-        if folder.join(PLAN).try_exists()? || folder.join(COMMIT).try_exists()? {
+        kept_notices::dismiss_export(folder, self.batch.as_deref(), &self.copies)?;
+        if owner.try_lock().is_err() {
             return Ok(());
         }
-        let empty = kept_notices::acknowledge(folder, self.batch, &self.copies)?;
-        scratch::release(owner);
-        if empty {
-            remove_record(folder)?;
+        if !folder.join(PLAN).try_exists()?
+            && !folder.join(COMMIT).try_exists()?
+            && kept_notices::acknowledge(folder)?
+        {
+            return remove_record(folder, owner);
         }
+        scratch::release(owner);
         Ok(())
     }
 }
 
-fn remove_record(folder: &Path) -> io::Result<()> {
+fn remove_record(folder: &Path, owner: File) -> io::Result<()> {
     fsio::remove_on_drive(&kept_notices::path(folder))?;
-    fs::remove_file(folder.join(scratch::OWNER_FILE))?;
+    kept_notices::clear_export_dismissals(folder)?;
+    scratch::release(owner);
+    fsio::remove_on_drive(&folder.join(scratch::OWNER_FILE))?;
     fs::remove_dir(folder)
 }
 
@@ -1147,6 +1152,9 @@ fn read_plan(folder: &Path) -> io::Result<Option<(File, Vec<Entry>)>> {
         fsio::assert_no_symlink(path)?;
     }
     if !owner.is_file() {
+        if matches!(owner.try_exists(), Ok(false)) {
+            let _ = kept_notices::clear_export_dismissals(folder);
+        }
         let _ = fs::remove_dir(folder);
         return Ok(None);
     }
@@ -1180,14 +1188,16 @@ fn recover_one(
         fsio::sync_dir(folder)?;
         fsio::remove_on_drive(&folder.join(COMMIT))?;
         fsio::remove_on_drive(&folder.join(TOLD))?;
+        kept_notices::acknowledge(folder)?;
         let copies = kept_notices::try_find(folder, None)?;
         let batch = kept_notices::batch(folder)?;
-        scratch::release(lock);
-        if !batch[0].is_empty() || !batch[2].is_empty() {
+        if !batch.paths[0].is_empty() || !batch.paths[2].is_empty() {
             recovered.batches.push((folder.to_owned(), batch));
         } else if copies.is_empty() {
-            remove_record(folder)?;
+            remove_record(folder, lock)?;
+            return Ok(());
         }
+        scratch::release(lock);
         for copy in copies {
             let kept = Kept::from_notice(copy, Some(folder), false);
             recovered.kept.push(kept);
@@ -1204,24 +1214,39 @@ fn recover_one(
     let (send, notices) = std::sync::mpsc::channel();
     let record = folder.to_owned();
     let result = reach::while_progressing(&drive, move || {
-        let settled = settle_record(&pending.store, &record, &files, send);
+        let settled = settle_record(&pending.store, &record, &files, send)
+            .and_then(|()| kept_notices::acknowledge(&record).map_err(Problem::from));
+        let settled = match settled {
+            Ok(true) => remove_record(&record, lock).map_err(Problem::from),
+            other => {
+                scratch::release(lock);
+                other.map(drop)
+            }
+        };
         // A timed-out rename may still finish after the caller stops waiting.
         drop((owner, pending.reserved));
-        scratch::release(lock);
         settled
     });
-    for notice in notices.try_iter() {
+    let visible = |receipt: &str| {
+        !kept_notices::export_dismissed(folder, receipt)
+            && !matches!(folder.join(scratch::OWNER_FILE).try_exists(), Ok(false))
+    };
+    for mut notice in notices.try_iter() {
+        notice.kept.retain(|file| {
+            file.receipt
+                .as_ref()
+                .is_none_or(|(_, copy)| copy.receipt_id().is_none_or(visible))
+        });
+        notice
+            .batches
+            .retain(|(_, batch)| visible(&batch.receipt));
         recovered.extend(notice);
     }
     let Some(settled) = result else {
         *silent = true;
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     };
-    settled?;
-    if !kept_notices::path(folder).try_exists()? {
-        remove_record(folder)?;
-    }
-    Ok(())
+    settled
 }
 
 fn settle_record(
@@ -1325,9 +1350,9 @@ fn settle_record(
             let result = drill::point("export-settle")
                 .and_then(|()| file.settle(&looks, committed, &mut recovered.kept, Some(folder)));
             if let Ok(installed) = &result {
-                batch[usize::from(*installed)].push(file.target.display().to_string());
+                batch.paths[usize::from(*installed)].push(file.target.display().to_string());
                 if fs::symlink_metadata(&file.temp).is_ok_and(|m| m.is_file() && m.len() > 0) {
-                    batch[2].push(file.temp.display().to_string());
+                    batch.paths[2].push(file.temp.display().to_string());
                 }
             } else if let Ok(Some(copy)) = kept_notices::pending_link(folder, &file.backup) {
                 let notice = KeptOriginal::new(&file.target, copy, KeptCause::Unverified);
@@ -1348,16 +1373,16 @@ fn settle_record(
         return Err(absent());
     }
     fsio::remove_on_drive(&folder.join(TOLD))?;
-    if files.len() == 1 || (batch[1].is_empty() && batch[2].is_empty() && !retained) {
-        batch[0].clear();
+    if files.len() == 1 || (batch.paths[1].is_empty() && batch.paths[2].is_empty() && !retained) {
+        batch.paths[0].clear();
     }
-    if !batch[0].is_empty() || !batch[2].is_empty() {
-        kept_notices::record_batch(folder, &batch)?;
+    if !batch.paths[0].is_empty() || !batch.paths[2].is_empty() {
+        kept_notices::record_batch(folder, &mut batch)?;
         let _ = notices.send(Recovered {
             batches: vec![(folder.to_owned(), batch)],
             ..Default::default()
         });
-    } else if receipts && kept_notices::record_batch(folder, &Default::default())? {
+    } else if receipts && kept_notices::record_batch(folder, &mut Default::default())? {
         fsio::remove_on_drive(&kept_notices::path(folder))?;
     }
     retire_plan(folder)?;

@@ -1404,7 +1404,7 @@ impl Cut {
         let recovered = recover([store]);
         assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
         let mut files = self.files();
-        for path in recovered.batches.iter().flat_map(|(_, batch)| &batch[2]) {
+        for path in recovered.batches.iter().flat_map(|(_, batch)| &batch.paths[2]) {
             let name = Path::new(path).file_name().unwrap().to_str().unwrap();
             assert!(matches!(
                 files.remove(name).as_deref(),
@@ -2904,7 +2904,7 @@ fn dismissing_a_kept_copy_before_retirement_preserves_the_new_batch_notice() {
     let (batch, files, folder) = abandoned();
     let journal = folder.clone();
     testing::on("atomic-directory-sync", move || {
-        if !kept_notices::batch(&journal)?[0].is_empty() {
+        if !kept_notices::batch(&journal)?.paths[0].is_empty() {
             return Err(io::Error::other(drill::Forced));
         }
         Ok(())
@@ -2922,8 +2922,11 @@ fn dismissing_a_kept_copy_before_retirement_preserves_the_new_batch_notice() {
     assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
     let lock = scratch::lock_owner(&folder).unwrap().unwrap();
     resumed.told();
-    let replacement = [vec!["later.png".to_owned()], vec![], vec![]];
-    kept_notices::record_batch(&folder, &replacement).unwrap();
+    let mut replacement = kept_notices::ExportBatch {
+        paths: [vec!["later.png".to_owned()], vec![], vec![]],
+        ..Default::default()
+    };
+    kept_notices::record_batch(&folder, &mut replacement).unwrap();
     scratch::release(lock);
     let replay = start();
     assert_eq!(replay.batches, [(folder.clone(), replacement)]);
@@ -2938,8 +2941,10 @@ fn a_stale_batch_dismissal_does_not_clear_a_later_identical_outcome() {
     let shown = start();
     assert_eq!(shown.batches.len(), 1);
     let lock = scratch::lock_owner(&folder).unwrap().unwrap();
-    let outcome = kept_notices::batch(&folder).unwrap();
-    kept_notices::record_batch(&folder, &outcome).unwrap();
+    let mut outcome = kept_notices::batch(&folder).unwrap();
+    let old_id = outcome.receipt.clone();
+    kept_notices::record_batch(&folder, &mut outcome).unwrap();
+    assert_ne!(outcome.receipt, old_id);
     scratch::release(lock);
     shown.told();
     let later = start();
@@ -2953,7 +2958,7 @@ fn a_retry_that_finds_the_whole_batch_clears_the_old_partial_notice() {
     let (batch, files, folder) = abandoned();
     let journal = folder.clone();
     testing::on("atomic-directory-sync", move || {
-        if !kept_notices::batch(&journal)?[0].is_empty() {
+        if !kept_notices::batch(&journal)?.paths[0].is_empty() {
             return Err(io::Error::other(drill::Forced));
         }
         Ok(())
@@ -2961,7 +2966,9 @@ fn a_retry_that_finds_the_whole_batch_clears_the_old_partial_notice() {
     let start = || recover([batch.store.as_path()]);
     assert_eq!(start().problems.len(), 1);
     testing::clear();
-    assert!(folder.join(PLAN).is_file() && !kept_notices::batch(&folder).unwrap()[0].is_empty());
+    assert!(
+        folder.join(PLAN).is_file() && !kept_notices::batch(&folder).unwrap().paths[0].is_empty()
+    );
     fs::write(&files[1].target, b"second").unwrap();
     assert!(start().problems.is_empty());
     assert!(!folder.join(PLAN).exists());
