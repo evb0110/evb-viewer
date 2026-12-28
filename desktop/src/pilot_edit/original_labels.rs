@@ -37,21 +37,28 @@ impl PilotEdit {
 }
 
 impl Slot {
-    /// A translation keeps the original paint, as does Undo back to its values.
-    /// Patching the text or style must keep the newly generated appearance.
+    /// Only Undo to different paint needs the original file. A live translation
+    /// uses the annotation already in the working bytes.
     pub(super) fn restore_labels<'a>(
         &self,
+        history: Option<&super::DocumentHistory>,
         boxes: impl IntoIterator<Item = (&'a mut Value, &'a Entity)>,
         page: impl Fn(u32) -> Option<PageBox>,
         scratch: &Scratch,
     ) -> Result<Option<PathBuf>, Error> {
-        let Some(originals) = self.originals.get() else {
-            return Ok(None);
-        };
+        let originals = self.originals.get();
         let mut restore = false;
         for (request, entity) in boxes {
             let rounding = page(entity.page_index).map(PageRounding::for_page);
-            if let Some((object, original)) = originals.labels.get(&entity.identity.id)
+            if history.is_some_and(|h| h.annotations().holds_label_paint(entity, rounding)) {
+                request
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("originalAppearance");
+                continue;
+            }
+            if let Some((object, original)) =
+                originals.and_then(|o| o.labels.get(&entity.identity.id))
                 && original.matches_label_paint(entity, rounding)
             {
                 request["originalAppearance"] = json!({"sourceAnnotationId": object});
@@ -61,7 +68,7 @@ impl Slot {
         if !restore {
             return Ok(None);
         }
-        if let Some(lease) = &originals.working {
+        if let Some(lease) = originals.and_then(|o| o.working.as_ref()) {
             return Ok(Some(lease.path.clone()));
         }
         // Save may have replaced the original path. The handle still refers

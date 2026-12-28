@@ -580,26 +580,32 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
         let id = label.identity.id.clone();
         let mut edits = PilotEdit::new(source, None);
         edits.import(vec![label], "1").unwrap();
-        let request = |edits: &PilotEdit| {
+        let request = |edits: &PilotEdit, restore: bool| {
             let label = edits.get(&id).unwrap();
             let mut request = kinds::text_box(label, page()).unwrap();
             let scratch = Scratch::create().unwrap();
-            edits
+            // No space for a second PDF. The reserved name cannot be created.
+            if !restore {
+                std::fs::create_dir(scratch.path().join("original-labels.pdf")).unwrap();
+            }
+            let input = edits
                 .document
                 .restore_labels(
+                    Some(&edits.history),
                     std::iter::once((&mut request, label)),
                     |_| Some(page()),
                     &scratch,
                 )
                 .unwrap();
+            assert_eq!(input.is_some(), restore && !inline);
             request
         };
-        let before = request(&edits);
-        assert!(before["originalAppearance"].is_object());
+        let before = request(&edits, false);
+        assert!(before.get("originalAppearance").is_none());
         assert!(edits.move_by(&id, 0.1, -0.2).unwrap());
-        let moved = request(&edits);
+        let moved = request(&edits, false);
         assert_ne!(moved["rect"], before["rect"]);
-        assert_eq!(moved["originalAppearance"], before["originalAppearance"]);
+        assert!(moved.get("originalAppearance").is_none());
         for change in [
             json!({"text":"Replacement"}),
             json!({"fontSize":16}),
@@ -609,12 +615,20 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
             edits
                 .update(&id, change.as_object().unwrap().clone())
                 .unwrap();
-            assert!(request(&edits).get("originalAppearance").is_none());
+            assert!(request(&edits, false).get("originalAppearance").is_none());
             assert!(edits.undo());
-            let restored = request(&edits);
+            let restored = request(&edits, false);
             assert_eq!(restored["rect"], moved["rect"]);
             assert_eq!(restored["originalAppearance"], moved["originalAppearance"]);
         }
+        edits
+            .update(&id, json!({"text":"Saved"}).as_object().unwrap().clone())
+            .unwrap();
+        let history = Arc::make_mut(&mut edits.history);
+        let save = history.begin_save(Some("1".into()));
+        history.settle(save, Settled::Published(&[])).unwrap();
+        assert!(edits.undo());
+        assert!(request(&edits, true)["originalAppearance"].is_object());
     }
 }
 
@@ -4756,7 +4770,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
     let mut slot = edits.document.directory.lock().unwrap();
     let (_, result, _) = publish(
         slot.as_mut().unwrap(),
-        &edits.document,
+        (&edits.document, &history),
         save_as,
         Expected::Any,
         &[],

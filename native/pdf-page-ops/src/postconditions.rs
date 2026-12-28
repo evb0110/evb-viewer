@@ -917,20 +917,10 @@ pub(crate) fn validate_annotation_text_fields(
         return Err(format!("{label} Contents did not match requested text").into());
     }
 
-    let modified = dict
-        .get(b"M")
-        .ok()
-        .and_then(pdf_string_to_text)
-        .ok_or_else(|| format!("{label} is missing modification timestamp"))?;
-    if modified != modified_at {
-        return Err(
-            format!("{label} modification timestamp did not match requested timestamp").into(),
-        );
-    }
-    Ok(())
+    validate_annotation_modified_at(dict, modified_at, label)
 }
 
-fn validate_annotation_modified_at(
+pub(crate) fn validate_annotation_modified_at(
     dict: &Dictionary,
     modified_at: &str,
     label: &str,

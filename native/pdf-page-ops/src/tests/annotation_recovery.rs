@@ -864,9 +864,7 @@ fn dangling_and_non_dictionary_annotations_leave_valid_entries_readable() {
     );
 }
 
-fn check_moved_label_layer(membership: bool, keep_paint: bool) {
-    let (mut source, page) = create_test_document();
-    source.version = "1.7".into();
+fn register_label_group(source: &mut Document) -> ObjectId {
     let group = source.add_object(dictionary! {
         "Type" => "OCG", "Name" => Object::string_literal("Labels")
     });
@@ -876,6 +874,13 @@ fn check_moved_label_layer(membership: bool, keep_paint: bool) {
             "OCGs" => vec![Object::Reference(group)], "D" => dictionary! {"BaseState" => "ON"}
         },
     );
+    group
+}
+
+fn check_moved_label_layer(membership: bool, keep_paint: bool) {
+    let (mut source, page) = create_test_document();
+    source.version = "1.7".into();
+    let group = register_label_group(&mut source);
     let layer = if membership {
         source.add_object(dictionary! {
             "Type" => "OCMD", "OCGs" => vec![Object::Reference(group)], "P" => "AllOn"
@@ -927,42 +932,19 @@ fn check_moved_label_layer(membership: bool, keep_paint: bool) {
         let rect = parse_rect(moved.get(b"Rect").unwrap()).unwrap();
         assert_eq!([rect.x1, rect.y1, rect.x2, rect.y2], [60., 30., 140., 60.]);
         assert_eq!(moved.get(b"P").unwrap().as_reference().unwrap(), page);
-        let registered = saved
-            .catalog()
-            .unwrap()
-            .get(b"OCProperties")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .get(b"OCGs")
-            .unwrap()
-            .as_array()
-            .unwrap()[0]
-            .as_reference()
-            .unwrap();
+        let props = saved.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+        let registered = props.get(b"OCGs").unwrap().as_array().unwrap()[0].as_reference().unwrap();
         let oc = moved.get(b"OC").unwrap().as_reference().unwrap();
-        let other = saved
-            .get_dictionary(sibling)
-            .unwrap()
-            .get(b"OC")
-            .unwrap()
-            .as_reference()
-            .unwrap();
+        let sibling = saved.get_dictionary(sibling).unwrap();
+        let other = sibling.get(b"OC").unwrap().as_reference().unwrap();
         assert_eq!(other, layer);
         assert_eq!(
             oc, other,
             "both annotations must obey the same layer switch"
         );
         let bound = if membership {
-            saved
-                .get_dictionary(oc)
-                .unwrap()
-                .get(b"OCGs")
-                .unwrap()
-                .as_array()
-                .unwrap()[0]
-                .as_reference()
-                .unwrap()
+            let membership = saved.get_dictionary(oc).unwrap();
+            membership.get(b"OCGs").unwrap().as_array().unwrap()[0].as_reference().unwrap()
         } else {
             oc
         };
@@ -1564,6 +1546,25 @@ fn moved_label_keeps_document_actions_and_associated_files() {
 #[test]
 fn uncopyable_label_paint_allows_only_a_live_translation() {
     let (mut source, root, action) = label_with_page_action("Private");
+    let page = source.get_pages()[&1];
+    let ink = b"q 0.25 g 0 0 70 10 re f Q";
+    let big = source.add_object(Stream::new(
+        dictionary! {},
+        vec![42; MAX_RECOVERY_BYTES + 1],
+    ));
+    let form = source.add_object(Stream::new(dictionary!{
+        "Type" => "XObject","Subtype" => "Form","BBox" => vec![0.into(),0.into(),80.into(),30.into()],
+        "Resources" => dictionary! {"Extra" => big}
+    }, ink.to_vec()));
+    source
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("AP", dictionary! {"N" => form});
+    let note = source.add_object(dictionary! {
+        "Type" => "Annot","Subtype" => "Text","Contents" => text_object("before"),
+        "Rect" => vec![5.into(),60.into(),25.into(),80.into()], "P" => page
+    });
+    set_annots(&mut source, page, &[root, note]);
     let bytes = saved_bytes(&mut source);
     let plan = serde_json::json!({
         "pageIndex":0, "stableKey":"box", "annotationId":format_pdf_object_ref(root),
@@ -1587,38 +1588,39 @@ fn uncopyable_label_paint_allows_only_a_live_translation() {
         }))
         .unwrap(),
     );
-    hydrate(&mut changes.text_boxes).unwrap();
-    for append in [false, true] {
-        let saved = recovery_save(source.clone(), &changes, append);
-        let parsed = collect_parsed_annotations(&saved, "").unwrap();
-        for text in ["Label", "New reader text"] {
-            assert!(parsed.iter().any(|entry| matches!(entry, PdfAnnotationParseEntry::TextBox(label) if label.text == text)));
+    changes.updates.push(NoteTextUpdate {
+        object_number: note.0, generation_number: note.1, text: "Updated note".into(),
+    });
+    let original = changes.text_boxes[0].original_appearance.take();
+    for x in [60., 10.0005] {
+        changes.text_boxes[0].rect = [x, 20., x + 80., 50.];
+        for append in [false, true] {
+            let saved = recovery_save(source.clone(), &changes, append);
+            let parsed = collect_parsed_annotations(&saved, "").unwrap();
+            for text in ["Label", "New reader text"] {
+                assert!(parsed.iter().any(|entry| matches!(entry, PdfAnnotationParseEntry::TextBox(label) if label.text == text)));
+            }
+            let moved = saved.get_dictionary(root).unwrap();
+            let ap = moved.get(b"AP").unwrap().as_dict().unwrap();
+            assert_eq!(ap.get(b"N").unwrap().as_reference().unwrap(), form);
+            assert_eq!(saved.get_object(form).unwrap().as_stream().unwrap().content.as_slice(), ink);
+            assert_eq!(moved.get(b"Private").unwrap().as_reference().unwrap(), action);
+            assert!((parse_rect(moved.get(b"Rect").unwrap()).unwrap().x1 - x).abs() < 0.001);
+            let contents = saved.get_dictionary(note).unwrap().get(b"Contents").unwrap();
+            assert_eq!(pdf_string_to_text(contents).as_deref(), Some("Updated note"));
         }
-        let moved = saved.get_dictionary(root).unwrap();
-        assert_eq!(
-            moved.get(b"Private").unwrap().as_reference().unwrap(),
-            action
-        );
-        assert_eq!(parse_rect(moved.get(b"Rect").unwrap()).unwrap().x1, 60.);
     }
+    changes.text_boxes[0].original_appearance = original;
     let modified = "D:20260908120000Z";
     source
         .get_dictionary_mut(root)
         .unwrap()
         .set("Contents", text_object("Edited"));
+    assert!(hydrate(&mut changes.text_boxes).is_err());
     assert!(apply_native_mutations(&mut source, &changes, modified).is_err());
     assert_eq!(changes.text_boxes[1].text, "New reader text");
-    assert_eq!(
-        pdf_string_to_text(
-            source
-                .get_dictionary(root)
-                .unwrap()
-                .get(b"Contents")
-                .unwrap()
-        )
-        .as_deref(),
-        Some("Edited")
-    );
+    let contents = source.get_dictionary(root).unwrap().get(b"Contents").unwrap();
+    assert_eq!(pdf_string_to_text(contents).as_deref(), Some("Edited"));
     changes.text_boxes[0].annotation_id = None;
     assert!(hydrate(&mut changes.text_boxes).is_err());
 }
@@ -1626,13 +1628,7 @@ fn uncopyable_label_paint_allows_only_a_live_translation() {
 #[test]
 fn saved_deletion_undo_restores_label_layer_but_not_a_stale_structure_index() {
     let (mut source, page) = create_test_document();
-    let group = source.add_object(dictionary! {"Type" => "OCG", "Name" => text_object("Labels")});
-    source.catalog_mut().unwrap().set(
-        "OCProperties",
-        dictionary! {
-            "OCGs" => vec![Object::Reference(group)], "D" => dictionary!{"BaseState" => "ON"}
-        },
-    );
+    let group = register_label_group(&mut source);
     let layer = source.add_object(dictionary! {
         "Type" => "OCMD", "OCGs" => vec![Object::Reference(group)], "P" => "AllOff"
     });
@@ -1671,18 +1667,8 @@ fn saved_deletion_undo_restores_label_layer_but_not_a_stale_structure_index() {
             .unwrap();
         let restored = saved.get_dictionary(id).unwrap();
         assert!(!restored.has(b"StructParent"));
-        assert_eq!(
-            saved
-                .resolved(restored.get(b"OC").unwrap())
-                .unwrap()
-                .as_dict()
-                .unwrap()
-                .get(b"P")
-                .unwrap()
-                .as_name()
-                .unwrap(),
-            b"AllOff"
-        );
+        let layer = saved.resolved(restored.get(b"OC").unwrap()).unwrap().as_dict().unwrap();
+        assert_eq!(layer.get(b"P").unwrap().as_name().unwrap(), b"AllOff");
         validate_text_box_recovery(&saved, &source, root, id).unwrap();
     }
 }
@@ -1690,13 +1676,7 @@ fn saved_deletion_undo_restores_label_layer_but_not_a_stale_structure_index() {
 #[test]
 fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
     let (mut source, page) = create_test_document();
-    let group = source.add_object(dictionary! {"Type" => "OCG", "Name" => text_object("Labels")});
-    source.catalog_mut().unwrap().set(
-        "OCProperties",
-        dictionary! {
-            "OCGs" => vec![Object::Reference(group)], "D" => dictionary!{"BaseState" => "ON"}
-        },
-    );
+    let group = register_label_group(&mut source);
     let root = source.add_object(dictionary! {
         "Type" => "Annot", "Subtype" => "FreeText", "P" => page, "OC" => group,
         "NM" => text_object("box"), "Contents" => text_object("Label"),
@@ -1721,15 +1701,7 @@ fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
             })
             .collect::<Vec<_>>();
         assert_eq!(groups, [group]);
-        assert_eq!(
-            saved
-                .get_dictionary(root)
-                .unwrap()
-                .get(b"OC")
-                .unwrap()
-                .as_reference()
-                .unwrap(),
-            group
-        );
+        let moved = saved.get_dictionary(root).unwrap();
+        assert_eq!(moved.get(b"OC").unwrap().as_reference().unwrap(), group);
     }
 }
