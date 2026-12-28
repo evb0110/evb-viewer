@@ -7059,6 +7059,46 @@ mod reset_tests {
     use gpui::prelude::*;
 
     #[gpui::test]
+    fn stable_auto_book_does_not_label_scan_one_changed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(crate::field::install);
+        for schema in [1, 2] {
+            let stored = serde_json::json!({
+                "schemaVersion":schema, "settings":{},
+                "documentOverrides": {hash.clone(): {
+                    "lastUsedAtMs": preferences::now_ms() - 6. * 86_400_000.,
+                    "overrides":{"1":{"excluded":false, "rotationDegrees":0,
+                        "layoutOverride":"auto", "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}
+                }}
+            });
+            std::fs::write(preferences::path(dir.path()), stored.to_string()).unwrap();
+            let shared = cx.update(|cx| {
+                cx.new(|cx| {
+                    let mut d = SharedDocument::new(path.clone(), revision.clone(), None, cx);
+                    d.adopt_grant(&grant);
+                    d
+                })
+            });
+            let (view, wc) = cx
+                .add_window_view(|window, cx| test_tab("auto", shared.clone(), &grant, window, cx));
+            wc.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+            wc.run_until_parked();
+            let options = wc.read(|cx| view.read(cx).scan_options(cx));
+            assert_eq!(options.layout_mode, super::LayoutMode::Auto);
+            assert!(
+                super::page_changed_fields(&options, &[options.page(1)], &super::Strings::new(0))
+                    .is_empty()
+            );
+        }
+    }
+
+    #[gpui::test]
     fn unreadable_settings_are_explained_inside_scan_cleanup(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.pdf");

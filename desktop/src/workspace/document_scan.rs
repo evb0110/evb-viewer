@@ -4651,6 +4651,220 @@ mod tests {
         out
     }
 
+    fn make_spread(w: usize, h: usize) -> Vec<u8> {
+        let mut pixels = vec![250u8; w * h];
+        let half = w / 2;
+        for y in 0..h {
+            for dx in 0..6 {
+                let x = half.saturating_sub(3) + dx;
+                if x < w {
+                    pixels[y * w + x] = 205;
+                }
+            }
+        }
+        for side in 0..2 {
+            let x0 = side * half + 30;
+            let x1 = (side + 1) * half - 30;
+            let mut y = 40;
+            while y + 6 < h - 40 {
+                for dy in 0..4 {
+                    for x in x0..x1 {
+                        if (x / 6) % 5 != 0 {
+                            pixels[(y + dy) * w + x] = 18;
+                        }
+                    }
+                }
+                y += 14;
+            }
+        }
+        pixels
+    }
+
+    type RenderedPage = ((f64, f64), Vec<u8>);
+    fn render_output(output_path: &std::path::Path) -> Vec<RenderedPage> {
+        let sizes = crate::engine::read_page_sizes(output_path).unwrap();
+        let basis = Basis {
+            input: output_path.to_path_buf(),
+            file_revision: None,
+            copy_of: None,
+            generation: 0,
+        };
+        let supervisor = jobs::app().unwrap();
+        let raw_opts = Options::default();
+        sizes
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(idx, page)| {
+                let img = job::preview_raw(
+                    &supervisor,
+                    1,
+                    &job::PreviewRequest {
+                        basis: &basis,
+                        options: &raw_opts,
+                        records: None,
+                        page: idx as u32 + 1,
+                        detail: None,
+                    },
+                    &jobs::Stop::default(),
+                )
+                .unwrap();
+                ((page.width_points, page.height_points), img.into_raw())
+            })
+            .collect()
+    }
+
+    fn assert_same_pdf(label: &str, actual: &[RenderedPage], expected: &[RenderedPage]) {
+        assert_eq!(actual.len(), expected.len(), "{label}: page count");
+        for (idx, ((aw, ah), a_px)) in actual.iter().enumerate() {
+            let ((ew, eh), e_px) = &expected[idx];
+            assert!(
+                (aw - ew).abs() < 0.01 && (ah - eh).abs() < 0.01,
+                "{label} page {}: size ({aw:.2}, {ah:.2}) != ({ew:.2}, {eh:.2})",
+                idx + 1
+            );
+            let diffs = a_px.iter().zip(e_px.iter()).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                (a_px.len(), diffs),
+                (e_px.len(), 0),
+                "{label} page {}: {diffs} channel diffs",
+                idx + 1
+            );
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn stable_021_auto_book_matches_clean_preview_and_written_pages(cx: &mut gpui::TestAppContext) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("spread.pdf");
+        let spread = make_spread(600, 400);
+        fs::write(
+            &input,
+            synthetic_gray_pdf(&[(600, 400, 288., 192., &spread)]),
+        )
+        .unwrap();
+        let file = FileId::of(&input).unwrap();
+        let basis = Basis {
+            input: input.clone(),
+            file_revision: Some(file.revision.clone()),
+            generation: 0,
+            copy_of: None,
+        };
+        let hash = crate::preview_cache::hash_file(&input).unwrap();
+        let supervisor = jobs::app().unwrap();
+        let stop = jobs::Stop::default();
+        let stable = root.path().join("stable");
+        fs::create_dir(&stable).unwrap();
+        let mut old = Options::default();
+        old.edit_page(1, |p| {
+            p.manual_split = Some(crate::scan::settings::Split {
+                x_normalized: 0.494,
+                rotation_degrees: 0,
+            });
+            p.manual_content_boxes.left = Some(crate::scan::settings::Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.12,
+                y_normalized: 0.12,
+                width_normalized: 0.3,
+                height_normalized: 0.5,
+            });
+        });
+        // 0.2.1 omitted layoutMode for Auto and kept a separate compressed record table.
+        let used = preferences::now_ms() - 6. * 86_400_000.;
+        let settings = json!({"schemaVersion":2, "settings":preferences::preferences_value(&old),
+            "documentOverrides": {hash.clone(): {"lastUsedAtMs":used, "overrides":old.page_overrides}}});
+        fs::write(preferences::path(&stable), settings.to_string()).unwrap();
+        let prior = job::detect(
+            &supervisor,
+            1,
+            basis.clone(),
+            &old,
+            &stop,
+            None,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        let header = json!({"document":hash, "engine":crate::preview_cache::hash_file(supervisor.engine()).unwrap(),
+            "detection":old.detection_signature(), "calibration":old.calibration_signature(),
+            "matched_size":job::matched_size_signature(&old), "report":{"pageCount":1}});
+        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writeln!(compressed, "{header}").unwrap();
+        compressed
+            .write_all(&fs::read(prior.path()).unwrap())
+            .unwrap();
+        let cache = json!({hash.clone(): {"lastUsedAtMs":used, "data":STANDARD.encode(compressed.finish().unwrap())}});
+        fs::write(preferences::detections_path(&stable), cache.to_string()).unwrap();
+
+        let run = |profile: std::path::PathBuf, cx: &mut gpui::TestAppContext| {
+            fs::create_dir_all(&profile).unwrap();
+            let doc = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                let doc = opened(&input, cx);
+                doc.update(cx, |d, cx| d.open_scan(1, cx));
+                doc
+            });
+            cx.run_until_parked();
+            let options = cx.read(|cx| {
+                let d = doc.read(cx);
+                assert_eq!(d.scan.load_state, LoadState::Loaded);
+                d.scan.options.clone()
+            });
+            assert_eq!(options.page(1), Options::default().page(1));
+            let source = job::DetectionSource {
+                profile,
+                file: file.clone(),
+                count: 1,
+                sha256: None,
+            };
+            let records = job::detect(
+                &supervisor,
+                1,
+                basis.clone(),
+                &options,
+                &stop,
+                Some(source),
+                &mut |_, _| {},
+            )
+            .unwrap();
+            let page = records.page(1).unwrap();
+            let preview =
+                job::preview(&supervisor, 1, &basis, &options, Some(&records), 1, &stop).unwrap();
+            assert_eq!(preview.outputs.len(), 2);
+            let images = preview
+                .outputs
+                .into_iter()
+                .map(|p| p.image)
+                .collect::<Vec<_>>();
+            let cleanup = job::Cleanup {
+                basis: &basis,
+                output_edits: None,
+                options: &options,
+                records: &records,
+                pages: None,
+            };
+            let saved = job::convert(&supervisor, 1, cleanup, &stop, &mut |_| {}).unwrap();
+            assert_eq!(saved.summary.output_pages, 2);
+            (
+                page.cut,
+                page.content.clone(),
+                images,
+                render_output(&saved.output.path),
+            )
+        };
+        let clean = run(root.path().join("clean"), cx);
+        let reopened = run(stable, cx);
+        assert_eq!(reopened.0, clean.0);
+        assert_eq!(reopened.1, clean.1);
+        assert!(reopened.2 == clean.2);
+        assert_same_pdf("stable-auto", &reopened.3, &clean.3);
+    }
+
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn hand_edits_and_the_moment_of_the_press_keep_same_cleaned_pdf(cx: &mut gpui::TestAppContext) {
@@ -4673,34 +4887,6 @@ mod tests {
                     }
                 }
                 y += 14;
-            }
-            pixels
-        };
-        let make_spread = |w: usize, h: usize| -> Vec<u8> {
-            let mut pixels = vec![250u8; w * h];
-            let half = w / 2;
-            for y in 0..h {
-                for dx in 0..6 {
-                    let x = half.saturating_sub(3) + dx;
-                    if x < w {
-                        pixels[y * w + x] = 205;
-                    }
-                }
-            }
-            for side in 0..2 {
-                let x0 = side * half + 30;
-                let x1 = (side + 1) * half - 30;
-                let mut y = 40;
-                while y + 6 < h - 40 {
-                    for dy in 0..4 {
-                        for x in x0..x1 {
-                            if (x / 6) % 5 != 0 {
-                                pixels[(y + dy) * w + x] = 18;
-                            }
-                        }
-                    }
-                    y += 14;
-                }
             }
             pixels
         };
@@ -4735,8 +4921,6 @@ mod tests {
             height_normalized: 0.35,
         };
 
-        type RenderedPage = ((f64, f64), Vec<u8>);
-
         /// When "Clean up" is pressed.
         #[derive(Clone, Copy, PartialEq)]
         enum Press {
@@ -4746,58 +4930,6 @@ mod tests {
             /// The workspace closed while pages were checked and opened again.
             Reopened,
         }
-
-        let render_output = |output_path: &std::path::Path| -> Vec<RenderedPage> {
-            let sizes = crate::engine::read_page_sizes(output_path).unwrap();
-            let basis = Basis {
-                input: output_path.to_path_buf(),
-                file_revision: None,
-                copy_of: None,
-                generation: 0,
-            };
-            let supervisor = jobs::app().unwrap();
-            let raw_opts = Options::default();
-            sizes
-                .pages
-                .iter()
-                .enumerate()
-                .map(|(idx, page)| {
-                    let img = job::preview_raw(
-                        &supervisor,
-                        1,
-                        &job::PreviewRequest {
-                            basis: &basis,
-                            options: &raw_opts,
-                            records: None,
-                            page: idx as u32 + 1,
-                            detail: None,
-                        },
-                        &jobs::Stop::default(),
-                    )
-                    .unwrap();
-                    ((page.width_points, page.height_points), img.into_raw())
-                })
-                .collect()
-        };
-
-        let assert_same_pdf = |label: &str, actual: &[RenderedPage], expected: &[RenderedPage]| {
-            assert_eq!(actual.len(), expected.len(), "{label}: page count");
-            for (idx, ((aw, ah), a_px)) in actual.iter().enumerate() {
-                let ((ew, eh), e_px) = &expected[idx];
-                assert!(
-                    (aw - ew).abs() < 0.01 && (ah - eh).abs() < 0.01,
-                    "{label} page {}: size ({aw:.2}, {ah:.2}) != ({ew:.2}, {eh:.2})",
-                    idx + 1
-                );
-                let diffs = a_px.iter().zip(e_px.iter()).filter(|(a, b)| a != b).count();
-                assert_eq!(
-                    (a_px.len(), diffs),
-                    (e_px.len(), 0),
-                    "{label} page {}: {diffs} channel diffs",
-                    idx + 1
-                );
-            }
-        };
 
         let run_scenario = |label: &str,
                             before_detect: &dyn Fn(&mut Options),

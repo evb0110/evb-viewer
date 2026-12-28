@@ -1513,7 +1513,10 @@ mod tests {
             std::fs::write(&file, data).unwrap();
             let _ = load(dir.path(), 1.);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), data);
-            let patch = GeneralPatch { thickness: Some(3), ..Default::default() };
+            let patch = GeneralPatch {
+                thickness: Some(3),
+                ..Default::default()
+            };
             assert!(update_patch(dir.path(), &patch, 2.).is_err());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), data);
         }
