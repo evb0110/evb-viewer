@@ -225,11 +225,11 @@ pub mod testing {
         CLOCK_IS_SLOW.set(true);
     }
 
-    /// The change time a file shows by this clock.
     pub fn sync_file(file: super::super::witness::Stat) {
         SYNC_FILE.set(Some((file.dev, file.ino, 1)));
     }
 
+    /// The change time a file shows by this clock.
     pub fn clock(told: i128, file: &super::super::witness::Stat) -> i128 {
         if let Some((dev, ino, time)) = SYNC_FILE.get()
             && (dev, ino) == (file.dev, file.ino)
