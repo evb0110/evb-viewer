@@ -35,6 +35,10 @@ pub trait Place: PublisherVerifier + Send + Sync {
     /// The staging directory, apart from the one of Next's own updates.
     fn staging(&self) -> &Path;
     fn native(&self) -> Option<Native>;
+    /// An installed Stable that already satisfies the offer.
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.native().filter(|native| native.stable_at_least(tag))
+    }
     /// Whether an EVB Viewer that runs is in the way.
     fn occupied(&self) -> Result<bool, String>;
     /// What stays in the way of [`Self::install`], known without a download.

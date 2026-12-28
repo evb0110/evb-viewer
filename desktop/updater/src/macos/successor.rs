@@ -59,6 +59,17 @@ pub(super) fn native_at(app: &Path) -> Option<Native> {
     })
 }
 
+fn ready_made_in(paths: &[Option<&Path>], tag: &ReleaseTag) -> Option<Native> {
+    for (i, path) in paths.iter().copied().enumerate() {
+        if !paths[..i].contains(&path)
+            && let Some(native) = path.and_then(native_at).filter(|n| n.stable_at_least(tag))
+        {
+            return Some(native);
+        }
+    }
+    None
+}
+
 pub(crate) struct Successor {
     next: PathBuf,
     target: PathBuf,
@@ -198,6 +209,22 @@ impl Place for Successor {
 
     fn native(&self) -> Option<Native> {
         native_at(&self.target)
+    }
+
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        // The installation target can be a newer Nightly. Opening an eligible
+        // Stable elsewhere does not replace either app.
+        let shared = Path::new(APPLICATIONS).join(app_name(Identity::Stable));
+        let own = own_copy(&self.target);
+        ready_made_in(
+            &[
+                Some(self.target.as_path()),
+                self.shared.as_deref(),
+                own.as_deref(),
+                Some(shared.as_path()),
+            ],
+            tag,
+        )
     }
 
     fn occupied(&self) -> Result<bool, String> {
@@ -581,6 +608,43 @@ mod tests {
         )
         .unwrap();
         fs::write(path.join("Contents/Resources/mark"), mark).unwrap();
+    }
+
+    #[test]
+    fn an_eligible_stable_in_either_location_wins_over_a_newer_nightly() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = [
+            root.path().join("Applications/EVB Viewer.app"),
+            root.path().join("Home/Applications/EVB Viewer.app"),
+        ];
+        let offered = ReleaseTag::parse_tag("v0.2.1").unwrap();
+        let later = ReleaseTag::parse_tag("v0.2.2").unwrap();
+        for stable in 0..2 {
+            for (i, path) in paths.iter().enumerate() {
+                app(path, Identity::Stable.bundle_id(), "native");
+                fs::write(path.join("Contents/MacOS").join(HELPER_EXECUTABLE), "helper").unwrap();
+                let plist = path.join("Contents/Info.plist");
+                let version = if i == stable {
+                    "0.2.1"
+                } else {
+                    "0.2.3-nightly.20261229.1"
+                };
+                let xml = fs::read_to_string(&plist).unwrap().replace("0.1.700", version);
+                fs::write(&plist, xml).unwrap();
+            }
+            let candidates = [Some(paths[1 - stable].as_path()), Some(paths[stable].as_path())];
+            assert_eq!(
+                ready_made_in(&candidates, &offered).unwrap().app,
+                paths[stable],
+            );
+            assert!(ready_made_in(&candidates, &later).is_none());
+            let place = Successor::at(
+                root.path().join("Next.app"),
+                paths[1 - stable].clone(),
+                Some(paths[stable].clone()),
+            ).unwrap();
+            assert_eq!(place.ready_made(&offered).unwrap().app, paths[stable]);
+        }
     }
 
     fn mark(path: &Path) -> String {

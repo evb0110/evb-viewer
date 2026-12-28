@@ -201,9 +201,7 @@ impl Installer for Successor {
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
-        self.place
-            .native()
-            .filter(|native| native.stable_at_least(tag))
+        self.place.ready_made(tag)
     }
 
     fn start(&self, app: &Path, tag: &ReleaseTag, attempt: &Attempt) -> Result<Release, Blocked> {
@@ -215,7 +213,7 @@ impl Installer for Successor {
         self.hand_over(Box::new(move || {
             if tag.channel() != Channel::Stable
                 || !place
-                    .native()
+                    .ready_made(&tag)
                     .is_some_and(|n| n.app == app && n.version.as_ref() == Some(&tag))
             {
                 return Err(Blocked::new(
