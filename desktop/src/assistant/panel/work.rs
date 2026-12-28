@@ -213,7 +213,7 @@ pub(super) fn describe_work_item(item: &WorkItem) -> WorkPresentation {
 pub(super) type Settlements<'a> = std::collections::HashMap<(u64, &'a str, &'a str), u64>;
 
 /// Records, in a single O(n) pass over a conversation's work items, the highest
-/// completed `WorkItem.id` for each `(turn, action, target)` non-dry-run write.
+/// completed `WorkItem.id` for each `(turn, action, target)` allowlisted write.
 pub(super) fn write_settlements(items: &[WorkItem]) -> Settlements<'_> {
     let mut map = Settlements::new();
     for item in items {
@@ -221,6 +221,7 @@ pub(super) fn write_settlements(items: &[WorkItem]) -> Settlements<'_> {
             && item.status == WorkItemStatus::Completed
             && write_label_key(item).is_some()
             && let (Some(action), Some(target)) = (item.action.as_deref(), item.target.as_deref())
+            && crate::assistant::providers::can_settle_write(action)
         {
             map.entry((item.turn, action, target))
                 .and_modify(|last| *last = (*last).max(item.id))
@@ -247,9 +248,10 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
                     && !matches!(
                         (i.action.as_deref(), i.target.as_deref()),
                         (Some(id), Some(target))
-                            if settlements
-                                .get(&(i.turn, id, target))
-                                .is_some_and(|&last| last > i.id)
+                            if crate::assistant::providers::can_settle_write(id)
+                                && settlements
+                                    .get(&(i.turn, id, target))
+                                    .is_some_and(|&last| last > i.id)
                     )))
     }) {
         return describe_work_item(w);
@@ -811,28 +813,82 @@ mod tests {
             WorkState::Failed
         );
 
-        // 5. Same action id with a DIFFERENT canonical target (e.g. bookmark path [0] vs [1])
-        // does NOT settle an earlier failure.
-        let del_0_target = crate::assistant::providers::action_target(
-            &serde_json::json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [0]}}),
+        // 5. Same allowlisted action on a DIFFERENT tab does NOT settle; a corrected retry of
+        // bookmarks.apply_plan on the SAME tab DOES settle.
+        let save_t1 = crate::assistant::providers::action_target(
+            "file.save",
+            &serde_json::json!({"id": "file.save", "tabId": "t1"}),
         );
-        let del_1_target = crate::assistant::providers::action_target(
-            &serde_json::json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [1]}}),
+        let save_t2 = crate::assistant::providers::action_target(
+            "file.save",
+            &serde_json::json!({"id": "file.save", "tabId": "t2"}),
         );
-        let mut failed_a = action_item(1, "bookmarks.delete", WorkItemStatus::Failed);
-        failed_a.target = del_0_target.clone();
-        let mut ok_b = action_item(2, "bookmarks.delete", WorkItemStatus::Completed);
-        ok_b.target = del_1_target;
+        let mut failed_t1 = action_item(1, "file.save", WorkItemStatus::Failed);
+        failed_t1.target = save_t1.clone();
+        let mut ok_t2 = action_item(2, "file.save", WorkItemStatus::Completed);
+        ok_t2.target = save_t2;
         assert_eq!(
-            summarize(&[failed_a.clone(), ok_b], Some(WorkItemStatus::Completed)).state,
+            summarize(&[failed_t1.clone(), ok_t2], Some(WorkItemStatus::Completed)).state,
             WorkState::Failed
         );
-        let mut ok_a = action_item(3, "bookmarks.delete", WorkItemStatus::Completed);
-        ok_a.target = del_0_target;
+        let mut ok_t1 = action_item(3, "file.save", WorkItemStatus::Completed);
+        ok_t1.target = save_t1;
         assert_eq!(
-            summarize(&[failed_a, ok_a], Some(WorkItemStatus::Completed)).state,
+            summarize(&[failed_t1, ok_t1], Some(WorkItemStatus::Completed)).state,
             WorkState::Completed
         );
+
+        let mut bad_plan = action_item(1, "bookmarks.apply_plan", WorkItemStatus::Failed);
+        bad_plan.target = crate::assistant::providers::action_target(
+            "bookmarks.apply_plan",
+            &serde_json::json!({"id": "bookmarks.apply_plan", "tabId": "t1", "input": {"items": [{"title": ""}]}}),
+        );
+        let mut fixed_plan = action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed);
+        fixed_plan.target = crate::assistant::providers::action_target(
+            "bookmarks.apply_plan",
+            &serde_json::json!({"id": "bookmarks.apply_plan", "tabId": "t1", "input": {"items": [{"title": "Ch 1", "page": 1}]}}),
+        );
+        assert_eq!(
+            summarize(&[bad_plan, fixed_plan], Some(WorkItemStatus::Completed)).state,
+            WorkState::Completed
+        );
+
+        // 5b. Dot 722.1: selection-dependent writes (page 1 selected -> Delete Selected refused
+        // during OCR; then page 2 selected -> identical arguments succeed) NEVER settle, even
+        // when both steps carry identical arguments and targets.
+        let delete_args = serde_json::json!({"id": "page_ops.delete_selected", "tabId": "t1"});
+        let crate::assistant::providers::Event::Tool {
+            action: del_action,
+            target: del_target,
+            ..
+        } = crate::assistant::providers::tool_event(Some("d1"), "evb_run_action", &delete_args)
+        else {
+            panic!("expected Tool event");
+        };
+        assert_eq!(del_action.as_deref(), Some("page_ops.delete_selected"));
+        assert_eq!(del_target, None);
+        let mut del_p1 = action_item(1, "page_ops.delete_selected", WorkItemStatus::Failed);
+        del_p1.target = Some("|t1".into());
+        let mut del_p2 = action_item(2, "page_ops.delete_selected", WorkItemStatus::Completed);
+        del_p2.target = Some("|t1".into());
+        assert_eq!(
+            summarize(&[del_p1, del_p2], Some(WorkItemStatus::Completed)),
+            WorkPresentation {
+                state: WorkState::Failed,
+                label_key: "assistant.work.actionDone",
+                status_key: Some("assistant.toolPhaseFailed"),
+            }
+        );
+        // Non-allowlisted writes (bookmarks.delete, history.undo, ocr.start) never settle either.
+        for non_settleable in ["bookmarks.delete", "history.undo", "ocr.start"] {
+            let f = action_item(1, non_settleable, WorkItemStatus::Failed);
+            let ok = action_item(2, non_settleable, WorkItemStatus::Completed);
+            assert_eq!(
+                summarize(&[f, ok], Some(WorkItemStatus::Completed)).state,
+                WorkState::Failed,
+                "{non_settleable} must never settle an earlier failure"
+            );
+        }
 
         // 6. Retry in a LATER work group of the same turn (after commentary splits the groups)
         // settles the earlier group's heading via turn-wide write_settlements.

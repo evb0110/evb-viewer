@@ -22,7 +22,6 @@ use super::{
     shell_environment::{ShellEnvironment, Vars, value},
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -807,62 +806,45 @@ fn role_argument() -> String {
     role_prompt().replace('\n', " ")
 }
 
-fn write_canonical_json(out: &mut Vec<u8>, value: &serde_json::Value) {
-    match value {
-        serde_json::Value::Array(items) => {
-            out.push(b'[');
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                write_canonical_json(out, item);
-            }
-            out.push(b']');
-        }
-        serde_json::Value::Object(map) => {
-            out.push(b'{');
-            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            for (idx, key) in keys.into_iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                let _ = serde_json::to_writer(&mut *out, key);
-                out.push(b':');
-                write_canonical_json(out, &map[key]);
-            }
-            out.push(b'}');
-        }
-        other => {
-            let _ = serde_json::to_writer(&mut *out, other);
-        }
-    }
+/// Writes whose complete meaning is the whole target artifact on one document/tab,
+/// depending on no UI selection, current page, or undo/redo history.
+pub(crate) fn can_settle_write(action: &str) -> bool {
+    matches!(
+        action,
+        "file.save"
+            | "bookmarks.apply_plan"
+            | "bookmarks.set_tree"
+            | "page_labels.set_ranges"
+            | "page_labels.clear"
+    )
 }
 
-/// Canonical digest of the action's full arguments (excluding `id`, already
-/// canonicalized in `action`, and `dryRun`). Returns `None` if `args` is not a
-/// JSON object, so an unprovable identity never settles an earlier failure.
-pub(crate) fn action_target(args: &serde_json::Value) -> Option<String> {
-    let map = args.as_object()?;
-    let mut keys: Vec<&str> = map
-        .keys()
-        .map(String::as_str)
-        .filter(|&k| k != "id" && k != "dryRun")
-        .collect();
-    keys.sort_unstable();
-    let mut buf = Vec::new();
-    buf.push(b'{');
-    for (idx, key) in keys.into_iter().enumerate() {
-        if idx > 0 {
-            buf.push(b',');
-        }
-        let _ = serde_json::to_writer(&mut buf, key);
-        buf.push(b':');
-        write_canonical_json(&mut buf, &map[key]);
+/// Document/tab target for an allowlisted whole-artifact write. Returns `None`
+/// for non-allowlisted actions, non-object arguments, or conflicting tab IDs.
+pub(crate) fn action_target(action: &str, args: &serde_json::Value) -> Option<String> {
+    if !can_settle_write(action) {
+        return None;
     }
-    buf.push(b'}');
-    let digest = Sha256::digest(&buf);
-    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+    let map = args.as_object()?;
+    let outer_tab = map.get("tabId").and_then(|v| v.as_str()).map(str::trim);
+    let inner_tab = map
+        .get("input")
+        .and_then(|i| i.get("tabId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    if let (Some(a), Some(b)) = (outer_tab, inner_tab)
+        && a != b
+    {
+        return None;
+    }
+    let window = map
+        .get("windowId")
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| (n as u64).to_string())
+        .unwrap_or_default();
+    let tab = outer_tab.or(inner_tab).unwrap_or_default();
+    Some(format!("{window}|{tab}"))
 }
 
 pub(crate) fn tool_event(call: Option<&str>, raw: &str, args: &serde_json::Value) -> Event {
@@ -872,7 +854,7 @@ pub(crate) fn tool_event(call: Option<&str>, raw: &str, args: &serde_json::Value
         .then(|| args["id"].as_str().and_then(super::mcp::capability_info))
         .flatten()
         .map(|(id, _)| id.to_owned());
-    let target = action.as_ref().and_then(|_| action_target(args));
+    let target = action.as_deref().and_then(|id| action_target(id, args));
     Event::Tool {
         call: call.map(str::to_owned),
         name,

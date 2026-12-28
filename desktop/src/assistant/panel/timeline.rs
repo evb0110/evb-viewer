@@ -2455,12 +2455,10 @@ mod tests {
                 document: Some(1),
             },
         };
-        let save_target = action_target(&json!({"id": "file.save", "tabId": "t1"}));
-        let del_0 = action_target(
-            &json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [0]}}),
-        );
-        let del_1 = action_target(
-            &json!({"id": "bookmarks.delete", "tabId": "t1", "input": {"path": [1]}}),
+        let save_target = action_target("file.save", &json!({"id": "file.save", "tabId": "t1"}));
+        let del_target = action_target(
+            "page_ops.delete_selected",
+            &json!({"id": "page_ops.delete_selected", "tabId": "t1"}),
         );
 
         let conversation = chats.open_for_test(&key, Driver::Codex);
@@ -2468,8 +2466,8 @@ mod tests {
             test_message(Role::User, "Save it", None),
             test_message(Role::Assistant, "I'll try again.", None),
             test_message(Role::Assistant, "Saved.", None),
-            test_message(Role::User, "Delete bookmarks", None),
-            test_message(Role::Assistant, "Trying next.", None),
+            test_message(Role::User, "Delete selected page", None),
+            test_message(Role::Assistant, "Trying again on page 2.", None),
             test_message(Role::Assistant, "Done.", None),
         ];
         conversation.work_items = vec![
@@ -2508,8 +2506,8 @@ mod tests {
                 kind: WorkItemKind::Tool,
                 status: WorkItemStatus::Failed,
                 tool_name: Some("evb_run_action".into()),
-                action: Some("bookmarks.delete".into()),
-                target: del_0,
+                action: Some("page_ops.delete_selected".into()),
+                target: del_target.clone(),
                 dry_run: false,
                 call: Some("d0".into()),
                 detail: None,
@@ -2522,8 +2520,8 @@ mod tests {
                 kind: WorkItemKind::Tool,
                 status: WorkItemStatus::Completed,
                 tool_name: Some("evb_run_action".into()),
-                action: Some("bookmarks.delete".into()),
-                target: del_1,
+                action: Some("page_ops.delete_selected".into()),
+                target: del_target,
                 dry_run: false,
                 call: Some("d1".into()),
                 detail: None,
@@ -2565,14 +2563,14 @@ mod tests {
             work::WorkState::Failed
         );
 
-        // Turn 2 group 1: delete [0] failed, delete [1] succeeded -> heading stays Failed!
+        // Turn 2 group 1: Delete Selected failed on page 1, succeeded on page 2 -> heading stays Failed!
         let del_g1 = work::summarize_work(
             work_groups[2].1,
             conversation.turn_outcomes.get(&2).copied(),
             &settlements,
         );
         assert_eq!(del_g1.state, work::WorkState::Failed);
-        assert_eq!(del_g1.label_key, "sidebar.bookmarks");
+        assert_eq!(del_g1.label_key, "assistant.work.actionDone");
         assert_eq!(del_g1.status_key, Some("assistant.toolPhaseFailed"));
     }
 }
