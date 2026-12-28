@@ -1641,10 +1641,12 @@ mod link_tests {
     use crate::selection::tests::linked_page;
 
     #[gpui::test]
-    fn destination_zoom_xyz_link_lands_at_the_requested_scale(cx: &mut gpui::TestAppContext) {
+    fn links_with_xyz_zoom_or_fit_r_keep_reader_zoom_and_land_at_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::layer::Destination;
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
-            // At 250% the 612-point page needs 300 px of horizontal scroll to put
-            // x = 120 at the left edge. A wide window centres the entire page instead.
+            viewer.zoom = Zoom::Manual(2.);
             let bounds = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(700.), px(400.)));
             viewer.prepare(bounds, 1., false, cx);
             let text = linked_page(json!([
@@ -1654,34 +1656,19 @@ mod link_tests {
             viewer.document.as_mut().unwrap().text = text;
             let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
             viewer.activate_link(hit.link.unwrap(), "pointer", cx);
-            assert_eq!(viewer.zoom, Zoom::Manual(2.5));
+            assert_eq!((viewer.page, viewer.zoom), (2, Zoom::Manual(2.)));
             let [x, y] = viewer.reading_point(2, false).unwrap();
             assert!(
                 (x - 120.).abs() < 0.01 && (y - 600.).abs() < 0.01,
                 "{x}, {y}"
             );
-        });
-    }
 
-    #[gpui::test]
-    fn destination_zoom_null_and_invalid_values_keep_the_last_zoom(cx: &mut gpui::TestAppContext) {
-        use crate::selection::layer::Destination;
-        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
-            viewer.zoom = Zoom::Manual(2.);
-            for (kind, coords) in [
-                ("XYZ", json!([40, 710, 3])),
-                ("XYZ", json!([40, 710, null])),
-                ("XYZ", json!([40, 710, 0])),
-                ("XYZ", json!([40, 710, -1])),
-                ("FitR", json!([40, 500, 40, 710])),
-                ("FitH", json!([550])),
-            ] {
-                let dest = Destination::bookmark(&json!({"kind":kind,"coordinates":coords}));
-                viewer.activate_link(LinkTarget::Page(2, dest), "keyboard", cx);
-                if coords[2] != 3 {
-                    assert_eq!(viewer.zoom, Zoom::Manual(3.), "{kind} {coords}");
-                }
-            }
+            let fit_r =
+                Destination::bookmark(&json!({"kind":"FitR","coordinates":[100,400,200,600]}));
+            viewer.activate_link(LinkTarget::Page(3, fit_r), "keyboard", cx);
+            assert_eq!((viewer.page, viewer.zoom), (3, Zoom::Manual(2.)));
+            let [_, top] = viewer.reading_point(3, false).unwrap();
+            assert!((top - 600.).abs() < 0.01, "{top}");
         });
     }
 
