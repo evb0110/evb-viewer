@@ -1229,7 +1229,11 @@ impl Settings {
         let usage = reloaded.active.usage_count;
         reloaded.usage_consent.store(usage, Ordering::Relaxed);
         crash_report::obey(reloaded.active.error_reports);
+        let previous = super::update::nightly_choice(cx);
         cx.set_global(reloaded);
+        if previous != super::update::nightly_choice(cx) {
+            super::update::choice_changed(cx);
+        }
         Self::flush(cx);
         if language_changed {
             super::menus(cx);

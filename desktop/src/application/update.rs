@@ -364,6 +364,7 @@ struct Owner {
     toast: Option<UpdateToast>,
     next_toast_seq: u64,
     changing: bool,
+    recheck_choice: bool,
     health: LaunchHealth,
     next_cleanup: Option<NextCleanup>,
     startup: Option<super::instance::Startup>,
@@ -770,6 +771,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         toast: None,
         next_toast_seq: 0,
         changing: false,
+        recheck_choice: false,
         health: LaunchHealth::Pending,
         next_cleanup: None,
         startup: None,
@@ -2793,6 +2795,25 @@ pub(crate) fn choose_nightly(on: bool, cx: &mut App) {
     }
 }
 
+/// A cancelled staging job must release its lock before the next check.
+/// A handoff past the commit point can only be superseded if it returns.
+pub(crate) fn choice_changed(cx: &mut App) {
+    if !supported(cx) {
+        return;
+    }
+    perform(Command::Cancel, cx);
+    perform(Command::Defer, cx);
+    let owner = cx.global_mut::<Owner>();
+    owner.recheck_choice = owner.changing
+        || matches!(
+            owner.summary(),
+            StateSummary::Stopping | StateSummary::Exiting { .. }
+        );
+    if !owner.recheck_choice {
+        perform(Command::Check, cx);
+    }
+}
+
 fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
     let shown = offer_frame(cx);
     cx.global_mut::<Owner>().changing = true;
@@ -2807,20 +2828,12 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
         cx.update(|cx| {
             let owner = cx.global_mut::<Owner>();
             owner.changing = false;
-            if committed && next == Some(Command::Install) {
+            if owner.recheck_choice || (committed && next == Some(Command::Check)) {
+                choice_changed(cx);
+            } else if committed && next == Some(Command::Install) {
                 perform_shown(Command::Install, &shown, cx);
             } else if committed {
-                owner.download_failed = false;
-                owner.last_error = None;
-                owner.clear_toast();
-                if let Some(updates) = owner.source.live_mut() {
-                    updates.cancel_check();
-                    updates.dismiss_offer();
-                }
-                session::close_updates_dialog(cx);
-                if let Some(command) = next {
-                    perform(command, cx);
-                }
+                perform(Command::Defer, cx);
             } else {
                 let reason = "could not save update preference".to_owned();
                 crate::app_log::error(&reason);
@@ -2959,7 +2972,12 @@ fn finish_preservation(
             });
             cx.spawn(async move |cx| {
                 while rx.next().await.is_some() {
-                    cx.update(|cx| cx.refresh_windows());
+                    cx.update(|cx| {
+                        if cx.global::<Owner>().recheck_choice && Command::Cancel.enabled(cx) {
+                            choice_changed(cx);
+                        }
+                        cx.refresh_windows();
+                    });
                 }
             })
             .detach();
@@ -3098,6 +3116,18 @@ fn run(job: Job, cx: &mut App) {
             let told = event == Event::Ready
                 && matches!(way(cx), Way::CopyDidNotStart { .. })
                 && std::mem::replace(&mut cx.global_mut::<Owner>().copy_told, true);
+            if cx.global::<Owner>().recheck_choice && event != Event::Exit {
+                if installing && event != Event::Stale && offer_frame(cx).is_some() {
+                    session::clear_update_restart(cx);
+                }
+                if event == Event::Stale || offer_frame(cx).is_some() {
+                    choice_changed(cx);
+                    cx.refresh_windows();
+                    return;
+                }
+                // A failed irrevocable handoff has no offer left. Keep its error visible.
+                cx.global_mut::<Owner>().recheck_choice = false;
+            }
             if event == Event::Stale {
                 // A cancelled download's worker may have just released the
                 // staging lock; refresh the waiting status without applying
@@ -3193,6 +3223,7 @@ pub(crate) mod test_support {
             toast: None,
             next_toast_seq: 0,
             changing: false,
+            recheck_choice: false,
             health: LaunchHealth::Pending,
             next_cleanup: None,
             startup: None,
