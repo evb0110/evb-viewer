@@ -2150,6 +2150,7 @@ fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppCo
         ..Default::default()
     };
     let window = Stored {
+        partial: false,
         directories: [("tab".to_owned(), "named".to_owned())].into(),
         workspace: checkpoint::Workspace {
             native_placement: None,
@@ -3502,6 +3503,7 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
         let _options = test_session(cx);
         let decode = |tab: serde_json::Value| -> Stored {
             Stored {
+                partial: false,
                 directories: [("tab".to_owned(), "book".to_owned())].into(),
                 workspace: checkpoint::Workspace {
                     native_placement: None,
@@ -3551,6 +3553,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
         let mut options = test_session(cx);
         options.memory = Some(1 << 30);
         let stored = Stored {
+            partial: false,
             directories: BTreeMap::new(),
             workspace: checkpoint::Workspace {
                 native_placement: None,

@@ -4190,6 +4190,12 @@ fn restore_windows(
         return windows;
     }
     for owner in claim.taken {
+        if claim.unreadable.contains(&owner)
+            && let Err(error) = checkpoints.preserve(&owner)
+        {
+            stderr_line!("evb-viewer-next: cannot preserve partial checkpoint: {error}");
+            continue;
+        }
         let removed = match claim.heirs.get(&owner) {
             Some(heirs) => {
                 let heirs: Vec<_> = heirs.iter().map(|place| ids[*place].clone()).collect();

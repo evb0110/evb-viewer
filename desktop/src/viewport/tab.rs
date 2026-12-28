@@ -4004,6 +4004,7 @@ pub(super) mod tests {
         let [early, late] = cx.update(|cx| {
             use crate::workspace::{checkpoint, window};
             let stored = checkpoint::Stored {
+                partial: false,
                 directories: [("alpha".into(), id.clone())].into(),
                 workspace: checkpoint::Workspace {
                     native_placement: None,

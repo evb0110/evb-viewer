@@ -265,6 +265,7 @@ pub(super) fn show(sandbox: &Sandbox, id: &str, original: &Path, protected: bool
         ..TabState::blank(TAB.into(), None)
     };
     let stored = Stored {
+        partial: false,
         directories: [(TAB.into(), id.into())].into(),
         workspace: Workspace {
             native_placement: None,
