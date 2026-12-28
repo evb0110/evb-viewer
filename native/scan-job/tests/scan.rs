@@ -5760,7 +5760,7 @@ fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
     assert_eq!(summary.blank_pages_skipped, 3);
     assert_eq!(
         summary.annotations_outside_crop.unwrap()["pages"],
-        serde_json::json!([4,5])
+        serde_json::json!([4, 5])
     );
     Ok(())
 }

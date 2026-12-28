@@ -1661,10 +1661,13 @@ fn marked_annotation_rects(
                     })
         })
         .filter_map(|annotation| {
-            crate::annotation_parse::read_annotation_rect(document, annotation).ok()
+            crate::annotation_parse::read_annotation_rect(document, annotation)
+                .ok()
+                .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
+                .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1)
+                // A hidden answer need not have a position on the page.
+                .or_else(|| hidden.then_some([0.; 4]))
         })
-        .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
-        .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1)
         .collect()
 }
 

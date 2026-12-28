@@ -788,6 +788,10 @@ fn annotations_outside_crop(
             !uncovered.is_empty()
         });
         let lost_answer = sheets[index].hidden_answers.iter().any(|rect| {
+            if *rect == [0.; 4] {
+                return outputs.is_empty()
+                    || (outputs.len() == 1 && outputs[0].0["half"] != "full");
+            }
             !outputs
                 .iter()
                 .any(|(leaf, page)| shown_rect(leaf, *rect, *page).is_some())
