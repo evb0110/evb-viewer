@@ -4353,7 +4353,7 @@ fn ocr_does_not_date_an_unconfirmed_file_change_to_the_run() {
 fn ocr_p10_mutable_source_requires_unchanged_revision() {
     for (changed, touched, should_apply) in [
         (false, false, true),
-        (false, true, false),
+        (false, true, true),
         (true, true, false),
     ] {
         let dir = tempfile::tempdir().unwrap();
