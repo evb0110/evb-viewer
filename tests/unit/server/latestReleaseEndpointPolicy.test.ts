@@ -531,6 +531,32 @@ describe('latest release endpoint policy', () => {
             expect(github).toHaveBeenCalledTimes(1);
         });
 
+        // Stable 0.2.1 and 0.2.2 send no target on any OS, even on a manual check.
+        it.each([
+            { cohort: '12345678-1234-4321-8321-000000000025', expected: mac },
+            { cohort: '12345678-1234-4321-8321-000000000000', expected: common },
+        ])('keeps unqualified requests on common Stable through withdrawal and rejoin for $cohort', async ({ cohort, expected }) => {
+            const target = { os: 'macos', arch: 'arm64' };
+            for (const withdrawn of ['', mac]) {
+                const { read } = await fixture(withdrawn, '10');
+                vi.stubGlobal('getCookie', () => cohort);
+                expect((await read(target)).release.tag).toBe(withdrawn ? common : expected);
+                expect((await read({})).release.tag).toBe(common);
+            }
+
+            const joined = 'v2.0.4';
+            vi.resetModules();
+            vi.stubGlobal(
+                '$fetch',
+                vi.fn().mockResolvedValue([record(joined, ['latest-mac.yml', 'latest-win-x64.yml', 'EVB-Viewer-2.0.4-amd64.deb'])]),
+            );
+            const handler = await channelHandler({ releaseStableTags: joined });
+            for (const query of [{}, target]) {
+                vi.stubGlobal('getQuery', () => query);
+                expect((await handler(eventStub)).release.tag).toBe(joined);
+            }
+        });
+
         it('keeps old Macs and unrecognized targets on the common bridge', async () => {
             const { read } = await fixture();
             for (const query of [
